@@ -1940,3 +1940,46 @@ fn desktop_drive_writes_owner_bytes_and_rejects_an_observer() {
     )
     .unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn shell_device_query_is_answered_before_the_prompt_returns() {
+    use base64::Engine;
+    let f = Fixture::new();
+    f.call(
+        "terminal.create",
+        json!({"operationId":"terminal-query","clientId":"first","shell":"/bin/sh"}),
+    )
+    .unwrap();
+    f.call(
+        "terminal.input",
+        json!({"id":"terminal-query","clientId":"first","lease":1,"sequence":0,"data":"printf '\\033[>c\\n'\n"}),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let row = f.service.terminal_output("terminal-query", 0).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(row["data"].as_str().unwrap())
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        if text.contains("0;276;0c") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{text}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let row = f.service.terminal_output("terminal-query", 0).unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(row["data"].as_str().unwrap())
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    let answers = text.matches("0;276;0c").count();
+    assert!((1..=3).contains(&answers), "{text}");
+    f.call(
+        "terminal.remove",
+        json!({"operationId":"remove-query","id":"terminal-query","confirmed":true}),
+    )
+    .unwrap();
+}

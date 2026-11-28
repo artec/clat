@@ -63,7 +63,7 @@ impl Service {
         }
         let call = deadline(&lease.cancel, timeout);
         self.recheck_app(&app)?;
-        let _activity = self.observe(run, &lease.cancel, ComputerUseKind::Wait, Some(&app))?;
+        let _activity = self.observe(run, ComputerUseKind::Wait, Some((&app, &lease)))?;
         loop {
             active(&call)?;
             self.recheck_app(&app)?;

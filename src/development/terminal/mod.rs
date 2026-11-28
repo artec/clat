@@ -15,6 +15,7 @@ mod output;
 mod platform;
 #[cfg(unix)]
 mod processes;
+mod queries;
 mod removal;
 mod service;
 mod shells;
@@ -44,6 +45,7 @@ struct Output {
     offset: u64,
     end: u64,
     screen: vt100::Parser,
+    queries: queries::QueryScanner,
 }
 struct Control {
     client: String,

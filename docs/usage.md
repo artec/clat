@@ -3864,7 +3864,11 @@ search, copying, clear, rename and explicit input takeover. Only one client cont
 terminal; other clients observe it. In the desktop app, the window that is allowed to
 type keeps one local connection open for keystrokes and shell output, so a key is not
 a separate request. Other windows still only watch. The screen shows what the shell
-returns. Ctrl+C belongs to the foreground shell program, and
+returns. The Host answers a program's questions about the terminal type, colors and
+modes as soon as it reads them, so those answers do not remain on the prompt after
+the program exits. Switching a desktop input method with Shift keeps the terminal
+responsive: an unchanged composition is not measured again. Ctrl+C belongs to the
+foreground shell program, and
 Esc does not cancel an Agent run. Page/conversation switches detach the view, not the shell.
 Host restart clears the previous terminals and their in-memory output from the
 directory. It never re-executes their commands.

@@ -2126,7 +2126,9 @@ authenticated SSE stream, byte offsets, a bounded 2 MiB ring and a bounded VT sc
 projection for resynchronization. The desktop window that holds the control lease does
 not post each keystroke as its own request. It keeps one local WebSocket on the same
 loopback Host: binary frames carry keystrokes to the PTY and PTY output back to that
-window. The Host accepts each byte before the page shows the shell's response. Other
+window. The Host accepts each byte before the page shows the shell's response. It
+also answers device-attribute, color and mode queries from the output it just read,
+so the program receives them before it restores the shell. Other
 clients, including a desktop window that is only watching, stay on the SSE stream and
 cannot type until they take the lease. A newer drive connection replaces the previous
 one. Slow readers are disconnected, without blocking the

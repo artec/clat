@@ -1117,3 +1117,35 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
   .composer-goal-timer { gap: 3px; padding-inline: 3px; }
   .composer-goal-timer > svg { display: none; }
 }
+
+.computer-use-preview {
+  position: absolute;
+  inset-inline-end: 54px;
+  inset-block-end: calc(var(--composer-height) + 14px);
+  z-index: 7;
+  width: min(260px, 30%);
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-raised);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 25%);
+  pointer-events: none;
+}
+.computer-use-preview[hidden] { display: none; }
+.computer-use-preview img {
+  display: block;
+  width: 100%;
+  max-height: min(160px, 24vh);
+  object-fit: contain;
+  background: var(--ink-0);
+}
+.computer-use-preview figcaption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  color: var(--text-soft);
+  font-size: 11px;
+}
+.computer-use-preview figcaption svg { width: 13px; height: 13px; flex: none; }

@@ -18,7 +18,7 @@ function installDevelopmentTerminal(){
     }catch(error){if(request===refreshEpoch){directoryError=error;report(error);}}
   }
   function dispose(seat){seat.disposed=true;seat.stream?.abort();seat.drive?.close();seat.unsubscribe?.();seat.widget.destroy();seat.element.remove();}
-  function makeSeat(id,row){const element=el('div','dev-terminal-screen');mount.append(element);const widget=globalThis.CLATDevelopmentWidgets.terminal(element,{...devTerminalOptions(),disableStdin:true});const seat={id,root:currentProject().root,row,element,widget,offset:0,sequence:0,lease:0,controlled:false,pendingInput:'',inputLane:Promise.resolve(),sizeLane:Promise.resolve(),sizeVersion:0};wireTerminalSeat(seat,{report,fit,notice,isVisible:()=>selected===seat&&visible()});return seat;}
+  function makeSeat(id,row){const element=el('div','dev-terminal-screen');mount.append(element);const widget=globalThis.CLATDevelopmentWidgets.terminal(element,{...devTerminalOptions(),disableStdin:true});swallowHostAnsweredQueries(widget.term);calmTerminalIme(widget.term);const seat={id,root:currentProject().root,row,element,widget,offset:0,sequence:0,lease:0,controlled:false,pendingInput:'',inputLane:Promise.resolve(),sizeLane:Promise.resolve(),sizeVersion:0};wireTerminalSeat(seat,{report,fit,notice,isVisible:()=>selected===seat&&visible()});return seat;}
   async function choose(project,row){
     if(project.root!==currentProject().root){const target=await context.openProject(project,{hash:'#/terminal'});if(target)await target.view.openTerminal(row.id);return;}
     await select(row,true);
@@ -46,7 +46,7 @@ function installDevelopmentTerminal(){
     const seat=selected;if(!seat||!visible()||!mount.clientWidth||!mount.clientHeight)return;
     seat.widget.fit.fit();const size={rows:seat.widget.term.rows,cols:seat.widget.term.cols},version=++seat.sizeVersion;
     if(!seat.controlled||seat.row.phase!=='running')return;
-    seat.sizeLane=seat.sizeLane.catch(()=>{}).then(async()=>{if(version!==seat.sizeVersion)return;await rpc('terminal.resize',{id:seat.id,clientId:developmentClient,lease:seat.lease,...size});}).catch(report);await seat.sizeLane;
+    seat.sizeLane=seat.sizeLane.catch(()=>{}).then(async()=>{if(version!==seat.sizeVersion)return;await rpc('terminal.resize',{id:seat.id,clientId:developmentClient,lease:seat.lease,...size,...terminalQueryTheme(seat.widget.term)});}).catch(report);await seat.sizeLane;
   }
   async function createTerminal(directory='',project=currentProject()){
     if(!devAvailable()){notice.unavailable();return;}
@@ -150,6 +150,64 @@ function startTerminalStream(seat,ports){
   seat.reading=reading;void reading.finally(()=>{if(seat.reading===reading)seat.reading=null;}).catch(()=>{});return reading;
 }
 
+// ime-composition-step:start
+function imeCompositionStep(state,key){
+  if(key===state.previous){
+    if(!state.followUp)return {skip:true,state};
+    return {skip:false,state:{previous:key,followUp:false}};
+  }
+  return {skip:false,state:{previous:key,followUp:true}};
+}
+// ime-composition-step:end
+function imeCompositionKey(helper){
+  const buffer=helper._bufferService&&helper._bufferService.buffer;
+  const cell=helper._renderService&&helper._renderService.dimensions&&helper._renderService.dimensions.css&&helper._renderService.dimensions.css.cell;
+  if(!buffer||!cell)return '';
+  const col=Math.min(buffer.x,helper._bufferService.cols-1);
+  const text=helper._compositionView?helper._compositionView.textContent:'';
+  return [buffer.y,col,Math.round(cell.width*100),Math.round(cell.height*100),text].join(':');
+}
+function calmTerminalIme(term){
+  const helper=term._core&&term._core._compositionHelper;
+  if(!helper||typeof helper.updateCompositionElements!=='function'||helper.clatImeCalm)return;
+  helper.clatImeCalm=true;
+  const original=helper.updateCompositionElements;
+  let state={previous:'',followUp:false};
+  helper.updateCompositionElements=function(force){
+    if(!this._isComposing){state={previous:'',followUp:false};return;}
+    const key=imeCompositionKey(this);
+    if(!key)return original.call(this,force);
+    const step=imeCompositionStep(state,key);
+    state=step.state;
+    if(step.skip)return;
+    return original.call(this,force);
+  };
+}
+function swallowHostAnsweredQueries(term){
+  const done=()=>true;
+  const parser=term.parser;
+  parser.registerCsiHandler({final:'c'},done);
+  parser.registerCsiHandler({prefix:'>',final:'c'},done);
+  parser.registerCsiHandler({intermediates:'$',final:'p'},done);
+  parser.registerCsiHandler({prefix:'?',intermediates:'$',final:'p'},done);
+  parser.registerCsiHandler({final:'n'},done);
+  parser.registerCsiHandler({prefix:'?',final:'n'},done);
+  for(const code of [10,11,12])parser.registerOscHandler(code,data=>String(data).split(';').some(slot=>slot==='?'));
+}
+function resolvedTerminalColor(value){
+  if(typeof value!=='string'||!value.trim()||!document.body)return '';
+  const probe=document.createElement('span');
+  probe.style.color=value;probe.hidden=true;document.body.append(probe);
+  const color=getComputedStyle(probe).color;probe.remove();
+  const match=/rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(color);
+  if(!match)return '';
+  return '#'+match.slice(1,4).map(channel=>Number(channel).toString(16).padStart(2,'0')).join('');
+}
+function terminalQueryTheme(term){
+  const theme=term.options.theme||{};
+  const foreground=resolvedTerminalColor(theme.foreground),background=resolvedTerminalColor(theme.background),cursor=resolvedTerminalColor(theme.cursor||theme.foreground);
+  return {...(foreground?{foreground}:{}),...(background?{background}:{}),...(cursor?{cursor}:{}),cursorBlink:term.options.cursorBlink===true};
+}
 function desktopTerminalHost(){
   const kind=document.documentElement?.dataset?.webview;
   return kind==='wkwebview'||kind==='webview2'||kind==='webkitgtk';

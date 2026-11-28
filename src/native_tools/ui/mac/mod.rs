@@ -14,6 +14,15 @@ pub(in crate::native_tools) fn window_count(pid: i32, cancel: &CancelToken) -> O
     let app = ffi::application(pid).ok()?;
     ax(&app).count(c"AXWindows", cancel).ok().flatten()
 }
+
+pub(crate) fn preview_process_matches(pid: i32, identity: &str) -> bool {
+    apps::console_ready().is_ok()
+        && apps::read_app(pid).is_ok_and(|app| app.process_identity == identity)
+        && window_count(
+            pid,
+            &deadline(&CancelToken::new(), Duration::from_millis(150)),
+        ) == Some(1)
+}
 mod ffi;
 
 pub(super) struct Mac;

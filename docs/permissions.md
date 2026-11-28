@@ -455,7 +455,9 @@ In **Settings → Computer Use**, select **Request macOS access** when the
 Host lacks access. In the TUI, use `/ui-consents request-accessibility`.
 macOS handles the request on the Mac running the tools. Enable access under
 **System Settings → Privacy & Security → Accessibility**, then refresh the
-status. Screen Recording permission is unnecessary for these tools.
+status. The optional macOS Desktop window preview uses a separate Screen
+Recording permission and an existing consent for the app. Preview images stay
+in local memory.
 Interface calls run outside the command Seatbelt sandbox and have their
 own permission checks.
 

@@ -3845,6 +3845,7 @@ function selectSettingsCategory(category) {
     dom['settings-dialog'].dispatchEvent(new Event('clat:authorizations-enter'));
   }
   if (category === 'utility') void refreshGoalHandoffSettings();
+  if (category === 'computer-use') dom['settings-dialog'].dispatchEvent(new Event('clat:computer-use-settings'));
   if (category === 'git') dom['settings-dialog'].dispatchEvent(new Event('clat:git-settings-enter'));
   if (category === 'projects') {
     renderWorkspaceDirectory(context.organization.rows());
@@ -4621,6 +4622,7 @@ function updateRunState(text) {
 }
 
 function renderRunState() {
+  syncComputerUsePreview();
   const text = state.pendingRewind ? CLATI18n.msg('web.rewind_stopping') : state.runStateText;
   dom['run-state'].dataset.presentation = text?.key || '';
   CLATI18n.bind(dom['run-state'], "textContent", () => text);
@@ -4897,6 +4899,7 @@ installConversationFind();
   installTaskReview();
   installWorkbenchTools();
   const restoreWorkbenchPage = installWorkbenchShell();
+  installComputerUsePreview();
   installNavigationPages();
   installDevelopmentSettings();
   installAcpSettings();

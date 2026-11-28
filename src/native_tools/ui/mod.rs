@@ -31,7 +31,9 @@ mod windows;
 
 use super::ui_state::{ApplicationKind, Element, Failure, TargetFence, UiState};
 pub(crate) use access::Authority;
-use access::Lease;
+pub(super) use access::Lease;
+#[cfg(target_os = "macos")]
+pub(crate) use mac::preview_process_matches;
 #[cfg(target_os = "macos")]
 pub(super) use mac::{console_ready, trusted, window_count};
 use tree::Snapshot;
@@ -252,15 +254,34 @@ impl Service {
     fn observe(
         &self,
         run: &Run,
-        lease: &CancelToken,
         kind: ComputerUseKind,
-        app: Option<&App>,
+        target: Option<(&App, &Arc<Lease>)>,
     ) -> Result<Use<'_>> {
-        let label = app.map(|app| display_text(&app.label));
-        self.control
+        let label = target.map(|(app, _)| display_text(&app.label));
+        let cancel = target.map_or(&run.lifetime, |(_, lease)| &lease.cancel);
+        let activity = self
+            .control
             .ui_activity
-            .start(&run.target, &run.lifetime, lease, kind, label.as_deref())
-            .ok_or_else(|| error("RUN_UNAVAILABLE"))
+            .start(&run.target, &run.lifetime, cancel, kind, label.as_deref())
+            .ok_or_else(|| error("RUN_UNAVAILABLE"))?;
+        #[cfg(any(target_os = "macos", test))]
+        if let Some((app, lease)) = target
+            && run.interactive
+            && Authority::decision(&self.control, lease).ok().flatten()
+                == Some(crate::control_storage::ui_consents::Decision::Allow)
+            && self
+                .backend
+                .target_fence(run.standalone_terminal)
+                .check_app(app.pid, &app.identity, app.kind)
+                .is_ok()
+        {
+            activity.set_preview(super::ui_activity::PreviewSource {
+                pid: app.pid,
+                process_identity: app.process_identity.clone(),
+                lease: Arc::clone(lease),
+            });
+        }
+        Ok(activity)
     }
 }
 

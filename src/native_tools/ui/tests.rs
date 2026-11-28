@@ -927,6 +927,58 @@ fn cua_wait_supports_conditions_timeout_and_run_cancellation() {
 }
 
 #[test]
+fn computer_use_preview_is_scoped_to_authorized_live_activity() {
+    let f = Fixture::new(false);
+    let registry = &f.service.control.ui_activity;
+    let project = f.root.to_string_lossy();
+    let sample = || registry.preview_source(&project, "first");
+    f.read(Operation::Tree, json!({"pid":42})).unwrap();
+    assert!(
+        sample().is_none(),
+        "structural access alone gives no preview"
+    );
+
+    f.read(Operation::Tree, json!({"pid":42, "include_values":true}))
+        .unwrap();
+    let (operation, pid, _, expires) = sample().expect("authorized activity");
+    assert_eq!(pid, 42);
+    assert!(
+        expires.is_some(),
+        "finished tool matches the recent indicator"
+    );
+    assert!(
+        registry
+            .preview_source(&project, "another session")
+            .is_none()
+    );
+    assert!(
+        registry
+            .preview_source("/another project", "first")
+            .is_none()
+    );
+
+    let run = f.service.run(&f.cancel).unwrap();
+    let _inventory = f
+        .service
+        .observe(&run, ComputerUseKind::Apps, None)
+        .unwrap();
+    assert!(sample().is_none(), "the indicator now describes inventory");
+    assert!(registry.stop(&run.target));
+    assert!(sample().is_none());
+    assert!(!f.cancel.is_cancelled());
+
+    f.begin("first", true, ToolAccessPolicy::all());
+    f.read(Operation::Tree, json!({"pid":42})).unwrap();
+    assert_ne!(sample().unwrap().0, operation);
+    f.service
+        .control
+        .ui_authority
+        .revoke(&f.service.control, APP, Some("first"))
+        .unwrap();
+    assert!(sample().is_none());
+}
+
+#[test]
 fn computer_use_activity_follows_permissions_and_stop_keeps_the_turn_alive() {
     let f = Fixture::new(false);
     let registry = &f.service.control.ui_activity;

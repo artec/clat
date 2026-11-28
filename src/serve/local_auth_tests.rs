@@ -17,6 +17,11 @@ fn computer_use_routes_require_local_owner_and_current_host() {
     let mut stream = host.computer_use_events().unwrap();
     assert!(stream.next_computer_use().unwrap().activities.is_empty());
     assert!(
+        host.computer_use_preview(&project.to_string_lossy(), "old session")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
         !host
             .stop_computer_use(&crate::native_tools::ui_activity::ComputerUseTarget {
                 run_id: "stale".into(),
@@ -36,8 +41,10 @@ fn computer_use_routes_require_local_owner_and_current_host() {
             "{bearer}{generation}Origin: http://{authority}\r\nSec-Fetch-Site: same-origin\r\n"
         ),
     ] {
-        let response = exchange(handle.addr, &authority, &headers, "/api/computer-use/stop");
-        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        for path in ["/api/computer-use/stop", "/api/computer-use/preview"] {
+            let response = exchange(handle.addr, &authority, &headers, path);
+            assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        }
     }
     handle.shutdown();
     assert!(stream.next_computer_use().is_err());

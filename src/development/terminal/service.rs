@@ -202,13 +202,9 @@ fn resize(entry: &Entry, value: &Value) -> Result<Value, String> {
         .lock()
         .map_err(|_| "terminal_busy")?
         .resize(rows, cols)?;
-    entry
-        .output
-        .lock()
-        .map_err(|_| "terminal_busy")?
-        .screen
-        .screen_mut()
-        .set_size(rows, cols);
+    let mut output = entry.output.lock().map_err(|_| "terminal_busy")?;
+    output.screen.screen_mut().set_size(rows, cols);
+    output.queries.apply_theme(value);
     Ok(json!({}))
 }
 pub(super) fn start_entry(
@@ -231,6 +227,7 @@ pub(super) fn start_entry(
             offset: 0,
             end: 0,
             screen: vt100::Parser::new(size.0, size.1, 0),
+            queries: super::queries::QueryScanner::default(),
         }),
         output_signal: std::sync::Condvar::new(),
         control: Mutex::new(Control {

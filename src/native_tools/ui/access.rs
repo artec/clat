@@ -11,10 +11,10 @@ pub(crate) struct Authority {
     prompt: Mutex<()>,
 }
 
-pub(super) struct Lease {
+pub(in crate::native_tools) struct Lease {
     app: String,
     session: String,
-    pub(super) cancel: CancelToken,
+    pub(in crate::native_tools) cancel: CancelToken,
 }
 
 impl Lease {
@@ -65,7 +65,7 @@ impl Authority {
         Ok(())
     }
 
-    fn decision(control: &ControlStorage, lease: &Lease) -> Result<Option<Decision>> {
+    pub(super) fn decision(control: &ControlStorage, lease: &Lease) -> Result<Option<Decision>> {
         lease.check()?;
         control
             .ui_consent(&lease.app, &lease.session)

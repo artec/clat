@@ -340,6 +340,7 @@ function installComputerUseSettings() {
   const t = computerUseText;
   const {nav, description, systemHeading, access, hint, reload, requestAccess, list, consentsSection, status} = computerUseSettingsPanel(page, category);
   const active = () => currentSettingsCategory === category && pageIsOpen(page);
+  installComputerUsePreviewAccess(access.closest('[data-settings-panel]'), active);
   const selection = () => JSON.stringify([workspacePrefix, state.sessionId, state.selectionGeneration]);
   let generation = 0;
   let shownFor = null;

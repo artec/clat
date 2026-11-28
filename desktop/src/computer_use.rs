@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+mod screenshot;
+
 use clat_core::client_ports::{
     host::{ComputerUseActivity, ComputerUseKind, HostClient, HostEvents, HostEventsInterrupt},
     presentation::{LocaleContext, UiMessage},
@@ -159,4 +162,89 @@ mod tests {
         assert_eq!(windows_tooltip(&text), "读".repeat(126));
         assert_eq!(windows_tooltip("读取应用"), "读取应用");
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub(super) enum PreviewRequest {
+    Status,
+    RequestAccess,
+    Frame {
+        project: String,
+        session: String,
+        previous: Option<String>,
+    },
+}
+
+#[tauri::command]
+pub(super) async fn desktop_computer_use_preview(
+    window: tauri::WebviewWindow,
+    request: PreviewRequest,
+) -> Result<serde_json::Value, UiMessage> {
+    crate::commands::guard(&window)?;
+    #[cfg(windows)]
+    {
+        let _ = request;
+        Ok(serde_json::json!({"status": "unsupported"}))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        let host = window
+            .state::<crate::app::Desktop>()
+            .host
+            .lock()
+            .map_err(|_| UiMessage::new("desktop.state_unavailable"))?
+            .clone()
+            .ok_or_else(|| UiMessage::new("desktop.host_unverified"))?;
+        if window
+            .url()
+            .ok()
+            .is_none_or(|url| url.scheme() != "http" || url.host_str() != Some("127.0.0.1"))
+        {
+            return Err(UiMessage::new("desktop.command_forbidden"));
+        }
+        Ok(tauri::async_runtime::spawn_blocking(move || {
+            objc2::rc::autoreleasepool(|_| preview(&host, request))
+        })
+        .await
+        .unwrap_or(serde_json::Value::Null))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn preview(host: &HostClient, request: PreviewRequest) -> serde_json::Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::{Value, json};
+    let access = screenshot::access(matches!(request, PreviewRequest::RequestAccess));
+    let PreviewRequest::Frame {
+        project,
+        session,
+        previous,
+    } = request
+    else {
+        return json!({"status": access});
+    };
+    if access != "granted" {
+        return Value::Null;
+    }
+    let current = || host.computer_use_preview(&project, &session).ok().flatten();
+    let Some(target) = current() else {
+        return Value::Null;
+    };
+    let operation = format!("{}/{}", host.instance_id(), target.operation);
+    if previous.as_deref() == Some(&operation) {
+        return json!({"operation": operation, "recentMs": target.recent_ms});
+    }
+    static CAPTURE: Mutex<()> = Mutex::new(());
+    let Ok(_capture) = CAPTURE.try_lock() else {
+        return Value::Null;
+    };
+    let jpeg = screenshot::capture(target.pid).map(|bytes| STANDARD.encode(bytes));
+    let fresh =
+        current().filter(|fresh| fresh.operation == target.operation && fresh.pid == target.pid);
+    let Some(fresh) = fresh.filter(|_| screenshot::access(false) == "granted") else {
+        return Value::Null;
+    };
+    json!({"operation": operation, "jpeg": jpeg, "recentMs": fresh.recent_ms})
 }

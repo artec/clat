@@ -15,6 +15,7 @@
       createTextNode: document.createTextNode.bind(document),
       createDocumentFragment: document.createDocumentFragment.bind(document),
       hasFocus: () => context.isActive() && document.hasFocus(),
+      get hidden() { return document.hidden; },
       get activeElement() { return context.isActive() ? document.activeElement : null; },
       addEventListener(type, handler, options) {
         document.addEventListener(type, event => { if (context.isActive()) handler(event); }, options);

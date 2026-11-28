@@ -8,9 +8,10 @@ use std::time::Duration;
 
 const EVENTS: &str = "/api/computer-use/events";
 const STOP: &str = "/api/computer-use/stop";
+const PREVIEW: &str = "/api/computer-use/preview";
 
 pub(super) fn handles(path: &str) -> bool {
-    matches!(path, EVENTS | STOP)
+    matches!(path, EVENTS | STOP | PREVIEW)
 }
 
 pub(super) fn handle(
@@ -37,8 +38,27 @@ pub(super) fn handle(
     match (head.method.as_str(), head.path.as_str()) {
         ("GET", EVENTS) => events(stream, &host),
         ("POST", STOP) => stop(stream, head, &host),
+        ("POST", PREVIEW) => preview(stream, head, &host),
         _ => reject(stream, 404, RpcError::not_found("no such route")),
     }
+}
+
+fn preview(stream: &mut TcpStream, head: &mut http::HttpRequestHead, host: &WorkspaceHost) {
+    let scope = http::read_body(stream, head, 16 * 1024)
+        .ok()
+        .and_then(|body| serde_json::from_slice::<(String, String)>(&body).ok());
+    let Some((project, session)) = scope else {
+        reject(
+            stream,
+            400,
+            RpcError::bad_request("invalid computer use preview scope"),
+        );
+        return;
+    };
+    let target = (!host.is_stopping())
+        .then(|| host.computer_use.preview(&project, &session))
+        .flatten();
+    let _ = super::write_json(stream, 200, json!(target).to_string());
 }
 
 fn reject(stream: &mut TcpStream, status: u16, error: RpcError) {

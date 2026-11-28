@@ -401,6 +401,7 @@ test('native navigation respects unsaved work owned outside the visible composer
 test('refresh reconnects the backend only after requesting missing Accessibility access', async ({page}) => {
   await welcome(page);
   await page.addScriptTag({path: path.resolve(ui, '../../web/project-context.js')});
+  await page.addScriptTag({path: path.resolve(ui, '../../web/computer-use-preview.js')});
   const settingsSource = fs.readFileSync(path.resolve(ui, '../../web/settings-pages.js'), 'utf8');
   await page.evaluate(() => {
     const settings = document.createElement('div');

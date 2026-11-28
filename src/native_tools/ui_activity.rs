@@ -38,6 +38,13 @@ pub struct ComputerUseSnapshot {
     pub activities: Vec<ComputerUseActivity>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct ComputerUsePreview {
+    pub operation: u64,
+    pub pid: i32,
+    pub recent_ms: Option<u64>,
+}
+
 #[derive(Default)]
 pub(crate) struct Activity {
     state: Mutex<State>,
@@ -61,6 +68,28 @@ struct Operation {
     kind: ComputerUseKind,
     app: Option<String>,
     lease: CancelToken,
+    #[cfg(any(target_os = "macos", test))]
+    preview: Option<PreviewSource>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) struct PreviewSource {
+    pub pid: i32,
+    pub process_identity: String,
+    pub lease: std::sync::Arc<super::ui::Lease>,
+}
+
+impl RunActivity {
+    fn current(&self) -> Option<(u64, &Operation, bool)> {
+        self.active
+            .last_key_value()
+            .map(|(&order, op)| (order, op, false))
+            .or_else(|| {
+                self.recent
+                    .as_ref()
+                    .map(|(order, op, _)| (*order, op, true))
+            })
+    }
 }
 
 impl State {
@@ -96,10 +125,8 @@ impl State {
                 app: op.app.clone(),
                 recent,
             };
-            if let Some((&order, op)) = run.active.last_key_value() {
-                rows.push((false, std::cmp::Reverse(order), activity(op, false)));
-            } else if let Some((order, op, _)) = &run.recent {
-                rows.push((true, std::cmp::Reverse(*order), activity(op, true)));
+            if let Some((order, op, recent)) = run.current() {
+                rows.push((recent, std::cmp::Reverse(order), activity(op, recent)));
             }
         }
         rows.sort_unstable_by_key(|(recent, order, _)| (*recent, *order));
@@ -165,6 +192,58 @@ impl Activity {
         self.changed(&mut state);
         live
     }
+
+    pub(crate) fn preview(&self, project: &str, session: &str) -> Option<ComputerUsePreview> {
+        #[cfg(target_os = "macos")]
+        {
+            let (operation, pid, identity, _) = self.preview_source(project, session)?;
+            if !super::ui::preview_process_matches(pid, &identity) {
+                return None;
+            }
+            let (current, _, _, expires) = self.preview_source(project, session)?;
+            let recent_ms =
+                expires.map(|at| at.saturating_duration_since(Instant::now()).as_millis() as u64);
+            (current == operation).then_some(ComputerUsePreview {
+                operation,
+                pid,
+                recent_ms,
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (project, session);
+            None
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn preview_source(
+        &self,
+        project: &str,
+        session: &str,
+    ) -> Option<(u64, i32, String, Option<Instant>)> {
+        let mut state = self.state.lock().expect("computer use activity");
+        if state.prune(Instant::now()) {
+            self.changed(&mut state);
+        }
+        let (order, op, expires) = state
+            .runs
+            .values()
+            .filter(|run| run.target.project_root == project && run.target.session_id == session)
+            .filter_map(|run| {
+                run.current().map(|(order, op, recent)| {
+                    (
+                        order,
+                        op,
+                        recent.then(|| run.recent.as_ref().expect("recent operation").2),
+                    )
+                })
+            })
+            .min_by_key(|(order, _, expires)| (expires.is_some(), std::cmp::Reverse(*order)))?;
+        let source = op.preview.as_ref()?;
+        (!source.lease.cancel.is_cancelled())
+            .then(|| (order, source.pid, source.process_identity.clone(), expires))
+    }
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -198,6 +277,8 @@ impl Activity {
                 kind,
                 app,
                 lease: lease.clone(),
+                #[cfg(any(target_os = "macos", test))]
+                preview: None,
             },
         );
         run.recent = None;
@@ -233,6 +314,19 @@ pub(crate) struct Use<'a> {
 
 #[cfg(any(target_os = "macos", windows, test))]
 impl Use<'_> {
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn set_preview(&self, preview: PreviewSource) {
+        let mut state = self.registry.state.lock().expect("computer use activity");
+        if let Some(op) = state
+            .runs
+            .get_mut(&self.run_id)
+            .and_then(|run| run.active.get_mut(&self.order))
+            && !op.lease.is_cancelled()
+        {
+            op.preview = Some(preview);
+        }
+    }
+
     fn finish(&self, now: Instant) {
         let mut state = self.registry.state.lock().expect("computer use activity");
         if let Some(run) = state.runs.get_mut(&self.run_id)

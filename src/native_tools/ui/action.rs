@@ -208,9 +208,8 @@ impl PreparedAction {
                 state.record_dispatch(current).map_err(safety_error)?;
                 let _activity = service.observe(
                     &self.run,
-                    &self.lease.cancel,
                     ComputerUseKind::Act,
-                    Some(&self.app),
+                    Some((&self.app, &self.lease)),
                 )?;
                 active(call)?;
                 let mut live = node.clone();

@@ -180,9 +180,7 @@ impl Tool for UiApps {
         }
         self.0.backend.ready()?;
         let call = deadline(&run.lifetime, tree::READ_TIME);
-        let _activity = self
-            .0
-            .observe(&run, &run.lifetime, ComputerUseKind::Apps, None)?;
+        let _activity = self.0.observe(&run, ComputerUseKind::Apps, None)?;
         #[cfg(target_os = "macos")]
         return super::super::ui_apps::read_inventory(&call);
         #[cfg(windows)]

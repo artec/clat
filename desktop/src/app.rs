@@ -361,6 +361,7 @@ pub fn run() {
             crate::commands::desktop_quit,
             crate::commands::desktop_stop_host,
             crate::commands::desktop_refresh_accessibility,
+            crate::computer_use::desktop_computer_use_preview,
             crate::tray::desktop_remember_conversation,
             crate::tray::desktop_take_tray_intent,
             crate::window_frame::desktop_window,

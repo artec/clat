@@ -460,6 +460,11 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "application/javascript",
     ),
     (
+        "/computer-use-preview.js",
+        include_bytes!("../../web/computer-use-preview.js"),
+        "application/javascript",
+    ),
+    (
         "/navigation-help.js",
         include_bytes!("../../web/navigation-help.js"),
         "application/javascript",
@@ -615,6 +620,7 @@ const PROJECT_MODULES: &[&str] = &[
     "/work-mode.js",
     "/help-topics.js",
     "/help-center.js",
+    "/computer-use-preview.js",
     "/navigation-help.js",
     "/task-review.js",
     "/extension-view.js",

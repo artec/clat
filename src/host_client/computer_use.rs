@@ -1,8 +1,23 @@
 use super::{HostClient, HostEvents, transport};
-use crate::native_tools::ui_activity::{ComputerUseSnapshot, ComputerUseTarget};
+use crate::native_tools::ui_activity::{
+    ComputerUsePreview, ComputerUseSnapshot, ComputerUseTarget,
+};
 use std::time::Duration;
 
 impl HostClient {
+    pub fn computer_use_preview(
+        &self,
+        project: &str,
+        session: &str,
+    ) -> Result<Option<ComputerUsePreview>, String> {
+        let mut root = self.clone();
+        root.prefix.clear();
+        let body = serde_json::to_vec(&(project, session)).map_err(|error| error.to_string())?;
+        let mut response = transport::request(&root, "POST", "/api/computer-use/preview", &body)?;
+        serde_json::from_slice(&transport::read_body(&mut response)?)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn computer_use_events(&self) -> Result<HostEvents, String> {
         let mut root = self.clone();
         root.prefix.clear();
