@@ -940,7 +940,7 @@ fn computer_use_preview_is_scoped_to_authorized_live_activity() {
 
     f.read(Operation::Tree, json!({"pid":42, "include_values":true}))
         .unwrap();
-    let (operation, pid, _, expires) = sample().expect("authorized activity");
+    let (operation, pid, _, expires, _) = sample().expect("authorized activity");
     assert_eq!(pid, 42);
     assert!(
         expires.is_some(),

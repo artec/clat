@@ -9,26 +9,33 @@ function installComputerUsePreview() {
   const card = el('figure', 'computer-use-preview');
   const image = el('img');
   const caption = el('figcaption');
-  caption.append(svgIcon('monitor-pointer'), el('span', '', () => CLATI18n.msg('cua_settings.preview')));
+  const label = el('span', '', () => CLATI18n.msg('cua_settings.preview_sharing'));
+  const stop = el('button', 'secondary', () => CLATI18n.msg('cua_settings.preview_stop'));
+  stop.type = 'button';
+  caption.append(svgIcon('monitor-pointer'), label, stop);
   image.alt = '';
   card.hidden = true;
   card.append(image, caption);
   page.querySelector('.conversation').append(card);
 
-  let granted = false;
+  let granted = false, dismissed;
   const eligible = () => {
     const project = state.workbench?.project?.root, session = state.sessionId;
     if (!granted || !state.connected || !state.runActive || state.switching || !project || !session
         || page.hidden || page.classList.contains('hidden') || page.inert || document.hidden || !context.isActive()) return null;
-    return { project, session, key: JSON.stringify([project, session, state.selectionGeneration, state.turnRevision]) };
+    const key = JSON.stringify([project, session, state.selectionGeneration, state.turnRevision]);
+    return dismissed === key ? null : { project, session, key };
   };
-  syncComputerUsePreview = createComputerUsePreview({
+  const preview = createComputerUsePreview({
     eligible,
+    makeViewer: () => crypto.randomUUID(),
     read: request => invoke('desktop_computer_use_preview', { request }),
     show(jpeg) {
       const bytes = Uint8Array.from(atob(jpeg), ch => ch.charCodeAt(0));
       const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+      const previous = image.getAttribute('src');
       image.src = url;
+      if (previous) URL.revokeObjectURL(previous);
       card.hidden = false;
     },
     clear() {
@@ -37,6 +44,11 @@ function installComputerUsePreview() {
       image.removeAttribute('src');
     },
   });
+  syncComputerUsePreview = preview.sync;
+  stop.onclick = () => {
+    dismissed = eligible()?.key;
+    preview.sync(true);
+  };
 
   const update = () => syncComputerUsePreview();
   let accessRequest = 0;
@@ -60,60 +72,69 @@ function installComputerUsePreview() {
   new MutationObserver(update).observe(page, { attributes: true, attributeFilter: ['class', 'hidden', 'inert'] });
 }
 
-function createComputerUsePreview({ eligible, read, show, clear }) {
-  let key, generation = 0, timer, expires, pending = false, operation = null;
+function createComputerUsePreview({ eligible, makeViewer, read, show, clear }) {
+  let key, viewer, timer, expires, pending = false, serial = null, cancelled;
   function resetFrame() {
     clearTimeout(expires);
-    operation = null;
+    serial = null;
     clear();
   }
 
-  async function next(scope, version) {
+  async function next(scope, owner) {
     timer = undefined;
-    if (version !== generation || eligible()?.key !== scope.key) { sync(); return; }
+    if (owner !== viewer || eligible()?.key !== scope.key) { sync(); return; }
     pending = true;
     const started = performance.now();
     try {
       const frame = await read({
-        action: 'frame', project: scope.project, session: scope.session, previous: operation,
+        action: 'frame', viewer: owner, project: scope.project, session: scope.session, previous: serial,
       });
-      if (version !== generation || eligible()?.key !== scope.key) return;
-      if (!frame || !frame.operation) resetFrame();
-      else if (frame.operation !== operation) {
-        resetFrame();
-        if (frame.jpeg) show(frame.jpeg);
-        operation = frame.operation;
-      }
-      if (operation) {
-        // A stalled native request cannot leave an old frame on screen.
+      if (owner !== viewer || eligible()?.key !== scope.key) return;
+      const remaining = frame?.validMs - (performance.now() - started);
+      if (!frame?.serial || !(remaining > 0)) resetFrame();
+      else {
+        if (frame.jpeg && frame.serial !== serial) {
+          show(frame.jpeg);
+          serial = frame.serial;
+        }
         clearTimeout(expires);
-        const ttl = typeof frame.recentMs === 'number'
-          ? Math.max(0, frame.recentMs - (performance.now() - started)) : 1300;
-        if (ttl) expires = setTimeout(resetFrame, ttl);
-        else resetFrame();
+        expires = setTimeout(resetFrame, remaining);
       }
     } catch {
-      if (version === generation) resetFrame();
+      if (owner === viewer) resetFrame();
     } finally {
       pending = false;
-      if (version === generation && eligible()?.key === scope.key) timer = setTimeout(() => next(scope, version), 350);
-      else sync();
+      if (owner === viewer && eligible()?.key === scope.key) {
+        timer = setTimeout(() => next(scope, owner), serial === null ? 180 : 50);
+      } else {
+        if (cancelled?.viewer === owner) {
+          void read(cancelled).catch(() => {});
+          cancelled = undefined;
+        }
+        sync();
+      }
     }
   }
 
-  function sync() {
+  function sync(dismiss = false) {
     const scope = eligible();
-    if (scope?.key !== key) {
+    if (scope?.key !== key || dismiss) {
+      const old = viewer;
       key = scope?.key;
-      generation++;
+      viewer = scope ? makeViewer() : undefined;
       clearTimeout(timer);
       timer = undefined;
       resetFrame();
+      if (old) {
+        const request = { action: 'stop', viewer: old, dismiss };
+        if (pending && !cancelled) cancelled = request;
+        void read(request).catch(() => {});
+      }
     }
     if (!scope || pending || timer !== undefined) return;
-    void next(scope, generation);
+    void next(scope, viewer);
   }
-  return sync;
+  return { sync };
 }
 
 function installComputerUsePreviewAccess(section, active) {

@@ -720,13 +720,16 @@ hover over the existing CLAT tray icon to see the current activity.
 The status can remain for two seconds after an operation, and clears when the
 turn ends, Computer Use is stopped, access is revoked, or the Host disconnects.
 
-On macOS 14 or later, the conversation can show a screenshot above the
-composer on the right while Computer Use is active. Grant Desktop Screen
-Recording access under **Settings → Computer Use → Window preview**.
-CLAT previews an authorized app when it can identify a single visible window.
-The preview follows the Computer Use indicator and clears when you leave
-the conversation. Frames stay in local memory and are excluded from both
-conversation history and model requests.
+On macOS 14 or later, the conversation can show a live picture-in-picture
+view above the composer on the right. Grant Desktop Screen Recording access
+under **Settings → Computer Use → Picture in picture**. CLAT shares an
+authorized app when it can identify one visible window. The card shows when
+the window is being shared. Its **Stop sharing** button ends the view for the turn.
+macOS can also show its own sharing indicator and stop control. Stopping
+sharing ends the video and leaves the Computer Use session available.
+The view follows the Computer Use activity and closes when you leave the
+conversation. Frames stay in local memory and are excluded from conversation
+history and model requests.
 
 Both native menus provide Recent and Settings. Recent
 contains the last three conversations opened in this desktop client across all

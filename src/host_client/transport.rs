@@ -23,7 +23,15 @@ pub(super) fn request_with_type(
     body: &[u8],
     content_type: &'static str,
 ) -> Result<Response, String> {
-    request_with_type_presented(client, method, path, body, content_type).map_err(|e| e.raw)
+    request_with_type_presented(
+        client,
+        method,
+        path,
+        body,
+        content_type,
+        Duration::from_secs(30),
+    )
+    .map_err(|e| e.raw)
 }
 
 pub(super) fn request_presented(
@@ -32,7 +40,25 @@ pub(super) fn request_presented(
     path: &str,
     body: &[u8],
 ) -> Result<Response, crate::i18n::PresentedText> {
-    request_with_type_presented(client, method, path, body, "application/json")
+    request_with_type_presented(
+        client,
+        method,
+        path,
+        body,
+        "application/json",
+        Duration::from_secs(30),
+    )
+}
+
+pub(super) fn request_timed(
+    client: &HostClient,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> Result<Response, String> {
+    request_with_type_presented(client, method, path, body, "application/json", timeout)
+        .map_err(|e| e.raw)
 }
 
 fn request_with_type_presented(
@@ -41,18 +67,19 @@ fn request_with_type_presented(
     path: &str,
     body: &[u8],
     content_type: &'static str,
+    timeout: Duration,
 ) -> Result<Response, crate::i18n::PresentedText> {
     if body.len() > MAX_HOST_BYTES {
         return Err("host request is too large".into());
     }
     let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), client.port);
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
+    let mut stream = TcpStream::connect_timeout(&address, timeout.min(Duration::from_secs(3)))
         .map_err(|_| crate::i18n::UiMessage::new("host.offline_no_retry"))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
+        .set_read_timeout(Some(timeout))
         .map_err(|_| "cannot configure host connection")?;
     stream
-        .set_write_timeout(Some(Duration::from_secs(30)))
+        .set_write_timeout(Some(timeout))
         .map_err(|_| "cannot configure host connection")?;
     let instance = if client.instance.is_empty() {
         String::new()

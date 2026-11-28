@@ -13,7 +13,13 @@ impl HostClient {
         let mut root = self.clone();
         root.prefix.clear();
         let body = serde_json::to_vec(&(project, session)).map_err(|error| error.to_string())?;
-        let mut response = transport::request(&root, "POST", "/api/computer-use/preview", &body)?;
+        let mut response = transport::request_timed(
+            &root,
+            "POST",
+            "/api/computer-use/preview",
+            &body,
+            Duration::from_millis(300),
+        )?;
         serde_json::from_slice(&transport::read_body(&mut response)?)
             .map_err(|error| error.to_string())
     }

@@ -1149,3 +1149,12 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
   font-size: 11px;
 }
 .computer-use-preview figcaption svg { width: 13px; height: 13px; flex: none; }
+
+.computer-use-preview figcaption > span { flex: 1; }
+.computer-use-preview figcaption > button {
+  pointer-events: auto;
+  flex: none;
+  min-height: 24px;
+  padding: 2px 7px;
+  font-size: inherit;
+}

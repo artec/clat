@@ -41,7 +41,9 @@ pub struct ComputerUseSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct ComputerUsePreview {
     pub operation: u64,
+    pub run_id: String,
     pub pid: i32,
+    pub process_identity: String,
     pub recent_ms: Option<u64>,
 }
 
@@ -196,16 +198,18 @@ impl Activity {
     pub(crate) fn preview(&self, project: &str, session: &str) -> Option<ComputerUsePreview> {
         #[cfg(target_os = "macos")]
         {
-            let (operation, pid, identity, _) = self.preview_source(project, session)?;
+            let (operation, pid, identity, _, _) = self.preview_source(project, session)?;
             if !super::ui::preview_process_matches(pid, &identity) {
                 return None;
             }
-            let (current, _, _, expires) = self.preview_source(project, session)?;
+            let (current, _, _, expires, run_id) = self.preview_source(project, session)?;
             let recent_ms =
                 expires.map(|at| at.saturating_duration_since(Instant::now()).as_millis() as u64);
             (current == operation).then_some(ComputerUsePreview {
                 operation,
+                run_id,
                 pid,
+                process_identity: identity,
                 recent_ms,
             })
         }
@@ -221,12 +225,12 @@ impl Activity {
         &self,
         project: &str,
         session: &str,
-    ) -> Option<(u64, i32, String, Option<Instant>)> {
+    ) -> Option<(u64, i32, String, Option<Instant>, String)> {
         let mut state = self.state.lock().expect("computer use activity");
         if state.prune(Instant::now()) {
             self.changed(&mut state);
         }
-        let (order, op, expires) = state
+        let (order, op, expires, run_id) = state
             .runs
             .values()
             .filter(|run| run.target.project_root == project && run.target.session_id == session)
@@ -236,13 +240,21 @@ impl Activity {
                         order,
                         op,
                         recent.then(|| run.recent.as_ref().expect("recent operation").2),
+                        &run.target.run_id,
                     )
                 })
             })
-            .min_by_key(|(order, _, expires)| (expires.is_some(), std::cmp::Reverse(*order)))?;
+            .min_by_key(|(order, _, expires, _)| (expires.is_some(), std::cmp::Reverse(*order)))?;
         let source = op.preview.as_ref()?;
-        (!source.lease.cancel.is_cancelled())
-            .then(|| (order, source.pid, source.process_identity.clone(), expires))
+        (!source.lease.cancel.is_cancelled()).then(|| {
+            (
+                order,
+                source.pid,
+                source.process_identity.clone(),
+                expires,
+                run_id.clone(),
+            )
+        })
     }
 }
 
