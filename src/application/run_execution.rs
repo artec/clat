@@ -11,7 +11,7 @@ use super::run_context::RunContextSnapshot;
 use super::run_lifecycle::{ApplicationRunDone, ApplicationRunFailure, ApplicationRunResult};
 use super::title::AutotitleJob;
 pub(super) mod goal_handoff;
-mod handoff_models;
+pub(super) mod handoff_models;
 mod preparation;
 mod round;
 mod terminal;

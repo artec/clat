@@ -36,6 +36,13 @@ pub(crate) struct SettingsFile {
     pub utility: UtilitySettingsRow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_handoff: Option<crate::goal::HandoffSettings>,
+    /// 主机级五小时限额模型激活策略（自动/定时整点）。
+    #[serde(
+        default,
+        rename = "modelActivation",
+        skip_serializing_if = "crate::activation::ModelActivationSettings::is_default"
+    )]
+    pub model_activation: crate::activation::ModelActivationSettings,
     /// Kimi Coding Plan account tier. Independent of the currently selected
     /// model; missing legacy settings default conservatively to Plus.
     #[serde(default, rename = "kimiTier")]
@@ -56,6 +63,7 @@ impl SettingsFile {
             profiles: BTreeMap::new(),
             utility: UtilitySettingsRow::default(),
             goal_handoff: None,
+            model_activation: crate::activation::ModelActivationSettings::default(),
             kimi_tier: KimiTier::default(),
             hy_tier: HyTier::default(),
             glm_entry: GlmCodingEntry::default(),

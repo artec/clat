@@ -131,5 +131,37 @@
     });
   }
 
-  globalThis.CLATDialog = Object.freeze({ confirm, prompt, edit });
+  function panel(title, body) {
+    return new Promise(resolve => {
+      const { dialog } = seat('panel');
+      const header = document.createElement('header');
+      header.className = 'workbench-dialog-header';
+      const heading = document.createElement('h2');
+      CLATI18n.bind(heading, 'textContent', title);
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'icon-button workbench-dialog-close';
+      CLATI18n.attribute(closeBtn, 'aria-label', () => CLATI18n.msg('common.close'));
+      closeBtn.textContent = '×';
+      header.append(heading, closeBtn);
+      dialog.append(header, body);
+      const events = new AbortController();
+      const close = () => dialog.close();
+      closeBtn.onclick = close;
+      dialog.addEventListener('click', (event) => {
+        if (event.target === dialog) close();
+      }, { signal: events.signal });
+      dialog.onclose = () => {
+        events.abort();
+        if (active === dialog) active = null;
+        dialog.remove();
+        resolve();
+      };
+      window.addEventListener('popstate', close, { once: true, signal: events.signal });
+      window.addEventListener('clat:project-activated', close, { once: true, signal: events.signal });
+      dialog.showModal();
+    });
+  }
+
+  globalThis.CLATDialog = Object.freeze({ confirm, prompt, edit, panel });
 })();

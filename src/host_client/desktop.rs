@@ -65,6 +65,15 @@ impl HostClient {
         self.call("host.runtime_status", &json!({}))
     }
 
+    pub fn account_allowances(
+        &self,
+    ) -> Result<Vec<crate::application::account_allowances::AccountAllowance>, String> {
+        let mut host = self.clone();
+        host.prefix.clear();
+        serde_json::from_value(host.call("host.account_allowances", &json!({}))?)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn description(&self) -> Result<Value, String> {
         self.call("host.describe", &json!({}))
     }

@@ -1843,6 +1843,9 @@ process-only override; it neither reads nor changes the persistent token.
 ### Companion utility and manual suggestions
 
 The Workbench settings panel exposes a host-wide companion utility policy.
+Switches for continuous naming, session summaries, manual suggestions, and automatic
+followups save automatically on change, and built-in presets automatically route
+utility requests to their light companion model when available.
 Disabling `builtin.utility_model` in `builtin-plugins.json` and restarting stops
 automatic naming, session summaries, prompt suggestions and followups. Settings and manual renaming
 remain available; compaction and Git keep their own model calls and shared route
@@ -1933,6 +1936,34 @@ text, is serialized across writers, and rotates to `.1` once it exceeds
 256 KiB; if rotation itself fails the line is dropped so the log stays
 bounded. Naming never blocks the run and never retries in the background. Cancellation or Host
 closure revokes final publication, including diagnostic writes from late replies.
+
+#### Model activation (5-hour quota windows)
+
+Under **Settings → Companion** (alongside **Model handoff**), **Model activation** lets
+the shared Host keep 5-hour quota windows started for selected built-in vendors that
+carry a 5-hour rolling/periodic window (currently GLM Coding Plan, Kimi Coding Plan,
+and OpenCode Go; DeepSeek is balance-based, while Qwen Token Plan and Hy Token Plan
+are monthly plans; future 5-hour vendors appear automatically).
+
+You configure two choices:
+
+1. **Activation mode**:
+   - **Off** (default): no background activation requests are sent.
+   - **Automatic activation**: watches the selected vendors' 5-hour quota windows and,
+     once a window expires or has not started, sends a minimal background prompt
+     (`测试，无需回复`) without tools, system instructions, or session history so the
+     5-hour countdown starts automatically. Successful activations enter a cooldown
+     window so provider quota cache lag cannot cause repeated sends.
+     OpenCode Go reports a provisional reset five hours ahead before the window
+     starts. CLAT confirms that this time moves between fresh quota reads before
+     treating the window as unstarted.
+   - **Scheduled activation**: checks on the hour starting from local `00:00` every
+     **1, 2, 3, or 4 hours**. When CLAT can read the vendor's 5-hour quota and sees
+     the window is already counting down, it skips sending.
+2. **Model vendors**: choose which configured 5-hour vendors participate. Each vendor
+   automatically uses its lightest built-in flash/companion model (for example,
+   `glm-5.3-flash`, `kimi-for-coding`, or `deepseek-v4.1-flash` on OpenCode Go)
+   without requiring manual per-model selection.
 
 Project instruction loading can be disabled with `builtin.project_instructions`
 in the same restart-based configuration. This stops automatic AGENTS.md and

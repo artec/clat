@@ -57,7 +57,7 @@ fn preset_sources(preset: &ModelPreset) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn allowance_provider(
+pub(in crate::application) fn allowance_provider(
     config: &ModelConfig,
     keys: &ProviderCredentials,
     control: &ControlStorage,
@@ -93,15 +93,26 @@ fn console_host(provider: &str, host: &str) -> bool {
 }
 
 impl TrustedProjectApplication {
-    pub fn handoff_settings_view(&self) -> Result<Value, ApplicationError> {
+    pub(in crate::application) fn configured_model_routes(
+        &self,
+    ) -> Result<
+        impl Iterator<Item = (String, ModelConfig, ProviderCredentials)> + '_,
+        ApplicationError,
+    > {
         let profiles = self.list_model_profiles()?;
         let sources = profiles
             .into_iter()
             .map(|profile| format!("profile:{}", profile.name))
             .chain(MODEL_PRESETS.iter().flat_map(preset_sources));
-        let models = sources
-            .filter_map(|id| {
-                let (config, credentials) = load_route(self.config.as_ref(), &self.control, &id)?;
+        Ok(sources.filter_map(|id| {
+            let (config, credentials) = load_route(self.config.as_ref(), &self.control, &id)?;
+            Some((id, config, credentials))
+        }))
+    }
+
+    pub fn handoff_settings_view(&self) -> Result<Value, ApplicationError> {
+        let models = self.configured_model_routes()?
+            .filter_map(|(id, config, credentials)| {
                 let provider = allowance_provider(&config, &credentials, &self.control)?;
                 let name = id.strip_prefix("profile:").unwrap_or(&config.model);
                 let entry = GlmCodingEntry::from_gateway(&config.endpoint).map(|entry| entry.as_str());

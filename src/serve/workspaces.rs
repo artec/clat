@@ -33,6 +33,7 @@ pub(crate) const HOST_METHODS: &[&str] = &[
     "plugin.remove",
     "host.describe",
     "host.runtime_status",
+    "host.account_allowances",
     "host.stop",
     "host.restart_idle",
     "host.takeover",
@@ -54,6 +55,7 @@ pub(crate) struct WorkspaceHost {
     instance: String,
     description: Value,
     shutdown: Arc<AtomicBool>,
+    allowance_request: Mutex<()>,
     _runtime_lease: Mutex<Option<std::fs::File>>,
     pub(super) notifications: super::notifications::Notifications,
     pub(super) computer_use: Arc<crate::native_tools::ui_activity::Activity>,
@@ -144,6 +146,7 @@ impl WorkspaceHost {
             notifications: Default::default(),
             computer_use,
             shutdown,
+            allowance_request: Mutex::new(()),
         });
         *shared.host.lock().expect("host link") = Arc::downgrade(&host);
         host.restore_automatic_projects();
@@ -225,6 +228,9 @@ impl WorkspaceHost {
         if method == "workspace.update" {
             return self.update_workspace(params);
         }
+        if method == "host.account_allowances" {
+            return self.account_allowances(params);
+        }
         let params = params
             .as_object()
             .ok_or_else(|| RpcError::bad_request("params must be an object"))?;
@@ -292,6 +298,28 @@ impl WorkspaceHost {
             "workspace.open" => self.open(&mut projects, params),
             _ => Err(RpcError::bad_request("unknown host method")),
         }
+    }
+
+    fn account_allowances(&self, params: &Value) -> Result<Value, RpcError> {
+        if !params.as_object().is_some_and(|params| params.is_empty()) {
+            return Err(RpcError::bad_request("allowance query accepts no fields"));
+        }
+        if self.is_stopping() {
+            return Err(RpcError::busy("host is shutting down"));
+        }
+        let _request = self
+            .allowance_request
+            .try_lock()
+            .map_err(|_| RpcError::busy("allowance refresh in progress"))?;
+        let reader = self
+            .route("default")?
+            .app
+            .lock()
+            .expect("application lock")
+            .account_allowances()
+            .map_err(super::protocol::app_error)?;
+        serde_json::to_value(reader.refresh())
+            .map_err(|error| RpcError::internal(error.to_string()))
     }
 
     fn check_shutdown_instance(

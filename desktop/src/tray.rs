@@ -1,5 +1,6 @@
 //! Native client navigation history, separate from Host execution and session facts.
 use crate::app::Desktop;
+pub(super) mod allowance;
 #[cfg(target_os = "macos")]
 pub(super) mod macos;
 use clat_core::client_ports::presentation::{UiMessage, load_ui_preferences, save_ui_preferences};
@@ -122,6 +123,17 @@ pub fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         None::<&str>,
     )?)?;
+    let desktop = app.state::<Desktop>();
+    let host = desktop.host.lock().expect("host state").clone();
+    if allowance::bind(
+        app,
+        &menu,
+        locale,
+        0,
+        host.as_ref().map(|host| host.instance_id()),
+    )? {
+        allowance::refresh(app);
+    }
     Ok(menu)
 }
 fn recent_title(
@@ -135,7 +147,7 @@ fn recent_title(
         title.chars().take(64).collect()
     }
 }
-fn project_name(row: &Recent) -> String {
+pub(super) fn project_name(row: &Recent) -> String {
     if !row.project_title.is_empty() {
         return row.project_title.clone();
     }
@@ -178,9 +190,16 @@ pub(super) fn item_id(row: &Recent) -> String {
 }
 pub fn refresh(app: &tauri::AppHandle) -> tauri::Result<()> {
     #[cfg(windows)]
-    if let Some(tray) = app.tray_by_id("clat") {
-        tray.set_menu(Some(menu(app)?))?;
-        crate::computer_use::refresh_windows(app);
+    {
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            if let Some(tray) = handle.tray_by_id("clat")
+                && let Ok(menu) = menu(&handle)
+            {
+                let _ = tray.set_menu(Some(menu));
+                crate::computer_use::refresh_windows(&handle);
+            }
+        })?;
     }
     #[cfg(target_os = "macos")]
     let _ = app;

@@ -140,6 +140,21 @@ impl ControlStorage {
         )
     }
 
+    pub(crate) fn model_activation(&self) -> crate::activation::ModelActivationSettings {
+        self.lock().settings.model_activation.clone()
+    }
+
+    pub(crate) fn set_model_activation(
+        &self,
+        value: crate::activation::ModelActivationSettings,
+    ) -> Result<(), ControlError> {
+        self.commit(
+            self.lock(),
+            |state| settings::save_settings(&self.dir, &self.root, &state.settings),
+            |state| state.settings.model_activation = value,
+        )
+    }
+
     pub(crate) fn utility_settings(&self) -> Result<settings::UtilitySettingsRow, ControlError> {
         let state = self.lock();
         let utility = state.settings.utility.clone();

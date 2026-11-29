@@ -421,7 +421,7 @@ refused rather than guess-migrated.
 | File | Content | Kind |
 |---|---|---|
 | `config.json` | five-field control-format sentinel | publication marker |
-| `settings.json` | active model, named profiles, active-profile pointer, host-wide companion utility policy | fact |
+| `settings.json` | active model, named profiles, active-profile pointer, host-wide companion utility, goal handoff, and model activation policies | fact |
 | `credentials.json` | per-vendor remembered API keys | fact |
 | `trust.json` | canonical project path and trust time | fact |
 | `storages/workspace.json` | workspace tables and current session pointers | facts plus projections |

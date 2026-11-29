@@ -600,7 +600,6 @@ test('J1 negatives: whitespace-only input filtered client-side, suggestion overl
     await page.click('#nav-settings');
     await page.click('[data-settings-category="utility"]');
     await page.locator('#utility-suggestions-enabled').check();
-    await page.click('#utility-settings-save');
     await expect(page.locator('#utility-settings-saved')).toContainText('policy saved', { timeout: 15_000 });
     await page.keyboard.press('Escape');
     await sleep(400);

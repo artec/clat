@@ -12,7 +12,7 @@ pub struct ProviderAllowance {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<String>,
 }
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, Serialize)]
 pub struct AllowanceItem {
     pub kind: String,
     pub value: String,
@@ -43,8 +43,8 @@ impl ProviderAllowance {
         })
     }
 }
-pub(crate) fn direct_allowance_provider(config: &ModelConfig) -> Option<&'static str> {
-    let url = url::Url::parse(&config.endpoint).ok()?;
+pub(crate) fn direct_allowance_provider_for_endpoint(endpoint: &str) -> Option<&'static str> {
+    let url = url::Url::parse(endpoint).ok()?;
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
@@ -62,6 +62,10 @@ pub(crate) fn direct_allowance_provider(config: &ModelConfig) -> Option<&'static
         "opencode.ai" if path.starts_with("/inference/go/") => Some("opencode"),
         _ => None,
     }
+}
+
+pub(crate) fn direct_allowance_provider(config: &ModelConfig) -> Option<&'static str> {
+    direct_allowance_provider_for_endpoint(&config.endpoint)
 }
 
 pub(crate) fn goal_direct_allowance_provider(config: &ModelConfig) -> Option<&'static str> {
@@ -98,23 +102,94 @@ pub(crate) fn fetch_provider_allowance(config: &ModelConfig, key: &str) -> Provi
         ),
         _ => unreachable!("known direct allowance provider"),
     };
-    let result = fetch_allowance_body(
-        &url,
-        key,
-        bearer,
-        config
-            .extra_headers
-            .get("User-Agent")
-            .and_then(Value::as_str),
-    )
-    .and_then(|body| parse_allowance(kind, &body));
-    let mut value = result.unwrap_or_else(|| ProviderAllowance::state("failed"));
-    value.updated_at = std::time::SystemTime::now()
+    let user_agent = config
+        .extra_headers
+        .get("User-Agent")
+        .and_then(Value::as_str);
+    read_allowance_samples(|| {
+        let started = allowance_now();
+        let body = fetch_allowance_body(&url, key, bearer, user_agent)?;
+        parse_allowance_sample(kind, &body, started, allowance_now())
+    })
+    .unwrap_or_else(|| ProviderAllowance {
+        updated_at: allowance_now(),
+        ..ProviderAllowance::state("failed")
+    })
+}
+
+fn allowance_now() -> Option<u64> {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
-        .map(|v| v.as_millis() as u64);
-    value
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
 }
+
+struct AllowanceSample {
+    value: ProviderAllowance,
+    provisional_reset: Option<u64>,
+}
+
+fn parse_allowance_sample(
+    kind: &str,
+    body: &Value,
+    started_at: Option<u64>,
+    observed_at: Option<u64>,
+) -> Option<AllowanceSample> {
+    let mut value = parse_allowance(kind, body)?;
+    value.updated_at = observed_at;
+    let provisional_reset = (kind == "opencode")
+        .then(|| opencode_provisional_reset(&body["usage"]["rolling"], started_at, observed_at))
+        .flatten();
+    Some(AllowanceSample {
+        value,
+        provisional_reset,
+    })
+}
+
+fn opencode_provisional_reset(
+    rolling: &Value,
+    started_at: Option<u64>,
+    observed_at: Option<u64>,
+) -> Option<u64> {
+    const FIVE_HOURS_MS: u64 = 5 * 60 * 60 * 1000;
+    const CLOCK_SKEW_MS: u64 = 1_000;
+    if rolling["status"] != "ok" || numeric(&rolling["percent"]) != Some(0.0) {
+        return None;
+    }
+    let reset = allowance_reset_millis(rolling.get("resetsAt"))?;
+    let implied_start = reset.checked_sub(FIVE_HOURS_MS)?;
+    let earliest = started_at?.saturating_sub(CLOCK_SKEW_MS);
+    let latest = observed_at?.saturating_add(CLOCK_SKEW_MS);
+    (earliest..=latest)
+        .contains(&implied_start)
+        .then_some(reset)
+}
+
+fn read_allowance_samples(
+    mut read: impl FnMut() -> Option<AllowanceSample>,
+) -> Option<ProviderAllowance> {
+    let first = read()?;
+    let Some(previous_reset) = first.provisional_reset else {
+        return Some(first.value);
+    };
+    // OpenCode Go returns now + 5h before the window starts. Its whole-number
+    // percentage can also round a small active window's usage to zero, so
+    // confirm that a fresh read advances the provisional timestamp.
+    let mut second = read()?;
+    if second
+        .provisional_reset
+        .is_some_and(|reset| reset > previous_reset)
+        && let Some(rolling) = second
+            .value
+            .items
+            .iter_mut()
+            .find(|item| item.window_hours == Some(5))
+    {
+        rolling.reset_at = None;
+    }
+    Some(second.value)
+}
+
 fn fetch_allowance_body(url: &str, key: &str, bearer: bool, ua: Option<&str>) -> Option<Value> {
     let agent = monitor_agent(MONITOR_HTTP_TIMEOUT);
     let auth = if bearer {
@@ -377,6 +452,59 @@ fn parse_allowance(kind: &str, body: &Value) -> Option<ProviderAllowance> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn opencode_rolling_sample(start: u64, reset: u64, spent: u64) -> AllowanceSample {
+        let body = serde_json::json!({"usage": {
+            "rolling": {"status": "ok", "percent": spent, "resetsAt": reset},
+            "weekly": {"status": "ok", "percent": 1, "resetsAt": 1_796_000_000_000_u64}
+        }});
+        parse_allowance_sample("opencode", &body, Some(start), Some(start + 660)).unwrap()
+    }
+
+    #[test]
+    fn opencode_allowance_moving_placeholder_allows_automatic_activation() {
+        use crate::activation::{FiveHourWindowState, policy::classify_five_hour_window};
+
+        let start = 1_795_936_000_000;
+        let reset = start + 18_000_600;
+        let mut reads = [
+            opencode_rolling_sample(start, reset, 0),
+            opencode_rolling_sample(start + 660, reset + 660, 0),
+        ]
+        .into_iter();
+        let allowance = read_allowance_samples(|| reads.next()).unwrap();
+        assert!(reads.next().is_none());
+        assert_eq!(allowance.items[0].reset_at, None);
+        assert_eq!(allowance.items[1].reset_at, Some(1_796_000_000_000));
+        assert_eq!(
+            classify_five_hour_window(&allowance, start + 1_320),
+            FiveHourWindowState::Idle
+        );
+    }
+
+    #[test]
+    fn opencode_allowance_keeps_a_fixed_rolling_reset_at_zero_rounded_usage() {
+        let start = 1_795_936_000_000;
+        let reset = start + 18_000_100;
+        let mut reads = [
+            opencode_rolling_sample(start, reset, 0),
+            opencode_rolling_sample(start + 700, reset, 0),
+        ]
+        .into_iter();
+        let allowance = read_allowance_samples(|| reads.next()).unwrap();
+        assert_eq!(allowance.items[0].value, "100");
+        assert_eq!(allowance.items[0].reset_at, Some(reset));
+    }
+
+    #[test]
+    fn opencode_allowance_needs_no_confirmation_when_usage_is_positive() {
+        let start = 1_795_936_000_000;
+        let reset = start + 18_000_600;
+        let mut read = Some(opencode_rolling_sample(start, reset, 1));
+        let allowance = read_allowance_samples(|| read.take()).unwrap();
+        assert_eq!(allowance.items[0].value, "99");
+        assert_eq!(allowance.items[0].reset_at, Some(reset));
+    }
 
     /// OC-Go：三窗完整（ISO 与 epoch 毫秒两种 resetsAt 形状）、剩余
     /// 百分比换算（percent 是已用）、window_hours 口径。

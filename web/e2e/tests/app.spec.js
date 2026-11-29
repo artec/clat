@@ -762,7 +762,6 @@ test('companion utility policy and manual suggestion stay preview-only', async (
   await page.click('[data-settings-category="utility"]');
   await expect(page.locator('#utility-naming-enabled')).toBeChecked();
   await page.check('#utility-suggestions-enabled');
-  await page.click('#utility-settings-save');
   await expect(page.locator('#utility-settings-saved')).toContainText('saved', LIVE);
   await page.click('#nav-workbench');
   await page.fill('#prompt', 'Review the current session state.');
@@ -781,7 +780,6 @@ test('companion utility policy and manual suggestion stay preview-only', async (
   await page.click('#nav-settings');
   await page.click('[data-settings-category="utility"]');
   await page.uncheck('#utility-suggestions-enabled');
-  await page.click('#utility-settings-save');
   await expect(page.locator('#utility-settings-saved')).toContainText('saved', LIVE);
   await page.click('#nav-workbench');
   await expect(page.locator('#suggest')).toBeDisabled();
@@ -817,7 +815,6 @@ test('delayed utility policy reads cannot overwrite a saved policy', async ({ pa
   gates.push({ promise: new Promise((resolve) => { releaseStaleRead = resolve; }) });
   await page.evaluate(() => { refreshUtilitySettings() });
   await page.check('#utility-suggestions-enabled');
-  await page.click('#utility-settings-save');
   await expect(page.locator('#utility-settings-saved')).toContainText('saved', LIVE);
   await page.click('#nav-workbench');
   await page.fill('#prompt', 'Review the current session state.');
@@ -835,7 +832,7 @@ test('delayed utility policy reads cannot overwrite a saved policy', async ({ pa
   await expect(page.locator('#suggest')).toBeEnabled();
   releaseFreshRead();
 
-  // ②后台重绘不覆盖用户未保存的编辑：扣住保存后的新鲜读取（内容为
+  // ②后台重绘不覆盖用户最新编辑：扣住保存后的新鲜读取（内容为
   // ON），uncheck 之后放行——重绘不得把勾选框复位。
   let releasePostEditRead;
   gates.push({ promise: new Promise((resolve) => { releasePostEditRead = resolve; }) });
@@ -848,7 +845,6 @@ test('delayed utility policy reads cannot overwrite a saved policy', async ({ pa
   // 未修复时这条新鲜读取落地会把勾选框复位成 ON（渲染覆盖用户编辑）
   await page.waitForTimeout(500);
   await expect(page.locator('#utility-suggestions-enabled')).not.toBeChecked();
-  await page.click('#utility-settings-save');
   await expect(page.locator('#utility-settings-saved')).toContainText('saved', LIVE);
   await page.click('#nav-workbench');
   await expect(page.locator('#suggest')).toBeDisabled();

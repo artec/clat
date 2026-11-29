@@ -103,7 +103,7 @@ fn build(
     app: &tauri::AppHandle,
     view: &View,
     live: Option<&Live>,
-) -> tauri::Result<Menu<tauri::Wry>> {
+) -> tauri::Result<(Menu<tauri::Wry>, usize)> {
     let locale = LocaleContext::new(view.locale);
     let menu = Menu::new(app)?;
     let item = |id: &str, title: &str, enabled| -> tauri::Result<()> {
@@ -114,14 +114,12 @@ fn build(
         item(tray::OPEN_UPDATE, &version, view.update.is_some())?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
+    let allowance_start = menu.items()?.len();
     if let Some(live) = live {
         menu.append(&activity::submenu(app, &locale, live)?)?;
         menu.append(&PredefinedMenuItem::separator(app)?)?;
     }
-    item("tray-open", locale.text("desktop.tray_open"), true)?;
-    item("tray-tasks", locale.text("desktop.tray_tasks"), true)?;
     if !view.recent.is_empty() {
-        menu.append(&PredefinedMenuItem::separator(app)?)?;
         item(
             "tray-recent-label",
             locale.text("desktop.tray_recent"),
@@ -131,9 +129,10 @@ fn build(
         for row in &view.recent {
             tray::append_recent(app, &menu, &locale, row)?;
         }
-        tray::macos::style(app, &menu, view.recent.clone(), first_recent)?;
+        let projects = view.recent.iter().map(tray::project_name).collect();
+        tray::macos::style(app, &menu, projects, first_recent, false)?;
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
     }
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
     item("tray-settings", locale.text("desktop.tray_settings"), true)?;
     if let Some(runtime) = &view.runtime {
         item(
@@ -142,7 +141,7 @@ fn build(
             true,
         )?;
     }
-    Ok(menu)
+    Ok((menu, allowance_start))
 }
 
 fn refresh(
@@ -153,6 +152,7 @@ fn refresh(
 ) -> tauri::Result<()> {
     let tray = app.tray_by_id(ID);
     let Some(view) = view else {
+        crate::tray::allowance::clear(app);
         return tray.map_or(Ok(()), |tray| tray.set_visible(false));
     };
     let live = live.filter(|live| {
@@ -160,7 +160,19 @@ fn refresh(
             .as_ref()
             .is_some_and(|runtime| runtime.instance == live.host.instance_id())
     });
-    let menu = build(app, view, live)?;
+    let (menu, allowance_start) = build(app, view, live)?;
+    let prefetch = crate::tray::allowance::bind(
+        app,
+        &menu,
+        LocaleContext::new(view.locale),
+        allowance_start,
+        view.runtime
+            .as_ref()
+            .map(|runtime| runtime.instance.as_str()),
+    )?;
+    if prefetch {
+        crate::tray::allowance::refresh(app);
+    }
     if let Some(tray) = tray {
         tray.set_menu(Some(menu))?;
         return tray.set_visible(true);

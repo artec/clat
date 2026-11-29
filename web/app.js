@@ -847,8 +847,8 @@ for (const id of [
   'detail-run', 'detail-seq', 'detail-session', 'detail-model', 'detail-protocol',
   'detail-context', 'detail-budget', 'compact-session', 'capability-list', 'detail-mcp', 'mcp-servers',
   'settings-open', 'settings-dialog', 'theme-options', 'reading-options', 'permission-options',
-  'utility-naming-enabled', 'utility-summary-enabled', 'utility-suggestions-enabled', 'utility-followups-enabled', 'utility-profile',
-  'utility-settings-save', 'utility-settings-error', 'utility-settings-saved',
+  'utility-naming-enabled', 'utility-summary-enabled', 'utility-suggestions-enabled', 'utility-followups-enabled',
+  'utility-settings-error', 'utility-settings-saved',
   'full-access-confirm-row', 'full-access-confirm', 'settings-error', 'settings-saved',
   'permission-save', 'market-open', 'market-dialog', 'market-close', 'market-search',
   'market-status', 'market-list',
@@ -3256,7 +3256,7 @@ async function refreshUtilitySettings() {
   try {
     const settings = await rpc('model.utility.get', {});
     if (generation !== utilitySettingsRefresh) return;
-    if (formGeneration !== utilityFormGeneration) return;
+    if (formGeneration !== utilityFormGeneration || utilitySaveInFlight || utilitySaveQueued) return;
     state.utilitySettings = settings;
     renderUtilitySettings(state.utilitySettings);
     syncSuggestionControl();
@@ -3844,7 +3844,10 @@ function selectSettingsCategory(category) {
   if (category === 'authorizations' && pageIsOpen(dom['settings-dialog'])) {
     dom['settings-dialog'].dispatchEvent(new Event('clat:authorizations-enter'));
   }
-  if (category === 'utility') void refreshGoalHandoffSettings();
+  if (category === 'utility') {
+    void refreshGoalHandoffSettings();
+    void refreshModelActivationSettings();
+  }
   if (category === 'computer-use') dom['settings-dialog'].dispatchEvent(new Event('clat:computer-use-settings'));
   if (category === 'git') dom['settings-dialog'].dispatchEvent(new Event('clat:git-settings-enter'));
   if (category === 'projects') {
@@ -3871,10 +3874,13 @@ const modelField = (name) => document.getElementById('model-' + name);
 let modelSettingsRefresh = 0;
 let utilitySettingsRefresh = 0;
 let utilityFormGeneration = 0;
+let utilitySaveInFlight = false;
+let utilitySaveQueued = false;
 let modelProfileGeneration = 0;
 const modelSetup = createModelSetup();
 
 document.getElementById('goal-handoff-settings').addEventListener('click', () => void editGoalHandoffSettings());
+document.getElementById('model-activation-settings').addEventListener('click', () => void editModelActivationSettings());
 
 modelField('profile-editor').addEventListener('input', () => { modelProfileGeneration++; });
 modelField('profile-editor').addEventListener('change', () => { modelProfileGeneration++; });
@@ -3902,11 +3908,15 @@ async function refreshModelSettings() {
     renderSettingsPresets(view);
     modelField('profiles').replaceChildren();
     for (const name of view.profiles) renderModelProfile(name, name === view.active_profile, view.profile_image_input?.[name]);
-    // 表单代次围栏（与 profile 编辑器同款）：用户已动过的表单不被
-    // 迟到的读取重绘——策态（#suggest 门）仍随最新数据更新。
-    if (utilityFormGenerationAtIssue === utilityFormGeneration && !dom['utility-profile'].closest('[data-settings-panel]').dataset.unsaved) {
+    // 表单代次围栏（与 profile 编辑器同款）：正在实时保存或用户刚修改过的表单
+    // 不被迟到的后台读取重绘——策态（#suggest 门）仍随最新数据更新。
+    if (utilityFormGenerationAtIssue === utilityFormGeneration && !utilitySaveInFlight && !utilitySaveQueued) {
       state.utilitySettings = view.utility || null;
-      renderUtilitySettings(state.utilitySettings, view.profiles || []);
+      renderUtilitySettings(state.utilitySettings);
+    }
+    if (pageIsOpen(dom['settings-dialog']) && currentSettingsCategory === 'utility') {
+      void refreshGoalHandoffSettings();
+      void refreshModelActivationSettings();
     }
     syncSuggestionControl();
   } catch (error) {
@@ -4009,7 +4019,7 @@ async function selectModelChoice(choice) {
   }
 }
 
-function renderUtilitySettings(settings, profiles = []) {
+function renderUtilitySettings(settings) {
   if (!settings) return;
   syncUtilityAvailability();
   if (!builtinReady('builtin.utility_model') || settings.automatic_followups === false) clearRoundFollowups();
@@ -4017,16 +4027,6 @@ function renderUtilitySettings(settings, profiles = []) {
   dom['utility-summary-enabled'].checked = settings.summary_enabled !== false;
   dom['utility-suggestions-enabled'].checked = settings.suggestions_enabled === true;
   document.getElementById('utility-followups-enabled').checked = settings.automatic_followups !== false;
-  const select = dom['utility-profile'];
-  const chosen = settings.profile || '';
-  select.replaceChildren(el('option', '', () => (CLATI18n.msg("web.use_primary_model", {}, "Use primary model"))));
-  select.options[0].value = '';
-  for (const name of profiles) {
-    const option = el('option', '', () => (name));
-    option.value = name;
-    select.appendChild(option);
-  }
-  select.value = chosen;
 }
 
 function renderModelProfile(name, active, imageInput) {
@@ -4093,43 +4093,60 @@ dom['settings-dialog'].addEventListener('clat:page-leave', () => {
   modelField('profile-key').value = '';
 });
 
-async function saveUtilitySettings(button) {
-  button.disabled = true;button.dataset.saving='true';
-  CLATI18n.bind(dom['utility-settings-error'], "textContent", () => '');
-  CLATI18n.bind(dom['utility-settings-saved'], "textContent", () => '');
+function readUtilitySettingsForm() {
+  return {
+    naming_enabled: dom['utility-naming-enabled'].checked,
+    summary_enabled: dom['utility-summary-enabled'].checked,
+    suggestions_enabled: dom['utility-suggestions-enabled'].checked,
+    automatic_followups: document.getElementById('utility-followups-enabled').checked,
+    profile: state.utilitySettings?.profile || null,
+  };
+}
+
+async function saveUtilitySettings() {
+  if (utilitySaveInFlight) {
+    utilitySaveQueued = true;
+    return;
+  }
+  utilitySaveInFlight = true;
   try {
-    const settings = {
-      naming_enabled: dom['utility-naming-enabled'].checked,
-      summary_enabled: dom['utility-summary-enabled'].checked,
-      suggestions_enabled: dom['utility-suggestions-enabled'].checked,
-      automatic_followups: document.getElementById('utility-followups-enabled').checked,
-      profile: dom['utility-profile'].value || null,
-    };
-    const section=dom['utility-profile'].closest('[data-settings-panel]'), token=settingsSaveToken(section);
-    await rpc('model.utility.set', settings);
-    const unchanged=acknowledgeSettingsSave(section,token);
-    // 作废保存前的在途策态/模型设置读取：晚到的旧响应不得覆盖刚
-    // 保存的策略（保存后的 models 通知会带新策略重取）。
-    modelSettingsRefresh++;
-    utilitySettingsRefresh++;
-    state.utilitySettings = settings;
-    if(unchanged)renderUtilitySettings(settings, [...dom['utility-profile'].options].slice(1).map((option) => option.value));
-    CLATI18n.bind(dom['utility-settings-saved'], "textContent", () => CLATI18n.msg("web.utility_policy_saved_for_every_connected_frontend", {}, "Utility policy saved for every connected frontend."));
-    syncSuggestionControl();
-    await refreshWorkbench();
-  } catch (error) {
-    CLATI18n.bind(dom['utility-settings-error'], "textContent", () => error.message);
+    do {
+      utilitySaveQueued = false;
+      const settings = readUtilitySettingsForm();
+      const formGenerationAtSend = utilityFormGeneration;
+      CLATI18n.bind(dom['utility-settings-error'], "textContent", () => '');
+      CLATI18n.bind(dom['utility-settings-saved'], "textContent", () => '');
+      try {
+        await rpc('model.utility.set', settings);
+        // 作废保存前的在途策略/模型设置读取：晚到的旧响应不得覆盖刚保存的策略。
+        modelSettingsRefresh++;
+        utilitySettingsRefresh++;
+        state.utilitySettings = settings;
+        if (formGenerationAtSend === utilityFormGeneration) {
+          CLATI18n.bind(dom['utility-settings-saved'], "textContent", () => CLATI18n.msg("web.utility_policy_saved_for_every_connected_frontend", {}, "Utility policy saved for every connected frontend."));
+        }
+        syncSuggestionControl();
+        await refreshWorkbench();
+      } catch (error) {
+        if (formGenerationAtSend === utilityFormGeneration && !utilitySaveQueued) {
+          if (state.utilitySettings) renderUtilitySettings(state.utilitySettings);
+          CLATI18n.bind(dom['utility-settings-saved'], "textContent", () => '');
+          CLATI18n.bind(dom['utility-settings-error'], "textContent", () => error.message);
+          break;
+        }
+      }
+    } while (utilitySaveQueued);
   } finally {
-    button.disabled = false;delete button.dataset.saving;
+    utilitySaveInFlight = false;
   }
 }
 
-dom['utility-settings-save'].addEventListener('click', (event) => saveUtilitySettings(event.currentTarget));
-// 用户动过的表单不被迟到的后台读取重绘（profile 编辑器同款围栏）：
-// uncheck/check 到 save 之间落地的旧响应不得复位勾选（2026-09-16 病历）。
-for (const field of ['utility-naming-enabled', 'utility-summary-enabled', 'utility-suggestions-enabled', 'utility-followups-enabled', 'utility-profile']) {
-  dom[field].addEventListener('input', () => { utilityFormGeneration++; });
-  dom[field].addEventListener('change', () => { utilityFormGeneration++; });
+// 智能辅助开关改动后立即自动保存（单飞串行，连点不丢最新状态）。
+for (const field of ['utility-naming-enabled', 'utility-summary-enabled', 'utility-suggestions-enabled', 'utility-followups-enabled']) {
+  dom[field].addEventListener('change', () => {
+    utilityFormGeneration++;
+    void saveUtilitySettings();
+  });
 }
 
 async function refreshWorkspaces() {

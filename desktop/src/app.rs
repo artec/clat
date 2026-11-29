@@ -76,6 +76,8 @@ pub fn connected_at(
         .connection_error
         .lock()
         .map_err(|_| "connection state unavailable")? = None;
+    #[cfg(windows)]
+    let _ = crate::tray::refresh(app);
     Ok(())
 }
 
@@ -133,6 +135,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         rows: Mutex::new(crate::tray::load(app.handle())),
         ..Default::default()
     });
+    #[cfg(windows)]
+    app.manage(crate::tray::allowance::State::default());
     create_window(app)?;
     #[cfg(target_os = "macos")]
     if let Err(error) = crate::quit_ipc::start(app.handle()) {
@@ -277,6 +281,8 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         ) {
             show(tray.app_handle());
+        } else if crate::tray::allowance::opens_menu(&event) {
+            crate::tray::allowance::refresh(tray.app_handle());
         }
     })
     .build(app)?;

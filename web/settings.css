@@ -185,6 +185,8 @@
 #settings-dialog .utility-options label > span { flex:1; min-width:0; }
 #settings-dialog .utility-options strong { font-size:13px; font-weight:500; }
 #settings-dialog .utility-options small { margin-top:4px; font-size:12px; line-height:1.65; }
+#settings-dialog .utility-settings-status { margin:8px 0 18px; }
+#settings-dialog .utility-settings-status > p:empty { display:none; }
 #settings-dialog .settings-row.settings-card { border:1px solid var(--line); border-radius:12px; }
 #settings-dialog .permission-options { display:block; }
 #settings-dialog .permission-options label { display:flex; align-items:center; gap:14px; padding:18px 20px; border:0; border-bottom:1px solid var(--line); border-radius:0; }
@@ -442,10 +444,38 @@ html[data-theme="light"] #settings-dialog .remote-channel-tab[data-channel=teleg
   .acp-command-picker button { justify-self:end; }
 }
 
-#settings-dialog .goal-handoff-settings-card { align-items: flex-start; }
-.goal-handoff-settings-copy { flex: 1; min-width: 0; }
-.goal-handoff-settings-copy > strong { font-weight: 550; }
-.goal-handoff-settings-copy > .settings-note { margin: 4px 0 0; }
+#settings-dialog .utility-settings > .error:empty { display: none; }
+#settings-dialog .goal-handoff-settings-card,
+#settings-dialog .model-activation-settings-card { align-items: flex-start; }
+#settings-dialog .model-activation-settings-card { margin-top: 16px; }
+.goal-handoff-settings-copy,
+.model-activation-settings-copy { flex: 1; min-width: 0; }
+.goal-handoff-settings-copy > strong,
+.model-activation-settings-copy > strong { font-weight: 550; }
+.goal-handoff-settings-copy > .settings-note,
+.model-activation-settings-copy > .settings-note { margin: 4px 0 0; }
 .goal-handoff-settings-order { padding-inline-start: 20px; margin: 8px 0 0; color: var(--text-soft); }
 .goal-handoff-settings-order > li { overflow-wrap: anywhere; }
-#goal-handoff-settings { flex: none; align-self: flex-start; }
+.model-activation-settings-vendors { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; color: var(--text-soft); }
+.model-activation-settings-vendors > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; font-size: 12.5px; overflow-wrap: anywhere; }
+.model-activation-settings-vendors small { color: var(--text-muted); font-size: 12px; }
+#goal-handoff-settings,
+#model-activation-settings { flex: none; align-self: flex-start; }
+.activation-editor { display: grid; gap: 14px; }
+.activation-editor fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 6px; }
+.activation-editor legend { font-size: 13px; font-weight: 550; margin-bottom: 4px; color: var(--text); }
+.activation-editor .picker-hint { margin: 0 0 2px; }
+.activation-option-list { display: grid; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--surface-input); }
+.clat-dialog .activation-editor label.activation-option-row { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; margin: 0; padding: 11px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.clat-dialog .activation-editor label.activation-option-row:last-child { border-bottom: 0; }
+.activation-option-row input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
+.activation-option-row > span { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.activation-option-row strong { font-size: 13px; font-weight: 500; line-height: 1.4; }
+.activation-option-row small { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.activation-option-row.is-disabled { opacity: 0.62; cursor: not-allowed; }
+.clat-dialog .activation-editor label.activation-interval-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; }
+.clat-dialog .activation-editor label.activation-interval-row[hidden] { display: none !important; }
+.clat-dialog .activation-editor .activation-interval-row > span { font-size: 13px; font-weight: 550; flex: none; }
+.clat-dialog .activation-editor .activation-interval-row > select { width: auto; max-width: 100%; min-width: 0; flex: 0 1 auto; padding-inline-end: 30px; }
+.activation-live-status { margin: 0; min-height: 18px; }
+.activation-live-status:empty { display: none; }

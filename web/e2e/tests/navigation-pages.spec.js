@@ -139,8 +139,8 @@ test('a task retains its conversation and draft across feature and project navig
 
 test('late setting saves retain newer input and leaving clears a delayed pairing secret',async({page})=>{
  await openWorkbench(page,hostInfo('workbench'));await page.click('#nav-settings');await page.click('[data-settings-category=utility]');
- await page.evaluate(()=>{const original=rpc;globalThis.releaseUtility=null;rpc=async(method,params)=>method==='model.utility.set'?new Promise(resolve=>{globalThis.releaseUtility=()=>resolve({});}):original(method,params);});
- const naming=page.locator('#utility-naming-enabled');await expect(naming).toBeChecked(LIVE);await naming.uncheck();await page.click('#utility-settings-save');await expect.poll(()=>page.evaluate(()=>!!globalThis.releaseUtility)).toBe(true);await naming.check();await page.evaluate(()=>globalThis.releaseUtility());await expect(page.locator('#utility-settings-save')).toBeEnabled(LIVE);await expect(naming).toBeChecked();await expect(page.locator('[data-settings-panel=utility]')).toHaveAttribute('data-unsaved','true');
+ await page.evaluate(()=>{const original=rpc;globalThis.utilitySaves=[];globalThis.releaseUtility=null;rpc=async(method,params)=>{if(method==='model.utility.set'){globalThis.utilitySaves.push(params);if(globalThis.utilitySaves.length===1)return new Promise(resolve=>{globalThis.releaseUtility=()=>resolve({});});return {};}return original(method,params);};});
+ const naming=page.locator('#utility-naming-enabled');await expect(naming).toBeChecked(LIVE);await naming.uncheck();await expect.poll(()=>page.evaluate(()=>!!globalThis.releaseUtility)).toBe(true);await naming.check();await page.evaluate(()=>globalThis.releaseUtility());await expect.poll(()=>page.evaluate(()=>globalThis.utilitySaves.length)).toBe(2);await expect(naming).toBeChecked();expect(await page.evaluate(()=>globalThis.utilitySaves[1].naming_enabled)).toBe(true);
  await page.evaluate(()=>{const original=rpc;rpc=async(method,params)=>{
    // 进入面板前桩住 status：绑定态让 #remote-pair 由产品渲染自然启用。
    if(method==='wechat.binding.status')return {bound:true,paired_users:1,mapped_chats:0};

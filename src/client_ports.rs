@@ -31,6 +31,7 @@ pub use crate::session::use_cases::SessionSummary;
 // 崩溃文案等）补同一道闸，跨端一致、不另立词表。
 pub use crate::redact::redact_secrets;
 pub mod host {
+    pub use crate::application::account_allowances::AccountAllowance;
     pub use crate::application::{WorkspaceDirectoryEntry, WorkspaceUpdate};
     pub use crate::host_client::PackagedBackend;
     pub use crate::host_client::{HostNotification, NotificationCompletion, NotificationOutcome};

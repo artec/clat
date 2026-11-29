@@ -1027,6 +1027,10 @@ impl ServeShared {
     }
 
     pub(crate) fn drain_workers(&self) {
+        self.app
+            .lock()
+            .expect("application lock")
+            .shutdown_model_activation();
         super::feishu_link::stop(self);
         super::telegram_link::stop(self);
         let mut handles = self

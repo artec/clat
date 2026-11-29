@@ -27,7 +27,7 @@ function syncOptionalResourceControls(){
 function syncUtilityAvailability(){
   const ready=builtinReady('builtin.utility_model');
   let note=document.getElementById('utility-availability');
-  const form=document.getElementById('utility-settings-save')?.parentElement;
+  const form=document.getElementById('utility-settings-error')?.parentElement||document.querySelector?.('[data-settings-panel=utility]');
   if(!note&&form){note=el('p','picker-hint');note.id='utility-availability';form.append(note);}
   if(note){note.hidden=ready;CLATI18n.bind(note,'textContent',()=>CLATI18n.msg('extension.utility_unavailable_settings',{reason:builtinUnavailableReason('builtin.utility_model')}));}
   if(!ready){clearRoundFollowups();invalidateSuggestion();}

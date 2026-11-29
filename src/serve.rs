@@ -495,6 +495,7 @@ where
         telegram_link::stop(&shared);
         return Err(error.into());
     }
+    models::start_model_activation(&shared, &shutdown)?;
     host.publish_endpoint(&storage_root, addr.port())?;
 
     drop(app);

@@ -473,8 +473,11 @@
         <label><input id="utility-suggestions-enabled" type="checkbox"><span><strong data-i18n="web.manual_suggestions">Manual suggestions</strong><small data-i18n="web.show_a_next_message_hint_from_the_sparkle_button">Show a next-message hint from the sparkle button.</small></span></label>
         <label><input id="utility-followups-enabled" type="checkbox"><span><strong data-i18n="experience.auto_followups">Automatic followups</strong><small data-i18n="experience.auto_cost">After a completed run, use the utility model to suggest next steps. Provider charges may apply.</small></span></label>
       </fieldset>
-      <label for="utility-profile" class="settings-row settings-card"><span data-i18n="web.utility_model_profile">Utility model profile</span><select id="utility-profile"><option value="" data-i18n="web.use_primary_model">Use primary model</option></select></label>
       <p class="settings-note" data-i18n="web.cost_guard_naming_waits_five_turns_and_five_minutes_between_successful_attempts_ea">Cost guard: naming waits five turns and five minutes between successful attempts; each utility has a persistent 20-attempt cap per session.</p>
+      <div class="utility-settings-status">
+        <p id="utility-settings-error" class="error" role="alert"></p>
+        <p id="utility-settings-saved" class="settings-note" role="status"></p>
+      </div>
       <div class="settings-row settings-card goal-handoff-settings-card">
         <div class="goal-handoff-settings-copy">
           <strong data-i18n="workflow.handoff_models">Model handoff</strong>
@@ -485,8 +488,16 @@
       </div>
       <p id="goal-handoff-settings-error" class="error" role="alert"></p>
       <p id="goal-handoff-settings-status" class="settings-note" role="status" data-i18n="workflow.handoff_saved" hidden>Model handoff settings saved.</p>
-      <p id="utility-settings-error" class="error" role="alert"></p>
-      <div class="settings-actions"><button id="utility-settings-save" class="primary" type="button" data-i18n="web.save_utility_policy">Save utility policy</button><span id="utility-settings-saved" role="status"></span></div>
+      <div class="settings-row settings-card model-activation-settings-card">
+        <div class="model-activation-settings-copy">
+          <strong data-i18n="activation.title">Model activation</strong>
+          <p id="model-activation-settings-summary" class="settings-note"></p>
+          <ul id="model-activation-settings-vendors" class="model-activation-settings-vendors" hidden></ul>
+        </div>
+        <button id="model-activation-settings" type="button" class="secondary" data-i18n="activation.configure">Configure</button>
+      </div>
+      <p id="model-activation-settings-error" class="error" role="alert"></p>
+      <p id="model-activation-settings-status" class="settings-note" role="status" data-i18n="activation.saved" hidden>Model activation settings saved.</p>
     </section>
 
     <section class="settings-section permission-settings" data-settings-panel="permissions" hidden>

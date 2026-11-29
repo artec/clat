@@ -12,7 +12,6 @@ test('session summary follows language, survives manual naming, and has its own 
   await page.locator('[data-settings-category="utility"]').click();
   const naming = page.locator('#utility-naming-enabled');
   const summary = page.locator('#utility-summary-enabled');
-  const save = page.locator('#utility-settings-save');
   await expect(naming).toBeChecked(LIVE);
   await expect(summary).toBeChecked(LIVE);
 
@@ -39,7 +38,6 @@ test('session summary follows language, survives manual naming, and has its own 
   await setLanguage('zh-Hant');
   await page.locator('[data-settings-category="utility"]').click();
   await naming.uncheck();
-  await save.click();
   await expect(page.locator('#utility-settings-saved')).not.toBeEmpty(LIVE);
   await page.locator('#nav-workbench').click();
   await expect(card).toContainText('已完成初步检查');
@@ -50,7 +48,6 @@ test('session summary follows language, survives manual naming, and has its own 
   await page.locator('#nav-settings').click();
   await page.locator('[data-settings-category="utility"]').click();
   await summary.uncheck();
-  await save.click();
   await expect(page.locator('#utility-settings-saved')).not.toBeEmpty(LIVE);
   await page.locator('#nav-workbench').click();
   await expect(card).toBeHidden(LIVE);
@@ -58,7 +55,6 @@ test('session summary follows language, survives manual naming, and has its own 
   await page.locator('#nav-settings').click();
   await page.locator('[data-settings-category="utility"]').click();
   await summary.check();
-  await save.click();
   await expect(page.locator('#utility-settings-saved')).not.toBeEmpty(LIVE);
   await page.locator('#nav-workbench').click();
   await expect(card).toContainText('已完成初步檢查', LIVE);

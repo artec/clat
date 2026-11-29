@@ -80,6 +80,7 @@ pub(super) fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             app.manage(StopLock::default());
             app.manage(menu::State::default());
+            app.manage(crate::tray::allowance::State::default());
             let activity_config = config.clone();
             app.manage(crate::computer_use::observe(
                 app.handle().clone(),

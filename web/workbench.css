@@ -101,9 +101,9 @@ html[data-native-frame="windows"] .application-toolbar { padding-right: 150px; }
 #session-count { display: none; }
 .project-group { --project-row-inset: 4px; --project-icon-slot: 25px; --session-title-inset: calc(var(--project-row-inset) + var(--project-icon-slot) + 5px); min-width: 0; }
 .project-group-head { position: relative; display: flex; align-items: center; gap: 2px; padding-inline: var(--project-row-inset); }
-#project-directory .project-group-head { border-radius: 8px; }
-#project-directory .project-group-head:is(:hover, :focus-within) { background: var(--surface-raised); }
-#project-directory .project-group-head > .project-directory-row:hover { background: transparent; }
+.project-group-head { border-radius: 8px; }
+.project-group-head:is(:hover, :focus-within) { background: var(--surface-raised); }
+.project-group-head > .project-directory-row:hover { background: transparent; }
 #project-directory .project-group-head > .project-new-session[hidden] { display: none; }
 /* Hover-capable pointers: collapse + / ⋯ so the title keeps the row width until
    the head is hovered or focused. Touch (hover:none) keeps the always-on

@@ -764,6 +764,48 @@ pub fn presets_by_vendor(vendor: &str) -> Vec<&'static ModelPreset> {
         .collect()
 }
 
+/// 具备五小时限额窗口的内置厂商清单（唯一元数据源）。
+/// 当前六大厂商中，GLM Coding Plan、Kimi Coding Plan、OpenCode Go 具备五小时窗口；
+/// DeepSeek 为余额制，Qwen Token Plan 与 Hy Token Plan 为月额度，不在此列。
+/// 未来新增支持五小时限额的厂商时，只需在此登记即可自动纳入「模型激活」候选，
+/// 并通过 [`cheapest_vendor_preset`] 自动解析该厂商最轻量的伴生/flash 激活模型。
+pub fn vendor_has_five_hour_limit(vendor: &str) -> bool {
+    matches!(
+        vendor,
+        "GLM Coding Plan" | "Kimi Coding Plan" | "OpenCode Go"
+    )
+}
+
+/// 自动挑选指定厂商最便宜/最轻量的激活预设（无需用户手选具体模型）。
+/// 优先级：被主模型引用为 `utility_model` 的同厂商轻量伴生（含 flash 更优）
+/// → 自身已是轻量档（`utility_model == None`）且含 flash → 自身轻量档 → 首个预设。
+pub fn cheapest_vendor_preset(vendor: &str) -> Option<&'static ModelPreset> {
+    let presets = presets_by_vendor(vendor);
+    let mut companions: Vec<&'static ModelPreset> = presets
+        .iter()
+        .filter_map(|preset| preset.utility_model.and_then(preset_by_id))
+        .filter(|companion| companion.vendor == vendor)
+        .collect();
+    companions.dedup_by_key(|preset| preset.id);
+    let is_flash = |preset: &&ModelPreset| {
+        preset.id.to_ascii_lowercase().contains("flash")
+            || preset.model.to_ascii_lowercase().contains("flash")
+    };
+    companions
+        .iter()
+        .copied()
+        .find(is_flash)
+        .or_else(|| companions.first().copied())
+        .or_else(|| {
+            presets
+                .iter()
+                .copied()
+                .find(|p| p.utility_model.is_none() && is_flash(p))
+        })
+        .or_else(|| presets.iter().copied().find(|p| p.utility_model.is_none()))
+        .or_else(|| presets.first().copied())
+}
+
 impl ModelPreset {
     /// INV-MM2-3：preset-managed `parallel_tool_calls` 默认值（当前
     /// 全体预设统一 true——收口成方法，apply 与迁移同源）。

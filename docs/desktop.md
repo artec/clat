@@ -690,7 +690,17 @@ On macOS, the menu bar icon follows the local shared Host after Desktop has
 launched in the current login session. It stays visible when you quit Desktop
 and disappears after the Host stops. Left-click it to open CLAT. Right-click
 to see whether the Host is idle or has work pending, its running version,
-and shortcuts such as Tasks.
+and the configured providers’ allowances above recent conversations.
+Opening the menu refreshes provider allowances in the background. Vendor names
+and order follow the Models settings page. The tray shows the five-hour window
+when available, with that window’s reported reset countdown. Otherwise it shows
+the lowest remaining percentage with its associated countdown. Providers with a
+wallet, such as DeepSeek, show their balance and currency. Query timestamps are
+available in the conversation rail’s allowance card.
+For native menu regression testing on macOS, start with at least one configured
+provider. Right-click the status icon, keep the menu open through a refresh, then
+dismiss and reopen it. The same menu process must survive both openings, and the
+visible allowance row must retain its provider name and remaining value.
 With automatic update checks enabled, a newer desktop package for this Mac
 from the signed release index appears on the second row, next to the running
 Host version. The update is based on the installed desktop version. Clicking
@@ -708,8 +718,9 @@ The menu runs in a windowless helper with its own app identity, so closing or
 updating the desktop app can leave the Host and menu running. When a different
 desktop build opens, its helper takes over the menu without stopping the Host.
 
-On Windows, left-clicking the CLAT tray icon shows the main window;
-right-clicking opens the tray menu, where Quit CLAT follows the normal exit checks.
+On Windows, left-clicking the CLAT tray icon shows the main window.
+Right-clicking opens the tray menu, with provider allowances above recent
+conversations. Quit CLAT follows the normal exit checks.
 
 When the local Host uses Computer Use, macOS shows a separate screen icon. Click
 it or open Computer Use in the CLAT menu to see whether the Agent is listing

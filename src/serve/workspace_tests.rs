@@ -577,7 +577,7 @@ fn host_description_golden_is_additive_and_http_clients_need_no_build_identity()
         "storage_root": described_root,
         "methods": ["mcp.manage.list", "mcp.manage.get", "mcp.manage.save", "mcp.manage.remove", "mcp.manage.test",
             "plugin.list", "plugin.builtin.get", "plugin.builtin.preview", "plugin.builtin.set", "plugin.market", "plugin.prepare", "plugin.commit", "plugin.cancel", "plugin.remove",
-            "host.describe", "host.runtime_status", "host.stop", "host.restart_idle", "host.takeover", "workspace.list", "workspace.directory", "workspace.update", "terminal.directory", "task.directory", "workspace.open"],
+            "host.describe", "host.runtime_status", "host.account_allowances", "host.stop", "host.restart_idle", "host.takeover", "workspace.list", "workspace.directory", "workspace.update", "terminal.directory", "task.directory", "workspace.open"],
         "wire_version": crate::wire::WIRE_VERSION,
         "journal_version": crate::session::compat::SESSION_FORMAT_VERSION,
         "product_version": crate::host_client::build_identity::product_version(),
@@ -598,6 +598,17 @@ fn host_description_golden_is_additive_and_http_clients_need_no_build_identity()
         1,
         "PWA/raw HTTP clients do not present or compare a CLAT build identity"
     );
+    cleanup(handle, &storage, &project);
+}
+
+#[test]
+fn host_account_allowance_is_authenticated_and_needs_no_project_selection() {
+    let (handle, storage, project) = spawn_serve("host-account-allowances", TestBehavior::Success);
+    let (status, value) = post(handle.addr, "invalid", "host.account_allowances", "{}");
+    assert_eq!(status, 401);
+    assert!(value.is_err());
+    let (_, value) = post(handle.addr, TEST_TOKEN, "host.account_allowances", "{}");
+    assert_eq!(value.unwrap(), json!([]));
     cleanup(handle, &storage, &project);
 }
 

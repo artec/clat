@@ -265,6 +265,229 @@ function configureGoalHandoff({models, settings}) {
   });
 }
 
+const activationText = (key, args = {}) => CLATI18n.msg('activation.' + key, args);
+function activationVendorLabel(vendor) {
+  if (vendor.entry === 'bigmodel') return `${vendor.vendor} · BigModel`;
+  if (vendor.entry === 'zai') return `${vendor.vendor} · Z.ai`;
+  return vendor.vendor;
+}
+function activationVendorStatusText(vendor, mode) {
+  const status = vendor.status || {};
+  if (status.last_outcome === 'activated' && status.last_activated_at) {
+    const time = new Date(status.last_activated_at).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+    return activationText('status_activated', {time});
+  }
+  if (status.last_outcome === 'skipped_active') return activationText('status_skipped');
+  if (status.last_outcome === 'failed') return activationText('status_failed');
+  if (mode === 'auto' && vendor.quota_auth && !vendor.quota_ready) return activationText('status_needs_auth');
+  return '';
+}
+
+let activationSettingsGeneration = 0;
+function renderModelActivationSettings({settings, vendors}) {
+  const summary = document.getElementById('model-activation-settings-summary');
+  const list = document.getElementById('model-activation-settings-vendors');
+  const button = document.getElementById('model-activation-settings');
+  if (!summary || !list || !button) return;
+  const mode = settings?.mode || 'off';
+  const interval = settings?.interval_hours || 1;
+  const selectedIds = settings?.vendors || [];
+  const byId = new Map((vendors || []).map(v => [v.id, v]));
+  CLATI18n.bind(summary, 'textContent', () => {
+    if (mode === 'auto') return activationText('summary_auto', {count: selectedIds.length});
+    if (mode === 'scheduled') return activationText('summary_scheduled', {count: selectedIds.length, hours: interval});
+    return activationText('summary_off');
+  });
+  list.replaceChildren(...selectedIds.map(id => {
+    const vendor = byId.get(id);
+    const item = el('li');
+    const title = vendor ? activationVendorLabel(vendor) : id;
+    item.append(el('span', '', title));
+    if (vendor) {
+      item.append(el('small', '', () => {
+        const parts = [activationText('auto_model', {model: vendor.model})];
+        const statusText = activationVendorStatusText(vendor, mode);
+        if (statusText) parts.push(statusText);
+        return parts.join(' · ');
+      }));
+    }
+    return item;
+  }));
+  list.hidden = mode === 'off' || selectedIds.length === 0;
+  CLATI18n.bind(button, 'textContent', () => activationText(mode === 'off' ? 'configure' : 'edit'));
+}
+
+async function refreshModelActivationSettings() {
+  const generation = ++activationSettingsGeneration;
+  const errorLine = document.getElementById('model-activation-settings-error');
+  try {
+    const value = await rpc('model.activation.get', {});
+    if (generation === activationSettingsGeneration) renderModelActivationSettings(value);
+  } catch (error) {
+    if (generation === activationSettingsGeneration && errorLine) CLATI18n.bind(errorLine, 'textContent', () => error.message);
+  }
+}
+
+async function editModelActivationSettings() {
+  const button = document.getElementById('model-activation-settings');
+  const errorLine = document.getElementById('model-activation-settings-error');
+  const statusLine = document.getElementById('model-activation-settings-status');
+  button.disabled = true;
+  if (statusLine) statusLine.hidden = true;
+  if (errorLine) CLATI18n.bind(errorLine, 'textContent', () => '');
+  try {
+    const value = await rpc('model.activation.get', {});
+    if (!pageIsOpen(dom['settings-dialog']) || !button.getClientRects().length) return;
+    await configureModelActivation(value);
+  } catch (error) {
+    if (errorLine) CLATI18n.bind(errorLine, 'textContent', () => error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function configureModelActivation({settings, vendors}) {
+  const form = el('div', 'activation-editor');
+  let mode = settings?.mode || 'off';
+  let intervalHours = [1, 2, 3, 4].includes(settings?.interval_hours) ? settings.interval_hours : 1;
+  const selected = new Set(settings?.vendors || []);
+  const validation = el('p', 'error activation-live-status');
+  validation.setAttribute('role', 'alert');
+  const savedNote = el('p', 'settings-note activation-live-status');
+  savedNote.setAttribute('role', 'status');
+
+  let saving = false;
+  let queued = false;
+  let editGeneration = 0;
+
+  async function persistLive() {
+    if (saving) { queued = true; return; }
+    saving = true;
+    try {
+      do {
+        queued = false;
+        const generationAtSend = editGeneration;
+        const chosen = (vendors || []).filter(v => selected.has(v.id)).map(v => v.id);
+        if (mode !== 'off') {
+          if (chosen.length === 0) {
+            CLATI18n.bind(savedNote, 'textContent', () => '');
+            CLATI18n.bind(validation, 'textContent', () => activationText('empty_vendors'));
+            break;
+          }
+          const unconfigured = chosen.some(id => !(vendors || []).find(v => v.id === id)?.configured);
+          if (unconfigured) {
+            CLATI18n.bind(savedNote, 'textContent', () => '');
+            CLATI18n.bind(validation, 'textContent', () => activationText('unconfigured_vendor'));
+            break;
+          }
+        }
+        const payload = { mode, interval_hours: intervalHours, vendors: chosen };
+        CLATI18n.bind(validation, 'textContent', () => '');
+        try {
+          await rpc('model.activation.set', {settings: payload});
+          ++activationSettingsGeneration;
+          renderModelActivationSettings({settings: payload, vendors});
+          if (generationAtSend === editGeneration) {
+            CLATI18n.bind(savedNote, 'textContent', () => activationText('saved'));
+          }
+        } catch (error) {
+          if (generationAtSend === editGeneration && !queued) {
+            CLATI18n.bind(savedNote, 'textContent', () => '');
+            CLATI18n.bind(validation, 'textContent', () => error.message);
+            break;
+          }
+        }
+      } while (queued);
+    } finally {
+      saving = false;
+    }
+  }
+
+  const triggerSave = () => {
+    editGeneration++;
+    void persistLive();
+  };
+
+  const modeFieldset = el('fieldset');
+  modeFieldset.append(el('legend', '', () => activationText('mode_legend')));
+  const modeList = el('div', 'activation-option-list');
+  const intervalRow = el('label', 'activation-interval-row');
+  const intervalSelect = el('select');
+  intervalSelect.id = 'activation-interval-hours';
+  for (const hours of [1, 2, 3, 4]) {
+    const opt = el('option', '', () => activationText(`interval_${hours}h`));
+    opt.value = String(hours);
+    intervalSelect.append(opt);
+  }
+  intervalSelect.value = String(intervalHours);
+  intervalSelect.onchange = () => {
+    intervalHours = Number(intervalSelect.value);
+    triggerSave();
+  };
+  intervalRow.append(el('span', '', () => activationText('interval_label')), intervalSelect);
+
+  const syncVisibility = () => {
+    intervalRow.hidden = mode !== 'scheduled';
+  };
+  for (const choice of ['off', 'auto', 'scheduled']) {
+    const row = el('label', 'activation-option-row');
+    const radio = el('input');
+    radio.type = 'radio';
+    radio.name = 'activation-mode';
+    radio.value = choice;
+    radio.checked = mode === choice;
+    radio.onchange = () => {
+      if (!radio.checked) return;
+      mode = choice;
+      syncVisibility();
+      triggerSave();
+    };
+    const copy = el('span');
+    copy.append(
+      el('strong', '', () => activationText(`mode_${choice}`)),
+      el('small', '', () => activationText(`mode_${choice}_desc`)),
+    );
+    row.append(radio, copy);
+    modeList.append(row);
+  }
+  modeFieldset.append(modeList);
+  syncVisibility();
+
+  const vendorFieldset = el('fieldset');
+  vendorFieldset.append(
+    el('legend', '', () => activationText('vendors_legend')),
+    el('p', 'picker-hint', () => activationText('vendors_help')),
+  );
+  const vendorList = el('div', 'activation-option-list');
+  for (const vendor of vendors || []) {
+    const row = el('label', 'activation-option-row' + (vendor.configured ? '' : ' is-disabled'));
+    const checkbox = el('input');
+    checkbox.type = 'checkbox';
+    checkbox.value = vendor.id;
+    checkbox.checked = selected.has(vendor.id);
+    checkbox.disabled = !vendor.configured && !selected.has(vendor.id);
+    checkbox.onchange = () => {
+      if (checkbox.checked) selected.add(vendor.id);
+      else selected.delete(vendor.id);
+      triggerSave();
+    };
+    const copy = el('span');
+    copy.append(el('strong', '', activationVendorLabel(vendor)));
+    copy.append(el('small', '', () => {
+      const parts = [activationText('auto_model', {model: vendor.model})];
+      if (!vendor.configured) parts.push(activationText('vendor_unconfigured'));
+      else if (vendor.quota_auth && !vendor.quota_ready) parts.push(activationText('vendor_needs_auth'));
+      return parts.join(' · ');
+    }));
+    row.append(checkbox, copy);
+    vendorList.append(row);
+  }
+  vendorFieldset.append(vendorList);
+  form.append(modeFieldset, intervalRow, vendorFieldset, validation, savedNote);
+
+  return CLATDialog.panel(() => activationText('title'), form);
+}
+
 function workflowGoalRow(view, value) {
   const goal = value.goal?.goal;
   const row = el('div', 'workflow-goal-list-row');

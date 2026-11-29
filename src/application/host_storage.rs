@@ -20,6 +20,7 @@ pub(super) struct HostStorage {
     pub(super) model_updates: Mutex<()>,
     pub(super) skill_writes: Mutex<()>,
     pub(super) model_setup: super::model_settings::setup::SetupService,
+    pub(super) activation: Arc<crate::activation::runtime::HostActivationCoordinator>,
     model_consumers: Mutex<Vec<ModelConsumer>>,
     model_revision: std::sync::atomic::AtomicU64,
     // Mutex supplies Sync on Windows without changing the lease's Send-only
@@ -57,6 +58,7 @@ impl HostStorage {
             model_updates: Mutex::new(()),
             skill_writes: Mutex::new(()),
             model_setup: Default::default(),
+            activation: Arc::new(crate::activation::runtime::HostActivationCoordinator::new()),
             model_consumers: Mutex::new(Vec::new()),
             model_revision: std::sync::atomic::AtomicU64::new(0),
             lease: Arc::new(Mutex::new(lease)),
@@ -87,6 +89,7 @@ impl HostStorage {
         config: &crate::ModelConfig,
         credentials: &crate::ProviderCredentials,
     ) {
+        self.activation.notify();
         self.model_revision
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.model_consumers
@@ -105,6 +108,7 @@ impl HostStorage {
     }
 
     pub(super) fn publish_model_settings(&self) {
+        self.activation.notify();
         self.model_revision
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.model_consumers

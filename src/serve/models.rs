@@ -18,6 +18,12 @@ pub(crate) fn dispatch(
     if method.starts_with("model.handoff.") {
         return handoff(method, params, &app);
     }
+    if method.starts_with("model.activation.") {
+        return activation(method, params, &app);
+    }
+    if method.starts_with("model.preset.") {
+        return preset(method, params, &app);
+    }
     match method {
         "model.thinking.cycle" => {
             if !params.is_empty() {
@@ -62,6 +68,16 @@ pub(crate) fn dispatch(
                 .map_err(failure)?;
             Ok(json!({"deleted": true}))
         }
+        _ => Err(RpcError::bad_request("unknown model method")),
+    }
+}
+
+fn preset(
+    method: &str,
+    params: &serde_json::Map<String, Value>,
+    app: &crate::application::TrustedProjectApplication,
+) -> Result<Value, RpcError> {
+    match method {
         "model.preset.select" => {
             let id = params
                 .get("id")
@@ -160,5 +176,63 @@ fn handoff(
             Ok(json!({"saved": true}))
         }
         _ => Err(RpcError::bad_request("invalid handoff settings request")),
+    }
+}
+
+/// 启动主机级单例「模型激活」后台线程（按配置执行自动/定时五小时限额激活）。
+pub(super) fn start_model_activation(
+    shared: &Arc<ServeShared>,
+    shutdown: &Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let weak = Arc::downgrade(shared);
+    let stop = Arc::clone(shutdown);
+    let worker = std::thread::Builder::new()
+        .name("clat-model-activation".into())
+        .spawn(move || {
+            loop {
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                if stop.load(Ordering::Acquire) || shared.is_shutting_down() {
+                    return;
+                }
+                let ctx = {
+                    let app = shared.app.lock().expect("application lock");
+                    app.prepare_model_activation_tick()
+                };
+                let coordinator = ctx.coordinator();
+                let generation = ctx.generation();
+                drop(shared);
+                let wait = ctx.run();
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                coordinator.wait_timeout(generation, wait);
+            }
+        })
+        .map_err(|error| format!("could not spawn model activation worker: {error}"))?;
+    shared.register_worker(worker);
+    Ok(())
+}
+
+fn activation(
+    method: &str,
+    params: &serde_json::Map<String, Value>,
+    app: &crate::application::TrustedProjectApplication,
+) -> Result<Value, RpcError> {
+    match method {
+        "model.activation.get" if params.is_empty() => app.model_activation_view().map_err(failure),
+        "model.activation.set" if params.len() == 1 => {
+            let settings = params
+                .get("settings")
+                .ok_or_else(|| RpcError::bad_request("settings required"))?;
+            let settings = serde_json::from_value(settings.clone())
+                .map_err(|_| RpcError::bad_request("invalid model activation settings"))?;
+            app.save_model_activation(settings)
+                .map_err(super::protocol::app_error)?;
+            Ok(json!({"saved": true}))
+        }
+        _ => Err(RpcError::bad_request("invalid model activation request")),
     }
 }

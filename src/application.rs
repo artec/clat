@@ -62,6 +62,7 @@ pub(crate) use user_images::DraftImages;
 mod files;
 mod library;
 mod mcp_management;
+mod model_activation;
 mod session_organization;
 mod skill_management;
 mod task_acceptance;
@@ -84,6 +85,7 @@ pub use changes::{WorkspaceChanges, WorkspaceDiff, WorkspaceReview};
 pub use discovery::{InteractionCatalog, InteractionCommand};
 pub use files::FileBrowser;
 pub use tasks::TaskReader;
+pub(crate) mod account_allowances;
 mod console_quota;
 #[cfg(test)]
 mod context_tests;
