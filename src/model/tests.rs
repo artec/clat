@@ -936,3 +936,60 @@ fn thinking_level_serializes_snake_case_for_the_config_blob() {
     .expect("deserialize legacy");
     assert_eq!(legacy.thinking_level, None);
 }
+
+#[test]
+fn internal_text_config_disables_thinking_for_verified_models_and_falls_back_to_low() {
+    // 2026-11-30 实测确认支持关闭思考的内置模型：必须显式下发 reasoning_effort="none"。
+    for preset_id in [
+        "hy4",
+        "hy4-flash",
+        "deepseek-flash",
+        "glm-5.3-flash",
+        "kimi-for-coding",
+        "qwen3.8-flash",
+        "opencode-deepseek-v4.1-flash",
+        "opencode-glm-5.3-flash",
+        "opencode-gpt-6-luna",
+    ] {
+        let mut config = ModelConfig::default();
+        crate::presets::preset_by_id(preset_id)
+            .expect(preset_id)
+            .apply(&mut config);
+        config.thinking_level = Some(ThinkingLevel::High);
+        let shaped = internal_text_config(&config);
+        assert_eq!(
+            shaped.extra_body.get("reasoning_effort"),
+            Some(&json!("none")),
+            "{preset_id} 应关闭思考"
+        );
+        assert!(shaped.extra_body.get("thinking").is_none());
+        assert_eq!(shaped.thinking_level, None);
+        assert!(is_internal_thinking_disabled(&shaped));
+    }
+
+    // 未实测/不支持关闭思考的模型：不得盲发 "none"，在支持 low 时收敛到 "low"。
+    for preset_id in ["deepseek-v4-pro", "glm-5.4", "opencode-claude-haiku-5-5"] {
+        let mut config = ModelConfig::default();
+        crate::presets::preset_by_id(preset_id)
+            .expect(preset_id)
+            .apply(&mut config);
+        let shaped = internal_text_config(&config);
+        assert_eq!(
+            shaped.extra_body.get("reasoning_effort"),
+            Some(&json!("low")),
+            "{preset_id} 不应盲发 none，应收敛到 low"
+        );
+        assert!(!is_internal_thinking_disabled(&shaped));
+    }
+
+    // 仅支持 Max 档的网关模型（opencode-kimi-k3）：不得降为网关拒绝的 low。
+    let mut kimi_k3 = ModelConfig::default();
+    crate::presets::preset_by_id("opencode-kimi-k3")
+        .unwrap()
+        .apply(&mut kimi_k3);
+    let shaped_k3 = internal_text_config(&kimi_k3);
+    assert_eq!(
+        shaped_k3.extra_body.get("reasoning_effort"),
+        Some(&json!("max"))
+    );
+}

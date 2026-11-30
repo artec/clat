@@ -1915,14 +1915,18 @@ do not read or write the old attempt-budget file. Requests use short excerpts
 of recent messages, so a long assistant reply cannot crowd out the user's
 recent intent. Cancellation, request deadlines, and output-size bounds remain.
 
-Naming and suggestion requests are one-shot utility requests with their own
-shape, independent of the main agent loop's thinking settings: they never
-send a `thinking` object, they lower an existing `reasoning_effort` to `low`,
-and they carry an output budget sized for brief thinking plus one line of
-text. Built-in presets run as reasoning models per their official parameters,
-so these bounds keep the answer from being crowded out under the controlled
-reproduction; the exact vendor-side accounting of reasoning tokens against
-`max_tokens` is not claimed for every provider.
+Naming, suggestion, and Git commit-message generation requests are one-shot
+internal text requests with their own shape, independent of the main agent
+loop's thinking settings: built-in presets resolve to their same-vendor light
+companion model (such as `hy4-flash`, `deepseek-flash`, `glm-5.3-flash`,
+`kimi-for-coding`, or `qwen3.8-flash`) when no custom utility profile is set,
+never send a `thinking` object, disable thinking (`reasoning_effort: "none"`)
+on models verified to support it, and otherwise lower an existing
+`reasoning_effort` to `low` when supported. Git commit-message generation
+scales its `max_tokens` ceiling with the staged diff size (1024 / 2048 / 4096
+when thinking is disabled; 2048 / 4096 / 8192 when thinking cannot be
+disabled, clamped by the model's output limit and a third of its context window) so
+large diffs do not truncate before emitting text.
 
 When an active naming or suggestion request fails, one bounded evidence line is
 appended to `~/.clat/utility-log.jsonl` and the frontends show the same

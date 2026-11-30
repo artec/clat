@@ -29,7 +29,7 @@ pub(super) struct StagedFile {
 }
 
 impl StagedFile {
-    fn changed_lines(&self) -> usize {
+    pub(super) fn changed_lines(&self) -> usize {
         self.lines
             .map_or(0, |(add, delete)| add.saturating_add(delete))
     }

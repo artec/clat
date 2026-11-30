@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 mod companions;
 use companions::{HY4, HY4_FLASH, KIMI_FOR_CODING};
+pub(crate) use companions::resolve_utility_companion;
 mod hy_plan;
 use hy_plan::{
     HY_DEEPSEEK_V41_FLASH, HY_GLM_53, HY_GLM_53_FLASH, HY_GLM_54, HY_K3, HY_K3_1_PRO,

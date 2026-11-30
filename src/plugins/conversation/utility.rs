@@ -7,7 +7,6 @@ use crate::plugins::services::{
     CONFIG_SERVICE, CONFIG_SERVICE_ID, ConfigStore, PROVIDER_SERVICE, PROVIDER_SERVICE_ID,
     ProviderRegistry, UTILITY_MODEL_SERVICE, UTILITY_MODEL_SERVICE_ID,
 };
-use crate::presets::preset_by_id;
 use crate::providers::{ModelBuildFn, RetryPolicy, retry_model_with};
 use std::sync::Arc;
 use std::time::Duration;
@@ -285,43 +284,13 @@ fn output_limit(task: UtilityTask) -> u32 {
 }
 
 pub(crate) fn resolve_default(primary: &ModelConfig) -> ModelConfig {
-    let Some(preset) = primary.preset.as_deref().and_then(preset_by_id) else {
-        return primary.clone();
-    };
-    if primary.protocol != preset.protocol
-        || primary.model != preset.model
-        || primary.endpoint != preset.endpoint
-        || primary.request_path != preset.request_path
-    {
-        return primary.clone();
-    }
-    let Some(companion_id) = preset.utility_model else {
-        return primary.clone();
-    };
-    if companion_id == preset.id {
-        return primary.clone();
-    }
-    let Some(companion) = preset_by_id(companion_id) else {
-        return primary.clone();
-    };
-    if companion.vendor != preset.vendor
-        || companion.protocol != primary.protocol
-        || companion.endpoint != primary.endpoint
-        || companion.request_path != primary.request_path
-    {
-        return primary.clone();
-    }
-    let mut config = ModelConfig::default();
-    companion.apply(&mut config);
-    config.auth_header = primary.auth_header.clone();
-    config.auth_prefix = primary.auth_prefix.clone();
-    config.extra_headers = primary.extra_headers.clone();
-    config
+    crate::presets::resolve_utility_companion(primary)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::presets::preset_by_id;
 
     #[test]
     fn utility_companions_keep_credentials_on_the_exact_primary_endpoint() {
@@ -361,6 +330,22 @@ mod tests {
                     "custom route must not be guessed"
                 );
             }
+        }
+        // 官方双入口（GLM Z.ai 与 Qwen 千问站）走伴生模型时必须严格保留原入口端点。
+        for (main, entry_endpoint, expected) in [
+            ("glm-5.4", "https://api.z.ai/api/coding/paas/v4", "glm-5.3-flash"),
+            (
+                "qwen4-max",
+                crate::presets::QWEN_TOKEN_PLAN_QIANWEN_ENDPOINT,
+                "qwen3.8-flash",
+            ),
+        ] {
+            let mut config = ModelConfig::default();
+            preset_by_id(main).unwrap().apply(&mut config);
+            config.endpoint = entry_endpoint.into();
+            let utility = resolve_default(&config);
+            assert_eq!(utility.preset.as_deref(), Some(expected));
+            assert_eq!(utility.endpoint, entry_endpoint);
         }
     }
 }

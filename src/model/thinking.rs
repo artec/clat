@@ -339,21 +339,77 @@ pub fn thinking_display(config: &ModelConfig) -> Option<&'static str> {
     matches!(config.vendor(), ModelVendor::Tencent).then_some("Server")
 }
 
-/// Derive a one-shot text profile without changing the persisted agent configuration.
-/// Preserve unknown endpoint fields and only reduce an already-advertised effort.
+/// 已实测确认支持在一次性内部轻量文本任务中通过 `reasoning_effort: "none"`
+/// 彻底关闭思考（200 且 `reasoning_content` / `reasoning_tokens == 0`）的内置模型。
+/// 实证日期：2026-11-30，全六家伴生模型流式真机验证（`hy4` / `hy4-flash`、
+/// `deepseek-flash`、`glm-5.3-flash`、`kimi-for-coding`、`qwen3.8-flash`、
+/// `opencode` 网关的 `deepseek-v4.1-flash` / `glm-5.3-flash` / `gpt-6-luna`）。
+/// 未实测模型不盲发 `"none"`，统一走 `low` 降档兜底，避免严格网关 400。
+pub(crate) fn supports_internal_thinking_off(config: &ModelConfig) -> bool {
+    let model = config.model.as_str();
+    match config.vendor() {
+        ModelVendor::Tencent => matches!(model, "hy4" | "hy4-flash"),
+        ModelVendor::DeepSeek => model == "deepseek-flash",
+        ModelVendor::Glm => model == "glm-5.3-flash",
+        ModelVendor::Kimi => model == "kimi-for-coding",
+        ModelVendor::Qwen => model == "qwen3.8-flash",
+        ModelVendor::OpenCode => {
+            matches!(model, "deepseek-v4.1-flash" | "glm-5.3-flash" | "gpt-6-luna")
+        }
+        ModelVendor::Other => false,
+    }
+}
+
+/// 判定给定请求配置是否已显式关闭思考（`reasoning_effort: "none"` 或 `thinking.type: "disabled"`）。
+pub(crate) fn is_internal_thinking_disabled(config: &ModelConfig) -> bool {
+    config
+        .extra_body
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .is_some_and(|effort| effort.eq_ignore_ascii_case("none"))
+        || config
+            .extra_body
+            .get("thinking")
+            .and_then(|thinking| thinking.get("type"))
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("disabled"))
+}
+
+/// 派生一次性内部文本任务配置（不修改持久化主配置）：
+/// 1. 对已实测支持关闭思考的内置模型（如各厂商 flash 伴生模型、GA 版 `hy4`/`hy4-flash`），
+///    显式发送 `reasoning_effort: "none"` 彻底关闭思考，加快响应并避免思考耗尽输出预算；
+/// 2. 对不支持或未实测关闭思考的模型，移除 `thinking` 对象并将已声明的思考强度收敛为 `low`
+///    （若该模型在阶梯内支持 `Low` 或属于自定义端点）。
 pub(crate) fn internal_text_config(config: &ModelConfig) -> ModelConfig {
     let mut shaped = config.clone();
+    if supports_internal_thinking_off(&shaped) {
+        if !shaped.extra_body.is_object() {
+            shaped.extra_body = Value::Object(Default::default());
+        }
+        if let Some(body) = shaped.extra_body.as_object_mut() {
+            body.remove("thinking");
+            body.insert("reasoning_effort".into(), serde_json::json!("none"));
+        }
+        shaped.thinking_level = None;
+        shaped.overrides.thinking_level = Override::Inherit;
+        return shaped;
+    }
+    let vendor = shaped.vendor();
+    let supports_low = vendor == ModelVendor::Other
+        || model_thinking_levels(vendor, &shaped.model).contains(&ThinkingLevel::Low);
     if let Some(body) = shaped.extra_body.as_object_mut() {
         body.remove("thinking");
-        if body.contains_key("reasoning_effort") {
+        if supports_low && body.contains_key("reasoning_effort") {
             body.insert("reasoning_effort".into(), serde_json::json!("low"));
         }
     }
-    if shaped.thinking_level.is_some() {
-        shaped.thinking_level = Some(ThinkingLevel::Low);
-    }
-    if matches!(shaped.overrides.thinking_level, Override::Set(_)) {
-        shaped.overrides.thinking_level = Override::Set(ThinkingLevel::Low);
+    if supports_low {
+        if shaped.thinking_level.is_some() {
+            shaped.thinking_level = Some(ThinkingLevel::Low);
+        }
+        if matches!(shaped.overrides.thinking_level, Override::Set(_)) {
+            shaped.overrides.thinking_level = Override::Set(ThinkingLevel::Low);
+        }
     }
     shaped
 }

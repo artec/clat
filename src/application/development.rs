@@ -27,18 +27,22 @@ impl TrustedProjectApplication {
     ) -> Result<GitModel, ApplicationError> {
         self.development()?;
         let (mut config, mut credentials) = self.model_state()?;
-        if generate
-            && let Some(profile) = self
+        if generate {
+            if let Some(profile) = self
                 .config
                 .load_utility_settings()
                 .map_err(store_error)?
                 .profile
-        {
-            (config, credentials) = self
-                .config
-                .load_profile(&profile)
-                .map_err(store_error)?
-                .ok_or_else(|| ApplicationError::from_message("model_unavailable"))?;
+            {
+                (config, credentials) = self
+                    .config
+                    .load_profile(&profile)
+                    .map_err(store_error)?
+                    .ok_or_else(|| ApplicationError::from_message("model_unavailable"))?;
+            } else {
+                // 未显式指定辅助档案时，优先切换至同厂商 Plan 的轻量伴生模型（如 flash）。
+                config = crate::presets::resolve_utility_companion(&config);
+            }
         }
         let console = self.console_quota();
         let monitor = self.monitor.clone();

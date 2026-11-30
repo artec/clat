@@ -26,8 +26,14 @@ impl GitModel {
         (self.on_allowance_refresh)(&self.config, &self.credentials);
     }
 
+    fn effective_config(&self) -> ModelConfig {
+        let companion = crate::presets::resolve_utility_companion(&self.config);
+        crate::model::internal_text_config(&companion)
+    }
+
     fn ask(
         &self,
+        config: &ModelConfig,
         body: &str,
         instructions: &str,
         output_limit: u32,
@@ -36,10 +42,9 @@ impl GitModel {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
-        let config = crate::model::internal_text_config(&self.config);
         let mut model = self
             .providers
-            .build(&config, &self.credentials)
+            .build(config, &self.credentials)
             .map_err(|_| "model_unavailable")?;
         let items = [ModelItem::user_text(body)];
         let tools = [];
@@ -83,13 +88,9 @@ impl GitModel {
     ) -> Result<String, String> {
         let preferences = preferences.trim();
         let instructions = commit_instructions(language, preferences);
-        let window = self.config.max_context_tokens.unwrap_or(32768) as usize;
-        let output = self
-            .config
-            .output_limit
-            .unwrap_or(1024)
-            .min(1024)
-            .min(window as u32 / 2);
+        let config = self.effective_config();
+        let window = config.max_context_tokens.unwrap_or(32768) as usize;
+        let output = commit_output_limit(staged, &config, window as u32);
         let prefix = if style.trim().is_empty() {
             String::from("Staged changes:\n")
         } else {
@@ -109,8 +110,34 @@ impl GitModel {
         }
         let mut input = prefix;
         input.push_str(&super::evidence::render(staged, available, cancel)?);
-        self.ask(&input, &instructions, output, cancel)
+        self.ask(&config, &input, &instructions, output, cancel)
     }
+}
+
+/// 根据暂存改动规模（文件数与增删行数）和是否已关闭思考，动态分配 commit message
+/// 的输出上限：小改动保持紧凑，大改动适当放宽；无法关闭思考的模型额外留出思考预算，
+/// 避免大 diff 触发 `max_tokens` 截断导致空响应。
+pub(super) fn commit_output_limit(
+    staged: &[super::staged::StagedFile],
+    config: &ModelConfig,
+    window: u32,
+) -> u32 {
+    let file_count = staged.len();
+    let changed_lines: usize = staged
+        .iter()
+        .map(super::staged::StagedFile::changed_lines)
+        .sum();
+    let thinking_off = crate::model::is_internal_thinking_disabled(config);
+    let target = match (file_count, changed_lines, thinking_off) {
+        (0..=5, 0..=200, true) => 1024,
+        (0..=15, 0..=800, true) => 2048,
+        (_, _, true) => 4096,
+        (0..=5, 0..=200, false) => 2048,
+        (0..=15, 0..=800, false) => 4096,
+        (_, _, false) => 8192,
+    };
+    let model_cap = config.output_limit.unwrap_or(target);
+    target.min(model_cap).min(window / 3)
 }
 
 fn commit_instructions(language: &str, preferences: &str) -> String {
@@ -250,4 +277,94 @@ fn language(value: &Value) -> Result<&'static str, String> {
         crate::i18n::Locale::Simplified => "Simplified Chinese",
         crate::i18n::Locale::Traditional => "Traditional Chinese",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::development::git::staged::{Paths, StagedFile};
+
+    fn fake_staged(files: usize, lines_per_file: usize) -> Vec<StagedFile> {
+        (0..files)
+            .map(|i| StagedFile {
+                paths: Paths {
+                    old: format!("src/f{i}.rs").into_bytes(),
+                    new: None,
+                },
+                kind: b'M',
+                old_mode: "100644".into(),
+                new_mode: "100644".into(),
+                lines: Some((lines_per_file, 0)),
+                patch: None,
+            })
+            .collect()
+    }
+
+    fn git_model_for_preset(preset_id: &str) -> GitModel {
+        let mut config = ModelConfig::default();
+        crate::presets::preset_by_id(preset_id)
+            .unwrap()
+            .apply(&mut config);
+        GitModel {
+            providers: Arc::new(crate::plugins::services::ProviderRegistry::new()),
+            config,
+            credentials: ProviderCredentials::default(),
+            on_allowance_refresh: Arc::new(|_, _| {}),
+        }
+    }
+
+    #[test]
+    fn git_commit_generation_prefers_companion_flash_and_disables_thinking() {
+        for (main_id, expected_model) in [
+            ("hy4", "hy4-flash"),
+            ("hy-glm-5.4", "hy4-flash"),
+            ("deepseek-v4-pro", "deepseek-flash"),
+            ("glm-5.4", "glm-5.3-flash"),
+            ("k3.1-pro", "kimi-for-coding"),
+            ("qwen4-max", "qwen3.8-flash"),
+            ("opencode-kimi-k3.1-pro", "deepseek-v4.1-flash"),
+        ] {
+            let effective = git_model_for_preset(main_id).effective_config();
+            assert_eq!(effective.model, expected_model, "{main_id} 应切到伴生模型");
+            assert!(
+                crate::model::is_internal_thinking_disabled(&effective),
+                "{main_id} 的伴生模型 {expected_model} 应关闭思考"
+            );
+            assert_eq!(
+                effective.extra_body.get("reasoning_effort"),
+                Some(&serde_json::json!("none"))
+            );
+        }
+
+        // 不支持关闭思考且无伴生的内置模型（claude-haiku-5-5）：回退到 low。
+        let haiku = git_model_for_preset("opencode-claude-haiku-5-5").effective_config();
+        assert_eq!(haiku.model, "claude-haiku-5-5");
+        assert!(!crate::model::is_internal_thinking_disabled(&haiku));
+        assert_eq!(
+            haiku.extra_body.get("reasoning_effort"),
+            Some(&serde_json::json!("low"))
+        );
+    }
+
+    #[test]
+    fn commit_output_limit_scales_with_diff_size_and_thinking_mode() {
+        let small = fake_staged(3, 30); // 3 files, 90 lines
+        let medium = fake_staged(10, 50); // 10 files, 500 lines
+        let large = fake_staged(20, 80); // 20 files, 1600 lines
+
+        // 已关闭思考的伴生模型：1024 / 2048 / 4096
+        let thinking_off = git_model_for_preset("hy4").effective_config();
+        assert_eq!(commit_output_limit(&small, &thinking_off, 1_000_000), 1024);
+        assert_eq!(commit_output_limit(&medium, &thinking_off, 1_000_000), 2048);
+        assert_eq!(commit_output_limit(&large, &thinking_off, 1_000_000), 4096);
+
+        // 无法关闭思考的模型：2048 / 4096 / 8192，避免思考吃空 1024 上限。
+        let thinking_on = git_model_for_preset("opencode-claude-haiku-5-5").effective_config();
+        assert_eq!(commit_output_limit(&small, &thinking_on, 1_000_000), 2048);
+        assert_eq!(commit_output_limit(&medium, &thinking_on, 1_000_000), 4096);
+        assert_eq!(commit_output_limit(&large, &thinking_on, 1_000_000), 8192);
+
+        // 仍受模型 output_limit 与三分之一窗口约束，不挤压小窗口 diff 证据空间。
+        assert_eq!(commit_output_limit(&large, &thinking_on, 3000), 1000);
+    }
 }

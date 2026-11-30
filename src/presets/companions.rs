@@ -79,7 +79,7 @@ pub(super) const HY4: ModelPreset = ModelPreset {
     utility_model: Some("hy4-flash"),
     capabilities: OFFICIAL_VISION_CAPS,
     name: "Hy 4",
-    description: "Tencent Hunyuan flagship model (always-on thinking)",
+    description: "Tencent Hunyuan flagship model via Hy Token Plan",
     vendor: "Hy Token Plan",
     protocol: ModelProtocol::OpenAiCompatible,
     model: "hy4",
@@ -100,8 +100,11 @@ pub(super) const HY4: ModelPreset = ModelPreset {
 /// 更新）已收录 `hy4-flash`——与 hy4 完全同形（1024k 总窗 / 960k 最大
 /// 输入 / 64k 最大输出），定位"轻量高效日常主力"，积分单价更低，
 /// 标题/建议等 utility 任务足够。Token Plan 页仍注"暂不支持多模态"
-/// → 多模态(负责人确认 2026-11-18)。thinking 默认开（effort 默认 high），但 TC-0
-/// 探针实证 plan/v3 上无可复现效果 → 不发。
+/// → 多模态(负责人确认 2026-11-18)。2026-11-30 GA 流式复测：plan/v3 上
+/// `hy4` 与 `hy4-flash` 均已支持 `reasoning_effort: "none"` /
+/// `thinking: {"type":"disabled"}` 彻底关闭思考（`reasoning_tokens = 0`）；
+/// 主对话维持服务端默认（不发思考参数），内部轻量文本任务经
+/// `internal_text_config` 自动发送 `reasoning_effort: "none"` 关闭思考。
 pub(super) const HY4_FLASH: ModelPreset = ModelPreset {
     id: "hy4-flash",
     utility_model: None,
@@ -122,3 +125,42 @@ pub(super) const HY4_FLASH: ModelPreset = ModelPreset {
     user_agent: None,
     min_plan_tier: None,
 };
+
+/// 将内置主模型配置安全解析为其同厂商、同端点的轻量伴生模型（如 flash）。
+/// 仅在协议、模型名、路径及端点均符合该内置预设官方入口时切换，且严格保留原
+/// `endpoint` 与认证头，绝不将凭据路由至陌生或跨渠道端点。
+pub(crate) fn resolve_utility_companion(primary: &super::ModelConfig) -> super::ModelConfig {
+    let Some(preset) = primary.preset.as_deref().and_then(super::preset_by_id) else {
+        return primary.clone();
+    };
+    if primary.protocol != preset.protocol
+        || primary.model != preset.model
+        || primary.request_path != preset.request_path
+        || !super::preset_accepts_endpoint(preset, &primary.endpoint)
+    {
+        return primary.clone();
+    }
+    let Some(companion_id) = preset.utility_model else {
+        return primary.clone();
+    };
+    if companion_id == preset.id {
+        return primary.clone();
+    }
+    let Some(companion) = super::preset_by_id(companion_id) else {
+        return primary.clone();
+    };
+    if companion.vendor != preset.vendor
+        || companion.protocol != primary.protocol
+        || companion.request_path != primary.request_path
+        || !super::preset_accepts_endpoint(companion, &primary.endpoint)
+    {
+        return primary.clone();
+    }
+    let mut config = super::ModelConfig::default();
+    companion.apply(&mut config);
+    config.endpoint = primary.endpoint.clone();
+    config.auth_header = primary.auth_header.clone();
+    config.auth_prefix = primary.auth_prefix.clone();
+    config.extra_headers = primary.extra_headers.clone();
+    config
+}

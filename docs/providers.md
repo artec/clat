@@ -420,30 +420,41 @@ UTC+8, never as UTC, since the live package opened 13:12 local and a UTC
 reading would have been in the future). The pair is stored locally,
 encrypted at rest with an embedded key.
 
-Hy note (2026-11-07): the GA release upgraded the preset in place from
-`hy4-preview` to `hy4`; the endpoint spelling follows the official plan
-docs (`tokenhub.tencentmaas.com`, with the legacy `lkeap.cloud.tencent.com`
-host kept for vendor detection of saved custom configurations). The GA
-calling guide documents a `reasoning_effort` parameter (default `high`) on
-the TokenHub platform API, but the plan subscription endpoint has not been
-re-probed, so the preset keeps sending no thinking parameters. Saved
-configurations referencing `hy4-preview` simply stop resolving to a
-preset. Image input is enabled for `hy4` (2026-11-07 owner ruling) and
-`hy4-flash` (owner confirmation, 2026-11-18) through the declared vision
-capability, overriding the earlier text-only reading of the plan's model list.
+Hy note (2026-11-07, updated 2026-11-30): the GA release upgraded the preset
+in place from `hy4-preview` to `hy4`; the endpoint spelling follows the
+official plan docs (`tokenhub.tencentmaas.com`, with the legacy
+`lkeap.cloud.tencent.com` host kept for vendor detection of saved custom
+configurations). Saved configurations referencing `hy4-preview` simply stop
+resolving to a preset. Image input is enabled for `hy4` (2026-11-07 owner
+ruling) and `hy4-flash` (owner confirmation, 2026-11-18) through the declared
+vision capability, overriding the earlier text-only reading of the plan's
+model list.
 
-All other parameters are pinned by the TC-0 live probe
-(`docs/research/tc0-probe/`, 2026-09-02) and confirmed unchanged by the GA
-spec table (1024k total window, 960k max input, 64k max output):
+Thinking behavior on `tokenhub.tencentmaas.com/plan/v3`:
 
-- Thinking is always on server-side: every response carries
-  `reasoning_content`, and a `thinking: {"type":"disabled"}` request is silently
-  ignored. `reasoning_effort` shows no reproducible effect (invalid values are
-  also accepted without error), so the preset sends neither field and offers no
-  `Shift+Tab` ladder.
+- **GA live re-probe (2026-11-30)** on `hy4` and `hy4-flash` (both streaming
+  and non-streaming): unlike the earlier `hy4-preview` TC-0 probe
+  (`docs/research/tc0-probe/`, 2026-09-02, where `disabled` and
+  `reasoning_effort` were ignored), GA `hy4` and `hy4-flash` now **support
+  disabling thinking**. Both `reasoning_effort: "none"` and
+  `thinking: {"type":"disabled"}` produce `reasoning_content = ""` and
+  `reasoning_tokens = 0` (`enable_thinking: false` is still ignored).
+  `reasoning_effort` also differentiates `low` versus `high`.
+- **CLAT routing policy**: foreground chat presets for Hy continue to send no
+  thinking parameters (using server-default thinking with no `Shift+Tab`
+  ladder). One-shot internal text tasks (Git commit message generation,
+  session naming/summaries/suggestions, and quota activation probes) resolve
+  to the vendor's light companion (`hy4-flash`) when no custom utility profile
+  is configured and send `reasoning_effort: "none"` to disable thinking on
+  `hy4` and `hy4-flash`. The eight Hy Common third-party models have not been
+  re-probed with a Common-plan key, so they keep conservative fallback
+  shaping (`low` when supported) and rely on `hy4-flash` companion routing
+  plus diff-scaled output limits.
 - `max_tokens` is enforced (a 64-token request finishes with `length` at
-  exactly 64) but has no schema upper bound; the longest observed natural
-  completion is 44,240 tokens, so the output limit is pinned at 65,536.
+  exactly 64; a 1024-token thinking request can exhaust the budget before
+  emitting body text) and has no schema upper bound; the longest observed
+  natural completion is 44,240 tokens, so the output limit is pinned at
+  65,536.
 - The context window follows the official 1M total-window figure (the same
   pinning style as GLM). The interface decomposes it into roughly 960K input
   plus 64K output, which is exactly what the probe observed: prompts of
