@@ -1915,18 +1915,31 @@ do not read or write the old attempt-budget file. Requests use short excerpts
 of recent messages, so a long assistant reply cannot crowd out the user's
 recent intent. Cancellation, request deadlines, and output-size bounds remain.
 
-Naming, suggestion, and Git commit-message generation requests are one-shot
-internal text requests with their own shape, independent of the main agent
-loop's thinking settings: built-in presets resolve to their same-vendor light
-companion model (such as `hy4-flash`, `deepseek-flash`, `glm-5.3-flash`,
-`kimi-for-coding`, or `qwen3.8-flash`) when no custom utility profile is set,
-never send a `thinking` object, disable thinking (`reasoning_effort: "none"`)
-on models verified to support it, and otherwise lower an existing
-`reasoning_effort` to `low` when supported. Git commit-message generation
-scales its `max_tokens` ceiling with the staged diff size (1024 / 2048 / 4096
-when thinking is disabled; 2048 / 4096 / 8192 when thinking cannot be
-disabled, clamped by the model's output limit and a third of its context window) so
-large diffs do not truncate before emitting text.
+All one-shot auxiliary text tasks — **continuous naming**, **session
+summaries**, **manual prompt suggestions**, **automatic followups**, and **Git
+commit-message generation** — share one unified three-part policy independent of
+the main agent loop's thinking settings:
+
+1. **Prefer the vendor's light companion model**: when no custom utility profile
+   is set, built-in presets resolve to their same-vendor, same-endpoint light
+   companion model (such as `hy4-flash`, `deepseek-flash`, `glm-5.3-flash`,
+   `kimi-for-coding`, `qwen3.8-flash`, or `deepseek-v4.1-flash` on OpenCode Go)
+   while keeping credentials locked to the exact active entry endpoint.
+2. **Disable thinking when supported, otherwise fall back to `low`**: requests
+   never send a `thinking` object; models verified to support disabling thinking
+   receive `reasoning_effort: "none"`, while other models lower an existing
+   `reasoning_effort` to `low` when their tier ladder supports it.
+3. **Scale the `max_tokens` ceiling with input size and thinking state** (always
+   clamped by the model's `output_limit` and one third of its context window):
+   - **Continuous naming**: `512` when thinking is disabled; `1024` (≤ 2,000
+     chars) or `2048` (> 2,000 chars) when thinking remains active.
+   - **Session summaries, manual suggestions, and automatic followups**: `768`
+     (≤ 2,000 chars) or `1024` (> 2,000 chars) when thinking is disabled;
+     `2048` / `4096` when thinking remains active.
+   - **Git commit-message generation**: `1024` / `2048` / `4096` across small
+     (≤ 5 files and ≤ 200 lines), medium (≤ 15 files and ≤ 800 lines), and large
+     staged diffs when thinking is disabled; `2048` / `4096` / `8192` when
+     thinking remains active.
 
 When an active naming or suggestion request fails, one bounded evidence line is
 appended to `~/.clat/utility-log.jsonl` and the frontends show the same

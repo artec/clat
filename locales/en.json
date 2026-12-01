@@ -1633,7 +1633,7 @@
   "tui.preset_description_hy-k3": "Moonshot K3 on the Hy common plan (auto context cache, reads images)",
   "tui.preset_description_hy-minimax-m3": "MiniMax M3 reasoning model on the Hy common plan (reads images)",
   "tui.preset_description_hy-minimax-m3.1-flash": "MiniMax fast sparse-attention model on the Hy common plan (reads images)",
-  "tui.preset_description_hy4": "Tencent Hunyuan flagship model (always-on thinking)",
+  "tui.preset_description_hy4": "Tencent Hunyuan flagship model via Hy Token Plan",
   "tui.preset_description_k3": "Moonshot K3 via Kimi Coding membership (auto context cache)",
   "tui.preset_description_kimi-for-coding": "Efficient Kimi Code companion for routine coding work",
   "tui.preset_description_k3.1-pro": "Moonshot flagship via Kimi Coding membership (auto context cache)",

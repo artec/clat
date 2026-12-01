@@ -98,14 +98,11 @@ impl UtilityModel for DefaultUtilityModel {
         let (config, credentials) = self
             .route(primary, primary_credentials)
             .ok_or(UtilityFailure::RouteUnavailable)?;
-        // AG-DOGFOOD-6（TITLE-1/SUG-1 根因）：utility 请求是一次性小请求，
-        // 不复用主 agent 循环的思考档位——内置预设全部是思考不可关闭的
-        // 推理模型（DeepSeek/GLM 官方 "Disabling reasoning is no longer
-        // supported"），带着 `thinking: enabled` + `effort: high` 和
-        // 32/96 的 max_tokens 去请求，思考 token 先耗尽预算，流以
-        // length 终止且无正文，标题/建议静默为空。整形为任务级形态：
-        // 不发 thinking 对象（交由服务端默认）、effort 收敛到 low、预算
-        // 放宽到思考后仍有正文余量。
+        // 与 Git 提交说明生成共用统一辅助规则：
+        // 1. 优先经 `resolve_utility_companion` 路由至同厂商轻量伴生模型（如 flash）；
+        // 2. 经 `internal_text_config` 优先关闭思考（`reasoning_effort: "none"`），
+        //    不支持或未实测模型移除 `thinking` 对象并收敛到 `low`；
+        // 3. 按输入对话量及是否已关闭思考动态分配输出上限，防止思考耗尽预算导致空响应。
         let config = crate::model::internal_text_config(&config);
         let response = request(
             &self.providers,
@@ -169,7 +166,7 @@ fn request(
     let items = [crate::model::ModelItem::user_text(conversation.to_owned())];
     let tools: [crate::tool::ToolDefinition; 0] = [];
     let options = ModelOptions {
-        output_limit: Some(output_limit(task)),
+        output_limit: Some(output_limit(task, config, conversation)),
         ..ModelOptions::default()
     };
     let request_cancel = cancel.child_with_deadline(std::time::Instant::now() + DEADLINE);
@@ -272,15 +269,29 @@ fn summary_instructions(locale: crate::i18n::Locale, include_title: bool) -> Str
     )
 }
 
-fn output_limit(task: UtilityTask) -> u32 {
-    match task {
-        // 预算必须覆盖"低档思考 + 一行正文"：思考不可关闭的模型上，
-        // 32/96 会被思考 token 耗尽（TITLE-1/SUG-1 根因）。
-        UtilityTask::SessionTitle => 512,
-        UtilityTask::PromptSuggestion
-        | UtilityTask::Followups
-        | UtilityTask::SessionSummary { .. } => 768,
-    }
+/// 辅助请求输入对话长度达到该字符数阈值时，视为较长上下文并放宽一档输出上限。
+const LONG_CONVERSATION_CHARS: usize = 2000;
+
+/// 按任务类型、输入对话量及是否已关闭思考，通过统一规则计算输出上限。
+fn output_limit(task: UtilityTask, config: &ModelConfig, conversation: &str) -> u32 {
+    let long_input = conversation.chars().count() > LONG_CONVERSATION_CHARS;
+    let (off_limit, on_limit) = match (task, long_input) {
+        (UtilityTask::SessionTitle, false) => (512, 1024),
+        (UtilityTask::SessionTitle, true) => (512, 2048),
+        (
+            UtilityTask::PromptSuggestion
+            | UtilityTask::Followups
+            | UtilityTask::SessionSummary { .. },
+            false,
+        ) => (768, 2048),
+        (
+            UtilityTask::PromptSuggestion
+            | UtilityTask::Followups
+            | UtilityTask::SessionSummary { .. },
+            true,
+        ) => (1024, 4096),
+    };
+    crate::model::internal_text_output_limit(config, off_limit, on_limit, config.max_context_tokens)
 }
 
 pub(crate) fn resolve_default(primary: &ModelConfig) -> ModelConfig {
@@ -333,7 +344,11 @@ mod tests {
         }
         // 官方双入口（GLM Z.ai 与 Qwen 千问站）走伴生模型时必须严格保留原入口端点。
         for (main, entry_endpoint, expected) in [
-            ("glm-5.4", "https://api.z.ai/api/coding/paas/v4", "glm-5.3-flash"),
+            (
+                "glm-5.4",
+                "https://api.z.ai/api/coding/paas/v4",
+                "glm-5.3-flash",
+            ),
             (
                 "qwen4-max",
                 crate::presets::QWEN_TOKEN_PLAN_QIANWEN_ENDPOINT,
@@ -347,5 +362,63 @@ mod tests {
             assert_eq!(utility.preset.as_deref(), Some(expected));
             assert_eq!(utility.endpoint, entry_endpoint);
         }
+    }
+
+    #[test]
+    fn utility_output_limit_scales_with_conversation_length_and_thinking_mode() {
+        let short = "User: fix login bug";
+        let long = "a".repeat(LONG_CONVERSATION_CHARS + 1);
+
+        let mut hy = ModelConfig::default();
+        preset_by_id("hy4").unwrap().apply(&mut hy);
+        let hy_off = crate::model::internal_text_config(&resolve_default(&hy));
+        assert_eq!(output_limit(UtilityTask::SessionTitle, &hy_off, short), 512);
+        assert_eq!(output_limit(UtilityTask::SessionTitle, &hy_off, &long), 512);
+        assert_eq!(
+            output_limit(UtilityTask::PromptSuggestion, &hy_off, short),
+            768
+        );
+        assert_eq!(
+            output_limit(UtilityTask::PromptSuggestion, &hy_off, &long),
+            1024
+        );
+        assert_eq!(
+            output_limit(
+                UtilityTask::SessionSummary {
+                    locale: crate::i18n::Locale::Simplified,
+                    include_title: true,
+                },
+                &hy_off,
+                &long,
+            ),
+            1024
+        );
+
+        let mut haiku = ModelConfig::default();
+        preset_by_id("opencode-claude-haiku-5-5")
+            .unwrap()
+            .apply(&mut haiku);
+        let haiku_low = crate::model::internal_text_config(&resolve_default(&haiku));
+        assert_eq!(
+            output_limit(UtilityTask::SessionTitle, &haiku_low, short),
+            1024
+        );
+        assert_eq!(
+            output_limit(UtilityTask::SessionTitle, &haiku_low, &long),
+            2048
+        );
+        assert_eq!(
+            output_limit(UtilityTask::Followups, &haiku_low, short),
+            2048
+        );
+        assert_eq!(
+            output_limit(UtilityTask::Followups, &haiku_low, &long),
+            4096
+        );
+
+        // 受模型 output_limit 与三分之一上下文窗口约束。
+        let mut small = haiku_low.clone();
+        small.max_context_tokens = Some(3000);
+        assert_eq!(output_limit(UtilityTask::Followups, &small, &long), 1000);
     }
 }

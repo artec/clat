@@ -354,7 +354,10 @@ pub(crate) fn supports_internal_thinking_off(config: &ModelConfig) -> bool {
         ModelVendor::Kimi => model == "kimi-for-coding",
         ModelVendor::Qwen => model == "qwen3.8-flash",
         ModelVendor::OpenCode => {
-            matches!(model, "deepseek-v4.1-flash" | "glm-5.3-flash" | "gpt-6-luna")
+            matches!(
+                model,
+                "deepseek-v4.1-flash" | "glm-5.3-flash" | "gpt-6-luna"
+            )
         }
         ModelVendor::Other => false,
     }
@@ -412,4 +415,25 @@ pub(crate) fn internal_text_config(config: &ModelConfig) -> ModelConfig {
         }
     }
     shaped
+}
+
+/// 一次性内部辅助文本任务（持续命名、会话摘要、提示词建议、轮末建议、Git 提交说明）
+/// 的统一输出上限计算：按是否已关闭思考选取对应预算，并受模型自身 `output_limit`
+/// 与上下文窗口三分之一钳制（防止小窗口输入证据被挤空）。
+pub(crate) fn internal_text_output_limit(
+    config: &ModelConfig,
+    thinking_off_limit: u32,
+    thinking_on_limit: u32,
+    context_window: Option<u32>,
+) -> u32 {
+    let target = if is_internal_thinking_disabled(config) {
+        thinking_off_limit
+    } else {
+        thinking_on_limit
+    };
+    let clamped = target.min(config.output_limit.unwrap_or(target));
+    match context_window {
+        Some(window) => clamped.min(window / 3).max(1),
+        None => clamped,
+    }
 }

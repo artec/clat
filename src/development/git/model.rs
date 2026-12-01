@@ -114,8 +114,9 @@ impl GitModel {
     }
 }
 
-/// 根据暂存改动规模（文件数与增删行数）和是否已关闭思考，动态分配 commit message
-/// 的输出上限：小改动保持紧凑，大改动适当放宽；无法关闭思考的模型额外留出思考预算，
+/// 根据暂存改动规模（文件数与增删行数）和是否已关闭思考，通过统一的
+/// `internal_text_output_limit` 动态分配 commit message 的输出上限：
+/// 小改动保持紧凑，大改动适当放宽；无法关闭思考的模型额外留出思考预算，
 /// 避免大 diff 触发 `max_tokens` 截断导致空响应。
 pub(super) fn commit_output_limit(
     staged: &[super::staged::StagedFile],
@@ -127,17 +128,12 @@ pub(super) fn commit_output_limit(
         .iter()
         .map(super::staged::StagedFile::changed_lines)
         .sum();
-    let thinking_off = crate::model::is_internal_thinking_disabled(config);
-    let target = match (file_count, changed_lines, thinking_off) {
-        (0..=5, 0..=200, true) => 1024,
-        (0..=15, 0..=800, true) => 2048,
-        (_, _, true) => 4096,
-        (0..=5, 0..=200, false) => 2048,
-        (0..=15, 0..=800, false) => 4096,
-        (_, _, false) => 8192,
+    let (off_limit, on_limit) = match (file_count, changed_lines) {
+        (0..=5, 0..=200) => (1024, 2048),
+        (0..=15, 0..=800) => (2048, 4096),
+        _ => (4096, 8192),
     };
-    let model_cap = config.output_limit.unwrap_or(target);
-    target.min(model_cap).min(window / 3)
+    crate::model::internal_text_output_limit(config, off_limit, on_limit, Some(window))
 }
 
 fn commit_instructions(language: &str, preferences: &str) -> String {

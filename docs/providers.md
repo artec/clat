@@ -449,7 +449,8 @@ Thinking behavior on `tokenhub.tencentmaas.com/plan/v3`:
   `hy4` and `hy4-flash`. The eight Hy Common third-party models have not been
   re-probed with a Common-plan key, so they keep conservative fallback
   shaping (`low` when supported) and rely on `hy4-flash` companion routing
-  plus diff-scaled output limits.
+  plus input-scaled output limits (across naming, summaries, suggestions,
+  followups, and Git commit-message generation).
 - `max_tokens` is enforced (a 64-token request finishes with `length` at
   exactly 64; a 1024-token thinking request can exhaust the budget before
   emitting body text) and has no schema upper bound; the longest observed
