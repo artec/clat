@@ -38,3 +38,27 @@ test('usage reads do not change the selected conversation or its draft and side 
   const after=await page.evaluate(async()=>{const info=await rpc('workbench.info',{});return info.session;});
   expect(after.id).toBe(before.id);expect(after.committed_seq).toBe(before.committed_seq);
 });
+
+test('output speed gauge stays icon-only, scales to session peak, and opens its detail popover',async({page})=>{
+  await openWorkbench(page,hostInfo('success'));
+  await page.evaluate(()=>CLATI18n.setLanguage('en'));
+  const trigger=page.locator('#output-speed');
+  const popover=page.locator('.speed-popover');
+  await expect(trigger).toBeVisible(LIVE);
+  expect((await trigger.textContent()).trim()).toBe('');
+  await trigger.click();
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText('Waiting for output');
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+
+  await page.locator('#prompt').fill('Measure speed telemetry');
+  await page.locator('#send').click();
+  await expect.poll(()=>trigger.getAttribute('data-ratio'),LIVE).toBe('100');
+  await trigger.click();
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText('tok/s');
+  await expect(popover).toContainText('100% of session peak');
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+});

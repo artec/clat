@@ -63,6 +63,8 @@ test('resources and the conversation files tool share the open editor and unsave
     await expect(resources.locator('#file-browser')).toBeVisible();
     await editor.getByRole('searchbox').fill('global-extension-example');
     await editor.getByRole('treeitem',{name:'global-extension-example.md'}).click();
+    await expect(editor.locator('.editor-markdown-preview')).toContainText('Original on disk', LIVE);
+    await editor.locator('[data-md-mode="source"]').click();
     await expect(content).toContainText('Original on disk', LIVE);
     await content.fill('Unsaved in the shared editor');
     const section=resources.locator('#resource-section');
@@ -308,7 +310,7 @@ test('resources quote a checked project snapshot back into the retained conversa
     const row = editor.getByRole('treeitem',{name:'resource-architecture-example.md'});
     await editor.getByRole('searchbox').fill('resource-architecture-example');
     await row.click();
-    await expect(editor.locator('.cm-content')).toHaveText('Original resource snapshot', LIVE);
+    await expect(editor.locator('.editor-markdown-preview')).toContainText('Original resource snapshot', LIVE);
     await row.click({button:'right'});
     await page.locator('[role=menuitem][data-action=quote]').click();
     await expect(page.locator('#prompt')).toBeVisible();

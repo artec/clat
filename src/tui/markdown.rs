@@ -15,41 +15,149 @@ use crate::tui::theme;
 
 pub(crate) fn render_markdown(text: &str, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
+    let normalized = text.replace("\r\n", "\n");
+    let raw_lines: Vec<&str> = normalized.split('\n').collect();
     let mut lines = Vec::new();
-    let mut in_code = false;
-    let mut code_lines: Vec<String> = Vec::new();
-    // 表格块：连续 `|` 开头的行；块结束时若第二行是分隔行则按表格
-    // 渲染，否则退化为普通段落（GFM 宽松失败路径）。
-    let mut table_lines: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    // 文档起始 YAML Frontmatter 转为紧凑暗灰元信息行，避免误判为水平线。
+    if let Some((entries, next_index)) = parse_frontmatter(&raw_lines) {
+        push_frontmatter(&mut lines, &entries, width);
+        start = next_index;
+    }
 
-    for raw in text.split('\n') {
-        if let Some(_fence) = raw.trim_start().strip_prefix("```") {
-            flush_table(&mut lines, &std::mem::take(&mut table_lines), width);
-            if in_code {
-                flush_code_block(&mut lines, &code_lines, width);
+    let mut code_fence: Option<(char, usize, String)> = None;
+    let mut code_lines: Vec<String> = Vec::new();
+    let mut table_lines: Vec<String> = Vec::new();
+    let mut quote_lines: Vec<String> = Vec::new();
+
+    for raw in &raw_lines[start..] {
+        if let Some((fence_ch, fence_len, _)) = &code_fence {
+            if is_closing_fence(raw, *fence_ch, *fence_len) {
+                let (_, _, lang) = code_fence.take().expect("checked");
+                flush_code_block(&mut lines, &code_lines, &lang, width);
                 code_lines.clear();
-                in_code = false;
             } else {
-                in_code = true;
+                code_lines.push((*raw).to_owned());
             }
             continue;
         }
-        if in_code {
-            code_lines.push(raw.to_owned());
+        if let Some((fence_ch, fence_len, lang)) = parse_opening_fence(raw) {
+            flush_table(&mut lines, &std::mem::take(&mut table_lines), width);
+            flush_quote_block(&mut lines, &std::mem::take(&mut quote_lines), width);
+            code_fence = Some((fence_ch, fence_len, lang));
             continue;
         }
         if raw.trim_start().starts_with('|') {
+            flush_quote_block(&mut lines, &std::mem::take(&mut quote_lines), width);
             table_lines.push(raw.trim().to_owned());
             continue;
         }
         flush_table(&mut lines, &std::mem::take(&mut table_lines), width);
+        if raw.trim_start().starts_with('>') {
+            quote_lines.push((*raw).to_owned());
+            continue;
+        }
+        flush_quote_block(&mut lines, &std::mem::take(&mut quote_lines), width);
         render_block_line(raw, width, &mut lines);
     }
     flush_table(&mut lines, &table_lines, width);
-    if in_code {
-        flush_code_block(&mut lines, &code_lines, width);
+    flush_quote_block(&mut lines, &quote_lines, width);
+    if let Some((_, _, lang)) = code_fence {
+        flush_code_block(&mut lines, &code_lines, &lang, width);
     }
     lines
+}
+
+fn parse_opening_fence(raw: &str) -> Option<(char, usize, String)> {
+    let trimmed = raw.trim_start();
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&ch| ch == first).count();
+    if count < 3 {
+        return None;
+    }
+    let info = trimmed[count..].trim();
+    // 反引号围栏的 info 字符串不能包含反引号（避免误伤行内代码段）。
+    if first == '`' && info.contains('`') {
+        return None;
+    }
+    let lang = info
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    Some((first, count, lang))
+}
+
+fn is_closing_fence(raw: &str, fence_ch: char, min_len: usize) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() >= min_len && trimmed.chars().all(|ch| ch == fence_ch)
+}
+
+fn parse_frontmatter(raw_lines: &[&str]) -> Option<(Vec<(String, String)>, usize)> {
+    if raw_lines.first().map(|s| s.trim()) != Some("---") {
+        return None;
+    }
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for (idx, raw) in raw_lines.iter().enumerate().skip(1) {
+        let trimmed = raw.trim();
+        if trimmed == "---" {
+            return (!entries.is_empty()).then_some((entries, idx + 1));
+        }
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(item) = trimmed.strip_prefix("- ") {
+            if let Some(last) = entries.last_mut() {
+                if !last.1.is_empty() {
+                    last.1.push_str(", ");
+                }
+                last.1.push_str(strip_yaml_quotes(item.trim()));
+                continue;
+            }
+            return None;
+        }
+        let (key, value) = trimmed.split_once(':')?;
+        let key = key.trim();
+        if key.is_empty()
+            || !key
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        {
+            return None;
+        }
+        entries.push((key.to_owned(), strip_yaml_quotes(value.trim()).to_owned()));
+    }
+    None
+}
+
+fn strip_yaml_quotes(value: &str) -> &str {
+    if value.len() >= 2
+        && ((value.starts_with('"') && value.ends_with('"'))
+            || (value.starts_with('\'') && value.ends_with('\'')))
+    {
+        &value[1..value.len() - 1]
+    } else {
+        value
+    }
+}
+
+fn push_frontmatter(lines: &mut Vec<Line<'static>>, entries: &[(String, String)], width: usize) {
+    let style = theme::style(theme::Role::Frontmatter);
+    for (key, value) in entries {
+        let text = if value.is_empty() {
+            format!("{key}:")
+        } else {
+            format!("{key}: {value}")
+        };
+        lines.extend(wrap_styled(vec![(text, style)], width));
+    }
+    lines.push(Line::from(Span::styled(
+        "─".repeat(width),
+        theme::style(theme::Role::Faint),
+    )));
 }
 
 /// 表格块出口：结构合法（首行表头、次行分隔行）→ 网格渲染；否则逐行
@@ -243,9 +351,18 @@ fn render_table(rows: &[String], width: usize) -> Option<Vec<Line<'static>>> {
 
 /// Renders a fenced code block as a solid, softly highlighted rectangle:
 /// each line is padded to the full width so the background reads as one
-/// block. Lines longer than the width are left to the widget to clip
-/// (code is never re-wrapped).
-fn flush_code_block(lines: &mut Vec<Line<'static>>, code: &[String], width: usize) {
+/// block. When a language label is present, a compact header row is shown
+/// above the code lines.
+fn flush_code_block(lines: &mut Vec<Line<'static>>, code: &[String], lang: &str, width: usize) {
+    if !lang.is_empty() {
+        let header = format!(" {lang}");
+        let used = UnicodeWidthStr::width(header.as_str());
+        let padding = " ".repeat(width.saturating_sub(used));
+        lines.push(Line::from(Span::styled(
+            format!("{header}{padding}"),
+            theme::style(theme::Role::CodeHeader),
+        )));
+    }
     let style = theme::style(theme::Role::Code);
     for line in code {
         let used = UnicodeWidthStr::width(line.as_str());
@@ -260,23 +377,12 @@ fn render_block_line(raw: &str, width: usize, lines: &mut Vec<Line<'static>>) {
         lines.push(Line::from(""));
         return;
     }
-    if let Some(rest) = trimmed.strip_prefix("### ") {
-        push_heading(lines, rest, width, 3);
+    let lead = trimmed.trim_start();
+    if let Some((level, rest)) = parse_heading(lead) {
+        push_heading(lines, rest, width, level);
         return;
     }
-    if let Some(rest) = trimmed.strip_prefix("## ") {
-        push_heading(lines, rest, width, 2);
-        return;
-    }
-    if let Some(rest) = trimmed.strip_prefix("# ") {
-        push_heading(lines, rest, width, 1);
-        return;
-    }
-    if let Some(rest) = trimmed.strip_prefix("> ") {
-        push_blockquote(lines, rest, width);
-        return;
-    }
-    if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+    if is_horizontal_rule(lead) {
         let rule = "─".repeat(width);
         lines.push(Line::from(Span::styled(
             rule,
@@ -284,188 +390,427 @@ fn render_block_line(raw: &str, width: usize, lines: &mut Vec<Line<'static>>) {
         )));
         return;
     }
-    if let Some(rest) = trimmed
-        .strip_prefix("- ")
-        .or_else(|| trimmed.strip_prefix("* "))
-        .or_else(|| trimmed.strip_prefix("+ "))
-        .or_else(|| trimmed.strip_prefix("• "))
-        .or_else(|| strip_ordered_prefix(trimmed))
-    {
-        push_list_item(lines, rest, width);
+    if let Some(item) = parse_list_item(trimmed) {
+        push_list_item(lines, item, width);
         return;
     }
     let segments = parse_inline(trimmed);
     lines.extend(wrap_styled(segments, width));
 }
 
-fn strip_ordered_prefix(text: &str) -> Option<&str> {
-    let (number, rest) = text.split_once(". ")?;
-    (!number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit())).then_some(rest)
+fn is_horizontal_rule(lead: &str) -> bool {
+    let compact: String = lead.chars().filter(|ch| !ch.is_whitespace()).collect();
+    compact.len() >= 3
+        && (compact.chars().all(|ch| ch == '-')
+            || compact.chars().all(|ch| ch == '*')
+            || compact.chars().all(|ch| ch == '_'))
+}
+
+fn parse_heading(lead: &str) -> Option<(u8, &str)> {
+    let hashes = lead.chars().take_while(|&ch| ch == '#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = lead[hashes..].strip_prefix(' ')?;
+    let cleaned = rest.trim_end_matches('#').trim_end();
+    (!cleaned.is_empty()).then_some((hashes as u8, cleaned))
+}
+
+enum ListMarker<'a> {
+    Bullet(usize),
+    Ordered(&'a str),
+    Task { done: bool },
+}
+
+struct ParsedListItem<'a> {
+    indent_levels: usize,
+    marker: ListMarker<'a>,
+    body: &'a str,
+}
+
+fn parse_list_item(raw: &str) -> Option<ParsedListItem<'_>> {
+    let leading_spaces = raw
+        .chars()
+        .take_while(|&ch| ch == ' ' || ch == '\t')
+        .map(|ch| if ch == '\t' { 2 } else { 1 })
+        .sum::<usize>();
+    let indent_levels = (leading_spaces / 2).min(4);
+    let trimmed = raw.trim_start();
+
+    if let Some(rest) = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .or_else(|| trimmed.strip_prefix("+ "))
+        .or_else(|| trimmed.strip_prefix("• "))
+    {
+        if let Some(task_body) = rest.strip_prefix("[ ] ") {
+            return Some(ParsedListItem {
+                indent_levels,
+                marker: ListMarker::Task { done: false },
+                body: task_body,
+            });
+        }
+        if let Some(task_body) = rest
+            .strip_prefix("[x] ")
+            .or_else(|| rest.strip_prefix("[X] "))
+        {
+            return Some(ParsedListItem {
+                indent_levels,
+                marker: ListMarker::Task { done: true },
+                body: task_body,
+            });
+        }
+        return Some(ParsedListItem {
+            indent_levels,
+            marker: ListMarker::Bullet(indent_levels),
+            body: rest,
+        });
+    }
+    let (number, rest) = trimmed.split_once(". ")?;
+    if !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()) {
+        return Some(ParsedListItem {
+            indent_levels,
+            marker: ListMarker::Ordered(number),
+            body: rest,
+        });
+    }
+    None
 }
 
 fn push_heading(lines: &mut Vec<Line<'static>>, text: &str, width: usize, level: u8) {
     let style = match level {
         1 => theme::style(theme::Role::HeadingPrimary),
-        _ => theme::style(theme::Role::Heading),
+        2 => theme::style(theme::Role::Heading),
+        3 => theme::style(theme::Role::HeadingTertiary),
+        _ => theme::style(theme::Role::HeadingSubtle),
     };
     let segments: Vec<(String, Style)> = parse_inline(text)
         .into_iter()
-        .map(|(text, _)| (text, style))
+        .map(|(text, seg_style)| {
+            let combined = if seg_style == Style::default() {
+                style
+            } else {
+                style.patch(seg_style)
+            };
+            (text, combined)
+        })
         .collect();
     lines.extend(wrap_styled(segments, width));
 }
 
-fn push_blockquote(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
-    let style = theme::style(theme::Role::QuoteText);
-    let bar = Span::styled("▎ ", theme::style(theme::Role::QuoteBar));
-    let segments: Vec<(String, Style)> = parse_inline(text)
-        .into_iter()
-        .map(|(text, _)| (text, style))
-        .collect();
-    for line in wrap_styled(segments, width.saturating_sub(2)) {
-        let mut spans = vec![bar.clone()];
-        spans.extend(line.spans);
-        lines.push(Line::from(spans));
+fn parse_alert_marker(line: &str) -> Option<(theme::Role, &'static str)> {
+    match line.trim().to_ascii_uppercase().as_str() {
+        "[!NOTE]" => Some((theme::Role::AlertInfo, "ℹ NOTE")),
+        "[!TIP]" => Some((theme::Role::AlertTip, "✦ TIP")),
+        "[!IMPORTANT]" => Some((theme::Role::AlertImportant, "★ IMPORTANT")),
+        "[!WARNING]" => Some((theme::Role::AlertWarning, "▲ WARNING")),
+        "[!CAUTION]" => Some((theme::Role::AlertCaution, "✖ CAUTION")),
+        _ => None,
     }
 }
 
-fn push_list_item(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
-    let bullet = Span::styled("• ", theme::style(theme::Role::ListBullet));
-    let indent = Span::raw("  ");
-    let segments = parse_inline(text);
-    for (i, line) in wrap_styled(segments, width.saturating_sub(2))
+fn strip_quote_depth(raw: &str) -> (usize, &str) {
+    let mut rest = raw.trim_start();
+    let mut depth = 0usize;
+    while let Some(after) = rest.strip_prefix('>') {
+        depth += 1;
+        rest = after.strip_prefix(' ').unwrap_or(after).trim_start();
+        if !rest.starts_with('>') {
+            break;
+        }
+    }
+    (depth.max(1), rest)
+}
+
+fn flush_quote_block(lines: &mut Vec<Line<'static>>, raw_quotes: &[String], width: usize) {
+    if raw_quotes.is_empty() {
+        return;
+    }
+    let first = strip_quote_depth(&raw_quotes[0]);
+    if first.0 == 1
+        && let Some((role, label)) = parse_alert_marker(first.1)
+    {
+        let alert_style = theme::style(role);
+        let bar = Span::styled("▎ ", alert_style);
+        lines.push(Line::from(vec![
+            bar.clone(),
+            Span::styled(label, alert_style),
+        ]));
+        for raw in &raw_quotes[1..] {
+            let (_, body) = strip_quote_depth(raw);
+            if body.is_empty() {
+                lines.push(Line::from(vec![bar.clone()]));
+                continue;
+            }
+            for line in wrap_styled(parse_inline(body), width.saturating_sub(2)) {
+                let mut spans = vec![bar.clone()];
+                spans.extend(line.spans);
+                lines.push(Line::from(spans));
+            }
+        }
+        return;
+    }
+
+    let quote_style = theme::style(theme::Role::QuoteText);
+    let bar_style = theme::style(theme::Role::QuoteBar);
+    for raw in raw_quotes {
+        let (depth, body) = strip_quote_depth(raw);
+        let prefix = "▎ ".repeat(depth);
+        let prefix_width = depth * 2;
+        if body.is_empty() {
+            lines.push(Line::from(Span::styled(
+                prefix.trim_end().to_owned(),
+                bar_style,
+            )));
+            continue;
+        }
+        let segments: Vec<(String, Style)> = parse_inline(body)
+            .into_iter()
+            .map(|(text, seg_style)| {
+                let combined = if seg_style == Style::default() {
+                    quote_style
+                } else {
+                    quote_style.patch(seg_style)
+                };
+                (text, combined)
+            })
+            .collect();
+        for line in wrap_styled(segments, width.saturating_sub(prefix_width)) {
+            let mut spans = vec![Span::styled(prefix.clone(), bar_style)];
+            spans.extend(line.spans);
+            lines.push(Line::from(spans));
+        }
+    }
+}
+
+fn push_list_item(lines: &mut Vec<Line<'static>>, item: ParsedListItem<'_>, width: usize) {
+    let base_indent = "  ".repeat(item.indent_levels);
+    let (marker_text, marker_style, dim_body) = match item.marker {
+        ListMarker::Bullet(0) => (
+            "• ".to_owned(),
+            theme::style(theme::Role::ListBullet),
+            false,
+        ),
+        ListMarker::Bullet(1) => (
+            "◦ ".to_owned(),
+            theme::style(theme::Role::ListBullet),
+            false,
+        ),
+        ListMarker::Bullet(_) => (
+            "▪ ".to_owned(),
+            theme::style(theme::Role::ListBullet),
+            false,
+        ),
+        ListMarker::Ordered(num) => (
+            format!("{num}. "),
+            theme::style(theme::Role::ListBullet),
+            false,
+        ),
+        ListMarker::Task { done: false } => {
+            ("☐ ".to_owned(), theme::style(theme::Role::TaskTodo), false)
+        }
+        ListMarker::Task { done: true } => {
+            ("☑ ".to_owned(), theme::style(theme::Role::TaskDone), true)
+        }
+    };
+    let prefix_cols =
+        UnicodeWidthStr::width(base_indent.as_str()) + UnicodeWidthStr::width(marker_text.as_str());
+    let hang = " ".repeat(prefix_cols);
+    let segments: Vec<(String, Style)> = if dim_body {
+        let dim = theme::style(theme::Role::Dim);
+        parse_inline(item.body)
+            .into_iter()
+            .map(|(text, seg_style)| (text, dim.patch(seg_style)))
+            .collect()
+    } else {
+        parse_inline(item.body)
+    };
+    for (i, line) in wrap_styled(segments, width.saturating_sub(prefix_cols))
         .into_iter()
         .enumerate()
     {
-        // 折行续行用悬挂缩进对齐首行文本，不再重复 bullet——否则一个
-        // 列表项在 CJK 折行后看起来像多个。
-        let marker = if i == 0 {
-            bullet.clone()
+        let mut spans = if i == 0 {
+            let mut first = Vec::new();
+            if !base_indent.is_empty() {
+                first.push(Span::raw(base_indent.clone()));
+            }
+            first.push(Span::styled(marker_text.clone(), marker_style));
+            first
         } else {
-            indent.clone()
+            vec![Span::raw(hang.clone())]
         };
-        let mut spans = vec![marker];
         spans.extend(line.spans);
         lines.push(Line::from(spans));
     }
 }
 
-/// Splits a paragraph into styled segments: `` `code` ``, `**bold**`,
-/// `*italic*`, `[label](url)`, and plain text. Unclosed or empty
-/// constructs fall back to plain text so a stray `*` never eats the rest
-/// of the message.
+/// Splits a paragraph into styled segments: `` `code` ``, `` ``code`` ``,
+/// `***bold italic***`, `**bold**`, `__bold__`, `*italic*`, `_italic_`,
+/// `~~strike~~`, `[label](url)`, `![alt](url)`, backslash escapes, and plain
+/// text. Unclosed or empty constructs fall back to plain text so a stray
+/// delimiter never eats the rest of the message.
 fn parse_inline(text: &str) -> Vec<(String, Style)> {
     let base = Style::default();
-    let bold = theme::style(theme::Role::Bold);
-    let italic = theme::style(theme::Role::Italic);
-    let code = theme::style(theme::Role::Code);
-    let link = theme::style(theme::Role::Link);
-
     let mut segments: Vec<(String, Style)> = Vec::new();
     let mut plain = String::new();
-    let mut chars = text.chars().peekable();
+    let mut offset = 0usize;
 
-    while let Some(ch) = chars.next() {
-        match ch {
-            '*' if chars.peek() == Some(&'*') => {
-                chars.next(); // consume the second '*' of the opening pair
-                let mut candidate = String::from("**");
-                let mut closed = false;
-                while let Some(c) = chars.next() {
-                    candidate.push(c);
-                    if c == '*' && chars.peek() == Some(&'*') {
-                        candidate.push(chars.next().expect("peeked"));
-                        closed = true;
-                        break;
-                    }
-                }
-                // Only slice when closed: the closing delimiter guarantees
-                // the byte indices sit on character boundaries, even with
-                // multi-byte CJK content inside.
-                let inner = closed.then(|| &candidate[2..candidate.len() - 2]);
-                if let Some(inner) = inner.filter(|inner| !inner.is_empty()) {
-                    flush_plain(&mut plain, &mut segments, base);
-                    segments.push((inner.to_owned(), bold));
-                } else {
-                    plain.push_str(&candidate);
-                }
-            }
-            '*' => {
-                let mut candidate = String::from('*');
-                let mut closed = false;
-                for c in chars.by_ref() {
-                    candidate.push(c);
-                    if c == '*' {
-                        closed = true;
-                        break;
-                    }
-                }
-                let inner = closed.then(|| &candidate[1..candidate.len() - 1]);
-                if let Some(inner) = inner.filter(|inner| !inner.is_empty()) {
-                    flush_plain(&mut plain, &mut segments, base);
-                    segments.push((inner.to_owned(), italic));
-                } else {
-                    plain.push_str(&candidate);
-                }
-            }
-            '`' => {
-                let mut candidate = String::from('`');
-                let mut closed = false;
-                for c in chars.by_ref() {
-                    candidate.push(c);
-                    if c == '`' {
-                        closed = true;
-                        break;
-                    }
-                }
-                let inner = closed.then(|| &candidate[1..candidate.len() - 1]);
-                if let Some(inner) = inner.filter(|inner| !inner.is_empty()) {
-                    flush_plain(&mut plain, &mut segments, base);
-                    segments.push((inner.to_owned(), code));
-                } else {
-                    plain.push_str(&candidate);
-                }
-            }
-            '[' => {
-                let mut candidate = String::from('[');
-                let mut label_closed = false;
-                for c in chars.by_ref() {
-                    candidate.push(c);
-                    if c == ']' {
-                        label_closed = true;
-                        break;
-                    }
-                }
-                if label_closed && chars.peek() == Some(&'(') {
-                    candidate.push(chars.next().expect("peeked"));
-                    let mut link_closed = false;
-                    for c in chars.by_ref() {
-                        candidate.push(c);
-                        if c == ')' {
-                            link_closed = true;
-                            break;
-                        }
-                    }
-                    if link_closed {
-                        let label = candidate[1..]
-                            .split(']')
-                            .next()
-                            .unwrap_or_default()
-                            .to_owned();
-                        if !label.is_empty() {
-                            flush_plain(&mut plain, &mut segments, base);
-                            segments.push((label, link));
-                            continue;
-                        }
-                    }
-                }
-                plain.push_str(&candidate);
-            }
-            other => plain.push(other),
+    while offset < text.len() {
+        let rest = &text[offset..];
+        let prev_char = text[..offset].chars().next_back();
+        if let Some((consumed, content, style)) = try_parse_inline_token(rest, prev_char) {
+            flush_plain(&mut plain, &mut segments, base);
+            segments.push((content, style));
+            offset += consumed;
+            continue;
         }
+        let ch = rest.chars().next().expect("non-empty");
+        if ch == '\\'
+            && let Some(next_ch) = rest[1..].chars().next()
+            && is_escapable_punctuation(next_ch)
+        {
+            plain.push(next_ch);
+            offset += 1 + next_ch.len_utf8();
+            continue;
+        }
+        plain.push(ch);
+        offset += ch.len_utf8();
     }
     flush_plain(&mut plain, &mut segments, base);
     segments
+}
+
+fn is_escapable_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        '\\' | '*' | '_' | '`' | '~' | '[' | ']' | '(' | ')' | '!'
+    )
+}
+
+fn try_parse_inline_token(rest: &str, prev_char: Option<char>) -> Option<(usize, String, Style)> {
+    if rest.starts_with('`') {
+        return try_parse_code_span(rest);
+    }
+    if rest.starts_with("***") {
+        let style = theme::style(theme::Role::Bold).patch(theme::style(theme::Role::Italic));
+        return try_parse_delimited(rest, "***", style, false, prev_char);
+    }
+    if rest.starts_with("**") {
+        return try_parse_delimited(
+            rest,
+            "**",
+            theme::style(theme::Role::Bold),
+            false,
+            prev_char,
+        );
+    }
+    if rest.starts_with("__") {
+        return try_parse_delimited(rest, "__", theme::style(theme::Role::Bold), true, prev_char);
+    }
+    if rest.starts_with("~~") {
+        return try_parse_delimited(
+            rest,
+            "~~",
+            theme::style(theme::Role::Strikethrough),
+            false,
+            prev_char,
+        );
+    }
+    if rest.starts_with('*') {
+        return try_parse_delimited(
+            rest,
+            "*",
+            theme::style(theme::Role::Italic),
+            false,
+            prev_char,
+        );
+    }
+    if rest.starts_with('_') {
+        return try_parse_delimited(
+            rest,
+            "_",
+            theme::style(theme::Role::Italic),
+            true,
+            prev_char,
+        );
+    }
+    if rest.starts_with("![") {
+        return try_parse_link(&rest[1..], true).map(|(n, label, style)| (n + 1, label, style));
+    }
+    if rest.starts_with('[') {
+        return try_parse_link(rest, false);
+    }
+    None
+}
+
+fn try_parse_code_span(rest: &str) -> Option<(usize, String, Style)> {
+    let ticks = rest.chars().take_while(|&ch| ch == '`').count();
+    let delim = &rest[..ticks];
+    let after = &rest[ticks..];
+    let end = after.find(delim)?;
+    let inner = &after[..end];
+    if inner.is_empty() {
+        return None;
+    }
+    let cleaned = if ticks > 1 && inner.starts_with(' ') && inner.ends_with(' ') && inner.len() >= 2
+    {
+        &inner[1..inner.len() - 1]
+    } else {
+        inner
+    };
+    Some((
+        ticks + end + ticks,
+        cleaned.to_owned(),
+        theme::style(theme::Role::Code),
+    ))
+}
+
+fn try_parse_delimited(
+    rest: &str,
+    delim: &str,
+    style: Style,
+    word_boundary: bool,
+    prev_char: Option<char>,
+) -> Option<(usize, String, Style)> {
+    if word_boundary && prev_char.is_some_and(|ch| ch.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let after = rest.strip_prefix(delim)?;
+    let mut search = 0usize;
+    while let Some(rel) = after[search..].find(delim) {
+        let end = search + rel;
+        let inner = &after[..end];
+        let next_after = after[end + delim.len()..].chars().next();
+        let boundary_ok =
+            !word_boundary || !next_after.is_some_and(|ch| ch.is_ascii_alphanumeric());
+        if !inner.is_empty() && boundary_ok {
+            return Some((delim.len() * 2 + end, inner.to_owned(), style));
+        }
+        search = end + delim.len();
+    }
+    None
+}
+
+fn try_parse_link(rest: &str, is_image: bool) -> Option<(usize, String, Style)> {
+    let after_open = rest.strip_prefix('[')?;
+    let label_end = after_open.find(']')?;
+    let label = &after_open[..label_end];
+    let after_label = &after_open[label_end + 1..];
+    let after_paren = after_label.strip_prefix('(')?;
+    let url_end = after_paren.find(')')?;
+    let consumed = 1 + label_end + 2 + url_end + 1;
+    if is_image {
+        let shown = if label.is_empty() {
+            "[image]".to_owned()
+        } else {
+            format!("[{label}]")
+        };
+        return Some((consumed, shown, theme::style(theme::Role::Faint)));
+    }
+    if label.is_empty() {
+        return None;
+    }
+    Some((consumed, label.to_owned(), theme::style(theme::Role::Link)))
 }
 
 fn flush_plain(plain: &mut String, segments: &mut Vec<(String, Style)>, style: Style) {
@@ -903,5 +1248,111 @@ mod tests {
                 "continuation must hang-indent, not repeat the bullet: {line}"
             );
         }
+    }
+
+    #[test]
+    fn renders_h1_through_h6_with_distinct_roles_and_inline_code() {
+        let text = "# One\n## Two\n### Three `cmd`\n#### Four\n##### Five\n###### Six";
+        let lines = render_markdown(text, 40);
+        let plain: Vec<String> = lines.iter().map(plain_text).collect();
+        assert_eq!(
+            plain,
+            vec!["One", "Two", "Three cmd", "Four", "Five", "Six"]
+        );
+        assert_eq!(
+            styles_of(&lines[0])[0],
+            theme::style(theme::Role::HeadingPrimary)
+        );
+        assert_eq!(styles_of(&lines[1])[0], theme::style(theme::Role::Heading));
+        assert_eq!(
+            styles_of(&lines[2])[0],
+            theme::style(theme::Role::HeadingTertiary)
+        );
+        assert_eq!(
+            styles_of(&lines[3])[0],
+            theme::style(theme::Role::HeadingSubtle)
+        );
+        assert!(
+            lines[2]
+                .spans
+                .iter()
+                .any(|s| s.content == "cmd" && s.style.bg == Some(code_bg()))
+        );
+    }
+
+    #[test]
+    fn renders_nested_ordered_and_task_lists() {
+        let text = "1. first\n2. second\n  - nested bullet\n    - deeper bullet\n- [ ] todo item\n- [x] done item";
+        let lines = render_markdown(text, 40);
+        let plain: Vec<String> = lines.iter().map(plain_text).collect();
+        assert_eq!(
+            plain,
+            vec![
+                "1. first",
+                "2. second",
+                "  ◦ nested bullet",
+                "    ▪ deeper bullet",
+                "☐ todo item",
+                "☑ done item",
+            ]
+        );
+        assert_eq!(styles_of(&lines[4])[0], theme::style(theme::Role::TaskTodo));
+        assert_eq!(styles_of(&lines[5])[0], theme::style(theme::Role::TaskDone));
+    }
+
+    #[test]
+    fn renders_github_alerts_and_nested_quotes() {
+        let text = "> [!WARNING]\n> Watch **this** carefully\n\n> outer\n> > inner";
+        let lines = render_markdown(text, 40);
+        let plain: Vec<String> = lines.iter().map(plain_text).collect();
+        assert_eq!(plain[0], "▎ ▲ WARNING");
+        assert_eq!(
+            styles_of(&lines[0])[1],
+            theme::style(theme::Role::AlertWarning)
+        );
+        assert_eq!(plain[1], "▎ Watch this carefully");
+        assert!(
+            lines[1]
+                .spans
+                .iter()
+                .any(|s| s.content == "this" && s.style.add_modifier.contains(Modifier::BOLD))
+        );
+        assert!(plain.iter().any(|l| l == "▎ outer"));
+        assert!(plain.iter().any(|l| l == "▎ ▎ inner"));
+    }
+
+    #[test]
+    fn renders_fenced_code_language_header_and_tilde_fence() {
+        let text = "```rust\nlet x = 1;\n```\n~~~sh\necho ok\n~~~";
+        let lines = render_markdown(text, 20);
+        assert_eq!(plain_text(&lines[0]), " rust               ");
+        assert_eq!(
+            styles_of(&lines[0])[0],
+            theme::style(theme::Role::CodeHeader)
+        );
+        assert_eq!(plain_text(&lines[1]), "let x = 1;          ");
+        assert_eq!(plain_text(&lines[2]), " sh                 ");
+        assert_eq!(plain_text(&lines[3]), "echo ok             ");
+    }
+
+    #[test]
+    fn renders_frontmatter_and_inline_strikethrough_escapes_and_snake_case() {
+        let text = "---\ntitle: \"Guide\"\ntags:\n  - rust\n  - tui\n---\nkeep snake_case_name and ~~old~~ and ``a `b` c`` and \\*raw\\*";
+        let lines = render_markdown(text, 80);
+        let plain: Vec<String> = lines.iter().map(plain_text).collect();
+        assert_eq!(plain[0], "title: Guide");
+        assert_eq!(plain[1], "tags: rust, tui");
+        let body = lines.last().expect("body");
+        let body_plain = plain_text(body);
+        assert!(body_plain.contains("snake_case_name"));
+        assert!(body_plain.contains("old"));
+        assert!(body_plain.contains("a `b` c"));
+        assert!(body_plain.contains("*raw*"));
+        assert!(body.spans.iter().any(|s| s.content == "old" && s.style.add_modifier.contains(Modifier::CROSSED_OUT)));
+        assert!(
+            body.spans
+                .iter()
+                .any(|s| s.content == "a `b` c" && s.style.bg == Some(code_bg()))
+        );
     }
 }

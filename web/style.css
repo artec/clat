@@ -296,16 +296,20 @@ button:disabled { cursor: default; opacity: .45; }
 .rich-text > :first-child { margin-top: 0; }
 .rich-text > :last-child { margin-bottom: 0; }
 .rich-text p { margin: 0 0 .8em; white-space: pre-wrap; }
-.rich-text h2, .rich-text h3, .rich-text h4, .rich-text h5 { margin: 1.15em 0 .45em; color: var(--text); font-weight: 500; line-height: 1.45; letter-spacing: normal; }
+.rich-text h1, .rich-text h2, .rich-text h3, .rich-text h4, .rich-text h5, .rich-text h6 { margin: 1.15em 0 .45em; color: var(--text); font-weight: 500; line-height: 1.45; letter-spacing: normal; }
+.rich-text h1 { font-size: 20px; }
 .rich-text h2 { font-size: 17px; }
 .rich-text h3 { font-size: 15px; }
 .rich-text h4, .rich-text h5 { font-size: var(--text-size-reading); }
+.rich-text h6 { font-size: var(--text-size-secondary); color: var(--text-muted); }
 .rich-text ul, .rich-text ol { margin: .25em 0 .85em; padding-left: 1.55em; }
 .rich-text li { padding-left: .12em; margin: .2em 0; }
 .rich-text blockquote { margin: .65em 0 .85em; padding: .18em 0 .18em .9em; border-left: 2px solid var(--signal); color: var(--text-muted); }
 .rich-text pre { max-width: 100%; margin: .65em 0 .9em; padding: 13px 15px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-input); font: var(--text-size-code)/1.7 var(--font-mono); white-space: pre; }
 .rich-text pre code { padding: 0; border: 0; border-radius: 0; background: none; font: inherit; }
-.rich-text :not(pre) > code { padding: .12em .36em; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-input); font: 1em/1.6 var(--font-mono); }
+.rich-text :not(pre) > code { padding: .12em .38em; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-input); font: .88em/1.5 var(--font-mono); }
+.rich-text kbd { display: inline-block; padding: .08em .38em; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; background: var(--surface-raised); font: 500 .84em/1.35 var(--font-mono); }
+.rich-text mark { padding: .06em .28em; border-radius: 3px; background: color-mix(in oklab, var(--warning) 28%, transparent); color: inherit; }
 .rich-text a { color: var(--signal); text-decoration-thickness: 1px; text-underline-offset: .18em; overflow-wrap:anywhere; }
 .rich-text hr { height: 1px; margin: 1em 0; border: 0; background: var(--line-strong); }
 .rich-text .table-scroll { max-width: 100%; margin: .7em 0 1em; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); }

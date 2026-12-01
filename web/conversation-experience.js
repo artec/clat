@@ -1,4 +1,5 @@
 let liveMessageBase=Infinity, liveMessageNodes=[];
+let composerBeam=null, outputSpeed=null;
 /* Conversation-only presentation. Core owns timestamps, usage and followup admission. */
 function experienceText(key, params = {}) { return CLATI18n.msg(`experience.${key}`, params); }
 function formatMessageTime(time, now = Date.now()) {
@@ -40,7 +41,11 @@ function installConversationExperience() {
     status.hidden = !text || ['web.running','web.task_completed_send_a_message_to_continue','web.completed_send_a_message_to_continue','web.idle','web.run_completed_send_a_message_to_continue'].includes(dom['run-state'].dataset.presentation);
   });
   observer.observe(dom['run-state'], {subtree:true,childList:true,attributes:true});
-  installUsagePopover(row.querySelector('.composer-actions'));
+  const actions = row.querySelector('.composer-actions');
+  installUsagePopover(actions);
+  outputSpeed = installOutputSpeedPopover(actions);
+  composerBeam = installComposerBeam(shell);
+  composerBeam.setActive(Boolean(state.runActive && context.isActive()));
   installComposerPermissions();
   installModelPickerPopup();
   installComposerGoalBar();

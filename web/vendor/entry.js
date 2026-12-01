@@ -4,7 +4,8 @@ import {keymap} from '@codemirror/view';
 import {indentWithTab} from '@codemirror/commands';
 import {openSearchPanel} from '@codemirror/search';
 import {indentUnit} from '@codemirror/language';
-import {formatFor,formatList,support} from './languages.js';
+import {highlightTree,tagHighlighter,tags} from '@lezer/highlight';
+import {formatByLanguage,formatFor,formatList,support} from './languages.js';
 import {theme,highlighting,inferIndent,indentGuides} from './editor-theme.js';
 import {MergeView,unifiedMergeView,goToNextChunk,goToPreviousChunk} from '@codemirror/merge';
 import {Terminal} from '@xterm/xterm';
@@ -55,4 +56,50 @@ function terminal(parent,settings={}){
   try{term.loadAddon(renderer);}catch(error){renderer.dispose();console.warn('[CLAT] Canvas terminal renderer unavailable; using DOM rendering',error);}
   return {term,fit:balancedTerminalFit(term,fit),search,destroy:()=>term.dispose()};
 }
-globalThis.CLATDevelopmentWidgets={editor,diff,terminal,formatFor,formats:formatList,parseMarkdown:text=>marked.parse(text,{gfm:true})};
+// 复用与编辑器一致的词法标签映射，输出纯文本切片供预览层安全渲染（不拼接 HTML）。
+const previewHighlighter=tagHighlighter([
+  {tag:[tags.keyword,tags.modifier,tags.controlKeyword],class:'keyword'},
+  {tag:[tags.string,tags.special(tags.string),tags.regexp],class:'string'},
+  {tag:tags.comment,class:'comment'},
+  {tag:[tags.number,tags.bool,tags.null],class:'number'},
+  {tag:[tags.function(tags.variableName),tags.function(tags.propertyName)],class:'function'},
+  {tag:[tags.typeName,tags.className,tags.namespace],class:'type'},
+  {tag:[tags.propertyName,tags.attributeName],class:'property'},
+  {tag:[tags.operator,tags.punctuation],class:'operator'},
+  {tag:tags.heading,class:'heading'},
+  {tag:tags.link,class:'link'},
+]);
+function highlightCode(code,lang=''){
+  const text=String(code??'');
+  const format=formatByLanguage(lang);
+  if(!text||!format||format.id==='text'||text.length>50000){
+    return {id:format?.id||'',name:format?.name||'',tokens:null};
+  }
+  const langSupport=support(format.id);
+  const parser=langSupport?.language?.parser;
+  if(!parser||typeof parser.parse!=='function'){
+    return {id:format.id,name:format.name,tokens:null};
+  }
+  const tokens=[];
+  const push=(slice,kind)=>{
+    if(!slice)return;
+    const prev=tokens[tokens.length-1];
+    if(prev&&prev.kind===kind)prev.text+=slice;
+    else tokens.push({text:slice,kind});
+  };
+  let pos=0;
+  try{
+    const tree=parser.parse(text);
+    highlightTree(tree,previewHighlighter,(from,to,classes)=>{
+      if(from>pos)push(text.slice(pos,from),null);
+      const kind=classes?classes.split(/\s+/)[0]||null:null;
+      push(text.slice(from,to),kind);
+      pos=to;
+    });
+    if(pos<text.length)push(text.slice(pos),null);
+  }catch(_){
+    return {id:format.id,name:format.name,tokens:null};
+  }
+  return {id:format.id,name:format.name,tokens};
+}
+globalThis.CLATDevelopmentWidgets={editor,diff,terminal,formatFor,formatByLanguage,formats:formatList,highlightCode,parseMarkdown:text=>marked.parse(text,{gfm:true})};

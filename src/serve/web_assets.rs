@@ -165,8 +165,23 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "application/javascript",
     ),
     (
+        "/development-editor-markdown-reader.js",
+        include_bytes!("../../web/development/editor-markdown-reader.js"),
+        "application/javascript",
+    ),
+    (
         "/development-editor-markdown.js",
         include_bytes!("../../web/development/editor-markdown.js"),
+        "application/javascript",
+    ),
+    (
+        "/composer-beam.js",
+        include_bytes!("../../web/composer-beam.js"),
+        "application/javascript",
+    ),
+    (
+        "/output-speed.js",
+        include_bytes!("../../web/output-speed.js"),
         "application/javascript",
     ),
     (
@@ -579,6 +594,7 @@ const PROJECT_MODULES: &[&str] = &[
     "/development-settings.js",
     "/development-editor-ui.js",
     "/development-editor-tree.js",
+    "/development-editor-markdown-reader.js",
     "/development-editor-markdown.js",
     "/development-editor.js",
     "/development-file-actions.js",
@@ -592,6 +608,8 @@ const PROJECT_MODULES: &[&str] = &[
     "/workspace-tools.js",
     "/composer-popovers.js",
     "/composer-permissions.js",
+    "/composer-beam.js",
+    "/output-speed.js",
     "/rail-allowance.js",
     "/authorization-settings.js",
     "/conversation-experience.js",

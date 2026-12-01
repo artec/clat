@@ -72,7 +72,7 @@ test('a first-message file snapshot is linked to its committed message and bookm
   const resources=page.locator('#resources-dialog');
   await page.click('#nav-resources');await resources.getByRole('searchbox').fill('navigation-reference');
   await resources.getByRole('treeitem',{name:'navigation-reference.md'}).click();
-  await expect(resources.locator('.cm-content')).toContainText('Exact navigation snapshot',LIVE);
+  await expect(resources.locator('.editor-markdown-preview')).toContainText('Exact navigation snapshot',LIVE);
   await resources.getByRole('treeitem',{name:'navigation-reference.md'}).click({button:'right'});
   await page.locator('[role=menuitem][data-action=quote]').click();
   await expect(page.locator('#prompt')).toHaveValue(/Exact navigation snapshot/);

@@ -84,12 +84,41 @@ function createEditorLayout(actions){
   const bar=el('header','dev-editor-toolbar'),breadcrumb=el('nav','dev-editor-path');CLATI18n.attribute(breadcrumb,'aria-label',()=>devText('file_path'));
   const back=navigationIcon(()=>workflowText('back_to_list'),'previous',()=>{delete node.dataset.detail;});back.classList.add('editor-list-back');
   const tools=el('div','editor-tools');
+  const mdTools=el('div','md-toolbar-controls hidden');
+  const modeGroup=el('div','md-mode-switch');
+  modeGroup.setAttribute('role','group');
+  CLATI18n.attribute(modeGroup,'aria-label',()=>devText('markdown_mode'));
+  const modeButtons={};
+  for(const [mode,key,icon] of [['reading','markdown_reading','book-open'],['split','markdown_split','panel'],['source','markdown_source','code']]){
+    const btn=el('button','md-mode-button');
+    btn.type='button';
+    btn.dataset.mdMode=mode;
+    btn.setAttribute('aria-pressed','false');
+    btn.append(svgIcon(icon),el('span','',()=>devText(key)));
+    CLATI18n.attribute(btn,'title',()=>devText(key));
+    btn.onclick=()=>actions.setMarkdownMode?.(mode);
+    modeButtons[mode]=btn;
+    modeGroup.append(btn);
+  }
+  const outlineBtn=navigationIcon(()=>devText('markdown_outline'),'task-list',()=>actions.toggleOutline?.());
+  outlineBtn.classList.add('md-outline-toggle');
+  outlineBtn.setAttribute('aria-pressed','false');
+  mdTools.append(modeGroup,outlineBtn);
   registerView(node,{sidebar,actions:()=>[viewAction('save','save',()=>devText('save'),()=>actions.save(),true,actions.canSave),viewAction('save-all','save-all',()=>devText('save_all'),()=>actions.saveAll(),true,actions.canSaveAll),viewAction('find','search',()=>devText('find'),()=>actions.find(),true,actions.canFind)]});
-  const menu=navigationIcon(()=>devText('file_actions'),'more',()=>editorPopup(actions.menu(),menu));tools.append(menu);bar.append(back,breadcrumb,tools);
+  const menu=navigationIcon(()=>devText('file_actions'),'more',()=>editorPopup(actions.menu(),menu));tools.append(mdTools,menu);bar.append(back,breadcrumb,tools);
   const mount=el('div','dev-editor-mount'),footer=el('footer','editor-statusbar');detail.append(tabs,bar,mount,footer);node.append(sidebar,detail);
+  const syncMarkdownToolbar=({visible=false,mode='source',outlineOpen=false}={})=>{
+    mdTools.classList.toggle('hidden',!visible);
+    if(!visible)return;
+    for(const [key,btn] of Object.entries(modeButtons)){
+      btn.setAttribute('aria-pressed',String(key===mode));
+    }
+    outlineBtn.hidden=mode==='source';
+    outlineBtn.setAttribute('aria-pressed',String(Boolean(outlineOpen)));
+  };
   const syncProjectName=()=>{CLATI18n.bind(root.querySelector('strong'),'textContent',editorProjectName);const title=mount.querySelector('.editor-empty>strong');if(title)CLATI18n.bind(title,'textContent',editorProjectName);};
   window.addEventListener('clat:workbench-updated',syncProjectName);window.addEventListener('clat:projects-updated',syncProjectName);
-  return {node,sidebar,query,list,status,detail,tabs,toolbar:bar,mount,breadcrumb,footer,root};
+  return {node,sidebar,query,list,status,detail,tabs,toolbar:bar,mount,breadcrumb,footer,root,syncMarkdownToolbar};
 }
 function createEditorTab(doc,activate,closeDoc,render){
   const row=el('div','dev-file-tab'),button=el('button','editor-tab-label'),name=el('span','editor-tab-name'),meta=el('small'),dirty=el('span','editor-dirty');
@@ -138,6 +167,17 @@ function installEditorLifecycle(api){
   CLATI18n.onChange(()=>{api.view()?.setPhrases(devEditorPhrases());api.updateStatus();});
   window.addEventListener('clat:workbench-updated',()=>{if(api.active()&&devAvailable())void api.refresh();});
   window.addEventListener('focus',()=>{if(api.active()&&devAvailable())void api.recheck();});
-  document.addEventListener('keydown',event=>{if(!api.active()||!context.isActive()||!(event.metaKey||event.ctrlKey)||event.key.toLowerCase()!=='s')return;event.preventDefault();event.stopImmediatePropagation();if(event.shiftKey)void api.saveAll();else void api.save(api.selected());},{capture:true});
+  document.addEventListener('keydown',event=>{
+    if(!api.active()||!context.isActive()||!(event.metaKey||event.ctrlKey))return;
+    const key=event.key.toLowerCase();
+    if(key==='s'){
+      event.preventDefault();event.stopImmediatePropagation();
+      if(event.shiftKey)void api.saveAll();else void api.save(api.selected());
+    }else if(key==='m'&&event.shiftKey&&api.toggleMarkdownMode?.()){
+      event.preventDefault();event.stopImmediatePropagation();
+    }else if(key==='f'&&!event.shiftKey&&api.openPreviewFind?.()){
+      event.preventDefault();event.stopImmediatePropagation();
+    }
+  },{capture:true});
   setInterval(()=>{if(api.active()&&context.isActive()&&devAvailable())void api.recheck(true);},2500);
 }

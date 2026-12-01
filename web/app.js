@@ -1284,6 +1284,7 @@ function handleLive(event) {
     }
     case 'model_requested':
       runActivity.set(CLATI18n.msg('web.thinking_in_progress'));
+      outputSpeed?.onModelRequested(event);
       // ORDER-LIVE-1/O1：不急开回复气泡——气泡由首个正文/reasoning 增量懒
       // 开（无正文的纯工具步不产生空气泡）；气泡位置因此落在它之前的
       // 工具卡之后，保持因果顺序。重试（无 model_responded 分隔）继续追
@@ -1295,6 +1296,7 @@ function handleLive(event) {
       // ORDER-LIVE-1/O1：气泡懒开仅由带内容的增量触发——tool_call_completed
       // 等非正文帧不得开空气泡（无正文的纯工具步不渲染回复项）。
       const inner = event.event || {};
+      outputSpeed?.onModelStream(inner);
       if (inner.type === 'text_delta' || inner.type === 'refusal_delta') {
         runActivity.set(CLATI18n.msg('round.responding'));
         ensureAssistant().appendBody(inner.delta || '');
@@ -1306,6 +1308,7 @@ function handleLive(event) {
       break;
     }
     case 'model_responded':
+      outputSpeed?.onModelResponded();
       if (state.run && state.run.assistant) {
         state.run.assistant.finishReasoning();
         state.run.assistant.finishBody();
@@ -1377,6 +1380,7 @@ function handleLive(event) {
 function finishRun(event) {
   hideActiveRewind();
   invalidateSuggestion();
+  outputSpeed?.onRunFinished(event);
   if (state.run && state.run.assistant) {
     state.run.assistant.finishReasoning();
     state.run.assistant.finishBody();
@@ -1426,6 +1430,7 @@ function onSubscribed(ctl) {
   if (ctl && Object.prototype.hasOwnProperty.call(ctl, 'session_id')) {
     state.sessionId = ctl.session_id || null;
   }
+  outputSpeed?.onSessionChange(state.sessionId);
   renderConversationSummary();
   syncContextUsageReader();
   conversationRounds.scope(state.sessionId);
@@ -3483,6 +3488,7 @@ function syncSuggestionControl() {
 
 function syncInteractionControls() {
   const locked = state.switching || state.compactionActive || state.desktopUpdateLocked || state.composerDraftLoading;
+  composerBeam?.setActive(Boolean(state.runActive && context.isActive()));
   syncInputSubmitButtons();
   syncComposerGoal();
   dom.prompt.disabled = locked;

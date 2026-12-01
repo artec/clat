@@ -140,7 +140,7 @@ test('FS-1 bounded real file preview, stale refusal and fixed range quote preser
   const row = resources.getByRole('treeitem', {name:'quote-中文.md'});
   await resources.getByRole('searchbox').fill('quote-中文');
   await row.click();
-  await expect(resources.locator('.cm-content')).toContainText('# original', LIVE);
+  await expect(resources.locator('.editor-markdown-preview')).toContainText('original', LIVE);
 
   const snapshot = await page.evaluate(() => rpc('files.preview', {path:'quote-中文.md',start_line:2,end_line:2}));
   expect(snapshot.content).toBe('line two');
@@ -153,10 +153,12 @@ test('FS-1 bounded real file preview, stale refusal and fixed range quote preser
   await expect(page.locator('#prompt')).toHaveValue('existing draft');
   await resources.locator('.resource-section-row').hover();
   await resources.locator('.resource-section-actions').getByRole('button',{name:'Refresh',exact:true}).click();
-  await expect(resources.locator('.cm-content')).toContainText('new second', LIVE);
+  await expect(resources.locator('.editor-markdown-preview')).toContainText('new second', LIVE);
 
+  await resources.locator('[data-md-mode="source"]').click();
   await page.setViewportSize({ width: 390, height: 844 });
   const editor = resources.locator('.cm-content');
+  await expect(editor).toContainText('new second', LIVE);
   await editor.getByText('new second',{exact:true}).click();
   await page.keyboard.press('Home');
   await page.keyboard.press('Shift+End');
@@ -220,9 +222,9 @@ test('file editor previews GitHub README markup and project images without activ
   const resources = page.locator('#resources-dialog');
   await resources.getByRole('searchbox').fill('preview-README.md');
   await resources.getByRole('treeitem', {name:'preview-README.md'}).click();
-  await resources.locator('.dev-editor-toolbar').getByRole('button', {name:'File actions'}).click();
-  await page.locator('[role=menuitem][data-action=markdown_preview]').click();
   const preview = resources.locator('.editor-markdown-preview');
+  await expect(preview).toBeVisible(LIVE);
+  await expect(resources.locator('[data-md-mode="reading"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(preview.locator('td strong')).toHaveText('Formatted cell');
   await expect(preview.locator('td br')).toHaveCount(1);
   await expect(preview.locator('del')).toHaveText('Deprecated');
@@ -239,6 +241,55 @@ test('file editor previews GitHub README markup and project images without activ
   await expect(preview.getByRole('heading', {name:'💡 选择理由'})).toBeFocused();
   await preview.getByRole('link', {name:'Linked file'}).click();
   await expect(resources.locator('.cm-content')).toHaveText('linked document');
+});
+
+test('markdown reading mode supports frontmatter, alerts, syntax highlight, outline, split and find', async ({ page }) => {
+  const root = await open(page);
+  await page.evaluate(() => CLATI18n.setLanguage('en'));
+  fs.writeFileSync(path.join(root, 'article-guide.md'), [
+    '---',
+    'title: "Architecture Guide"',
+    'tags: [rust, web]',
+    '---',
+    '',
+    '# Overview',
+    '',
+    '> [!WARNING]',
+    '> Remember to validate inputs.',
+    '',
+    '## Code Sample',
+    '',
+    '```rust',
+    'fn hello() -> usize { 42 }',
+    '```',
+  ].join('\n'));
+  await page.click('#nav-resources');
+  const resources = page.locator('#resources-dialog');
+  await resources.getByRole('searchbox').fill('article-guide.md');
+  await resources.getByRole('treeitem', {name:'article-guide.md'}).click();
+  const preview = resources.locator('.editor-markdown-preview');
+  await expect(preview).toBeVisible(LIVE);
+  await expect(preview.locator('.md-frontmatter')).toContainText('Architecture Guide');
+  await expect(preview.locator('.md-alert[data-alert="warning"]')).toContainText('Remember to validate inputs.');
+  await expect(preview.locator('pre code')).toHaveText('fn hello() -> usize { 42 }');
+  await expect(preview.locator('.md-code-block .dev-tok-keyword')).toHaveText('fn');
+  // 打开大纲并验证章节项
+  const outlineBtn = resources.locator('.md-outline-toggle');
+  if ((await outlineBtn.getAttribute('aria-pressed')) !== 'true') await outlineBtn.click();
+  await expect(resources.locator('.md-toc')).toBeVisible();
+  await expect(resources.locator('.md-toc-item')).toHaveCount(2);
+  // 预览内查找
+  await page.keyboard.press('ControlOrMeta+f');
+  const findBar = resources.locator('.md-find-bar');
+  await expect(findBar).toBeVisible();
+  await findBar.locator('input').fill('validate');
+  await expect(preview.locator('.md-find-hit')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(findBar).toBeHidden();
+  // 切换分屏模式，源码与预览同时存在
+  await resources.locator('[data-md-mode="split"]').click();
+  await expect(resources.locator('.cm-content')).toContainText('# Overview', LIVE);
+  await expect(resources.locator('.md-split-preview .editor-markdown-preview')).toBeVisible();
 });
 
 test('UX-4 archiving the current conversation jumps to a fresh one; archived restore keeps content', async ({ page }) => {

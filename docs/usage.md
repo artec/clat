@@ -934,13 +934,19 @@ controls described below; its Enter and Esc behavior differs from terminal steer
 Clicking the permission icon opens a popup with the current mode and all three
 permission descriptions. Select Read Only or Project Write to apply it directly;
 Full Access requires confirming its warning and applying the change inside the
-same popup. Only context usage previews on hover or keyboard focus; clicking
-pins that preview. Add, permission, model/thinking and pending-message popups
-open on click or explicit keyboard activation, and remain open when the pointer
-leaves. Click the trigger again, click outside or press Esc to close; Esc closes
-the popup before stopping a running task. Model/thinking is centered above its
-trigger. Context compaction uses an explicit button inside the context popup
-when recommended.
+same popup. Context usage and the adjacent output-speed gauge icon preview on hover or
+keyboard focus; clicking pins that preview. The output-speed gauge stays icon-only and
+scales its dial and needle to the current session's peak output rate (100%), showing
+live/latest throughput, peak and average speed, first-token latency, output totals and a
+recent throughput sparkline inside its popup (live streaming uses incremental estimates
+and calibrates from provider usage after each response). While a run is active, the
+composer border animates a soft rotating multi-color glow (falling back to a static
+highlight under `prefers-reduced-motion`). Add, permission, model/thinking and
+pending-message popups open on click or explicit keyboard activation, and remain open
+when the pointer leaves. Click the trigger again, click outside or press Esc to close;
+Esc closes the popup before stopping a running task. Model/thinking is centered above its
+trigger. Context compaction uses an explicit button inside the context popup when
+recommended.
 
 Cancellation is acknowledged immediately and actively propagated. The status
 line switches to `Cancelling…` on the keypress in both the standalone and
@@ -3844,15 +3850,20 @@ clickable path breadcrumbs and a cursor/encoding/language status bar. Single-cli
 previews a file; double-clicking or editing pins it. Folder and file menus contain
 file management, quoting and terminal actions. Search preserves the expanded tree
 when cleared. The file tree’s more menu includes **Collapse all folders** and
-unsaved-file recovery. No Outline or
-Timeline panel is shown. All saving remains manual; this interface does not run a
-formatter or rewrite indentation on open/save.
+unsaved-file recovery. No Timeline panel is shown. All saving remains manual; this
+interface does not run a formatter or rewrite indentation on open/save.
 
-Use **Markdown preview** in a `.md` file's actions menu to preview GitHub-style
-Markdown with HTML tables, centered sections, and collapsible details. Heading
-links jump within the preview, and relative document links open in the editor.
-The preview displays supported repository images up to 2 MiB each. External
-images and badges display their alternative text. Embedded scripts and arbitrary
+Markdown files (`.md`, `.markdown`, `.mdx`) open in **Reading** mode by default
+(jumping to a specific line number or opening a newly created empty file opens **Source**
+mode directly). Use the toolbar switcher (**Reading** / **Split** / **Source**, or
+`Ctrl/Cmd+Shift+M`) to switch modes without losing scroll position or edits, toggle the
+collapsible document **Outline** sidebar, or press `Ctrl/Cmd+F` to search inside the
+reading view. Reading mode renders GitHub-style Markdown including YAML frontmatter
+metadata, GitHub Alerts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`), offline
+syntax-highlighted code blocks with copy buttons, HTML tables, centered sections, and
+collapsible details. Heading links jump within the preview, and relative document links
+open in the editor. The preview displays supported repository images up to 2 MiB each.
+External images and badges display their alternative text. Embedded scripts and arbitrary
 HTML styles are excluded from the preview.
 
 The offline format registry covers common source languages (including Rust, C/C++,

@@ -3981,6 +3981,10 @@ const PUBLIC_WEB_DESTINATIONS: &[&str] = &[
     "http://localhost:3000?mode=clean",
     "http://localhost:3000/view_",
     "http://localhost:3000/",
+    // 开源声明（open-source-notices.js）的厂商主页归属引用；静态
+    // 许可证文本，非运行时目的地。
+    "https://www.rust-lang.org/",
+    "https://www.typescriptlang.org/",
 ];
 
 #[test]

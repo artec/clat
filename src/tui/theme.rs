@@ -48,13 +48,33 @@ pub(crate) enum Role {
     ScrollThumb,
     /// markdown H1。
     HeadingPrimary,
-    /// markdown H2 及以下。
+    /// markdown H2。
     Heading,
+    /// markdown H3。
+    HeadingTertiary,
+    /// markdown H4–H6。
+    HeadingSubtle,
     ListBullet,
     QuoteBar,
     QuoteText,
     /// 行内与块级代码同款。
     Code,
+    /// 代码块顶部语言标签栏（复用既有 `CODE_BG` 白名单背景）。
+    CodeHeader,
+    /// 行内删除线。
+    Strikethrough,
+    /// 任务列表已完成勾选标记。
+    TaskDone,
+    /// 任务列表未完成勾选标记。
+    TaskTodo,
+    /// GitHub Alerts 五类提示块语义色。
+    AlertInfo,
+    AlertTip,
+    AlertImportant,
+    AlertWarning,
+    AlertCaution,
+    /// YAML Frontmatter 元信息行。
+    Frontmatter,
     Link,
     /// 思考动画 spinner 的最低亮度帧（品牌例外）。
     ThinkingGlyph,
@@ -93,12 +113,41 @@ pub(crate) fn style(role: Role) -> Style {
         Role::Heading => Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
+        Role::HeadingTertiary => Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+        Role::HeadingSubtle => Style::default()
+            .fg(Color::Gray)
+            .add_modifier(Modifier::BOLD),
         Role::ListBullet => Style::default().fg(Color::Cyan),
         Role::QuoteBar => Style::default().fg(Color::Cyan),
         Role::QuoteText => Style::default()
             .fg(Color::Gray)
             .add_modifier(Modifier::ITALIC),
         Role::Code => Style::default().fg(CODE_FG).bg(CODE_BG),
+        Role::CodeHeader => Style::default()
+            .fg(Color::DarkGray)
+            .bg(CODE_BG)
+            .add_modifier(Modifier::BOLD),
+        Role::Strikethrough => Style::default()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::CROSSED_OUT),
+        Role::TaskDone => Style::default().fg(Color::Green),
+        Role::TaskTodo => Style::default().fg(Color::DarkGray),
+        Role::AlertInfo => Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+        Role::AlertTip => Style::default()
+            .fg(Color::Green)
+            .add_modifier(Modifier::BOLD),
+        Role::AlertImportant => Style::default()
+            .fg(Color::Magenta)
+            .add_modifier(Modifier::BOLD),
+        Role::AlertWarning => Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+        Role::AlertCaution => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        Role::Frontmatter => Style::default().fg(Color::DarkGray),
         Role::Link => Style::default()
             .fg(Color::LightBlue)
             .add_modifier(Modifier::UNDERLINED),

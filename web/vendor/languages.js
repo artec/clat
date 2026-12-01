@@ -74,10 +74,20 @@ add('cmake','CMake','cmake',stream(cmake),'settings',['CMakeLists.txt']);
 add('ignore','Ignore patterns','',stream(rules.ignore),'settings',['.gitignore','.ignore','.dockerignore','.npmignore','.prettierignore','.eslintignore']);
 add('attributes','Git attributes','',stream(rules.attributes),'branch',['.gitattributes']);
 add('diff','Diff / Patch','diff patch',stream(diff),'branch');
-const aliases={js:'javascript',ts:'typescript',rs:'rust',sh:'shell',bash:'shell',zsh:'shell',csharp:'csharp','c++':'cpp',md:'markdown',yml:'yaml',py:'python',ps1:'powershell'};
+const aliases={js:'javascript',mjs:'javascript',cjs:'javascript',ts:'typescript',mts:'typescript',cts:'typescript',rs:'rust',sh:'shell',bash:'shell',zsh:'shell',fish:'shell',shellsession:'shell',console:'shell',csharp:'csharp','c#':'csharp',cs:'csharp','c++':'cpp',cxx:'cpp',cc:'cpp',md:'markdown',mdx:'markdown',yml:'yaml',py:'python',rb:'ruby',kt:'kotlin',golang:'go',ps1:'powershell',pwsh:'powershell',docker:'dockerfile',make:'makefile',plaintext:'text',plain:'text',txt:'text',text:'text'};
 const descriptions=formats.filter(f=>f.id!=='text').map(f=>LanguageDescription.of({name:f.name,alias:[f.id,...Object.keys(aliases).filter(k=>aliases[k]===f.id)],extensions:f.extensions,load:()=>Promise.resolve(support(f.id))}));
 const cached=new Map();
 export function support(id){if(!cached.has(id))cached.set(id,formats.find(f=>f.id===id)?.load()||[]);return cached.get(id);}
+// 按围栏语言标识或常见别名解析对应格式定义，供 Markdown 预览高亮复用。
+export function formatByLanguage(lang=''){
+  const key=String(lang||'').trim().toLowerCase();
+  if(!key)return null;
+  const resolved=aliases[key]||key;
+  return formats.find(f=>f.id===resolved)
+    ||formats.find(f=>f.extensions.includes(resolved))
+    ||formats.find(f=>f.name.toLowerCase()===resolved)
+    ||null;
+}
 export function formatFor(path='',text=''){
   const name=path.split(/[\\/]/).pop(),lower=name.toLowerCase();
   let format=formats.find(f=>f.names.some(n=>n.toLowerCase()===lower));

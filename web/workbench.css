@@ -169,7 +169,7 @@ html[data-native-frame="windows"] .application-toolbar { padding-right: 150px; }
 .composer-row { gap: 4px; flex-wrap: wrap; }
 .composer-actions { margin-left: auto; }
 .composer-row { --composer-icon-size: 20px; --composer-model-icon-size: 16px; --composer-control-size: 36px; }
-.composer-row :is(#composer-add, #composer-permission, #composer-plan-toggle, #context-usage, #pending-input-trigger) {
+.composer-row :is(#composer-add, #composer-permission, #composer-plan-toggle, #context-usage, #output-speed, #pending-input-trigger) {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   width: var(--composer-control-size); height: var(--composer-control-size); min-height: var(--composer-control-size);
   padding: 0; line-height: 1; vertical-align: middle;
@@ -178,7 +178,7 @@ html[data-native-frame="windows"] .application-toolbar { padding-right: 150px; }
   display: block; width: var(--composer-icon-size); height: var(--composer-icon-size); flex: none; stroke-width: 1.7;
 }
 .composer-row #composer-add > svg { width: 18px; height: 18px; }
-.composer-row :is(.usage-seat, .model-picker-seat):not([hidden]) { display: flex; align-items: center; align-self: center; }
+.composer-row :is(.usage-seat, .speed-seat, .model-picker-seat):not([hidden]) { display: flex; align-items: center; align-self: center; }
 .composer-actions .model-picker-trigger { height: var(--composer-control-size); line-height: 1; }
 .composer-actions .model-picker-trigger > svg:first-child { display: block; width: var(--composer-model-icon-size); height: var(--composer-model-icon-size); }
 .composer-actions .model-picker-trigger .picker-chevron { display: block; width: 12px; height: 12px; }
@@ -596,13 +596,54 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
 @keyframes context-compacting { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .compacting .context-ring { animation: none; background: var(--accent); } }
 
-.usage-popover, .composer-add-menu, .model-picker {
+.usage-popover, .speed-popover, .composer-add-menu, .model-picker {
   position: fixed; z-index: 100; inset: auto; margin: 0; height: auto; max-height: 65vh; overflow-y: auto;
   padding: 18px; border: 1px solid var(--line); border-radius: 14px; color: var(--text);
   background: var(--surface-raised); box-shadow: 0 12px 35px rgb(0 0 0 / 24%); backdrop-filter: none;
   font: var(--text-size-ui)/1.5 var(--font-ui); text-align: start;
 }
-.usage-popover, .model-picker { width: min(350px,calc(100vw - 24px)); }
+.usage-popover, .speed-popover, .model-picker { width: min(350px,calc(100vw - 24px)); }
+
+/* 输入框旋转流光边框（WebGL 主路径 + SVG 降级 + 减弱动态静态光晕） */
+.composer-beam-canvas { position: absolute; inset: -6px; width: calc(100% + 12px); height: calc(100% + 12px); pointer-events: none; display: block; z-index: 3; }
+.composer-beam-fallback { position: absolute; inset: -5px; width: calc(100% + 10px); height: calc(100% + 10px); pointer-events: none; overflow: visible; z-index: 3; opacity: 0; transition: opacity 420ms ease; }
+.composer-beam-fallback[data-active="true"] { opacity: 1; }
+@keyframes composer-beam-dash { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -100; } }
+.composer-beam-fallback-arc { animation: composer-beam-dash 2.8s linear infinite; }
+.composer-beam-fallback:not([data-active="true"]) .composer-beam-fallback-arc { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .composer-beam-canvas, .composer-beam-fallback { display: none; }
+  .composer-shell[data-beam-active="true"] {
+    border-color: color-mix(in oklab, var(--accent) 68%, var(--line-strong));
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent), 0 0 16px color-mix(in oklab, var(--accent) 18%, transparent);
+  }
+}
+
+/* 输出速率动态仪表盘与详情弹框 */
+.speed-seat { position: relative; flex: none; }
+.speed-trigger { position: relative; display: inline-grid; place-items: center; color: var(--text-soft); }
+.speed-gauge { display: block; flex: none; width: 19px; height: 19px; }
+.speed-gauge.unknown { opacity: .5; }
+.speed-gauge.is-streaming { color: var(--accent); }
+.speed-gauge-needle { transform-origin: 12px 13px; transform: rotate(-115deg); }
+.speed-gauge-arc { transition: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .speed-gauge-needle { transition: transform 240ms cubic-bezier(.22, 1, .36, 1); }
+  .speed-gauge-arc { transition: stroke-dasharray 240ms cubic-bezier(.22, 1, .36, 1); }
+}
+.speed-hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding-bottom: 12px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+.speed-hero-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.speed-hero-value { font-size: 20px; font-weight: 600; line-height: 1.25; color: var(--text); font-variant-numeric: tabular-nums; }
+.speed-est-tag { font-size: 11px; font-weight: 500; padding: 1px 5px; border-radius: 99px; border: 1px solid var(--line); color: var(--text-muted); vertical-align: middle; }
+.speed-hero-sub { font-size: var(--text-size-secondary); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.speed-state-badge { flex: none; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface-input); color: var(--text-muted); font-size: 11px; font-weight: 500; }
+.speed-state-badge[data-live="true"] { border-color: color-mix(in oklab, var(--accent) 45%, var(--line)); color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, var(--surface-input)); }
+.speed-spark-card { margin: 12px 0 8px; padding: 10px 10px 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-input); }
+.speed-spark-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 11.5px; }
+.speed-spark-title { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.speed-spark-meta { color: var(--text-muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.speed-spark-svg { width: 100%; height: 58px; display: block; overflow: visible; cursor: crosshair; }
+.speed-popover .speed-note { display: block; margin-top: 10px; color: var(--text-muted); font-size: var(--text-size-secondary); line-height: 1.5; }
 .model-picker > header strong { margin-top: 0; font-size: var(--text-size-ui); font-weight: 500; }
 .model-picker-group { margin: 8px 0 4px; font: 500 var(--text-size-secondary)/1.5 var(--font-ui); letter-spacing: normal; text-transform: none; }
 .model-choice { padding: 6px 8px; }

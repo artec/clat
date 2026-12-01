@@ -1,7 +1,7 @@
 {
   "sources": {
-    "entry.js": "1980b0fac9b957a70f3f9108786d262d755dc2d75439b6aa2fca999c5ae5eacd",
-    "languages.js": "3e90bd2ecc5a6ea4c2e368d503e4af040b10cfd3a28cef6cdb2b54a5a650690d",
+    "entry.js": "21ec240f87e6f2fa815c60df7d9150b911762cc89d22fbacb230085b1318ce3a",
+    "languages.js": "5d38f69bc946b8777075e08ac759ddaa94e175e2c07167252041ce096dcdb217",
     "editor-theme.js": "ad28f27d483e111839a4807e2c353339a528ebf276bc0ea3e3d9ab02e0892010",
     "notices.ts": "1c6d7efd3a32e753b6f9292bd596d4ca87016498e301af6e62d70ff29c7dad17",
     "canvas-compat.ts": "a01fd9fd321051708ace167ca43744ec60469e18c4011dd22a60b95af3ae6f51",
@@ -10,7 +10,7 @@
     "bun.lock": "db678938681ec4ade8878b74e6d56b476ac4fc444c0d11adfb881f1f46dd0182"
   },
   "files": {
-    "entry.js": "9e0ae227544413ded43fa94c36f357339bf1f7a7cb0b5a86c6b5be5a6b328003",
+    "entry.js": "f1b9f1d44eeeae7a0195e190326f12b40de756c77e5bba51c23f88deb82f3d33",
     "entry.css": "15716fc7a09e319af639a62f80c49bbe2d742c061bafa5815ee354c4907992f4"
   }
 }
