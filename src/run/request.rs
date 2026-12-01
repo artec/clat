@@ -14,7 +14,7 @@ impl RequestInputs {
             &self.items,
             &self.definitions,
         )
-        .saturating_add(self.options.request_tail_tokens())
+        .saturating_add(self.options.request_overhead_tokens())
     }
 }
 
@@ -83,12 +83,15 @@ impl Run<'_> {
             .flatten();
         let snapshot = self.runtime_context.snapshot(snapshot);
         let mut options = self.model_options.clone();
+        options.request_prefix = snapshot.request_prefix();
         options.request_tail = snapshot.request_tail(options.request_tail.as_deref());
         if !self.cancel.is_cancelled()
             && let Some(notice) = self.request_notice.as_mut().and_then(|notice| notice())
         {
             let tail = options.request_tail.get_or_insert_with(String::new);
-            tail.push('\n');
+            if !tail.is_empty() {
+                tail.push('\n');
+            }
             tail.push_str(&notice);
         }
         let instructions = self

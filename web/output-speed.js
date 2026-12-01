@@ -278,10 +278,21 @@ function outputSpeedTone(tps, streaming = false) {
   return streaming ? 'steady' : '';
 }
 
+const SPEED_GAUGE_START_DEG = -120;
+const SPEED_GAUGE_SWEEP_DEG = 240;
+// 240° 底部开口对称弧：圆心 (9, 10.5)、半径 8.0，0% 左下 (2.07, 14.50) 与 100% 右下 (15.93, 14.50) 左右绝对镜像对称。
+const SPEED_GAUGE_ARC_D = 'M 2.07 14.50 A 8 8 0 1 1 15.93 14.50';
+
+function speedGaugeAngle(ratio) {
+  if (ratio === null || !Number.isFinite(ratio)) return SPEED_GAUGE_START_DEG;
+  const clamped = Math.max(0, Math.min(1, ratio));
+  return Math.round(SPEED_GAUGE_START_DEG + clamped * SPEED_GAUGE_SWEEP_DEG);
+}
+
 function createSpeedGaugeSvg() {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
-  // 与左侧上下文圆环完全共享 18x18 视口、r=8.25 外径与 1.5px 描边粗细。
+  // 与左侧上下文圆环共享 18x18 视口与 1.5px 描边粗细，底部留 120° 对称开口呈现标准汽车仪表盘轮廓。
   svg.setAttribute('viewBox', '0 0 18 18');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
@@ -290,41 +301,39 @@ function createSpeedGaugeSvg() {
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('class', 'speed-gauge');
 
-  // 完整外圈底环（r=8.25, stroke=1.5 -> 外径精准 18.0px）。
-  const outerRing = document.createElementNS(ns, 'circle');
-  outerRing.setAttribute('cx', '9');
-  outerRing.setAttribute('cy', '9');
-  outerRing.setAttribute('r', '8.25');
-  outerRing.setAttribute('stroke-width', '1.5');
-  outerRing.setAttribute('stroke-opacity', '0.28');
-  outerRing.setAttribute('class', 'speed-gauge-track');
+  // 对称 240° 开口底轨（0% 在左下 -120°，50% 在正顶 0°，100% 在右下 +120°）。
+  const track = document.createElementNS(ns, 'path');
+  track.setAttribute('d', SPEED_GAUGE_ARC_D);
+  track.setAttribute('stroke-width', '1.5');
+  track.setAttribute('stroke-opacity', '0.28');
+  track.setAttribute('class', 'speed-gauge-track');
 
-  // 同心动态速率弧（230°：左下 -115° 顺时针扫至右下 +115°）。
-  const arcD = 'M 1.52 12.49 A 8.25 8.25 0 1 1 16.48 12.49';
+  // 同源动态速率弧（与底轨逐像素重合，随当前相对峰值顺时针扫过）。
   const fill = document.createElementNS(ns, 'path');
-  fill.setAttribute('d', arcD);
+  fill.setAttribute('d', SPEED_GAUGE_ARC_D);
   fill.setAttribute('pathLength', '100');
   fill.setAttribute('stroke-width', '1.5');
   fill.setAttribute('stroke-dasharray', '0 100');
   fill.setAttribute('class', 'speed-gauge-arc');
 
+  // 指针与中心轮毂严格同心 (9, 10.5)，0% 指向左下端点、100% 指向右下端点。
   const needle = document.createElementNS(ns, 'line');
   needle.setAttribute('x1', '9');
-  needle.setAttribute('y1', '9.2');
+  needle.setAttribute('y1', '10.5');
   needle.setAttribute('x2', '9');
-  needle.setAttribute('y2', '4.0');
+  needle.setAttribute('y2', '5.3');
   needle.setAttribute('stroke-width', '1.45');
   needle.setAttribute('class', 'speed-gauge-needle');
 
   const hub = document.createElementNS(ns, 'circle');
   hub.setAttribute('cx', '9');
-  hub.setAttribute('cy', '9.2');
-  hub.setAttribute('r', '1.2');
+  hub.setAttribute('cy', '10.5');
+  hub.setAttribute('r', '1.25');
   hub.setAttribute('fill', 'currentColor');
   hub.setAttribute('stroke', 'none');
 
-  svg.append(outerRing, fill, needle, hub);
-  return { svg, fill, needle };
+  svg.append(track, fill, needle, hub);
+  return { svg, track, fill, needle, hub };
 }
 
 function renderSpeedSparkline(requests, avgTps) {
@@ -480,8 +489,8 @@ function installOutputSpeedPopover(actions) {
     const ratio = snap.gaugeRatio;
     const hasData = ratio !== null;
     const clamped = hasData ? Math.max(0, Math.min(1, ratio)) : 0;
-    // 以本会话最大速率作为 100% 满偏（-115° 到 +115°）。
-    const deg = hasData ? Math.round(-115 + clamped * 230) : -115;
+    // 以本会话最大速率作为 100% 满偏（对称 240°：左下 -120° 顺时针至右下 +120°）。
+    const deg = speedGaugeAngle(hasData ? clamped : null);
     gauge.svg.classList.toggle('unknown', !hasData);
     gauge.svg.classList.toggle('is-streaming', snap.streaming);
     gauge.needle.style.transform = `rotate(${deg}deg)`;

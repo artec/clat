@@ -178,3 +178,52 @@ test('outputSpeedTone classifies throughput bands cleanly for active-run tinting
   assert.equal(outputSpeedTone(60, true), 'fast');
   assert.equal(outputSpeedTone(254, true), 'fast');
 });
+
+test('speed gauge uses symmetric 240-degree open-bottom arc with 0% on left (-120deg) and 100% on right (+120deg)', () => {
+  const scope = {
+    console,
+    performance: { now: () => 0 },
+    document: {
+      createElementNS(_ns, tag) {
+        const attrs = new Map();
+        return {
+          tag,
+          attrs,
+          children: [],
+          setAttribute(k, v) { attrs.set(k, String(v)); },
+          getAttribute(k) { return attrs.get(k); },
+          append(...nodes) { this.children.push(...nodes); },
+        };
+      },
+    },
+  };
+  vm.createContext(scope);
+  vm.runInContext(fs.readFileSync('web/output-speed.js', 'utf8'), scope);
+  const { speedGaugeAngle, createSpeedGaugeSvg } = scope;
+
+  // 0%（含空闲态）指向左下 -120°，50% 指向正顶 0°，100% 指向右下 +120°，左右严格镜像对称。
+  assert.equal(speedGaugeAngle(null), -120);
+  assert.equal(speedGaugeAngle(0), -120);
+  assert.equal(speedGaugeAngle(0.5), 0);
+  assert.equal(speedGaugeAngle(1), 120);
+  assert.equal(speedGaugeAngle(-0.5), -120);
+  assert.equal(speedGaugeAngle(1.5), 120);
+
+  // 底轨与亮弧共用同一条底部开口 240° 路径，且圆心、指针转轴与中心轮毂严格同心 (9, 10.5)。
+  const { track, fill, needle, hub } = createSpeedGaugeSvg();
+  assert.equal(track.tag, 'path', 'track must be an open-bottom arc path, not a closed 360deg circle');
+  assert.equal(track.getAttribute('d'), fill.getAttribute('d'));
+  assert.equal(needle.getAttribute('x1'), '9');
+  assert.equal(needle.getAttribute('y1'), '10.5');
+  assert.equal(hub.getAttribute('cx'), '9');
+  assert.equal(hub.getAttribute('cy'), '10.5');
+
+  const d = track.getAttribute('d');
+  const match = d.match(/^M\s+([\d.]+)\s+([\d.]+)\s+A\s+([\d.]+)\s+([\d.]+)\s+0\s+1\s+1\s+([\d.]+)\s+([\d.]+)$/);
+  assert.ok(match, `unexpected arc path: ${d}`);
+  const [, x1, y1, rx, ry, x2, y2] = match.map(Number);
+  assert.equal(rx, ry);
+  assert.ok(x1 < 9 && x2 > 9, '0% endpoint must be on left and 100% endpoint on right');
+  assert.ok(Math.abs((9 - x1) - (x2 - 9)) < 0.01, 'left and right endpoints must be mirror symmetric');
+  assert.equal(y1, y2, 'left and right endpoints must share exact vertical baseline');
+});

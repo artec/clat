@@ -688,8 +688,13 @@ pub(crate) struct CompactionNode {
 /// can select history beyond a single summary request's budget.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CompactionIntent {
+    /// 常规自动压缩：仅在超过高水位 `threshold` 时触发，保留 `retain` 尾部。
     Automatic,
+    /// 迟滞压透模式：高水位触发后的持续压缩，直至低于 `drain_target`，仍保留 `retain` 尾部。
+    Drain,
+    /// 强制收缩：忽略水位闸门且 `retain = 0`（用于换模或极端恢复）。
     Forced,
+    /// 手动 `/compact`：全历史无尾部保留且不受单次选区截断。
     Manual,
 }
 
@@ -699,7 +704,7 @@ impl CompactionIntent {
     }
 
     pub(crate) fn is_forced(self) -> bool {
-        self != Self::Automatic
+        matches!(self, Self::Forced | Self::Manual)
     }
 }
 
@@ -714,6 +719,9 @@ pub(crate) struct CompactionRequest<'a> {
     pub protected_boundaries: Vec<usize>,
     /// Some enables complete-exchange cuts; only these checkpoint users may be replaced.
     pub active_checkpoints: Option<&'a [u64]>,
+    /// 活动路径下本轮已接纳用户消息的 seq 地板：其之前的已完成历史轮次允许整体压透，
+    /// 其及之后的本轮输入与中途插话严格原文保护。
+    pub active_protected_floor: Option<u64>,
     pub protected_head: Option<u64>,
     pub spend_ledger: Option<Arc<crate::model::RunSpendLedger>>,
     pub instructions: String,

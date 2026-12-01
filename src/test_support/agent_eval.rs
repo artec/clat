@@ -458,10 +458,12 @@ impl TestModelScript for ScenarioScript {
                 ));
             }
         }
-        // 尾巴在 provider 序列化层才成为消息；模型面看到的是
-        // options.request_tail（含项目指令与 scratch 段），items 覆盖
-        // todo 等注入消息——两处合检。
+        // 稳定前缀与易变尾巴在 provider 序列化层成为消息；模型面看到的是
+        // options.request_prefix + items + options.request_tail——三处合检。
         let mut request_text = serde_json::to_string(&request.items).unwrap_or_default();
+        if let Some(prefix) = request.options.request_prefix.as_deref() {
+            request_text.push_str(prefix);
+        }
         if let Some(tail) = request.options.request_tail.as_deref() {
             request_text.push_str(tail);
         }

@@ -1265,10 +1265,10 @@ with open(sys.argv[1], "w", encoding="utf-8") as output:
             enabled: true,
             ..Default::default()
         };
-        let tail = runtime.snapshot(None).request_tail(None).unwrap();
-        assert!(tail.contains("fixture current context"));
-        assert!(tail.contains("dsh-system-prompt"));
-        assert!(!tail.contains("fixture guidance"));
+        let prefix = runtime.snapshot(None).request_prefix().unwrap();
+        assert!(prefix.contains("fixture current context"));
+        assert!(prefix.contains("dsh-system-prompt"));
+        assert!(!prefix.contains("fixture guidance"));
 
         manager.close().expect("close project scope");
         assert!(registry.is_empty(), "MCP tool lease was not revoked");

@@ -215,8 +215,8 @@ pub(super) fn cache_hit_percent(usage: &Usage) -> Option<String> {
     if usage.input_tokens == 0 {
         return None;
     }
-    // Some(0) 是"服务端上报了零命中"——真实的 0.00%，不是未知。
-    let percent = cached as f64 / usage.input_tokens as f64 * 100.0;
+    // Some(0) 是"服务端上报了零命中"——真实的 0.00%，不是未知；上限夹紧至 100%。
+    let percent = (cached as f64 / usage.input_tokens as f64 * 100.0).clamp(0.0, 100.0);
     Some(format!("{percent:.2}%"))
 }
 

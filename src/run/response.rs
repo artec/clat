@@ -22,7 +22,13 @@ impl Run<'_> {
             state.items.push(ModelItem::ProviderState(item));
         }
         // Preserve the original response; each provider owns replay policy.
-        if !response.text.is_empty() || response.reasoning.is_some() {
+        // 无正文无思考的工具调用步同样落一条 Assistant 边界项，与 session::adapter 回放严格同构，
+        // 确保 Chat Completions 连续多步工具调用按步切分、绝不合并重写前序 assistant.tool_calls
+        // 而导致每步前缀缓存全量失效（INV-CACHE4）。
+        if !response.text.is_empty()
+            || response.reasoning.is_some()
+            || !response.tool_calls.is_empty()
+        {
             state.items.push(ModelItem::assistant_with_reasoning(
                 response.text.clone(),
                 response.reasoning.clone(),

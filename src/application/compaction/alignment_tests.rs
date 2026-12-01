@@ -64,7 +64,8 @@ fn active_compaction_aligns_parallel_replay_and_serial_live_without_consuming_ri
         result("b"),
     ];
     live.extend(tail.clone());
-    let range = live_range(&live, &replay(), &BTreeMap::new()).unwrap();
+    let nodes = replay();
+    let range = live_range(&live, &nodes, 0..nodes.len(), &BTreeMap::new(), None).unwrap();
     assert_eq!(range, 1..6);
     assert_eq!(&live[range.end..], &tail);
 }
@@ -77,15 +78,16 @@ fn active_compaction_rejects_ambiguous_or_missing_call_identity() {
         call("b"),
         result("b"),
     ];
+    let nodes = replay();
     live.push(call("a"));
     assert!(
-        live_range(&live, &replay(), &BTreeMap::new())
+        live_range(&live, &nodes, 0..nodes.len(), &BTreeMap::new(), None)
             .unwrap_err()
             .contains("ambiguous")
     );
     live.retain(|item| !matches!(item,ModelItem::ToolCall(call) if call.id=="a"));
     assert!(
-        live_range(&live, &replay(), &BTreeMap::new())
+        live_range(&live, &nodes, 0..nodes.len(), &BTreeMap::new(), None)
             .unwrap_err()
             .contains("absent")
     );
@@ -100,8 +102,9 @@ fn active_compaction_rejects_shadowing_user_steering_even_with_matching_calls() 
         call("b"),
         result("b"),
     ];
+    let nodes = replay();
     assert!(
-        live_range(&live, &replay(), &BTreeMap::new())
+        live_range(&live, &nodes, 0..nodes.len(), &BTreeMap::new(), None)
             .unwrap_err()
             .contains("user instruction")
     );
@@ -123,11 +126,58 @@ fn active_compaction_requires_the_exact_owned_checkpoint_before_recompacting_it(
         call("b"),
         result("b"),
     ];
-    assert_eq!(live_range(&live, &nodes, &checkpoints).unwrap(), 1..6);
+    assert_eq!(
+        live_range(&live, &nodes, 0..nodes.len(), &checkpoints, None).unwrap(),
+        1..6
+    );
     live[1] = ModelItem::user_text("different genuine user");
     assert!(
-        live_range(&live, &nodes, &checkpoints)
+        live_range(&live, &nodes, 0..nodes.len(), &checkpoints, None)
             .unwrap_err()
             .contains("checkpoint differs")
+    );
+}
+
+/// INV-DC4 判别：历史前缀对齐要求 `items[..range.end]` 与 `nodes[..range.end]`
+/// 逐项完全相等；任何漂移立即 fail-closed 拒绝替换。
+#[test]
+fn active_compaction_aligns_prior_history_prefix_strictly_and_fails_closed_on_drift() {
+    let nodes = vec![
+        CompactionNode {
+            checkpoint: false,
+            seq: 1,
+            item: ModelItem::user_text("old turn 1"),
+        },
+        CompactionNode {
+            checkpoint: false,
+            seq: 2,
+            item: ModelItem::assistant_text("old answer 1"),
+        },
+        CompactionNode {
+            checkpoint: false,
+            seq: 3,
+            item: ModelItem::user_text("old turn 2"),
+        },
+        CompactionNode {
+            checkpoint: false,
+            seq: 4,
+            item: ModelItem::assistant_text("old answer 2"),
+        },
+        CompactionNode {
+            checkpoint: false,
+            seq: 10,
+            item: ModelItem::user_text("current live task"),
+        },
+    ];
+    let mut live: Vec<ModelItem> = nodes.iter().map(|n| n.item.clone()).collect();
+    assert_eq!(
+        live_range(&live, &nodes, 0..4, &BTreeMap::new(), Some(10)).unwrap(),
+        0..4
+    );
+    live[0] = ModelItem::user_text("drifted prefix item");
+    assert!(
+        live_range(&live, &nodes, 0..4, &BTreeMap::new(), Some(10))
+            .unwrap_err()
+            .contains("prior prefix differs")
     );
 }

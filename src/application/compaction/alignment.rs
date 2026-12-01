@@ -6,6 +6,47 @@ use std::ops::Range;
 
 pub(super) fn live_range(
     items: &[ModelItem],
+    nodes: &[CompactionNode],
+    range: Range<usize>,
+    checkpoints: &BTreeMap<u64, String>,
+    protected_floor: Option<u64>,
+) -> Result<Range<usize>, String> {
+    let floor_pos = protected_floor.and_then(|floor| {
+        nodes
+            .iter()
+            .position(|node| !node.checkpoint && node.seq >= floor)
+    });
+    if floor_pos.is_some_and(|pos| range.end <= pos) {
+        return live_prior_prefix_range(items, nodes, range);
+    }
+    let shadowed = nodes
+        .get(range)
+        .ok_or("compaction range exceeds durable nodes")?;
+    live_active_range(items, shadowed, checkpoints)
+}
+
+/// 活动路径跨历史轮前缀对齐（INV-DC4）：被选区间严格位于 `floor_pos` 之前时，
+/// 要求内存 `items[..range.end]` 与持久 `nodes[..range.end]` 逐项完全相等，否则 fail-closed。
+fn live_prior_prefix_range(
+    items: &[ModelItem],
+    nodes: &[CompactionNode],
+    range: Range<usize>,
+) -> Result<Range<usize>, String> {
+    if range.start >= range.end || range.end > items.len() || range.end > nodes.len() {
+        return Err("compaction prior prefix exceeds live context".into());
+    }
+    let matches_prefix = items[..range.end]
+        .iter()
+        .zip(nodes[..range.end].iter())
+        .all(|(live, durable)| *live == durable.item);
+    if !matches_prefix {
+        return Err("compaction prior prefix differs from live context".into());
+    }
+    Ok(range)
+}
+
+fn live_active_range(
+    items: &[ModelItem],
     shadowed: &[CompactionNode],
     checkpoints: &BTreeMap<u64, String>,
 ) -> Result<Range<usize>, String> {

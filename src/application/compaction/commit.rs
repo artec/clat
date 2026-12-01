@@ -72,6 +72,7 @@ impl IdleCompaction<'_> {
                 .compaction_boundaries()
                 .map_err(|error| error.to_string())?,
             active_checkpoints: None,
+            active_protected_floor: None,
             protected_head: self.sessions.last_system_head().map(|(seq, _)| seq),
             spend_ledger: None,
             instructions: self.instructions.clone(),
@@ -175,17 +176,16 @@ impl TrustedProjectApplication {
                 .injection()
                 .map_err(ApplicationError::new)?,
         );
+        let runtime_snapshot = context.runtime_context.snapshot(snapshot);
         let options = crate::ModelOptions {
-            request_tail: context
-                .runtime_context
-                .snapshot(snapshot)
-                .request_tail(None),
+            request_prefix: runtime_snapshot.request_prefix(),
+            request_tail: runtime_snapshot.request_tail(None),
             ..Default::default()
         };
         Ok((
             context.instructions.with_goal,
             context.tool_definitions.to_vec(),
-            options.request_tail_tokens(),
+            options.request_overhead_tokens(),
         ))
     }
 }

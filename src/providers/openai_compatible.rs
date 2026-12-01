@@ -121,6 +121,16 @@ impl OpenAiCompatibleModel {
                 body.insert(key.clone(), value.clone());
             }
         }
+        // 官方 OpenAI Chat Completions 端点自动透传会话级 prompt_cache_key，避免多副本打散。
+        if !body.contains_key("prompt_cache_key")
+            && let Some(session_id) = request.session_id.filter(|s| !s.trim().is_empty())
+            && is_official_openai_host(&self.config.endpoint)
+        {
+            body.insert(
+                "prompt_cache_key".into(),
+                Value::String(session_id.to_owned()),
+            );
+        }
         let replay_plain = messages::replay_plain_reasoning(&self.config.endpoint, &body);
         let mut mapped = messages::map_messages(
             request.instructions,
@@ -128,6 +138,8 @@ impl OpenAiCompatibleModel {
             &self.config.image_policy,
             replay_plain,
         )?;
+        let system_offset = usize::from(request.instructions.is_some());
+        super::insert_request_prefix(&mut mapped, request.options, system_offset);
         super::append_request_tail(&mut mapped, request.options);
         body.insert("messages".into(), Value::Array(mapped));
         Ok(Value::Object(body))
@@ -607,6 +619,13 @@ fn opencode_session_value<'a>(endpoint: &str, session_id: Option<&'a str>) -> Op
         .then(|| session_id.unwrap_or("clat-auxiliary"))
 }
 
+fn is_official_openai_host(endpoint: &str) -> bool {
+    url::Url::parse(endpoint)
+        .ok()
+        .and_then(|url| url.host_str().map(|host| host.eq_ignore_ascii_case("api.openai.com")))
+        .unwrap_or(false)
+}
+
 fn merge_extra_body(body: &mut Map<String, Value>, extra: &Value) -> Result<(), ModelError> {
     let Value::Object(extra) = extra else {
         if extra.is_null() {
@@ -837,25 +856,24 @@ fn record_stream_usage(
     accumulator: &mut Accumulator,
     events: &mut dyn ModelEventSink,
 ) {
-    if let Some(usage) = value.get("usage") {
-        let parsed = parse_usage(usage);
-        // TC-5（2026-09-02）：Hy 流式每个 chunk 都携带 usage——前段
-        // 全 0、终 chunk 真值（TC-0 实测 fixture
-        // docs/research/tc0-probe/resp-p2-stream.txt）。全零（input==0
-        // && output==0）无信息量——真实请求 prompt ≥1 token，缓存命中
-        // 也计入 prompt_tokens——不落 accumulator、不发事件，免得前端
-        // last_turn_usage 被逐 chunk 零值覆盖（Context 长时间显示 0）。
-        // 单次 usage 形态（DeepSeek/GLM 终 chunk、非流式）全为真值，
-        // 部分零（prompt 真实、output==0）照发——谓词是「全零」。
-        let all_zero = parsed
-            .as_ref()
-            .is_some_and(|usage| usage.input_tokens == 0 && usage.output_tokens == 0);
-        if !all_zero {
-            accumulator.usage = parsed;
-            if let Some(usage) = &accumulator.usage {
-                events.emit(ModelEvent::Usage(usage.clone()));
-            }
+    if let Some(usage) = value.get("usage")
+        && let Some(mut parsed) = parse_usage(usage)
+    {
+        // TC-5（2026-09-02）：Hy 流式前段全 0 usage 跳过；且 `"usage": null`
+        // 绝不擦除已收到的有效统计（INV-CACHE3）。
+        if parsed.input_tokens == 0 && parsed.output_tokens == 0 {
+            return;
         }
+        // 后续流式尾包若输入不变但缺缓存字段或退回 0，保留前置块已上报的非零缓存读数。
+        if let Some(prev) = &accumulator.usage
+            && parsed.cached_input_tokens.unwrap_or(0) == 0
+            && prev.cached_input_tokens.is_some_and(|n| n > 0)
+            && parsed.input_tokens == prev.input_tokens
+        {
+            parsed.cached_input_tokens = prev.cached_input_tokens;
+        }
+        accumulator.usage = Some(parsed.clone());
+        events.emit(ModelEvent::Usage(parsed));
     }
 }
 
@@ -925,41 +943,90 @@ fn map_finish_reason(reason: &str) -> FinishReason {
 }
 
 fn parse_usage(value: &Value) -> Option<Usage> {
-    // 兼容三种缓存字段：OpenAI 风格 `prompt_tokens_details.cached_tokens`
-    // （Qwen/Kimi）、DeepSeek 原生 `prompt_cache_hit_tokens`（官方
-    // harness 的 mapUsage 同样按此优先级回退）、以及百炼新加坡地域
-    // 部分模型暂用的顶层 `usage.cached_tokens`（Qwen 缓存文档明示的
-    // 过渡形态）。注意 prompt_tokens 已包含缓存命中部分。
-    let cached_input_tokens = super::clamp_usage_field(
+    // 兼容主流缓存字段：OpenAI Chat `prompt_tokens_details.cached_tokens`、
+    // Responses 转发 `input_tokens_details.cached_tokens`、DeepSeek 原生
+    // `prompt_cache_hit_tokens`、百炼新加坡顶层 `cached_tokens`、OpenCode
+    // `opencode.tokens.cache_read` 以及 Anthropic 兼容 `cache_read_input_tokens`。
+    let standard_cached = super::clamp_usage_field(
         value
             .pointer("/prompt_tokens_details/cached_tokens")
             .and_then(Value::as_u64),
     )
     .or_else(|| {
+        super::clamp_usage_field(
+            value
+                .pointer("/input_tokens_details/cached_tokens")
+                .and_then(Value::as_u64),
+        )
+    })
+    .or_else(|| {
         super::clamp_usage_field(value.get("prompt_cache_hit_tokens").and_then(Value::as_u64))
     })
     .or_else(|| super::clamp_usage_field(value.get("cached_tokens").and_then(Value::as_u64)));
-    let reported_input = value.get("prompt_tokens")?.as_u64()?;
-    let (input_tokens, cached_input_tokens) = match cached_input_tokens {
-        Some(cached) => (reported_input, Some(cached)),
-        None => opencode_cache_usage(value, reported_input)
-            .map_or((reported_input, None), |(input, cached)| {
-                (input, Some(cached))
-            }),
-    };
+    let reported_input = value
+        .get("prompt_tokens")
+        .or_else(|| value.get("input_tokens"))
+        .and_then(Value::as_u64)?;
+    let (input_tokens, cached_input_tokens) =
+        resolve_cache_usage(value, reported_input, standard_cached);
     Some(Usage {
         input_tokens: input_tokens.min(super::MAX_USAGE_FIELD_TOKENS),
         output_tokens: value
-            .get("completion_tokens")?
-            .as_u64()?
+            .get("completion_tokens")
+            .or_else(|| value.get("output_tokens"))
+            .and_then(Value::as_u64)?
             .min(super::MAX_USAGE_FIELD_TOKENS),
         cached_input_tokens,
         reasoning_tokens: super::clamp_usage_field(
             value
                 .pointer("/completion_tokens_details/reasoning_tokens")
-                .and_then(Value::as_u64),
+                .and_then(Value::as_u64)
+                .or_else(|| {
+                    value
+                        .pointer("/output_tokens_details/reasoning_tokens")
+                        .and_then(Value::as_u64)
+                }),
         ),
     })
+}
+
+fn resolve_cache_usage(
+    value: &Value,
+    reported_input: u64,
+    standard_cached: Option<u64>,
+) -> (u64, Option<u64>) {
+    if let Some(cached) = standard_cached.filter(|&n| n > 0) {
+        return (reported_input, Some(cached));
+    }
+    // 修复 P1a：网关同时返回占位 `cached_tokens: 0` 与账面自洽的 `opencode.tokens.cache_read`
+    // 时，优先采纳网关计费明细中的非零缓存读数，避免真实缓存命中被抹成 0%。
+    if let Some((total, cached)) = opencode_cache_usage(value, reported_input)
+        && (standard_cached.is_none() || cached > 0)
+    {
+        return (total, Some(cached));
+    }
+    // 修复 P1b：兼容 Anthropic / 代理转发的 `cache_read_input_tokens` 与 `cache_creation_input_tokens`。
+    if let Some(cache_read) =
+        super::clamp_usage_field(value.get("cache_read_input_tokens").and_then(Value::as_u64))
+    {
+        let cache_write = super::clamp_usage_field(
+            value
+                .get("cache_creation_input_tokens")
+                .and_then(Value::as_u64),
+        )
+        .unwrap_or(0);
+        let total = if reported_input < cache_read {
+            reported_input
+                .saturating_add(cache_read)
+                .saturating_add(cache_write)
+        } else {
+            reported_input
+        };
+        if standard_cached.is_none() || cache_read > 0 {
+            return (total, Some(cache_read));
+        }
+    }
+    (reported_input, standard_cached)
 }
 
 fn opencode_cache_usage(usage: &Value, reported_input: u64) -> Option<(u64, u64)> {
@@ -2065,9 +2132,84 @@ mod tests {
         assert_eq!(usage.input_tokens, 10_000);
         assert_eq!(usage.cached_input_tokens, None);
 
-        reported["prompt_tokens"] = json!(9200);
+        // 当 opencode.tokens 未能与 prompt_tokens 对账时，占位 cached_tokens: 0 保持 Some(0)。
         reported["prompt_tokens_details"] = json!({"cached_tokens": 0});
         assert_eq!(parse_usage(&reported).unwrap().cached_input_tokens, Some(0));
+
+        // 当 opencode.tokens 严格对账（1200 + 8000 == 9200）且 cache_read > 0 时，
+        // 纠正占位 cached_tokens: 0 为真实的 Some(8000)。
+        reported["prompt_tokens"] = json!(9200);
+        assert_eq!(
+            parse_usage(&reported).unwrap().cached_input_tokens,
+            Some(8000)
+        );
+    }
+
+    #[test]
+    fn parse_usage_reads_anthropic_and_responses_cache_fields() {
+        // Responses 风格透传 input_tokens_details.cached_tokens。
+        let responses_style = parse_usage(&json!({
+            "input_tokens": 12_000,
+            "output_tokens": 250,
+            "input_tokens_details": {"cached_tokens": 9_600}
+        }))
+        .expect("responses usage");
+        assert_eq!(responses_style.input_tokens, 12_000);
+        assert_eq!(responses_style.cached_input_tokens, Some(9_600));
+
+        // Anthropic / Bedrock 风格兼容层透传：总输入含 cache_read + cache_creation。
+        let anthropic_style = parse_usage(&json!({
+            "input_tokens": 400,
+            "output_tokens": 120,
+            "cache_read_input_tokens": 8_000,
+            "cache_creation_input_tokens": 600
+        }))
+        .expect("anthropic usage");
+        assert_eq!(anthropic_style.input_tokens, 9_000);
+        assert_eq!(anthropic_style.cached_input_tokens, Some(8_000));
+    }
+
+    #[test]
+    fn stream_usage_preserves_cached_tokens_across_null_and_partial_trailing_chunks() {
+        let mut accumulator = Accumulator::default();
+        let mut events = Vec::new();
+        record_stream_usage(
+            &json!({
+                "usage": {
+                    "prompt_tokens": 5_000,
+                    "completion_tokens": 200,
+                    "prompt_tokens_details": {"cached_tokens": 4_096}
+                }
+            }),
+            &mut accumulator,
+            &mut events,
+        );
+        assert_eq!(
+            accumulator.usage.as_ref().and_then(|u| u.cached_input_tokens),
+            Some(4_096)
+        );
+
+        // 尾部 "usage": null 绝不能擦除已收到的统计。
+        record_stream_usage(&json!({"usage": null}), &mut accumulator, &mut events);
+        assert_eq!(
+            accumulator.usage.as_ref().and_then(|u| u.cached_input_tokens),
+            Some(4_096)
+        );
+
+        // 尾部汇总 chunk 若缺少 prompt_tokens_details 或回退为 0，仍保留前置块非零缓存读数。
+        record_stream_usage(
+            &json!({
+                "usage": {
+                    "prompt_tokens": 5_000,
+                    "completion_tokens": 240
+                }
+            }),
+            &mut accumulator,
+            &mut events,
+        );
+        let final_usage = accumulator.usage.expect("usage preserved");
+        assert_eq!(final_usage.output_tokens, 240);
+        assert_eq!(final_usage.cached_input_tokens, Some(4_096));
     }
 
     /// FIX-1/CA-01（2026-08-24 审计，pre-fix 红）：对端自报 token 必须

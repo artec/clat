@@ -217,3 +217,156 @@ fn runtime_snapshot_preserves_chat_completion_history_and_tools() {
     assert_eq!(next[4], json!({"role":"user","content":next_tail}));
     assert!(next.iter().all(|item| !item.to_string().contains("FIRST_")));
 }
+
+#[test]
+fn request_prefix_stays_stable_at_messages_one_and_sends_prompt_cache_key_only_for_openai_host() {
+    let prefix = super::super::runtime_prefix_fixture(false);
+    let openai_config = ModelConfig {
+        endpoint: "https://api.openai.com/v1".into(),
+        ..Default::default()
+    };
+    let openai_model = OpenAiCompatibleModel::from_runtime_fields(vec![], &openai_config).unwrap();
+    let mut items = vec![ModelItem::user_text("first")];
+    let first = openai_model
+        .request_body(ModelRequest {
+            instructions: Some("stable system"),
+            items: &items,
+            tools: &[],
+            options: &ModelOptions {
+                request_prefix: Some(prefix.clone()),
+                request_tail: Some(super::super::runtime_tail_fixture(false)),
+                ..Default::default()
+            },
+            cancel: &CancelToken::new(),
+            session_id: Some("sess-cache-2"),
+        })
+        .unwrap();
+    assert_eq!(first["prompt_cache_key"], "sess-cache-2");
+    assert_eq!(first["messages"][0]["role"], "system");
+    assert_eq!(
+        first["messages"][1],
+        json!({"role":"user","content":prefix})
+    );
+    assert_eq!(first["messages"][2], json!({"role":"user","content":"first"}));
+
+    items.extend([
+        ModelItem::assistant_text("answer"),
+        ModelItem::user_text("second"),
+    ]);
+    let next = openai_model
+        .request_body(ModelRequest {
+            instructions: Some("stable system"),
+            items: &items,
+            tools: &[],
+            options: &ModelOptions {
+                request_prefix: Some(prefix.clone()),
+                request_tail: Some(super::super::runtime_tail_fixture(true)),
+                provider_options: json!({"prompt_cache_key": "override-key"}),
+                ..Default::default()
+            },
+            cancel: &CancelToken::new(),
+            session_id: Some("sess-cache-2"),
+        })
+        .unwrap();
+    assert_eq!(next["prompt_cache_key"], "override-key");
+    let first_msgs = first["messages"].as_array().unwrap();
+    let next_msgs = next["messages"].as_array().unwrap();
+    assert_eq!(
+        serde_json::to_vec(&first_msgs[..3]).unwrap(),
+        serde_json::to_vec(&next_msgs[..3]).unwrap()
+    );
+
+    // 第三方端点不附加 OpenAI 专属字段 prompt_cache_key，避免触发兼容层严格校验拒绝。
+    let third_party = OpenAiCompatibleModel::from_runtime_fields(
+        vec![],
+        &ModelConfig {
+            endpoint: "https://api.deepseek.com".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ds_body = third_party
+        .request_body(ModelRequest {
+            instructions: Some("stable system"),
+            items: &items,
+            tools: &[],
+            options: &ModelOptions {
+                request_prefix: Some(prefix),
+                ..Default::default()
+            },
+            cancel: &CancelToken::new(),
+            session_id: Some("sess-cache-2"),
+        })
+        .unwrap();
+    assert!(ds_body.get("prompt_cache_key").is_none());
+}
+
+#[test]
+fn consecutive_textless_tool_steps_preserve_prior_wire_prefix_byte_for_byte() {
+    let call_a = crate::tool::ToolCall {
+        id: "call-a".into(),
+        name: "read".into(),
+        arguments: json!({"path":"a.rs"}),
+    };
+    let res_a = crate::tool::ToolResult {
+        call_id: "call-a".into(),
+        tool_name: "read".into(),
+        output: json!({"content":"alpha"}),
+        is_error: false,
+        blocks: vec![],
+        image_parts: vec![],
+    };
+    let call_b = crate::tool::ToolCall {
+        id: "call-b".into(),
+        name: "read".into(),
+        arguments: json!({"path":"b.rs"}),
+    };
+    let res_b = crate::tool::ToolResult {
+        call_id: "call-b".into(),
+        tool_name: "read".into(),
+        output: json!({"content":"beta"}),
+        is_error: false,
+        blocks: vec![],
+        image_parts: vec![],
+    };
+    // Step 1（完成第 1 步无正文工具调用后发出）
+    let step1_items = vec![
+        ModelItem::user_text("inspect"),
+        ModelItem::assistant_with_reasoning("", None),
+        ModelItem::ToolCall(call_a.clone()),
+        ModelItem::ToolResult(res_a.clone()),
+    ];
+    let step1 = body(
+        "https://api.deepseek.com",
+        json!({}),
+        json!({}),
+        true,
+        &step1_items,
+    );
+    // Step 2（完成第 2 步无正文工具调用后发出）
+    let step2_items = vec![
+        ModelItem::user_text("inspect"),
+        ModelItem::assistant_with_reasoning("", None),
+        ModelItem::ToolCall(call_a),
+        ModelItem::ToolResult(res_a),
+        ModelItem::assistant_with_reasoning("", None),
+        ModelItem::ToolCall(call_b),
+        ModelItem::ToolResult(res_b),
+    ];
+    let step2 = body(
+        "https://api.deepseek.com",
+        json!({}),
+        json!({}),
+        true,
+        &step2_items,
+    );
+    let step1_msgs = step1["messages"].as_array().unwrap();
+    let step2_msgs = step2["messages"].as_array().unwrap();
+    // 第 2 步的前缀必须与第 1 步全部 messages 逐字节一致，两步工具调用必须拆成两条独立 assistant 消息。
+    assert_eq!(step1_msgs.len(), 4);
+    assert_eq!(step2_msgs.len(), 6);
+    assert_eq!(
+        serde_json::to_vec(step1_msgs).unwrap(),
+        serde_json::to_vec(&step2_msgs[..step1_msgs.len()]).unwrap()
+    );
+}

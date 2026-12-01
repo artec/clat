@@ -981,34 +981,48 @@ provider quota.
 Context pressure is handled separately. Presets seed a context window, and
 automatic compaction checks run both at run/Goal-round startup and before every
 model request inside a long task. The common meter includes the effective
-instructions, visible tools, messages and images. For window `W` and output
-reserve `O`, message capacity is `B = W - O`, headroom is
-`H = min(32768, max(512, floor(B * 0.06)))`, the maintenance trigger is
-`T = min(floor(W * 0.95), B - H)` (scaling naturally from ~82–88% on 128K–500K windows
-up to 94–95% on 1M-class windows), and recent-text retention is
-`K = floor(B * 0.16)`. Output is reserved once. Invalid capacity fails explicitly;
-the maintenance trigger is separate from the hard request capacity. A single user turn
-can therefore continue through many model/tool exchanges without waiting for a
-new user message to reclaim context. Without a configured or preset context
-window, CLAT does not invent an automatic compaction threshold.
+instructions, visible tools, messages, images, and the split host context
+(stable `request_prefix` for project instructions, static plugin context,
+permission mode, and model metadata right after `system` to maximize KV prefix
+cache reuse; lightweight `request_tail` for per-turn memory, live todo state,
+and transient run notices). For window `W` and output reserve `O`, message
+capacity is `B = W - O`, headroom is
+`H = min(32768, max(512, floor(B * 0.06)))`, the high-watermark trigger is
+`T = min(floor(W * 0.95), B - H)` (scaling naturally from ~82–88% on 128K–500K
+windows up to 94–95% on 1M-class windows), recent-text retention is capped at
+`K = min(16384, floor(B * 0.16))`, and once paid summarization fires the
+hysteresis drain target is `D = min(T, max(K, min(49152, floor(T * 0.40))))`
+so a single compaction wave drains deep instead of thrashing near the
+threshold. Output is reserved once. Invalid capacity fails explicitly; the
+maintenance trigger is separate from the hard request capacity. A single user
+turn can therefore continue through many model/tool exchanges without waiting
+for a new user message to reclaim context. Without a configured or preset
+context window, CLAT does not invent an automatic compaction threshold.
 
-In-run compaction keeps genuine user messages and steering inputs verbatim,
-retains the newest complete tool exchange, and summarizes older complete
-exchanges without splitting a model response's tool-call/result pairs. Earlier
-checkpoints made during that run can be summarized again. Summary input is
-split into bounded, lossless text chunks rather than taking just the first
-2,000 characters of each item. The checkpoint uses eight sections: Primary Request and Intent, Key Technical
-Concepts, Files and Code, Errors and Fixes, Pending Jobs, Current Work, Next Step,
-and Critical Context. Its body follows the conversation language and preserves
-exact paths, commands, errors, important quotations and completion evidence.
-A checkpoint also carries source excerpts separately from the generated summary.
-CLAT copies short user text, bounded head and tail excerpts of longer user text,
-and small scalar fields from parseable structured tool results with their call
-identity. Later checkpoints carry these excerpts forward. They count toward
-context size, so CLAT declines a replacement that would fail to shrink the
-request. Summarization remains lossy and the journal keeps the full originals. Images in summarized
-exchanges remain actual image parts when sent to a compatible summary model;
-already offloaded images retain their durable notices.
+In-run compaction first drains completed prior-turn history strictly before the
+current turn's admitted prompt as one contiguous balanced prefix (with strict
+item-by-item alignment against the live prefix), and only summarizes older
+complete exchanges inside the active turn when pressure still exceeds the drain
+target. The active turn's genuine user prompt, mid-run steering inputs, and the
+newest complete tool exchange stay verbatim, and a model response's
+tool-call/result pairs are never split. Earlier checkpoints can be summarized
+again. Summary input is split into bounded, lossless text chunks rather than
+taking just the first 2,000 characters of each item. The checkpoint uses eight
+sections: Primary Request and Intent, Key Technical Concepts, Files and Code,
+Errors and Fixes, Pending Jobs, Current Work, Next Step, and Critical Context.
+Its body follows the conversation language and preserves exact paths, commands,
+errors, important quotations and completion evidence. A checkpoint also carries
+bounded source excerpts separately from the generated summary: CLAT keeps the
+original root user request plus the newest user excerpts (up to 12 items / 6 KB)
+and structured tool facts prioritizing verification receipts and non-zero exit
+codes (up to 16 items / 6 KB), capped at 12 KB total across re-compactions.
+Evicted older excerpts fold into a single `omitted` index with sequence bounds
+and session identity so the model can retrieve full originals on demand via
+`session_event_read`. Excerpts count toward context size, so CLAT declines a
+replacement that would fail to shrink the request. Summarization remains lossy
+and the journal keeps the full originals. Images in summarized exchanges remain
+actual image parts when sent to a compatible summary model; already offloaded
+images retain their durable notices.
 
 Internal summary attempts share the run's cancellation signal. Compaction has
 no CLAT-added time limit, cumulative token budget, request-count limit or fixed
@@ -1041,8 +1055,8 @@ All compaction modes use the same summary executor. It derives a low-effort
 internal text profile without changing the conversation's model settings and
 reserves generation space for reasoning as well as the summary. The summary
 budget is a fixed constant, not a window fraction: 16,384 tokens of generation
-(including low-effort reasoning), an 8,192-token acceptance limit and an
-instruction target of roughly 6,000 tokens — small windows still clamp the
+(including low-effort reasoning), a 5,120-token acceptance limit and an
+instruction target of roughly 3,000 tokens — small windows still clamp the
 budget for safety. An empty or length-limited answer can be retried once. A
 complete answer that exceeds the summary size limit can be condensed once
 using its full text; CLAT never clips an answer to make it fit. Repeated

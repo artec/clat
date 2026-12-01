@@ -10,12 +10,18 @@ const MAX_THRESHOLD_PERCENT: u64 = 95;
 const HEADROOM_PERCENT: u64 = 6;
 const MIN_HEADROOM_TOKENS: u64 = 512;
 const MAX_HEADROOM_TOKENS: u64 = 32_768;
+/// 尾部保留硬封顶：大窗口避免按 16% 线性拖带 80K~157K 原始尾巴（中小窗口保持 16%）。
+const MAX_RETAIN_TOKENS: u64 = 16_384;
+/// 触发付费摘要后的迟滞压透低水位比例与大窗口硬封顶（48K：512K 约 9.6%、1M 约 4.7%）。
+const DRAIN_TARGET_PERCENT: u64 = 40;
+const MAX_DRAIN_TARGET_TOKENS: u64 = 49_152;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ContextBudget {
     pub threshold: u64,
     pub capacity: u64,
     pub retain: u64,
+    pub drain_target: u64,
     pub output: u64,
     pub headroom: u64,
 }
@@ -33,7 +39,11 @@ impl ContextBudget {
             (messages * HEADROOM_PERCENT / 100).clamp(MIN_HEADROOM_TOKENS, MAX_HEADROOM_TOKENS);
         let threshold =
             (window * MAX_THRESHOLD_PERCENT / 100).min(messages.saturating_sub(headroom));
-        let retain = messages * 16 / 100;
+        let retain = (messages * 16 / 100).min(MAX_RETAIN_TOKENS);
+        let drain_target = (threshold * DRAIN_TARGET_PERCENT / 100)
+            .min(MAX_DRAIN_TARGET_TOKENS)
+            .max(retain)
+            .min(threshold);
         if threshold == 0 || retain >= threshold {
             return Err(format!(
                 "invalid context capacity (window {window}, output reserve {output}): reduce \
@@ -44,6 +54,7 @@ impl ContextBudget {
             threshold,
             capacity: messages,
             retain,
+            drain_target,
             output,
             headroom,
         }))
@@ -189,5 +200,39 @@ mod tests {
         let w1m_32k = resolve(1_048_576, 32_768);
         assert_eq!(w1m_32k.headroom, 32_768);
         assert_eq!(w1m_32k.threshold, 1_048_576 - 32_768 - 32_768);
+    }
+
+    /// INV-DC1 判别：大窗口尾部保留封顶 16K、迟滞压透低水位封顶 48K，
+    /// 全窗口满足 0 < retain <= drain_target <= threshold <= capacity。
+    #[test]
+    fn retain_and_drain_target_cap_cleanly_on_large_windows() {
+        let resolve = |window: u32, output: u32| {
+            let config = ModelConfig {
+                max_context_tokens: Some(window),
+                output_limit: Some(output),
+                ..Default::default()
+            };
+            ContextBudget::resolve(&config).unwrap().unwrap()
+        };
+
+        // 4K 小窗口保持 16% 尾部保留与 40% 压透线。
+        let w4k = resolve(4_096, 1_024);
+        assert_eq!(w4k.retain, 491);
+        assert_eq!(w4k.drain_target, 1_024);
+
+        // 128K (O=16K)：retain 触发 16K 封顶，drain_target 按 40% 约 43K。
+        let w128k = resolve(131_072, 16_384);
+        assert_eq!(w128k.retain, MAX_RETAIN_TOKENS);
+        assert_eq!(w128k.drain_target, w128k.threshold * 40 / 100);
+
+        // 512K 与 1M 大窗口：retain 严格封顶 16K，drain_target 严格封顶 48K。
+        for (window, output) in [(512_000, 32_768), (1_048_576, 32_768)] {
+            let budget = resolve(window, output);
+            assert_eq!(budget.retain, MAX_RETAIN_TOKENS);
+            assert_eq!(budget.drain_target, MAX_DRAIN_TARGET_TOKENS);
+            assert!(budget.retain <= budget.drain_target);
+            assert!(budget.drain_target <= budget.threshold);
+            assert!(budget.threshold <= budget.capacity);
+        }
     }
 }

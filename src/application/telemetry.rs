@@ -47,11 +47,31 @@ impl TrustedProjectApplication {
             false
         };
         let budget = crate::model::ContextBudget::resolve(&config).ok().flatten();
-        let output_speed = self
-            .sessions
-            .active_usage()
+        let active_usage = self.sessions.active_usage().ok();
+        let route_key =
+            crate::model::model_route_key(&config.protocol.to_string(), &config.model);
+        let output_speed = active_usage
+            .as_ref()
             .map(|usage| usage.output_speed.to_json())
             .unwrap_or(Value::Null);
+        // 弹窗“最近一次请求”严格归属当前模型路由，避免切换模型后串台展示旧路由数据。
+        let last_request = active_usage
+            .as_ref()
+            .and_then(|usage| usage.route_last_requests.get(&route_key))
+            .map(crate::wire::usage_to_json);
+        let route = snapshot.route_usage.as_ref().map(|usage| {
+            let mut json = crate::wire::usage_to_json(usage);
+            if usage.cached_input_tokens.is_some()
+                && let Some(eligible) = active_usage
+                    .as_ref()
+                    .and_then(|stats| stats.route_cache_eligible_input.get(&route_key))
+                    .copied()
+                && let Some(obj) = json.as_object_mut()
+            {
+                obj.insert("cache_rate_input_tokens".into(), serde_json::json!(eligible));
+            }
+            json
+        });
         Ok(serde_json::json!({
             "compaction_recommended":recommended,
             "context":estimate.map(|value|serde_json::json!({"used":value.input_estimate,
@@ -59,8 +79,8 @@ impl TrustedProjectApplication {
                 "compaction_threshold":budget.map(|b|b.threshold),
                 "output_reserve":value.output_reserve_estimate,
                 "estimated":true,"calibrated":value.input_calibrated})),
-            "last_request":snapshot.last_request_usage.as_ref().map(crate::wire::usage_to_json),
-            "route":snapshot.route_usage.as_ref().map(crate::wire::usage_to_json),
+            "last_request":last_request,
+            "route":route,
             "output_speed": output_speed,
             "allowance":super::console_quota::console_provider(&config.endpoint)
                 .map(|_| Self::console_allowance_or_unsupported(self))

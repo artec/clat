@@ -129,6 +129,11 @@ pub(crate) struct UsageStats {
     /// 按 `model_route_key`（journal source 的 provider/model）分桶的
     /// 累计；显示端取"当前配置路由"的桶。
     pub routes: std::collections::BTreeMap<String, crate::model::Usage>,
+    /// 按路由记录最近一次请求用量，供上下文弹窗严格归属当前路由展示，避免切模型后串台。
+    pub route_last_requests: std::collections::BTreeMap<String, crate::model::Usage>,
+    /// 按路由仅累计上报了缓存字段（`cached_input_tokens.is_some()`）的请求输入，
+    /// 避免未报缓存的请求将累计命中率分母拉低（INV-CACHE3）。
+    pub route_cache_eligible_input: std::collections::BTreeMap<String, u64>,
     /// 按会话日志单趟折叠的持久化输出速率统计（重启/切换会话自动恢复）。
     pub output_speed: OutputSpeedStats,
 }
@@ -149,7 +154,18 @@ impl UsageStats {
         self.output_speed.record_assistant(event, &report);
         self.session.add_assign(&report);
         if let Some(key) = route_key_of_event(event) {
-            self.routes.entry(key).or_default().add_assign(&report);
+            self.routes
+                .entry(key.clone())
+                .or_default()
+                .add_assign(&report);
+            if report.cached_input_tokens.is_some() {
+                let denom = self
+                    .route_cache_eligible_input
+                    .entry(key.clone())
+                    .or_insert(0);
+                *denom = denom.saturating_add(report.input_tokens);
+            }
+            self.route_last_requests.insert(key, report.clone());
         }
         self.last_request = Some(report);
     }

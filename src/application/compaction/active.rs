@@ -108,8 +108,9 @@ impl RequestContextManager for ActiveContext {
     ) -> Result<(), String> {
         self.history_changed = false;
         // New runs always start from the explicitly selected target model window.
-        let target = crate::model::ContextBudget::resolve(&self.config)?
-            .map_or(u64::MAX, |budget| budget.threshold);
+        let budget = crate::model::ContextBudget::resolve(&self.config)?;
+        let trigger = budget.map_or(u64::MAX, |b| b.threshold);
+        let drain_target = budget.map_or(u64::MAX, |b| b.drain_target);
         let sessions = self.sessions.clone();
         let config = self.config.clone();
         let cost = |items: &[ModelItem]| {
@@ -119,14 +120,14 @@ impl RequestContextManager for ActiveContext {
                     instructions,
                     items,
                     definitions,
-                    options.request_tail_tokens(),
+                    options.request_overhead_tokens(),
                 )
                 .input
         };
         if self.cancel.is_cancelled() {
             return Ok(());
         }
-        let pruned = if cost(items) > target {
+        let pruned = if cost(items) > trigger {
             self.boundary()?;
             // INV-CP5：trim（单条超限剪枝）之后、付钱摘要之前，先做
             // 无模型清组泄压——清后压力若已低于阈值，下面的摘要检查
@@ -139,14 +140,15 @@ impl RequestContextManager for ActiveContext {
         let images = self.maintain_images(items, instructions, definitions, options, false)?;
         self.history_changed |= pruned > 0 || images > 0;
         self.notify_maintenance(pruned, images);
-        if cost(items) <= target || !self.can_summarize() {
+        if cost(items) <= trigger || !self.can_summarize() {
             return Ok(());
         }
         broadcast_to(
             &self.subscribers,
             ApplicationEvent::CompactionUpdated(CompactionStatus::Started),
         );
-        let result = self.reduce(items, usage, instructions, definitions, &cost, target);
+        // INV-DC3：跨过高水位后一旦决定破前缀缓存付摘要费，即以低水位 `drain_target` 一次压透。
+        let result = self.reduce(items, usage, instructions, definitions, &cost, drain_target);
         self.report_summary(&result);
         if result.as_ref().is_ok_and(|(count, _)| *count > 0) {
             self.history_changed = true;
@@ -221,47 +223,21 @@ impl ActiveContext {
     ) -> Result<(usize, Option<PresentedText>), String> {
         let mut count = 0;
         let mut reason = None;
-        // Each applied checkpoint must strictly shrink the request; stop on no progress.
+        // 每次落盘检查点必须严格收缩请求体积；压透至低水位、无进展或取消即停。
         loop {
-            if self.cancel.is_cancelled() || cost(items) <= target {
+            if self.cancel.is_cancelled() || cost(items) <= target || !self.can_summarize() {
                 break;
             }
-            let nodes = self
-                .sessions
-                .compaction_nodes()
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .map(|(seq, item, checkpoint)| CompactionNode {
-                    seq,
-                    item,
-                    checkpoint,
-                })
-                .collect::<Vec<_>>();
+            let nodes = self.nodes_after_summary()?;
             let checkpoints = self.checkpoints.keys().copied().collect::<Vec<_>>();
-            // Compaction uses the same explicitly configured model window as
-            // the next request; no provider-specific capacity inference.
-            let effective = self.config.clone();
-            let outcome = self
-                .compactor
-                .as_ref()
-                .ok_or("compaction is unavailable")?
-                .compact(CompactionRequest {
-                    config: &effective,
-                    credentials: &self.credentials,
-                    nodes: &nodes,
-                    measured_input: Some(cost(items)),
-                    protected_boundaries: self
-                        .sessions
-                        .compaction_boundaries()
-                        .map_err(|error| error.to_string())?,
-                    active_checkpoints: Some(&checkpoints),
-                    protected_head: self.sessions.last_system_head().map(|(seq, _)| seq),
-                    spend_ledger: Some(Arc::clone(&self.ledger)),
-                    instructions: instructions.unwrap_or_default().to_owned(),
-                    tool_definitions: definitions.to_vec(),
-                    intent: CompactionIntent::automatic(target == 0),
-                    cancel: self.cancel.clone(),
-                });
+            let outcome = self.summarize_drain_step(
+                &nodes,
+                &checkpoints,
+                cost(items),
+                instructions,
+                definitions,
+                target,
+            )?;
             usage.add_assign(&outcome.usage);
             if self.cancel.is_cancelled() {
                 self.record_unapplied(&outcome, "compaction cancelled")?;
@@ -291,11 +267,88 @@ impl ActiveContext {
         Ok((count, reason))
     }
 
+    fn summarize_drain_step(
+        &self,
+        nodes: &[CompactionNode],
+        checkpoints: &[u64],
+        measured_input: u64,
+        instructions: Option<&str>,
+        definitions: &[ToolDefinition],
+        target: u64,
+    ) -> Result<CompactionOutcome, String> {
+        let intent = if target == 0 {
+            CompactionIntent::Forced
+        } else {
+            CompactionIntent::Drain
+        };
+        Ok(self
+            .compactor
+            .as_ref()
+            .ok_or("compaction is unavailable")?
+            .compact(CompactionRequest {
+                config: &self.config,
+                credentials: &self.credentials,
+                nodes,
+                measured_input: Some(measured_input),
+                protected_boundaries: self
+                    .sessions
+                    .compaction_boundaries()
+                    .map_err(|error| error.to_string())?,
+                active_checkpoints: Some(checkpoints),
+                active_protected_floor: Some(self.protected_floor),
+                protected_head: self.sessions.last_system_head().map(|(seq, _)| seq),
+                spend_ledger: Some(Arc::clone(&self.ledger)),
+                instructions: instructions.unwrap_or_default().to_owned(),
+                tool_definitions: definitions.to_vec(),
+                intent,
+                cancel: self.cancel.clone(),
+            }))
+    }
+
     /// INV-CP2：失败只递增计数（达到阈值由 `can_summarize` 拦截），不再
     /// 一次性停摆。
     fn count_summary_failure(&self) {
         self.automatic_summary_failures
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// 构造本次压缩的替换候选，并校验活体对齐与降载收益。
+    fn prepare_replacement<'a>(
+        &mut self,
+        items: &[ModelItem],
+        nodes: &'a [CompactionNode],
+        range: std::ops::Range<usize>,
+        summary: &str,
+        outcome: &CompactionOutcome,
+        cost: &dyn Fn(&[ModelItem]) -> u64,
+    ) -> Result<Option<(crate::plugins::CompactionCandidate<'a>, Vec<ModelItem>)>, String> {
+        let plan = crate::plugins::CompactionPlan::new(nodes, range.clone())?;
+        let candidate = match source_candidate(&self.sessions, &plan, summary) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.record_unapplied(outcome, &error)?;
+                return Ok(None);
+            }
+        };
+        let aligned = alignment::live_range(
+            items,
+            nodes,
+            range,
+            &self.checkpoints,
+            Some(self.protected_floor),
+        );
+        let updated = match aligned.and_then(|live| candidate.replace_live(items, live)) {
+            Ok(replacement) => replacement,
+            Err(error) => {
+                self.record_unapplied(outcome, &error)?;
+                return Ok(None);
+            }
+        };
+        if cost(&updated) >= cost(items) {
+            self.record_unapplied(outcome, "summary would not reduce the active context")?;
+            return Ok(None);
+        }
+        Ok(Some((candidate, updated)))
     }
 
     fn apply(
@@ -326,28 +379,13 @@ impl ActiveContext {
             self.record_unapplied(outcome, "compaction cancelled")?;
             return Ok(false);
         }
-        let plan = crate::plugins::CompactionPlan::new(nodes, range)?;
         let session = self.sessions.active_id();
-        let candidate = match source_candidate(&self.sessions, &plan, summary) {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                self.record_unapplied(outcome, &error)?;
-                return Ok(false);
-            }
-        };
-        let aligned = alignment::live_range(items, candidate.shadowed(), &self.checkpoints);
-        let updated = match aligned.and_then(|range| candidate.replace_live(items, range)) {
-            Ok(replacement) => replacement,
-            Err(error) => {
-                self.record_unapplied(outcome, &error)?;
-                return Ok(false);
-            }
+        let Some((candidate, updated)) =
+            self.prepare_replacement(items, nodes, range, summary, outcome, cost)?
+        else {
+            return Ok(false);
         };
         let shadowed = candidate.shadowed();
-        if cost(&updated) >= cost(items) {
-            self.record_unapplied(outcome, "summary would not reduce the active context")?;
-            return Ok(false);
-        }
         let seq = match write_compaction_events_span_anchored(
             self.journal.as_ref(),
             shadowed,

@@ -96,6 +96,7 @@ fn live_glm_checkpoint_retains_global_facts() {
                 measured_input: None,
                 protected_boundaries: vec![],
                 active_checkpoints: None,
+                active_protected_floor: None,
                 protected_head: None,
                 spend_ledger: None,
                 instructions,

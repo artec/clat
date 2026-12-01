@@ -10,49 +10,120 @@ pub(super) fn choose_range(
     definitions: &[crate::tool::ToolDefinition],
 ) -> Option<Range<usize>> {
     let _ = (instructions, definitions);
-    let range = match request.active_checkpoints {
-        Some(checkpoints) => active_range(request.nodes, checkpoints).and_then(|mut range| {
-            if let Some(head) = request.protected_head {
-                range.start = range.start.max(
-                    request
-                        .nodes
-                        .iter()
-                        .position(|node| node.seq == head)
-                        .map_or(0, |index| index + 1),
-                );
-            }
-            if !request.intent.is_forced() {
-                let retain = crate::model::ContextBudget::resolve(request.config)
-                    .ok()
-                    .flatten()?
-                    .retain;
-                range.end = range
-                    .end
-                    .min(historical_range(request.nodes, retain, request.protected_head)?.end);
-                while range.end > range.start
-                    && (!plan::balanced(&request.nodes[range.clone()])
-                        || request
-                            .nodes
-                            .get(range.end)
-                            .is_some_and(|next| next.seq == request.nodes[range.end - 1].seq))
-                {
-                    range.end -= 1;
-                }
-            }
-            (range.start < range.end).then_some(range)
-        }),
-        None => {
-            let retain = if request.intent.is_forced() {
-                0
-            } else {
-                crate::model::ContextBudget::resolve(request.config)
-                    .ok()
-                    .flatten()?
-                    .retain
-            };
-            historical_range(request.nodes, retain, request.protected_head)
-        }
-    }?;
+    match request.active_checkpoints {
+        Some(checkpoints) => choose_active_range(request, checkpoints, threshold),
+        None => choose_idle_range(request, threshold),
+    }
+}
+
+/// 定位当前运行轮次的起点：首个非检查点且 `seq >= floor` 的节点位置。
+pub(crate) fn active_floor_index(nodes: &[CompactionNode], floor: Option<u64>) -> Option<usize> {
+    let floor = floor?;
+    nodes
+        .iter()
+        .position(|node| !node.checkpoint && node.seq >= floor)
+}
+
+fn protected_head_start(nodes: &[CompactionNode], protected_head: Option<u64>) -> usize {
+    protected_head.map_or(0, |head| {
+        nodes
+            .iter()
+            .position(|node| node.seq == head)
+            .map_or(0, |index| index + 1)
+    })
+}
+
+fn trim_to_balanced_end(nodes: &[CompactionNode], start: usize, mut end: usize) -> usize {
+    while end > start
+        && (!plan::balanced(&nodes[start..end])
+            || nodes
+                .get(end)
+                .is_some_and(|next| next.seq == nodes[end - 1].seq))
+    {
+        end -= 1;
+    }
+    end
+}
+
+/// 活动路径优先整吞已完成历史轮次前缀（`..floor_pos`），一次压透旧对话而不触碰当前轮现场。
+fn prior_history_range(
+    request: &CompactionRequest<'_>,
+    floor_pos: usize,
+    threshold: Option<usize>,
+) -> Option<Range<usize>> {
+    if floor_pos == 0 {
+        return None;
+    }
+    let nodes = request.nodes;
+    let start = protected_head_start(nodes, request.protected_head);
+    if start >= floor_pos {
+        return None;
+    }
+    let mut end = floor_pos;
+    if !request.intent.is_forced() {
+        let retain = crate::model::ContextBudget::resolve(request.config)
+            .ok()
+            .flatten()?
+            .retain;
+        end = end.min(historical_range(nodes, retain, request.protected_head)?.end);
+    }
+    end = trim_to_balanced_end(nodes, start, end);
+    if start >= end {
+        return None;
+    }
+    let range = cap_summary_region(nodes, start..end, threshold);
+    let selected = protected_segment(nodes, range, &request.protected_boundaries, false)?;
+    // 跳过单个已是检查点的历史前缀，避免空转并把压缩机会交给当前轮工具交互段。
+    if selected.len() == 1 && nodes[selected.start].checkpoint {
+        return None;
+    }
+    Some(selected)
+}
+
+fn choose_active_range(
+    request: &CompactionRequest<'_>,
+    checkpoints: &[u64],
+    threshold: Option<usize>,
+) -> Option<Range<usize>> {
+    if let Some(floor_pos) = active_floor_index(request.nodes, request.active_protected_floor)
+        && let Some(prior) = prior_history_range(request, floor_pos, threshold)
+    {
+        return Some(prior);
+    }
+    let mut range = active_range(request.nodes, checkpoints)?;
+    range.start = range
+        .start
+        .max(protected_head_start(request.nodes, request.protected_head));
+    if !request.intent.is_forced() {
+        let retain = crate::model::ContextBudget::resolve(request.config)
+            .ok()
+            .flatten()?
+            .retain;
+        range.end = range
+            .end
+            .min(historical_range(request.nodes, retain, request.protected_head)?.end);
+        range.end = trim_to_balanced_end(request.nodes, range.start, range.end);
+    }
+    if range.start >= range.end {
+        return None;
+    }
+    let range = cap_summary_region(request.nodes, range, threshold);
+    protected_segment(request.nodes, range, &request.protected_boundaries, true)
+}
+
+fn choose_idle_range(
+    request: &CompactionRequest<'_>,
+    threshold: Option<usize>,
+) -> Option<Range<usize>> {
+    let retain = if request.intent.is_forced() {
+        0
+    } else {
+        crate::model::ContextBudget::resolve(request.config)
+            .ok()
+            .flatten()?
+            .retain
+    };
+    let range = historical_range(request.nodes, retain, request.protected_head)?;
     // Automatic maintenance retains its bounded cut. Manual compaction sends the
     // full protected span to the capacity-checked, chunked summary executor, so
     // the boundary of one model request does not leave an old prefix in context.
@@ -61,12 +132,7 @@ pub(super) fn choose_range(
     } else {
         cap_summary_region(request.nodes, range, threshold)
     };
-    protected_segment(
-        request.nodes,
-        range,
-        &request.protected_boundaries,
-        request.active_checkpoints.is_some(),
-    )
+    protected_segment(request.nodes, range, &request.protected_boundaries, false)
 }
 
 fn protected_segment(
@@ -258,6 +324,7 @@ mod tests {
             measured_input: None,
             protected_boundaries: vec![1, 3],
             active_checkpoints: None,
+            active_protected_floor: None,
             protected_head: Some(99),
             spend_ledger: None,
             instructions: String::new(),

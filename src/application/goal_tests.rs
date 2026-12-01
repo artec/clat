@@ -707,6 +707,7 @@ impl TestModelScript for GoalHandoffScript {
             return Ok(response("Summary", crate::FinishReason::Completed, 1, 1));
         }
         let step = self.step.fetch_add(1, Ordering::SeqCst);
+        let prefix = request.options.request_prefix.as_deref().unwrap_or("");
         let tail = request.options.request_tail.as_deref().unwrap_or("");
         let source = request.items.iter().any(|item| {
             matches!(item, crate::ModelItem::User { content } if content.iter().any(
@@ -716,11 +717,11 @@ impl TestModelScript for GoalHandoffScript {
         if source {
             if matches!(self.trigger, HandoffTrigger::Chain) {
                 if goal_round(request.items, 3) {
-                    assert!(tail.contains(r#""id":"backup""#));
+                    assert!(prefix.contains(r#""id":"backup""#));
                     assert!(format!("{:?}", request.items).contains("second stage done"));
                     return Err(crate::ModelError::request("stop chain test"));
                 }
-                assert!(tail.contains(r#""id":"unknown""#));
+                assert!(prefix.contains(r#""id":"unknown""#));
                 assert!(tail.contains("11% remaining"));
                 return Ok(goal_tool("handoff", 3, "second stage done"));
             }
@@ -737,7 +738,7 @@ impl TestModelScript for GoalHandoffScript {
             }
             assert!(!self.all_unavailable);
             assert!(goal_round(request.items, 2));
-            assert!(tail.contains(r#""id":"backup""#));
+            assert!(prefix.contains(r#""id":"backup""#));
             if matches!(self.trigger, HandoffTrigger::Warn) {
                 assert!(!request.tools.iter().any(|tool| tool.name == "view_image"));
                 assert!(format!("{:?}", request.items).contains("first edit done"));

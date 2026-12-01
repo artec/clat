@@ -2997,6 +2997,96 @@ fn usage_fold_buckets_by_model_route() {
 }
 
 #[test]
+fn usage_fold_excludes_unreported_cache_requests_from_route_denominator_and_scopes_last_request() {
+    let (service, root) = service("usage-cache-eligible-denominator");
+    let summary = service.new_session(&project()).expect("session");
+    let key = SessionKey {
+        id: summary.id.clone(),
+        project: project(),
+    };
+    let no_cache_field = crate::model::Usage {
+        input_tokens: 5_000,
+        output_tokens: 100,
+        cached_input_tokens: None,
+        reasoning_tokens: None,
+    };
+    let cached_reply = crate::model::Usage {
+        input_tokens: 1_000,
+        output_tokens: 80,
+        cached_input_tokens: Some(800),
+        reasoning_tokens: None,
+    };
+    let other_route = crate::model::Usage {
+        input_tokens: 300,
+        output_tokens: 50,
+        cached_input_tokens: Some(0),
+        reasoning_tokens: None,
+    };
+    let journal = service.journal().expect("journal");
+    journal
+        .append_atomic(&[
+            crate::session::run_journal::NewSessionEvent::new(
+                "assistant/message",
+                payloads::assistant_message(
+                    1,
+                    1,
+                    vec![payloads::text_block("no cache field")],
+                    "OpenAI Compatible",
+                    "deepseek-v4-pro",
+                    Some(&no_cache_field),
+                ),
+            )
+            .append(Vec::new()),
+            crate::session::run_journal::NewSessionEvent::new(
+                "assistant/message",
+                payloads::assistant_message(
+                    2,
+                    2,
+                    vec![payloads::text_block("cached reply")],
+                    "OpenAI Compatible",
+                    "deepseek-v4-pro",
+                    Some(&cached_reply),
+                ),
+            )
+            .append(Vec::new()),
+            crate::session::run_journal::NewSessionEvent::new(
+                "assistant/message",
+                payloads::assistant_message(
+                    3,
+                    3,
+                    vec![payloads::text_block("other model reply")],
+                    "OpenAI Compatible",
+                    "glm-5.3",
+                    Some(&other_route),
+                ),
+            )
+            .append(Vec::new()),
+        ])
+        .expect("append");
+    journal.flush().expect("flush");
+
+    let (_replay, usage) = service.replay_with_usage(&key).expect("replay");
+    let ds_route = "OpenAI Compatible/deepseek-v4-pro";
+    let glm_route = "OpenAI Compatible/glm-5.3";
+    // 总 input_tokens 仍计入所有请求，但缓存命中率分母仅累计上报过 cached_input_tokens 的请求。
+    assert_eq!(usage.routes[ds_route].input_tokens, 6_000);
+    assert_eq!(usage.routes[ds_route].cached_input_tokens, Some(800));
+    assert_eq!(usage.route_cache_eligible_input.get(ds_route), Some(&1_000));
+    // 按路由隔离的 last_request 互不串台。
+    assert_eq!(usage.route_last_requests[ds_route].input_tokens, 1_000);
+    assert_eq!(
+        usage.route_last_requests[ds_route].cached_input_tokens,
+        Some(800)
+    );
+    assert_eq!(usage.route_last_requests[glm_route].input_tokens, 300);
+    assert_eq!(
+        usage.route_last_requests[glm_route].cached_input_tokens,
+        Some(0)
+    );
+    crate::test_support::cleanup_tree(&root);
+}
+
+#[test]
 fn output_speed_folds_from_persisted_journal_and_survives_reopen() {
     use serde_json::json;
     // 1. 精确时间戳折叠：验证 TTFT、峰值、均值、最新值与推理 token 累计。

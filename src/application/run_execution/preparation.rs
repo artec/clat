@@ -10,19 +10,17 @@ impl worker::RunWorker {
             .transpose()?
             .flatten();
         let instructions = self.durable_request_header.base_system.clone();
+        let runtime_snapshot = self.context.runtime_context.snapshot(snapshot);
         let options = crate::ModelOptions {
             output_limit: self.deps.config.output_limit,
             image_projection: Some(crate::model::ImageProjectionBudget::for_config(
                 &self.deps.config,
             )),
-            request_tail: self
-                .context
-                .runtime_context
-                .snapshot(snapshot)
-                .request_tail(None),
+            request_prefix: runtime_snapshot.request_prefix(),
+            request_tail: runtime_snapshot.request_tail(None),
             ..Default::default()
         };
-        let tail_tokens = options.request_tail_tokens();
+        let tail_tokens = options.request_overhead_tokens();
         let switched = self
             .deps
             .sessions
@@ -47,16 +45,16 @@ impl worker::RunWorker {
                 .automatic_summary_failures
                 .load(std::sync::atomic::Ordering::Relaxed)
                 < super::super::compaction::SUMMARY_FAILURE_LIMIT
-            && let Some(compactor) = &self.deps.compactor
+            && let Some(compactor) = self.deps.compactor.clone()
             && self.deps.task_service.cap().is_none()
         {
-            self.summarize_before_request(
+            self.drain_before_request(
                 compactor.as_ref(),
                 &instructions,
                 tail_tokens,
                 switched,
+                target,
             )?;
-            self.reload_maintained_history()?;
         }
         if let Some(budget) = target
             && self.measured_input(&instructions, tail_tokens) > budget.capacity
@@ -112,7 +110,7 @@ impl worker::RunWorker {
         };
         let pressure =
             crate::model::ContextBudget::resolve(&self.deps.config)?.is_some_and(|budget| {
-                self.measured_input(instructions, options.request_tail_tokens()) > budget.threshold
+                self.measured_input(instructions, options.request_overhead_tokens()) > budget.threshold
             });
         let pruned = if pressure {
             // INV-CP5：trim 之后先无模型清组泄压，再考虑付钱摘要。
@@ -142,13 +140,59 @@ impl worker::RunWorker {
         }
         Ok(())
     }
+    /// 预运行迟滞压透：跨过触发线后持续压缩至低水位 `drain_target`，
+    /// 每次循环均要求严格收缩且受熔断与取消保护。
+    fn drain_before_request(
+        &mut self,
+        compactor: &dyn crate::plugins::services::HistoryCompactor,
+        instructions: &str,
+        tail_tokens: u64,
+        switched: bool,
+        budget: Option<crate::model::ContextBudget>,
+    ) -> Result<(), String> {
+        let mut intent = crate::plugins::services::CompactionIntent::automatic(switched);
+        loop {
+            let before = self.measured_input(instructions, tail_tokens);
+            let shadowed = self.summarize_before_request(
+                compactor,
+                instructions,
+                tail_tokens,
+                switched,
+                intent,
+            )?;
+            self.reload_maintained_history()?;
+            if shadowed == 0 || self.deps.cancel.is_cancelled() {
+                break;
+            }
+            let after = self.measured_input(instructions, tail_tokens);
+            let Some(budget) = budget else {
+                break;
+            };
+            let below_drain = after <= budget.drain_target;
+            let tripped = self
+                .automatic_summary_failures
+                .load(std::sync::atomic::Ordering::Relaxed)
+                >= super::super::compaction::SUMMARY_FAILURE_LIMIT;
+            if below_drain || after >= before || tripped {
+                break;
+            }
+            intent = if switched {
+                crate::plugins::services::CompactionIntent::Forced
+            } else {
+                crate::plugins::services::CompactionIntent::Drain
+            };
+        }
+        Ok(())
+    }
+
     fn summarize_before_request(
         &self,
         compactor: &dyn crate::plugins::services::HistoryCompactor,
         instructions: &str,
         tail_tokens: u64,
         switched: bool,
-    ) -> Result<(), String> {
+        intent: crate::plugins::services::CompactionIntent,
+    ) -> Result<usize, String> {
         let previous = if switched {
             self.previous_compaction_route()?
         } else {
@@ -172,12 +216,14 @@ impl worker::RunWorker {
             instructions: instructions.to_owned(),
             tail_tokens,
             definitions: self.context.tool_definitions.to_vec(),
-            intent: crate::plugins::services::CompactionIntent::automatic(switched),
+            intent,
             automatic_summary_failures: Some(&self.automatic_summary_failures),
         }
         .execute();
         if switched {
-            report.map_err(|error| error.to_string())?;
+            return report
+                .map(|r| r.shadowed_count)
+                .map_err(|error| error.to_string());
         } else if let Ok(report) = &report
             && report.shadowed_count > 0
         {
@@ -188,6 +234,7 @@ impl worker::RunWorker {
                     succeeded: true,
                 }),
             );
+            return Ok(report.shadowed_count);
         } else if let Err(reason) = report {
             broadcast_to(
                 &self.deps.subscribers,
@@ -199,7 +246,7 @@ impl worker::RunWorker {
                 }),
             );
         }
-        Ok(())
+        Ok(0)
     }
     fn previous_compaction_route(
         &self,

@@ -27,7 +27,7 @@ impl Run<'_> {
                         &input.items,
                         &input.definitions,
                         usage,
-                        input.options.request_tail_tokens(),
+                        input.options.request_overhead_tokens(),
                     );
                 }
                 return Ok(response);

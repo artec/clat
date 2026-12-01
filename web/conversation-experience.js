@@ -274,7 +274,11 @@ function renderUsage(popup,ring) {
     for(const [field,label] of [['input_tokens','input'],['output_tokens','output'],['cached_input_tokens','cached']]) {
       if(usage[field]!=null)row(label,Number(usage[field]).toLocaleString(CLATI18n.locale));
     }
-    if(usage.input_tokens>0 && usage.cached_input_tokens!=null)row('cache_rate',(100*usage.cached_input_tokens/usage.input_tokens).toFixed(1)+'%');
+    const cacheBase = usage.cache_rate_input_tokens ?? usage.input_tokens;
+    if(cacheBase>0 && usage.cached_input_tokens!=null){
+      const rate=Math.max(0,Math.min(100,100*usage.cached_input_tokens/cacheBase));
+      row('cache_rate',rate.toFixed(1)+'%');
+    }
   }
   const quota=value?.allowance;
   popup.append(el('h3','',()=>experienceText('allowance')));

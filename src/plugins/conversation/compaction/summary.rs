@@ -6,13 +6,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 pub(super) const FALLBACK_INPUT_TOKENS: usize = 24_000;
-/// INV-CP4（CP-C3）：摘要预算为**固定常量，不随窗口线性放大**——
-/// 生成额度（含低档思考）16,384；接受上限 8,192；指令正文目标 ~6,000。
-/// `窗口/4`、`输入/3` 类公式全部移除（200K 窗口曾邀请 ~4.9 万 token
-/// 的摘要，既压不缩又拖慢单次请求）；恢复路径不超生成额度。小窗口
-/// 安全夹逼（`fits` 系列检查与 `bind_prefix` 收口）保持。
-const SUMMARY_TARGET_TOKENS: usize = 6_000;
-const SUMMARY_ACCEPT_LIMIT: usize = 8_192;
+/// INV-CP4 / INV-DC5：摘要预算为**固定常量，不随窗口线性放大**——
+/// 生成额度（含低档思考）保持 16,384；接受上限收紧至 5,120；指令正文目标 ~3,000。
+/// 小窗口安全夹逼（`fits` 系列检查与 `bind_prefix` 收口）保持。
+const SUMMARY_TARGET_TOKENS: usize = 3_000;
+const SUMMARY_ACCEPT_LIMIT: usize = 5_120;
 const GENERATION_LIMIT: u32 = 16_384;
 const RECOVERY_LIMIT: u32 = GENERATION_LIMIT;
 

@@ -324,6 +324,7 @@ fn compact_with_capacity(
         measured_input: None,
         protected_boundaries: Vec::new(),
         active_checkpoints: active.then_some(&[]),
+        active_protected_floor: None,
         protected_head: None,
         spend_ledger: Some(factory.ledger.clone()),
         instructions: String::new(),
@@ -710,22 +711,22 @@ fn cp3_summary_requests_carry_no_tool_schemas() {
     }
 }
 
-/// INV-CP4 红②：摘要预算钉常量——128K 与 200K 窗口下生成额度相同
-///（修前随窗口 /4 放大：32K vs 50K），指令目标恒 ~6,000。
+/// INV-CP4 / INV-DC5 红②：摘要预算钉常量——128K、200K 与 1M 窗口下生成额度相同
+/// （修前随窗口 /4 放大），接受上限 5,120，指令目标恒 ~3,000。
 #[test]
 #[cfg(feature = "runtime-tests")]
 fn cp3_summary_budget_is_constant_across_windows() {
-    for window in [128_000u32, 200_000] {
+    for window in [128_000u32, 200_000, 1_048_576] {
         let config = ModelConfig {
             max_context_tokens: Some(window),
             ..Default::default()
         };
         let policy = summary::Policy::new(&config).unwrap();
         assert_eq!(policy.output_limit(), 16_384, "{window}-token window");
-        assert_eq!(policy.accept_limit(), 8_192, "{window}-token window");
+        assert_eq!(policy.accept_limit(), 5_120, "{window}-token window");
         assert!(
-            policy.directive_text().contains("6000 tokens"),
-            "the instruction names the fixed ~6,000 target"
+            policy.directive_text().contains("3000 tokens"),
+            "the instruction names the fixed ~3,000 target"
         );
     }
 }

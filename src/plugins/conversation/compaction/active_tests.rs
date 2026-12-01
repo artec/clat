@@ -95,6 +95,7 @@ fn active_compaction_selection_requires_an_exchange_after_a_protected_boundary()
         measured_input: None,
         protected_boundaries: vec![2],
         active_checkpoints: Some(&[]),
+        active_protected_floor: None,
         protected_head: None,
         spend_ledger: None,
         instructions: String::new(),
@@ -211,6 +212,7 @@ fn history_compaction_splits_an_oversized_turn_without_losing_rendered_evidence(
         measured_input: None,
         protected_boundaries: Vec::new(),
         active_checkpoints: None,
+        active_protected_floor: None,
         protected_head: None, // Manual and between-run history compaction.
         spend_ledger: None,
         instructions: String::new(),
@@ -374,4 +376,118 @@ fn active_compaction_observes_cancel_but_does_not_gate_on_run_spend() {
     let usage = model.usage.lock().unwrap();
     assert_eq!(ledger.used(), 1 + usage.input_tokens + usage.output_tokens);
     assert_eq!(ledger.used(), ledger.committed());
+}
+
+#[test]
+fn active_compaction_prioritizes_multi_turn_prior_history_before_floor_and_protects_current_turn() {
+    // 构造两轮已结束前置历史 + 当前轮（seq >= 10，含当前用户提示、steering 与两批工具）。
+    let mut nodes = vec![
+        node(0, "turn-1 question"),
+        CompactionNode {
+            checkpoint: false,
+            seq: 1,
+            item: ModelItem::assistant_text("turn-1 reply"),
+        },
+        node(2, "turn-2 question"),
+    ];
+    nodes.extend(group(3, &["old-a"]));
+    nodes.push(CompactionNode {
+        checkpoint: false,
+        seq: 6,
+        item: ModelItem::assistant_text("turn-2 reply"),
+    });
+    // 当前轮起点 floor_seq = 10。
+    let floor_idx = nodes.len();
+    nodes.push(node(10, "current turn user prompt"));
+    nodes.extend(group(11, &["cur-a"]));
+    nodes.push(node(14, "current steering"));
+    nodes.extend(group(15, &["cur-b"]));
+
+    let config = ModelConfig::default();
+    let credentials = crate::ProviderCredentials::default();
+    let request = CompactionRequest {
+        config: &config,
+        credentials: &credentials,
+        nodes: &nodes,
+        measured_input: None,
+        protected_boundaries: vec![],
+        active_checkpoints: Some(&[]),
+        active_protected_floor: Some(10),
+        protected_head: None,
+        spend_ledger: None,
+        instructions: String::new(),
+        tool_definitions: vec![],
+        intent: CompactionIntent::Forced,
+        cancel: CancelToken::new(),
+    };
+    let range = selection::choose_range(&request, None, "", &[])
+        .expect("should select whole prior multi-turn prefix before floor");
+    assert_eq!(range, 0..floor_idx);
+    assert!(
+        nodes[range.clone()]
+            .iter()
+            .any(|n| matches!(&n.item, ModelItem::User { .. })),
+        "prior completed turns may include older user messages"
+    );
+    assert!(
+        nodes[range].iter().all(|n| n.seq < 10),
+        "must never touch current turn floor or later"
+    );
+}
+
+#[test]
+fn drain_intent_continues_above_drain_target_and_stops_at_low_watermark() {
+    let mut nodes = vec![node(0, "turn-1")];
+    nodes.extend(group(1, &["a"]));
+    nodes.extend(group(4, &["b"]));
+    let config = ModelConfig {
+        max_context_tokens: Some(512_000),
+        ..Default::default()
+    };
+    let budget = crate::model::ContextBudget::resolve(&config)
+        .unwrap()
+        .expect("512K budget");
+    assert!(budget.drain_target < 120_000 && 120_000 < budget.threshold);
+
+    let credentials = crate::ProviderCredentials::default();
+    let providers = Arc::new(crate::plugins::services::ProviderRegistry::new());
+    let prompts = Arc::new(crate::plugins::services::PromptRegistry::new());
+    let tools = Arc::new(crate::ToolRegistry::default());
+    let compactor = DefaultHistoryCompactor {
+        guidance: Arc::from(SUMMARY_INSTRUCTIONS),
+        providers,
+        prompts,
+        tools,
+    };
+    let make_req = |measured: u64, intent: CompactionIntent| CompactionRequest {
+        config: &config,
+        credentials: &credentials,
+        nodes: &nodes,
+        measured_input: Some(measured),
+        protected_boundaries: vec![],
+        active_checkpoints: Some(&[]),
+        active_protected_floor: None,
+        protected_head: None,
+        spend_ledger: None,
+        instructions: String::new(),
+        tool_definitions: vec![],
+        intent,
+        cancel: CancelToken::new(),
+    };
+
+    // 落在 (drain_target, threshold) 区间：Automatic 不触发，Drain 会越过门槛进入后续摘要阶段（因未注册 provider 返回 Err）。
+    let auto_mid = compactor.candidate(&make_req(120_000, CompactionIntent::Automatic)).unwrap();
+    assert!(auto_mid.summary.is_none() && auto_mid.degraded.is_none());
+
+    let drain_mid = compactor.candidate(&make_req(120_000, CompactionIntent::Drain));
+    assert!(
+        drain_mid.is_err(),
+        "Drain intent must pass pressure gate at 120K (> drain_target) and proceed to model resolution"
+    );
+
+    // 一旦压到 <= drain_target，Drain 立即收敛停手（不触及 provider 解析）。
+    let drain_low = compactor
+        .candidate(&make_req(budget.drain_target, CompactionIntent::Drain))
+        .unwrap();
+    assert!(drain_low.summary.is_none() && drain_low.degraded.is_none());
 }

@@ -97,7 +97,10 @@ pub struct ModelOptions {
     /// Agent-request image projection. Internal text-only requests (title,
     /// compaction, MCP sampling) leave this disabled.
     pub image_projection: Option<ImageProjectionBudget>,
-    /// Transient host context appended by the provider after mapping history.
+    /// 稳定运行时前缀上下文（AGENTS.md、插件上下文、权限与模型元数据），由 provider
+    /// 放在 system 之后、首条历史消息之前，保证多步/多轮复用前缀缓存（INV-CACHE2）。
+    pub request_prefix: Option<String>,
+    /// 易变尾部上下文（当前 Todo、记忆片段、临时 scratch 路径与 Goal 提示），追加在末尾。
     pub request_tail: Option<String>,
 }
 

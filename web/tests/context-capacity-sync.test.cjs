@@ -145,3 +145,57 @@ test('contextUsageTone anchors to dynamic compaction threshold and falls back cl
   await app.refreshUsage();
   assert.equal(app.trigger.attrs.get('data-tone'), 'normal');
 });
+
+test('route cache rate uses cache_rate_input_tokens denominator and clamps to 0..100%', async () => {
+  const state = {
+    sessionId: 'sess-cache', selectionGeneration: 1, connected: true,
+    runActive: false, compactionActive: false, switching: false,
+    desktopUpdateLocked: false,
+    workbench: { session: { id: 'sess-cache' }, model: { model: 'demo', max_context_tokens: 200000 } },
+  };
+  const ring = {
+    dataset: {}, style: { setProperty() {} },
+    classList: { toggle() {} },
+    hasAttribute() { return false; },
+    removeAttribute() {},
+  };
+  const popup = new FakeNode('section');
+  const trigger = {
+    attrs: new Map(), classList: { toggle() {} },
+    setAttribute(k, v) { this.attrs.set(k, String(v)); },
+    removeAttribute(k) { this.attrs.delete(k); },
+    disabled: false,
+  };
+  const scope = {
+    state, workbenchShell: { allowance: { update() {} } },
+    document: {
+      querySelector(selector) {
+        if (selector === '.context-ring') return ring;
+        if (selector === '.context-usage-popover') return popup;
+        return null;
+      },
+      getElementById(id) { return id === 'context-usage' ? trigger : null; },
+    },
+    el: (tag, css, value) => new FakeNode(tag, css, value),
+    CLATI18n: { locale: 'en-US', attribute() {} },
+    experienceText: label => label,
+    matchMedia: () => ({ matches: true }),
+    outputSpeed: { hydrate() {} },
+    rpc: async () => ({
+      context: { used: 20000, capacity: 200000, compaction_threshold: 172600, calibrated: true },
+      last_request: { input_tokens: 20000, output_tokens: 400, cached_input_tokens: 18000 },
+      // 累计 input 含一笔未上报缓存的 20,000 请求；纯上报分母为 20,000，命中率应为 90.0% 而非 45.0%。
+      route: { input_tokens: 40000, output_tokens: 800, cached_input_tokens: 18000, cache_rate_input_tokens: 20000 },
+      compaction_recommended: false,
+    }),
+  };
+  const source = fs.readFileSync('web/conversation-experience.js', 'utf8');
+  vm.createContext(scope);
+  vm.runInContext(source.slice(source.indexOf('let usageEpoch = 0')), scope);
+  await vm.runInContext('refreshUsage()', scope);
+
+  const cacheRows = popup.children
+    .filter(child => child.css === 'usage-row' && child.children[0]?.text === 'cache_rate')
+    .map(child => child.children[1].text);
+  assert.deepEqual(cacheRows, ['90.0%', '90.0%']);
+});

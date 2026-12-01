@@ -724,6 +724,24 @@ fn native_status_restores_monitor_cache_and_context_from_host_snapshot() {
 }
 
 #[test]
+fn cache_hit_percent_clamps_anomalous_provider_values_to_hundred() {
+    let over = Usage {
+        input_tokens: 100,
+        output_tokens: 10,
+        cached_input_tokens: Some(150),
+        ..Usage::default()
+    };
+    assert_eq!(status::cache_hit_percent(&over).as_deref(), Some("100.00%"));
+    let zero = Usage {
+        input_tokens: 100,
+        output_tokens: 10,
+        cached_input_tokens: Some(0),
+        ..Usage::default()
+    };
+    assert_eq!(status::cache_hit_percent(&zero).as_deref(), Some("0.00%"));
+}
+
+#[test]
 fn native_help_combines_host_commands_with_terminal_help() {
     let (mut app, storage) = shell();
     app.submit_native("/help".into());

@@ -214,10 +214,7 @@ fn prepare_target(
         Vec::new(),
         AdmissionOrigin::Automatic(source.value()),
     )?;
-    admitted.finish(super::context::model_history(
-        &target.sessions,
-        Some(&target.todo),
-    ))
+    admitted.finish(super::context::model_history(&target.sessions))
 }
 fn target_cleanup(
     mut error: ApplicationError,

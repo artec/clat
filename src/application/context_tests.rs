@@ -597,25 +597,28 @@ fn runtime_snapshot_matches_sent_requests_and_reuses_unchanged_headers() {
     let [first, refreshed, identical, changed] = requests.as_slice() else {
         panic!("expected four model requests, got {}", requests.len());
     };
-    assert!(first.tail.contains("FIRST_PROJECT_RULE"));
-    assert!(first.snapshot().contains("danger-full-access"));
-    assert!(refreshed.tail.contains("SECOND_PROJECT_RULE"));
-    assert!(!refreshed.tail.contains("FIRST_PROJECT_RULE"));
-    assert_eq!(refreshed.snapshot(), identical.snapshot());
-    assert!(changed.snapshot().contains("read-only"));
-    assert!(!changed.snapshot().contains("danger-full-access"));
-    assert_ne!(changed.snapshot(), identical.snapshot());
+    assert!(first.prefix.contains("FIRST_PROJECT_RULE"));
+    assert!(first.prefix.contains("danger-full-access"));
+    assert!(refreshed.prefix.contains("SECOND_PROJECT_RULE"));
+    assert!(!refreshed.prefix.contains("FIRST_PROJECT_RULE"));
+    assert_eq!(refreshed.prefix, identical.prefix);
+    assert!(changed.prefix.contains("read-only"));
+    assert!(!changed.prefix.contains("danger-full-access"));
+    assert_ne!(changed.prefix, identical.prefix);
     for next in &requests[1..] {
         assert_eq!(first.system, next.system);
         assert_eq!(first.tools, next.tools);
     }
     assert!(changed.items.starts_with(&identical.items));
-    assert!(
-        requests
-            .iter()
-            .all(|request| !request.system.contains("_PROJECT_RULE"))
-    );
-    let expected = [first, refreshed, changed].map(|request| request.snapshot().to_owned());
+    assert!(requests.iter().all(|request| {
+        !request.system.contains("_PROJECT_RULE")
+            && !request
+                .tail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("_PROJECT_RULE")
+    }));
+    let expected = [first, refreshed, changed].map(|request| request.prefix.clone());
     drop(requests);
     app.close().unwrap();
     let backend = JsonlBackend::new(storage.join("sessions"), JsonlCompression::Zstd, false);
@@ -625,16 +628,31 @@ fn runtime_snapshot_matches_sent_requests_and_reuses_unchanged_headers() {
         id: header.id,
     };
     let events = backend.load(&key, false).unwrap().events;
+    let parse_runtime_snapshot = |text: &str, strip_memory: bool| {
+        let (intro, body) = text.split_once("\n\n").unwrap();
+        let mut parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+        if strip_memory {
+            parsed.as_object_mut().unwrap().remove("memory");
+        }
+        (intro.to_owned(), parsed)
+    };
+    let expected_parsed: Vec<_> = expected
+        .iter()
+        .map(|text| parse_runtime_snapshot(text, false))
+        .collect();
     let actual = events
         .iter()
         .filter(|event| event.event_type == "request/header")
         .map(|event| {
-            event.data["header"]["clatRuntimeContext"]["text"]
-                .as_str()
-                .unwrap()
+            parse_runtime_snapshot(
+                event.data["header"]["clatRuntimeContext"]["text"]
+                    .as_str()
+                    .unwrap(),
+                true,
+            )
         })
         .collect::<Vec<_>>();
-    assert_eq!(actual, expected);
+    assert_eq!(actual, expected_parsed);
     assert!(
         events
             .iter()
@@ -649,7 +667,7 @@ fn runtime_snapshot_matches_sent_requests_and_reuses_unchanged_headers() {
     });
     run_request(&mut cold, "continue after cold recovery").unwrap();
     let requests = probe.requests.lock().unwrap();
-    assert_eq!(requests.last().unwrap().snapshot(), expected[2]);
+    assert_eq!(requests.last().unwrap().prefix, expected[2]);
     drop(requests);
     cold.close().unwrap();
     crate::test_support::cleanup_tree(storage.parent().unwrap());
@@ -688,14 +706,9 @@ fn invalid_project_rules_after_first_dispatch_stop_the_next_request() {
 struct CapturedRuntimeRequest {
     system: String,
     tools: Vec<String>,
-    tail: String,
+    prefix: String,
+    tail: Option<String>,
     items: Vec<ModelItem>,
-}
-
-impl CapturedRuntimeRequest {
-    fn snapshot(&self) -> &str {
-        self.tail.split("\n\nHost run context").next().unwrap()
-    }
 }
 
 struct RuntimeRequestProbe {
@@ -718,11 +731,12 @@ impl TestModelScript for RuntimeRequestProbe {
                 .iter()
                 .map(|tool| format!("{tool:?}"))
                 .collect(),
-            tail: request
+            prefix: request
                 .options
-                .request_tail
+                .request_prefix
                 .clone()
-                .expect("one runtime tail"),
+                .expect("one runtime prefix"),
+            tail: request.options.request_tail.clone(),
             items: request.items.to_vec(),
         });
         let tool_calls = if requests.len() == 1 {
@@ -1017,7 +1031,7 @@ fn runtime_context_names_the_serving_model_and_does_not_guess_a_vendor() {
         TestBehavior::Panic,
     );
     let skills = application.skills_service().unwrap().snapshot().unwrap();
-    let tail = |config: &crate::model::ModelConfig| {
+    let prefix = |config: &crate::model::ModelConfig| {
         application
             .run_context_snapshot(
                 config,
@@ -1029,7 +1043,7 @@ fn runtime_context_names_the_serving_model_and_does_not_guess_a_vendor() {
             )
             .runtime_context
             .snapshot(None)
-            .request_tail(None)
+            .request_prefix()
             .unwrap()
     };
 
@@ -1037,7 +1051,7 @@ fn runtime_context_names_the_serving_model_and_does_not_guess_a_vendor() {
     crate::presets::preset_by_id("deepseek-v4-pro")
         .unwrap()
         .apply(&mut config);
-    let preset = tail(&config);
+    let preset = prefix(&config);
     assert!(preset.contains("do not infer a provider"));
     assert!(preset.contains("\"vendor\":\"DeepSeek\""));
     assert!(preset.contains("\"name\":\"DeepSeek V4.0 Pro\""));
@@ -1045,7 +1059,7 @@ fn runtime_context_names_the_serving_model_and_does_not_guess_a_vendor() {
     assert!(!preset.contains("api.deepseek.com"));
 
     config.model = "renamed".into();
-    let renamed = tail(&config);
+    let renamed = prefix(&config);
     assert!(renamed.contains("\"vendor\":null"));
     assert!(renamed.contains("\"name\":\"renamed\""));
     assert!(renamed.contains("\"id\":\"renamed\""));
@@ -1054,4 +1068,136 @@ fn runtime_context_names_the_serving_model_and_does_not_guess_a_vendor() {
 
     application.close().unwrap();
     crate::test_support::cleanup_tree(storage_root.parent().unwrap());
+}
+
+struct TodoCachePrefixProbe {
+    step: AtomicUsize,
+    requests: Mutex<Vec<CapturedRuntimeRequest>>,
+}
+
+impl TestModelScript for TodoCachePrefixProbe {
+    fn stream(
+        &self,
+        request: crate::ModelRequest<'_>,
+        events: &mut dyn crate::model::ModelEventSink,
+    ) -> Result<crate::ModelResponse, crate::ModelError> {
+        self.requests.lock().unwrap().push(CapturedRuntimeRequest {
+            system: request.instructions.unwrap_or_default().into(),
+            tools: request
+                .tools
+                .iter()
+                .map(|tool| format!("{tool:?}"))
+                .collect(),
+            prefix: request
+                .options
+                .request_prefix
+                .clone()
+                .expect("stable runtime prefix"),
+            tail: request.options.request_tail.clone(),
+            items: request.items.to_vec(),
+        });
+        let step = self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let call = match step {
+            0 => Some(crate::ToolCall {
+                id: "todo-1".into(),
+                name: "todo_write".into(),
+                arguments: serde_json::json!({
+                    "todos": [
+                        {"content": "FIRST_TODO_STEP", "status": "in_progress"},
+                        {"content": "SECOND_TODO_STEP", "status": "pending"}
+                    ]
+                }),
+            }),
+            2 => Some(crate::ToolCall {
+                id: "todo-2".into(),
+                name: "todo_write".into(),
+                arguments: serde_json::json!({
+                    "todos": [
+                        {"content": "FIRST_TODO_STEP", "status": "completed"},
+                        {"content": "SECOND_TODO_STEP", "status": "in_progress"}
+                    ]
+                }),
+            }),
+            _ => None,
+        };
+        if let Some(call) = call {
+            events.emit(crate::ModelEvent::ToolCallCompleted { call: call.clone() });
+            Ok(crate::ModelResponse {
+                text: String::new(),
+                tool_calls: vec![call],
+                finish_reason: crate::FinishReason::ToolCalls,
+                ..crate::test_support::response("", crate::FinishReason::ToolCalls)
+            })
+        } else {
+            Ok(crate::test_support::response(
+                "done",
+                crate::FinishReason::Completed,
+            ))
+        }
+    }
+}
+
+#[test]
+fn todo_updates_keep_model_history_prefix_unchanged_and_project_into_request_tail() {
+    let (storage, root) = roots("todo-cache-prefix");
+    std::fs::create_dir_all(&root).unwrap();
+    let probe = Arc::new(TodoCachePrefixProbe {
+        step: AtomicUsize::new(0),
+        requests: Mutex::new(Vec::new()),
+    });
+    let mut app = mount(
+        &Project::new(&root),
+        &storage,
+        TestBehavior::Scripted(probe.clone()),
+    );
+    configure_test_model(&app);
+
+    run_request(&mut app, "first turn writes todo").unwrap();
+    run_request(&mut app, "second turn updates todo").unwrap();
+
+    let requests = probe.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4, "expected two tool steps across two turns");
+    // 稳态前缀和 system/tools 在 Todo 更新前后逐字节保持稳定。
+    for req in &requests[1..] {
+        assert_eq!(requests[0].system, req.system);
+        assert_eq!(requests[0].tools, req.tools);
+        assert_eq!(requests[0].prefix, req.prefix);
+    }
+    // 历史项在 wire 语义上严格追加，绝不在 items[0] 插入 todo 文本破坏前缀缓存。
+    let wire_canonical = |item: &ModelItem| match item {
+        ModelItem::ToolResult(result) => {
+            let wire_output = match &result.output {
+                serde_json::Value::String(text) => text.clone(),
+                other => serde_json::to_string(other).unwrap(),
+            };
+            format!("tool_result:{}:{}:{}", result.call_id, result.is_error, wire_output)
+        }
+        other => format!("{other:?}"),
+    };
+    for (idx, pair) in requests.windows(2).enumerate() {
+        let prev: Vec<_> = pair[0].items.iter().map(&wire_canonical).collect();
+        let next: Vec<_> = pair[1].items[..pair[0].items.len()]
+            .iter()
+            .map(&wire_canonical)
+            .collect();
+        assert_eq!(
+            next, prev,
+            "model_history wire prefix must stay append-only across todo_write updates at transition {idx}"
+        );
+    }
+    assert!(
+        !format!("{:?}", requests[2].items[0]).contains("FIRST_TODO_STEP"),
+        "todo must not be inserted at history[0]"
+    );
+    // 更新后的实时 Todo 投影在易变尾部 request_tail 中，且反映最新状态。
+    let turn2_start_tail = requests[2].tail.as_deref().unwrap_or("");
+    assert!(turn2_start_tail.contains("FIRST_TODO_STEP"));
+    assert!(turn2_start_tail.contains("in_progress"));
+    let turn2_after_update_tail = requests[3].tail.as_deref().unwrap_or("");
+    assert!(turn2_after_update_tail.contains("completed"));
+    assert!(turn2_after_update_tail.contains("SECOND_TODO_STEP"));
+
+    drop(requests);
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
 }

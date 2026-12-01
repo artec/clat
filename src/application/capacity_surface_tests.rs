@@ -75,3 +75,103 @@ fn context_capacity_surfaces_follow_active_model_and_membership_immediately() {
     application.close().unwrap();
     crate::test_support::cleanup_tree(storage_root.parent().unwrap());
 }
+
+struct MixedCacheUsageScript(std::sync::atomic::AtomicUsize);
+
+impl crate::test_support::TestModelScript for MixedCacheUsageScript {
+    fn stream(
+        &self,
+        _request: crate::ModelRequest<'_>,
+        events: &mut dyn crate::model::ModelEventSink,
+    ) -> Result<crate::ModelResponse, crate::ModelError> {
+        let step = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let usage = if step == 0 {
+            crate::Usage {
+                input_tokens: 4_000,
+                output_tokens: 100,
+                cached_input_tokens: None,
+                reasoning_tokens: None,
+            }
+        } else {
+            crate::Usage {
+                input_tokens: 1_000,
+                output_tokens: 80,
+                cached_input_tokens: Some(750),
+                reasoning_tokens: None,
+            }
+        };
+        events.emit(crate::ModelEvent::Usage(usage.clone()));
+        let mut response =
+            crate::test_support::response("ok", crate::FinishReason::Completed);
+        response.usage = Some(usage);
+        Ok(response)
+    }
+}
+
+#[test]
+fn conversation_stats_scopes_last_request_and_cache_rate_denominator_by_route() {
+    let (storage_root, project_root) = roots("stats-route-cache-denominator");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let project = Project::new(&project_root);
+    let script = Arc::new(MixedCacheUsageScript(std::sync::atomic::AtomicUsize::new(0)));
+    let mut app = mount(&project, &storage_root, TestBehavior::Scripted(script));
+    crate::test_support::configure_test_model(&app);
+    app.edit_utility_settings(crate::application::UtilitySettingsEdit {
+        naming_enabled: false,
+        summary_enabled: Some(false),
+        suggestions_enabled: false,
+        automatic_followups: false,
+        profile: None,
+    })
+    .unwrap();
+
+    let run_once = |app: &mut TrustedProjectApplication, text: &str| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = app
+            .start_run(ApplicationRunRequest {
+                message: crate::message::PendingMessage::text(text),
+                approver: Arc::new(crate::test_support::CountingApprover(Arc::new(
+                    std::sync::atomic::AtomicUsize::new(0),
+                ))),
+                asker: None,
+                events: Box::new(crate::test_support::SharedEvents(Arc::new(
+                    std::sync::Mutex::new(Vec::new()),
+                ))),
+                completion: tx,
+            })
+            .unwrap();
+        handle.join().unwrap();
+        rx.recv().unwrap().unwrap();
+    };
+
+    run_once(&mut app, "first turn without cache reporting");
+    run_once(&mut app, "second turn with 75% cache hit");
+
+    let stats = app.conversation_stats().unwrap();
+    assert_eq!(stats["route"]["input_tokens"], 5_000);
+    assert_eq!(stats["route"]["cached_input_tokens"], 750);
+    assert_eq!(
+        stats["route"]["cache_rate_input_tokens"], 1_000,
+        "cache hit denominator must exclude requests where cached_input_tokens was None"
+    );
+    assert_eq!(stats["last_request"]["input_tokens"], 1_000);
+    assert_eq!(stats["last_request"]["cached_input_tokens"], 750);
+
+    // 切换到另一模型路由后，last_request 与 route 均隔离为 null，绝不串台显示旧路由数据。
+    let (original_config, original_creds) = app.model_state().unwrap();
+    let mut switched = original_config.clone();
+    switched.model = "other-switched-model".into();
+    app.save_model_state(&switched, &original_creds).unwrap();
+    let switched_stats = app.conversation_stats().unwrap();
+    assert!(switched_stats["last_request"].is_null());
+    assert!(switched_stats["route"].is_null());
+
+    // 切回原路由后统计完整恢复。
+    app.save_model_state(&original_config, &original_creds).unwrap();
+    let restored_stats = app.conversation_stats().unwrap();
+    assert_eq!(restored_stats["last_request"]["cached_input_tokens"], 750);
+    assert_eq!(restored_stats["route"]["cache_rate_input_tokens"], 1_000);
+
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage_root.parent().unwrap());
+}

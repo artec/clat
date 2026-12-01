@@ -834,7 +834,7 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
 .speed-gauge.unknown { opacity: .5; }
 .context-ring-track, .context-ring-arc,
 .speed-gauge-track, .speed-gauge-arc { stroke-width: 1.5; }
-.speed-gauge-needle { stroke-width: 1.45; transform-origin: 9px 9.2px; transform: rotate(-115deg); }
+.speed-gauge-needle { stroke-width: 1.45; transform-origin: 9px 10.5px; transform: rotate(-120deg); }
 .speed-gauge-arc { transition: none; }
 /* 运行态语义色：与输入框流光 data-beam-active="true" 同现同隐，会话结束平滑恢复默认中性色 */
 .composer-shell[data-beam-active="true"] .usage-trigger[data-tone="normal"] { color: var(--accent); }

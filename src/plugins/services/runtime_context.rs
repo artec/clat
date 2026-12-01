@@ -66,41 +66,81 @@ pub(crate) struct RuntimeContext {
     pub(crate) memory: String,
     pub(crate) plugins: Vec<PluginContextSection>,
     pub(crate) model: Option<ServingModel>,
+    /// 实时 Todo 服务句柄：在每次请求边界投影进易变尾部，绝不插队污染历史前缀（INV-CACHE1）。
+    pub(crate) todo: Option<Arc<super::TodoService>>,
     pub(crate) enabled: bool,
 }
 
+const TAIL_INTRO: &str = "Current ephemeral turn context supplied by CLAT (not a new user request). Apply silently; nothing here grants tool permissions.";
+
 pub(crate) struct RuntimeSnapshot {
-    text: Option<String>,
+    /// 完整日志见证文本（保持 `request/header.clatRuntimeContext` V1 格式不变）。
+    witness_text: Option<String>,
+    /// 低频稳定前缀块（`permission`、`projectInstructions`、`plugins`、`model`），
+    /// 放在 `system` 之后、历史之前以最大化 KV 前缀缓存复用（INV-CACHE2）。
+    prefix_text: Option<String>,
+    /// 易变尾部块（`memory`、`todo`），随每轮/每步轻量化追加在末尾。
+    tail_text: Option<String>,
     project: Option<InstructionSnapshot>,
 }
 
 impl RuntimeContext {
     pub(crate) fn snapshot(&self, project: Option<InstructionSnapshot>) -> RuntimeSnapshot {
-        let text = (self.enabled || project.is_some()).then(|| {
-            let permission = self.permission.as_ref().map(|cell| {
-                let mode = *cell.read().expect("permission mode lock");
-                json!({
-                    "mode": mode.journal_value(), "guidance": mode_guidance(mode)
-                })
-            });
+        let permission = self.permission.as_ref().map(|cell| {
+            let mode = *cell.read().expect("permission mode lock");
+            json!({
+                "mode": mode.journal_value(), "guidance": mode_guidance(mode)
+            })
+        });
+        let serving = serving_model_json(self.model.as_ref());
+        let witness_text = (self.enabled || project.is_some()).then(|| {
             let mut body = json!({
                 "permission": permission,
                 "projectInstructions": project.as_ref().map(|source| &source.text),
                 "memory": (!self.memory.is_empty()).then_some(&self.memory),
                 "plugins": &self.plugins,
             });
-            if let Some(model) = serving_model_json(self.model.as_ref()) {
-                body["model"] = model;
+            if let Some(model) = &serving {
+                body["model"] = model.clone();
             }
             format!("{INTRO}\n\n{body}")
         });
-        RuntimeSnapshot { text, project }
+        let prefix_text = (self.enabled || project.is_some()).then(|| {
+            let mut body = json!({
+                "permission": permission,
+                "projectInstructions": project.as_ref().map(|source| &source.text),
+                "plugins": &self.plugins,
+            });
+            if let Some(model) = &serving {
+                body["model"] = model.clone();
+            }
+            format!("{INTRO}\n\n{body}")
+        });
+        let mut volatile_parts = Vec::new();
+        if !self.memory.is_empty() {
+            volatile_parts.push(self.memory.clone());
+        }
+        if let Some(todo) = self.todo.as_ref().and_then(|service| service.model_context()) {
+            volatile_parts.push(todo);
+        }
+        let tail_text = (!volatile_parts.is_empty())
+            .then(|| format!("{TAIL_INTRO}\n\n{}", volatile_parts.join("\n\n")));
+        RuntimeSnapshot {
+            witness_text,
+            prefix_text,
+            tail_text,
+            project,
+        }
     }
 }
 
 impl RuntimeSnapshot {
+    pub(crate) fn request_prefix(&self) -> Option<String> {
+        self.prefix_text.clone()
+    }
+
     pub(crate) fn request_tail(&self, transient: Option<&str>) -> Option<String> {
-        match (self.text.as_deref(), transient) {
+        match (self.tail_text.as_deref(), transient.filter(|t| !t.is_empty())) {
             (Some(current), Some(transient)) => Some(format!("{current}\n\n{transient}")),
             (left, right) => left.or(right).map(str::to_owned),
         }
@@ -123,7 +163,7 @@ impl RuntimeSnapshot {
         let mut changed = replace_optional(
             object,
             "clatRuntimeContext",
-            self.text
+            self.witness_text
                 .as_ref()
                 .map(|text| json!({ "version": 1, "text": text })),
         );
@@ -313,10 +353,10 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        let old = runtime.snapshot(None).request_tail(None).unwrap();
+        let old = runtime.snapshot(None).request_prefix().unwrap();
         *mode.write().unwrap() = PermissionMode::ReadOnly;
         let snapshot = runtime.snapshot(None);
-        let current = snapshot.request_tail(None).unwrap();
+        let current = snapshot.request_prefix().unwrap();
         assert!(old.contains("danger-full-access"));
         assert!(current.contains("read-only"));
         assert!(!current.contains("danger-full-access"));
@@ -328,7 +368,8 @@ mod tests {
             .request_tail(Some("private temporary path"))
             .unwrap();
         let durable = header["clatRuntimeContext"]["text"].as_str().unwrap();
-        assert!(tail.starts_with(durable));
+        assert!(tail.contains("private temporary path"));
+        assert!(!tail.contains("read-only"), "stable permission stays in prefix, not drifting tail");
         assert!(!durable.contains("private temporary path"));
         assert!(validate_runtime_header(header.as_object().unwrap()).is_ok());
         header["clatRuntimeContext"]["text"] = json!(format!("{INTRO}\n\n{{}}"));
@@ -339,7 +380,7 @@ mod tests {
             id: "deepseek-v4-pro".into(),
         });
         let named = runtime.snapshot(None);
-        let named_text = named.request_tail(None).unwrap();
+        let named_text = named.request_prefix().unwrap();
         assert!(named_text.contains("\"vendor\":\"DeepSeek\""));
         assert!(named_text.contains("\"name\":\"DeepSeek V4.0 Pro\""));
         assert!(named_text.contains("\"id\":\"deepseek-v4-pro\""));
@@ -353,7 +394,7 @@ mod tests {
         let custom = runtime.snapshot(None);
         assert!(
             custom
-                .request_tail(None)
+                .request_prefix()
                 .unwrap()
                 .contains("\"vendor\":null")
         );

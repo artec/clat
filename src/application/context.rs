@@ -21,7 +21,7 @@ impl TrustedProjectApplication {
     pub(super) fn current_model_history(
         &self,
     ) -> Result<Vec<crate::model::ModelItem>, ApplicationError> {
-        model_history(&self.sessions, self.todo.as_deref())
+        model_history(&self.sessions)
     }
 
     pub fn context_snapshot(&self) -> Result<super::ContextEstimateSnapshot, ApplicationError> {
@@ -56,13 +56,17 @@ impl TrustedProjectApplication {
             .runtime_context
             .snapshot(instruction_snapshot.clone());
         let history = self.current_model_history()?;
-        let options = context_model_options(&config, runtime.request_tail(None));
+        let options = context_model_options(
+            &config,
+            runtime.request_prefix(),
+            runtime.request_tail(None),
+        );
         let measured = self.sessions.measure_request(
             &config,
             Some(system),
             &history,
             &run_context.tool_definitions,
-            options.request_tail_tokens(),
+            options.request_overhead_tokens(),
         );
         let mut result = estimate_snapshot(
             &run_context,
@@ -119,7 +123,7 @@ fn estimate_snapshot(
         base_prompt_estimate: base_total,
         project_instructions_estimate,
         runtime_context_estimate: model_options
-            .request_tail_tokens()
+            .request_overhead_tokens()
             .saturating_sub(project_instructions_estimate),
         plan_policy_estimate: plan_total.saturating_sub(base_total),
         skill_catalog_estimate: skills_total.saturating_sub(plan_total),
@@ -130,7 +134,7 @@ fn estimate_snapshot(
         tool_schemas_estimate: crate::model::estimate_request_tokens(None, &[], tools),
         history_estimate: input_total
             .saturating_sub(goal_total)
-            .saturating_sub(model_options.request_tail_tokens())
+            .saturating_sub(model_options.request_overhead_tokens())
             .saturating_sub(crate::model::estimate_request_tokens(None, &[], tools)),
         image_count: image_projection.retained_images,
         image_original_count: image_projection.original_images,
@@ -161,9 +165,11 @@ fn estimate_snapshot(
 
 fn context_model_options(
     config: &crate::model::ModelConfig,
+    request_prefix: Option<String>,
     request_tail: Option<String>,
 ) -> crate::model::ModelOptions {
     crate::model::ModelOptions {
+        request_prefix,
         request_tail,
         output_limit: config.output_limit,
         temperature: config.temperature,
@@ -174,23 +180,14 @@ fn context_model_options(
 }
 
 /// Shared history for selected/targeted requests and read-only inspection.
+/// INV-CACHE1：严格等价于 `surface_nodes()`，绝不在索引 0 插队注入动态 Todo。
 pub(super) fn model_history(
     sessions: &crate::session::use_cases::SessionService,
-    todo: Option<&crate::plugins::services::TodoService>,
 ) -> Result<Vec<ModelItem>, ApplicationError> {
-    let mut history = sessions
+    Ok(sessions
         .surface_nodes()
         .map_err(session_error)?
         .into_iter()
         .map(|(_, item)| item)
-        .collect::<Vec<_>>();
-    if let Some(context) = todo.and_then(|todo| todo.model_context()) {
-        history.insert(
-            0,
-            ModelItem::user_text(format!(
-                "CLAT runtime context (not a new user command):\n{context}"
-            )),
-        );
-    }
-    Ok(history)
+        .collect::<Vec<_>>())
 }

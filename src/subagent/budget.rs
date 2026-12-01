@@ -54,7 +54,7 @@ impl Model for BudgetedModel {
         let used = self.ledger.used();
         let cap = self.ledger.cap.expect("children always have a spend cap");
         let input = estimate_request_tokens(request.instructions, request.items, request.tools)
-            .saturating_add(request.options.request_tail_tokens());
+            .saturating_add(request.options.request_overhead_tokens());
         let mut options = request.options.clone();
         let output = cap
             .saturating_sub(used)

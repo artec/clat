@@ -73,6 +73,7 @@ impl OpenAiModel {
         // 仅是 pre-normalization 源图上限，不放宽 provider 出口。
         let mut input =
             map_input_items(request.items, &crate::model::ImageRequestPolicy::default())?;
+        super::insert_request_prefix(&mut input, request.options, 0);
         super::append_request_tail(&mut input, request.options);
         body.insert("input".into(), Value::Array(input));
 
@@ -119,6 +120,16 @@ impl OpenAiModel {
                 }
                 body.insert(key.clone(), value.clone());
             }
+        }
+
+        // 会话级前缀缓存分片路由键：未被用户显式覆盖时自动透传 session_id，减少副本打散导致的 0% 命中。
+        if !body.contains_key("prompt_cache_key")
+            && let Some(session_id) = request.session_id.filter(|s| !s.trim().is_empty())
+        {
+            body.insert(
+                "prompt_cache_key".into(),
+                Value::String(session_id.to_owned()),
+            );
         }
 
         Ok(Value::Object(body))
@@ -276,10 +287,17 @@ fn map_input_items(
                 "role": "user",
                 "content": user_content_with_mode(content, policy, image_failure)?,
             })),
-            ModelItem::Assistant { content, .. } => input.push(json!({
-                "role": "assistant",
-                "content": content_text(content),
-            })),
+            ModelItem::Assistant { content, .. } => {
+                let text = content_text(content);
+                // Responses API 仅在助手存在实际文本正文时输出 assistant 消息，
+                // 避免无正文工具调用步的边界项产生空消息或活体/回放前缀漂移。
+                if !text.is_empty() {
+                    input.push(json!({
+                        "role": "assistant",
+                        "content": text,
+                    }));
+                }
+            }
             ModelItem::ToolCall(call) => input.push(json!({
                 "type": "function_call",
                 "call_id": call.id,
@@ -971,6 +989,83 @@ mod tests {
             json!({"role":"user","content":crate::providers::runtime_tail_fixture(true)})
         );
         assert!(!updated.to_string().contains("FIRST_"));
+    }
+
+    #[test]
+    fn request_prefix_stays_stable_at_input_zero_and_forwards_prompt_cache_key() {
+        let model = OpenAiModel::new("test-key", "gpt-test").expect("model");
+        let prefix = crate::providers::runtime_prefix_fixture(false);
+        let mut items = vec![ModelItem::user_text("turn 1")];
+        let options = ModelOptions {
+            request_prefix: Some(prefix.clone()),
+            request_tail: Some(crate::providers::runtime_tail_fixture(false)),
+            ..ModelOptions::default()
+        };
+        let first = model
+            .request_body(ModelRequest {
+                instructions: Some("stable system"),
+                items: &items,
+                tools: &[],
+                options: &options,
+                cancel: &CancelToken::new(),
+                session_id: Some("sess-cache-1"),
+            })
+            .expect("first body");
+        assert_eq!(first["prompt_cache_key"], "sess-cache-1");
+        assert_eq!(
+            first["input"][0],
+            json!({"role":"user","content":prefix})
+        );
+        assert_eq!(first["input"][1]["content"], "turn 1");
+
+        items.extend([
+            ModelItem::assistant_text("reply 1"),
+            ModelItem::user_text("turn 2"),
+        ]);
+        let next = model
+            .request_body(ModelRequest {
+                instructions: Some("stable system"),
+                items: &items,
+                tools: &[],
+                options: &ModelOptions {
+                    request_prefix: Some(prefix),
+                    request_tail: Some(crate::providers::runtime_tail_fixture(true)),
+                    provider_options: json!({"prompt_cache_key": "explicit-key"}),
+                    ..ModelOptions::default()
+                },
+                cancel: &CancelToken::new(),
+                session_id: Some("sess-cache-1"),
+            })
+            .expect("second body");
+        // 前缀块和首轮历史逐字节保持稳定，且尊重显式 prompt_cache_key 覆盖。
+        assert_eq!(next["prompt_cache_key"], "explicit-key");
+        assert_eq!(first["input"][0], next["input"][0]);
+        assert_eq!(first["input"][1], next["input"][1]);
+
+        // 无正文工具调用步的空 Assistant 边界项不会序列化出多余空消息，避免活体/回放前缀漂移。
+        let items_with_empty_assistant = vec![
+            ModelItem::user_text("run tool"),
+            ModelItem::assistant_with_reasoning("", None),
+            ModelItem::ToolCall(ToolCall {
+                id: "call-1".into(),
+                name: "echo".into(),
+                arguments: json!({"text":"hi"}),
+            }),
+        ];
+        let tool_body = model
+            .request_body(ModelRequest {
+                instructions: Some("stable system"),
+                items: &items_with_empty_assistant,
+                tools: &[],
+                options: &ModelOptions::default(),
+                cancel: &CancelToken::new(),
+                session_id: None,
+            })
+            .expect("tool body");
+        let tool_input = tool_body["input"].as_array().unwrap();
+        assert_eq!(tool_input.len(), 2);
+        assert_eq!(tool_input[0]["role"], "user");
+        assert_eq!(tool_input[1]["type"], "function_call");
     }
 
     /// M3：图片消息的 Responses 序列化——`input_image` data URL；纯

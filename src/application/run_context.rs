@@ -76,6 +76,7 @@ impl TrustedProjectApplication {
             tools: self.tools.clone(),
             subagents_enabled,
             serving_model: serving_model(config),
+            todo: self.todo.clone(),
         }
         .freeze()
     }
@@ -246,6 +247,7 @@ struct ContextSources {
     tools: Arc<crate::tool::ToolRegistry>,
     subagents_enabled: bool,
     serving_model: ServingModel,
+    todo: Option<Arc<crate::plugins::services::TodoService>>,
 }
 impl ContextSources {
     fn freeze(self) -> RunContextSnapshot {
@@ -263,6 +265,7 @@ impl ContextSources {
             tools,
             subagents_enabled,
             serving_model,
+            todo,
         } = self;
         let tool_access = if goal.instructions.is_empty() {
             tool_access
@@ -300,6 +303,7 @@ impl ContextSources {
                 memory: memory.instructions,
                 plugins: prompts.context,
                 model: Some(serving_model),
+                todo,
                 enabled: true,
             },
             prompt_contributors: prompts.contributors,
@@ -494,6 +498,7 @@ impl TrustedProjectApplication {
             tools: target.runtime.tools.clone(),
             subagents_enabled: false,
             serving_model: serving_model(config),
+            todo: Some(Arc::clone(&target.todo)),
         }
         .freeze())
     }

@@ -227,15 +227,24 @@ impl TestModelScript for LongTask {
                 *catalog = Some(request.tools.to_vec());
             }
         }
-        let tail = request
+        let prefix = request
             .options
-            .request_tail
+            .request_prefix
             .as_deref()
-            .expect("current runtime snapshot");
+            .expect("current runtime prefix snapshot");
         assert_eq!(
-            tail.matches("Current runtime context supplied by CLAT")
+            prefix
+                .matches("Current runtime context supplied by CLAT")
                 .count(),
             1
+        );
+        assert!(
+            !request
+                .options
+                .request_tail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Current runtime context supplied by CLAT")
         );
         let n = self.main.fetch_add(1, Ordering::SeqCst);
         // 每轮写入两个新观测文件再读回：EvidenceTracker 要求读工具产出
@@ -1382,4 +1391,219 @@ impl TestModelScript for CompactionEvidenceScript {
         reply.tool_calls.push(call);
         Ok(reply)
     }
+}
+
+struct PriorPrefixDrainScript {
+    summaries: AtomicUsize,
+    main_steps: AtomicUsize,
+    turn4_snapshots: Mutex<Vec<Vec<ModelItem>>>,
+    drain_extra_steps: usize,
+}
+
+impl TestModelScript for PriorPrefixDrainScript {
+    fn stream(
+        &self,
+        request: ModelRequest<'_>,
+        events: &mut dyn ModelEventSink,
+    ) -> Result<ModelResponse, ModelError> {
+        if crate::test_support::is_summary_request(&request) {
+            let count = self.summaries.fetch_add(1, Ordering::SeqCst) + 1;
+            return Ok(crate::test_support::response(
+                &crate::test_support::checkpoint(&format!(
+                    "Condensed checkpoint #{count} covering prior work."
+                )),
+                FinishReason::Completed,
+            ));
+        }
+        let Some(first_user_text) = request.items.iter().rev().find_map(|item| match item {
+            ModelItem::User { content } => content.first().and_then(|part| match part {
+                crate::model::ContentPart::Text(text) => Some(text.as_str()),
+                _ => None,
+            }),
+            _ => None,
+        }) else {
+            return Ok(crate::test_support::response("ok", FinishReason::Completed));
+        };
+        if let Some(tag) = first_user_text.strip_prefix("SEED_PRIOR_") {
+            // 每轮前置历史返回约 3000 tokens 的长回答，模拟多轮已结束对话。
+            let body = format!("PRIOR_REPLY_{tag}_").repeat(650);
+            return Ok(crate::test_support::response(&body, FinishReason::Completed));
+        }
+        assert!(first_user_text.contains("KEEP_CURRENT_TURN_PROMPT"));
+        self.turn4_snapshots
+            .lock()
+            .unwrap()
+            .push(request.items.to_vec());
+        let step = self.main_steps.fetch_add(1, Ordering::SeqCst);
+        if step <= self.drain_extra_steps {
+            let mut reply = crate::test_support::response("", FinishReason::ToolCalls);
+            for idx in 0..2 {
+                let call = crate::ToolCall {
+                    id: format!("turn4-read-{step}-{idx}"),
+                    name: "read_file".into(),
+                    arguments: json!({
+                        "path": format!("turn4-obs-{step}-{idx}.txt"),
+                        "max_bytes": 12_000
+                    }),
+                };
+                events.emit(ModelEvent::ToolCallCompleted { call: call.clone() });
+                reply.tool_calls.push(call);
+            }
+            return Ok(reply);
+        }
+        Ok(crate::test_support::response(
+            "current turn completed cleanly",
+            FinishReason::Completed,
+        ))
+    }
+}
+
+#[test]
+fn active_compaction_collapses_prior_completed_turns_in_one_prefix_while_preserving_current_turn() {
+    let (storage, root) = roots("active-prior-prefix-collapse");
+    std::fs::create_dir_all(&root).unwrap();
+    for idx in 0..2 {
+        std::fs::write(
+            root.join(format!("turn4-obs-0-{idx}.txt")),
+            format!("turn4-evidence-{idx}-").repeat(800),
+        )
+        .unwrap();
+    }
+    let script = Arc::new(PriorPrefixDrainScript {
+        summaries: AtomicUsize::new(0),
+        main_steps: AtomicUsize::new(0),
+        turn4_snapshots: Mutex::new(Vec::new()),
+        drain_extra_steps: 0,
+    });
+    let mut app = mount(
+        &Project::new(&root),
+        &storage,
+        TestBehavior::Scripted(script.clone()),
+    );
+    if let Some(worker) = app.title_worker.as_mut() {
+        worker.shutdown().unwrap();
+    }
+    configure_test_model_with_budget(&app, u32::MAX);
+    let fixed = app.context_snapshot().unwrap().input_estimate;
+    let output_limit = app.model_state().unwrap().0.output_limit;
+    // 窗口留出 14_000 历史余量：前 3 轮总计 ~10K 不触发，第 4 轮读入工具结果后一举越过阈值。
+    configure_test_model_with_budget(
+        &app,
+        crate::model::ContextBudget::window_for_threshold(fixed + 14_000, output_limit),
+    );
+
+    run(&mut app, "SEED_PRIOR_1").unwrap();
+    run(&mut app, "SEED_PRIOR_2").unwrap();
+    run(&mut app, "SEED_PRIOR_3").unwrap();
+    assert_eq!(
+        script.summaries.load(Ordering::SeqCst),
+        0,
+        "three prior turns must stay below threshold until turn 4 triggers active compaction"
+    );
+
+    run(&mut app, "KEEP_CURRENT_TURN_PROMPT").unwrap();
+    assert!(
+        script.summaries.load(Ordering::SeqCst) >= 1,
+        "turn 4 must trigger active compaction on prior multi-turn prefix"
+    );
+
+    let snapshots = script.turn4_snapshots.lock().unwrap();
+    let after = snapshots.last().expect("post-compaction turn 4 request");
+    let rendered = format!("{after:?}");
+    assert!(
+        rendered.contains("Condensed checkpoint #1"),
+        "prior turns should be collapsed into a checkpoint"
+    );
+    assert!(
+        !rendered.contains("PRIOR_REPLY_1_")
+            && !rendered.contains("PRIOR_REPLY_2_")
+            && !rendered.contains("PRIOR_REPLY_3_"),
+        "all three completed prior turns must be compacted in one span"
+    );
+    assert!(
+        rendered.contains("KEEP_CURRENT_TURN_PROMPT"),
+        "current turn user prompt must survive verbatim"
+    );
+    assert!(
+        rendered.contains("turn4-read-0-1"),
+        "newest tool exchange in current turn must survive"
+    );
+    drop(snapshots);
+
+    // 冷重开后持久化投影与活体完全一致。
+    let session = app.current_session_id().unwrap();
+    app.close().unwrap();
+    let reopened = crate::test_support::reopen_after_close(|| {
+        mount_result(&Project::new(&root), &storage, TestBehavior::Panic)
+    });
+    assert_eq!(reopened.current_session_id(), Some(session));
+    let cold_history = reopened.current_model_history().unwrap();
+    let cold_rendered = format!("{cold_history:?}");
+    assert!(cold_rendered.contains("Condensed checkpoint #1"));
+    assert!(cold_rendered.contains("KEEP_CURRENT_TURN_PROMPT"));
+    assert!(!cold_rendered.contains("PRIOR_REPLY_1_"));
+    reopened.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
+}
+
+#[test]
+fn active_compaction_hysteresis_drains_past_threshold_down_to_drain_target() {
+    let (storage, root) = roots("active-hysteresis-drain");
+    std::fs::create_dir_all(&root).unwrap();
+    for step in 0..=2 {
+        for idx in 0..2 {
+            std::fs::write(
+                root.join(format!("turn4-obs-{step}-{idx}.txt")),
+                format!("turn4-hysteresis-{step}-{idx}-").repeat(700),
+            )
+            .unwrap();
+        }
+    }
+    let script = Arc::new(PriorPrefixDrainScript {
+        summaries: AtomicUsize::new(0),
+        main_steps: AtomicUsize::new(0),
+        turn4_snapshots: Mutex::new(Vec::new()),
+        drain_extra_steps: 2,
+    });
+    let mut app = mount(
+        &Project::new(&root),
+        &storage,
+        TestBehavior::Scripted(script.clone()),
+    );
+    if let Some(worker) = app.title_worker.as_mut() {
+        worker.shutdown().unwrap();
+    }
+    configure_test_model_with_budget(&app, u32::MAX);
+    let fixed = app.context_snapshot().unwrap().input_estimate;
+    let output_limit = app.model_state().unwrap().0.output_limit;
+    // 窗口留出 20_000 历史余量：越过阈值后，仅压掉 1 段前置历史只降到 ~14K（仍在 drain_target 之上），
+    // 迟滞排空必须继续压掉当前轮早期工具组，直到上下文压低至 drain_target 以下。
+    configure_test_model_with_budget(
+        &app,
+        crate::model::ContextBudget::window_for_threshold(fixed + 20_000, output_limit),
+    );
+    let budget = crate::model::ContextBudget::resolve(&app.model_state().unwrap().0)
+        .unwrap()
+        .expect("resolved budget");
+
+    run(&mut app, "SEED_PRIOR_1").unwrap();
+    run(&mut app, "SEED_PRIOR_2").unwrap();
+    run(&mut app, "KEEP_CURRENT_TURN_PROMPT").unwrap();
+
+    // 至少发生 2 次摘要（前置历史 1 次 + 当前轮旧批次排空 1 次），且最终上下文显著低于 threshold。
+    assert!(
+        script.summaries.load(Ordering::SeqCst) >= 2,
+        "hysteresis drain should continue beyond the first segment when still above drain_target (got {})",
+        script.summaries.load(Ordering::SeqCst)
+    );
+    let final_used = app.context_snapshot().unwrap().input_estimate;
+    assert!(
+        final_used <= budget.drain_target + 4_000,
+        "final active context ({final_used}) should be drained near/below drain_target ({}), well under threshold ({})",
+        budget.drain_target,
+        budget.threshold
+    );
+
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
 }

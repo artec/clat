@@ -166,6 +166,29 @@ fn decode_tool_arguments(name: &str, raw: &str) -> Result<Value, serde_json::Err
 }
 
 #[cfg(test)]
+fn runtime_prefix_fixture(second: bool) -> String {
+    use crate::plugins::services::{InstructionSnapshot, RuntimeContext};
+    let revision = if second { "SECOND" } else { "FIRST" };
+    RuntimeContext {
+        permission: Some(std::sync::Arc::new(std::sync::RwLock::new(if second {
+            crate::PermissionMode::ReadOnly
+        } else {
+            crate::PermissionMode::FullAccess
+        }))),
+        memory: format!("{revision}_MEMORY"),
+        enabled: true,
+        ..Default::default()
+    }
+    .snapshot(Some(InstructionSnapshot {
+        text: format!("{revision}_PROJECT"),
+        digest: String::new(),
+        sources: Vec::new(),
+    }))
+    .request_prefix()
+    .unwrap()
+}
+
+#[cfg(test)]
 fn runtime_tail_fixture(second: bool) -> String {
     use crate::plugins::services::{InstructionSnapshot, RuntimeContext};
     let revision = if second { "SECOND" } else { "FIRST" };
@@ -186,6 +209,19 @@ fn runtime_tail_fixture(second: bool) -> String {
     }))
     .request_tail(Some(&format!("{revision}_SCRATCH")))
     .unwrap()
+}
+
+/// 将稳定的运行时上下文（AGENTS.md、插件静态上下文、权限与模型元数据）插入消息前缀，
+/// 紧随 system 之后、首条历史消息之前，保障连续步与跨轮前缀缓存命中（INV-CACHE2）。
+fn insert_request_prefix(
+    items: &mut Vec<serde_json::Value>,
+    options: &crate::model::ModelOptions,
+    index: usize,
+) {
+    if let Some(prefix) = &options.request_prefix {
+        let at = index.min(items.len());
+        items.insert(at, serde_json::json!({"role":"user","content":prefix}));
+    }
 }
 
 fn append_request_tail(items: &mut Vec<serde_json::Value>, options: &crate::model::ModelOptions) {
