@@ -137,3 +137,7 @@ pub mod development {
 pub mod local_process {
     pub use crate::process::SupervisedChild;
 }
+
+pub mod legal {
+    pub use crate::legal::{editor_text, product_text, text};
+}

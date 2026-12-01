@@ -515,6 +515,19 @@ existing GitHub updater and manual installers remain the GitHub channel's paths.
 An account approval alone does not constitute an approved Store app or delivery
 pipeline. Store integration must explicitly distinguish these update channels.
 
+## Open-source notices
+
+`licenses/THIRD-PARTY-NOTICES.txt` is embedded in the CLI and desktop binaries.
+After a Cargo.lock change, regenerate it and keep the result with the
+dependency change:
+
+```bash
+python3 scripts/third-party-notices.py
+python3 scripts/third-party-notices.py --check
+```
+
+Editor and terminal notices stay in `web/vendor/` and are embedded beside it.
+
 The Windows setup executable and language picker use the CLAT product icon.
 GitHub Windows releases currently use per-user NSIS installers without
 Authenticode publisher signatures. SmartScreen warnings and endpoint-security

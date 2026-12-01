@@ -341,6 +341,10 @@ impl App {
         if self.open_native_info(text) {
             return true;
         }
+        if text == "/licenses" {
+            self.open_license_notices();
+            return true;
+        }
         if text == "/model" {
             self.open_native_models();
             return true;

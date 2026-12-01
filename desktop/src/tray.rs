@@ -329,7 +329,7 @@ pub fn activate(app: &tauri::AppHandle, id: &str) {
         return;
     }
     let intent = if matches!(id, "tray-settings" | "desktop-about") {
-        serde_json::json!({"settings":true})
+        serde_json::json!({"settings": true})
     } else if id == OPEN_UPDATE {
         serde_json::json!({"settings":true,"openUpdate":true})
     } else if id == "desktop-check-update" {

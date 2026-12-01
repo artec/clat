@@ -110,6 +110,7 @@ where
         Some("feishu") => run_feishu_command(args, locale),
         Some("telegram") => run_telegram_command(args, locale),
         Some("plugin") => run_plugin_command(args, locale),
+        Some("licenses") => print_licenses(args, locale),
         Some("upgrade") => run_upgrade(args.next().as_deref() == Some("--check"), locale),
         Some("-V" | "--version") => {
             println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
@@ -130,6 +131,13 @@ where
     }
 }
 
+pub(crate) fn finish_tui_exit(exit: clat::tui::TuiExit) -> ExitCode {
+    match exit {
+        clat::tui::TuiExit::Done => ExitCode::SUCCESS,
+        clat::tui::TuiExit::Upgrade(locale) => run_upgrade(false, locale),
+    }
+}
+
 fn run_dsh_command<I>(args: I, locale: LocaleContext) -> ExitCode
 where
     I: Iterator<Item = String>,
@@ -138,7 +146,7 @@ where
     // D-2：dsh 态走 CLAT TUI 本体（同一 App/事件循环/弹框），仅数据源
     // 与命令后端换成宿主。
     match clat::tui::run_dsh_mode_with_locale(&args, locale) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(exit) => finish_tui_exit(exit),
         Err(error) => {
             eprintln!("clat: dsh: {error}");
             ExitCode::FAILURE
@@ -169,7 +177,7 @@ fn run_attach_command(args: impl Iterator<Item = String>, locale: LocaleContext)
     let result = Project::current()
         .and_then(|project| clat::tui::run_host_mode_with_locale(project, port, trust, locale));
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(exit) => finish_tui_exit(exit),
         Err(error) => {
             eprintln!("clat: attach: {error}");
             ExitCode::FAILURE
@@ -179,6 +187,15 @@ fn run_attach_command(args: impl Iterator<Item = String>, locale: LocaleContext)
 
 fn print_help(locale: LocaleContext) {
     print!("{}", locale.text("cli.help"));
+}
+
+fn print_licenses(mut args: impl Iterator<Item = String>, locale: LocaleContext) -> ExitCode {
+    if args.next().is_some() {
+        eprintln!("{}", locale.text("cli.licenses_args"));
+        return ExitCode::from(2);
+    }
+    print!("{}", clat::client_ports::legal::text());
+    ExitCode::SUCCESS
 }
 
 fn run_telegram_command<I>(args: I, locale: LocaleContext) -> ExitCode
@@ -310,7 +327,7 @@ fn run_tui(locale: LocaleContext) -> ExitCode {
     };
 
     match clat::tui::run_with_locale(project, locale) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(exit) => finish_tui_exit(exit),
         Err(error) => {
             eprintln!(
                 "{}",

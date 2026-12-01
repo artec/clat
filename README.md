@@ -247,3 +247,7 @@ permission first · dogfood driven · generalize, never special-case.
 ## License
 
 [MIT](LICENSE)
+
+Open-source notices for components linked into the program are embedded in
+the binary. Open them with `clat licenses`, `/licenses`, or the name buttons
+on About & updates.

@@ -40,10 +40,12 @@ function installTerminalFontSettings(host,values,status){
   return {sync(){mode.value=values.fontMode;custom.value=values.fontFamily;custom.hidden=values.fontMode!=='custom';library.sync();}};
 }
 function installTerminalLicenses(host){
-  const details=el('details','dev-licenses'),summary=el('summary','',()=>devText('licenses')),body=el('div',''),text=el('pre',''),status=el('p','picker-hint');let loaded=false,controller;
-  const load=async()=>{controller?.abort();controller=new AbortController();try{const response=await fetch('/development-licenses.txt',{signal:controller.signal});if(!response.ok)throw new Error(devText('failed'));text.textContent=await response.text();loaded=true;status.textContent='';}catch(error){if(error.name!=='AbortError')devReport(status,error);}};
-  body.append(devButton('copy',()=>void navigator.clipboard.writeText(text.textContent).catch(error=>devReport(status,error))),devButton('refresh',()=>void load()),status,text);details.append(summary,body);host.append(details);
-  details.ontoggle=()=>{if(details.open&&!loaded)void load();};dom['settings-dialog'].addEventListener('clat:page-leave',()=>{controller?.abort();details.open=false;});
+  const row=el('div','dev-licenses');
+  const button=el('button','open-source-notices-name',()=>devText('licenses'));
+  button.type='button';
+  button.onclick=()=>void window.CLATLicenses?.open('xterm');
+  row.append(button);
+  host.append(row);
 }
 
 function installTerminalFontLibrary(controls,custom,values,status,apply){

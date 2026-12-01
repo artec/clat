@@ -4,7 +4,7 @@ use std::process::ExitCode;
 pub(super) fn run_default_tui(locale: LocaleContext) -> ExitCode {
     use clat::client_ports::host::HostClient;
     use std::io::{IsTerminal, Write};
-    let run = || -> Result<(), clat::client_ports::presentation::PresentedText> {
+    let run = || -> Result<clat::tui::TuiExit, clat::client_ports::presentation::PresentedText> {
         if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
             return Err(locale.text("cli.terminal_required").into());
         }
@@ -26,7 +26,7 @@ pub(super) fn run_default_tui(locale: LocaleContext) -> ExitCode {
                 .read_line(&mut answer)
                 .map_err(|error| error.to_string())?;
             if !matches!(answer.trim(), "y" | "Y" | "yes") {
-                return Ok(());
+                return Ok(clat::tui::TuiExit::Done);
             }
         }
         let client = HostClient::spawn_or_attach_with_locale(&project, trust, locale)?;
@@ -34,7 +34,7 @@ pub(super) fn run_default_tui(locale: LocaleContext) -> ExitCode {
             .map_err(|error| error.to_string().into())
     };
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(exit) => crate::finish_tui_exit(exit),
         Err(error) => {
             eprintln!("clat: {}", error.render(locale));
             ExitCode::FAILURE

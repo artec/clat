@@ -18,6 +18,7 @@ pub(crate) mod im;
 mod input;
 mod interaction;
 mod language_intelligence;
+mod legal;
 mod mcp;
 pub mod media;
 pub mod memory;

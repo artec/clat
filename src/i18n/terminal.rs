@@ -84,10 +84,18 @@ pub fn leading_language(args: Vec<String>) -> Result<(Option<String>, Vec<String
 
 /// Local client commands are declared here, independently of Host registries.
 pub fn client_commands() -> Vec<crate::command::CommandInfo> {
-    vec![crate::command::CommandInfo {
-        name: "language".into(),
-        aliases: vec![],
-        description: UiMessage::new("command.language.description").english(),
-        group: crate::command::CommandGroup::Meta,
-    }]
+    vec![
+        crate::command::CommandInfo {
+            name: "language".into(),
+            aliases: vec![],
+            description: UiMessage::new("command.language.description").english(),
+            group: crate::command::CommandGroup::Meta,
+        },
+        crate::command::CommandInfo {
+            name: "licenses".into(),
+            aliases: vec![],
+            description: UiMessage::new("command.licenses.description").english(),
+            group: crate::command::CommandGroup::Meta,
+        },
+    ]
 }

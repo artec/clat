@@ -140,11 +140,6 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "application/javascript",
     ),
     (
-        "/development-licenses.txt",
-        include_bytes!("../../web/vendor/THIRD-PARTY-NOTICES.txt"),
-        "text/plain; charset=utf-8",
-    ),
-    (
         "/development-vendor.js",
         include_bytes!("../../web/vendor/dist/entry.js"),
         "application/javascript",
@@ -287,6 +282,11 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
     (
         "/conversation-experience.js",
         include_bytes!("../../web/conversation-experience.js"),
+        "application/javascript",
+    ),
+    (
+        "/open-source-notices.js",
+        include_bytes!("../../web/open-source-notices.js"),
         "application/javascript",
     ),
     (
@@ -599,6 +599,7 @@ const PROJECT_MODULES: &[&str] = &[
     "/context-usage-reader.js",
     "/conversation-rounds.js",
     "/navigation-pages.js",
+    "/open-source-notices.js",
     "/settings-pages.js",
     "/resource-library.js",
     "/task-center.js",
@@ -664,6 +665,9 @@ fn project_bundle() -> &'static [u8] {
 
 /// Public static bytes; authentication remains on the API and event routes.
 pub(crate) fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
+    if let Some(notice) = crate::legal::served(path) {
+        return Some((Cow::Borrowed(notice), "text/plain; charset=utf-8"));
+    }
     if path == "/project-workbench.js" {
         return Some((Cow::Borrowed(project_bundle()), "application/javascript"));
     }

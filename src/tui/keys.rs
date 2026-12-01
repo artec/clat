@@ -328,6 +328,9 @@ impl App {
         if self.handle_followups_key(key) {
             return;
         }
+        if self.handle_upgrade_key(key) {
+            return;
+        }
         if key.code == KeyCode::F(7) && self.toggle_round_at_viewport() {
             return;
         }

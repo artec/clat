@@ -87,6 +87,7 @@
 
     for(const button of dialog.querySelectorAll('button'))button.type='button';
     host.append(launch, dialog); document.body.append(host);
+    window.CLATLicenses?.install(dialog);
     // Critical native-shell placement must also work with a Host's older stylesheet.
     Object.assign(dialog.querySelector('[data-action="close"]').style, {
       position:'absolute',top:'12px',right:'12px',width:'32px',height:'32px',padding:'0',

@@ -22,6 +22,23 @@ pub(crate) fn guard(window: &tauri::WebviewWindow) -> Result<(), UiMessage> {
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+pub struct OpenSourceNotices {
+    product: String,
+    editor: String,
+}
+
+#[tauri::command]
+pub fn desktop_open_source_notices(
+    window: tauri::WebviewWindow,
+) -> Result<OpenSourceNotices, UiMessage> {
+    guard(&window)?;
+    Ok(OpenSourceNotices {
+        product: clat_core::client_ports::legal::product_text().to_owned(),
+        editor: clat_core::client_ports::legal::editor_text().to_owned(),
+    })
+}
+
 #[tauri::command]
 pub fn desktop_open_browser(window: tauri::WebviewWindow, url: String) -> Result<(), UiMessage> {
     use tauri_plugin_opener::OpenerExt;

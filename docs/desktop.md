@@ -769,7 +769,9 @@ Trust permits project instructions and tools under the normal permission policy;
 it does not select Full Access. Cancelling the folder picker or trust prompt
 keeps the welcome page available. A failed restore offers a retry of the saved
 project without granting new trust; selecting another directory remains possible.
-About & updates is available even when Host cannot start.
+About & updates is available even when Host cannot start. That page lists
+the principal open-source components; choosing a name opens the license text. The
+desktop executable carries the text, so it can open before a Host is running.
 
 After connection, Desktop reads the Host's actual model configuration. Existing
 CLI/TUI settings are reused without another setup prompt or automatic network

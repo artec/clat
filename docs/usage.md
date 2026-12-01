@@ -236,7 +236,11 @@ success line. Output uses ordinary newline-separated text, so redirected logs
 contain no spinner control codes. This command updates the CLI executable;
 Desktop retains its independent updater. The TUI uses the same automatic-check
 preference, schedule and signed release index as Desktop. When the index
-announces a newer stable version, the TUI shows it at the right of its title bar.
+announces a newer stable version, the TUI shows it at the right of its title bar
+and displays a `Ctrl+U` upgrade hint on the top-left border of the idle composer.
+Pressing `Ctrl+U` while idle cleanly exits the TUI, restores the terminal, and
+runs the signed `clat upgrade` flow in the same process before returning to the
+shell.
 
 Upgrades authenticate the asset manifest with the Minisign public key embedded
 in the current binary, verify the SHA-256 digest and release-tag binding, then
@@ -314,6 +318,7 @@ The main screen has three surfaces:
 | `Ctrl+O` | cycle tool cards through collapsed, expanded and hidden states |
 | `Ctrl+F` | find original user/agent body text in the loaded conversation window; query limit 256 characters |
 | `Ctrl+G` (also `Alt+S`) | request one manual prompt suggestion when the utility policy allows it |
+| `Ctrl+U` | when a newer stable release is shown and the TUI is idle with no modal dialog open, exit the TUI and run the signed upgrade in the same terminal process |
 | mouse wheel | scroll the conversation |
 | mouse drag | select text and copy it with OSC 52 on release |
 | `Cmd+C` / `Ctrl+Shift+C` | copy the current selection again |
@@ -477,6 +482,9 @@ being sent as a message.
 The core command catalog is shared with `clat exec --command`. Commands that
 require an interactive picker, such as `/model`, `/resume`, and `/perm`,
 report a usage error in headless mode instead of inventing a selection.
+`/licenses` opens the complete open-source notices for components linked
+into CLAT. `clat licenses` prints the same text. About & updates lists the
+principal components; choosing a name opens that license text.
 
 ### Manage plugins inside the TUI
 
@@ -3951,8 +3959,8 @@ selectable while their output is available. Reopening or reloading the terminal
 page can replay that output. Entries with no output disappear automatically
 after the Host finishes reading the terminal stream.
 Closing a running terminal requires confirmation and stops its process tree before
-removing the record. Ended records can be removed directly. Per-project and
-global cleanup remove ended terminals only.
+removing the record. Ended records can be removed directly. Bulk cleanup in the
+terminal toolbar More menu removes ended terminals only.
 
 Terminal font settings provide System Default and a custom
 installed family name. Desktop offers searchable installed families and their real

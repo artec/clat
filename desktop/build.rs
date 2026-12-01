@@ -5,6 +5,7 @@ fn main() {
             "desktop_info",
             "desktop_activate_backend",
             "desktop_open_browser",
+            "desktop_open_source_notices",
             "desktop_fonts",
             "desktop_locale",
             "desktop_open_project",

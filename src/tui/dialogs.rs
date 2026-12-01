@@ -56,6 +56,7 @@ pub(super) enum ContentView {
     Memory(crate::application::MemoryOverviewDto),
     Goal(Box<crate::application::GoalViewDto>),
     SubagentStatus(crate::application::SubagentStatusDto),
+    Notices,
 }
 
 impl ContentView {
@@ -65,6 +66,7 @@ impl ContentView {
             Self::Memory(_) => "/mem",
             Self::Goal(_) => "/goal",
             Self::SubagentStatus(_) => "/sub",
+            Self::Notices => "/licenses",
         }
     }
 
@@ -77,6 +79,8 @@ impl ContentView {
             Self::Memory(view) => view.localized_text(locale),
             Self::Goal(view) => view.localized_text(locale),
             Self::SubagentStatus(view) => view.localized_text(locale),
+            // The notice dialog pages the embedded text itself.
+            Self::Notices => String::new(),
         };
         text.lines()
             .enumerate()
@@ -266,7 +270,7 @@ fn command_help_entries(commands: &[CommandInfo], locale: LocaleContext, dsh: bo
             }
             format!(
                 "  {names} — {}",
-                if dsh && info.name != "language" {
+                if dsh && info.name != "language" && info.name != "licenses" {
                     Some(UiMessage::new(&format!("tui.dsh_command_{}", info.name)))
                 } else {
                     clat_core::client_ports::presentation::command_presentation(

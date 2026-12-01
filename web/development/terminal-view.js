@@ -67,7 +67,7 @@ function renderTerminalDirectory(ui,projects,selected,actions,expanded){
   for(const project of projects){
     const rows=project.terminals.filter(row=>!query||[row.name,project.title,project.root].join(' ').toLocaleLowerCase().includes(query));if(query&&!rows.length)continue;
     const group=el('section','project-group'),head=el('div','project-group-head'),toggle=terminalIcon('expand_project','chevron-down',()=>{expanded.set(project.root,expanded.get(project.root)===false);actions.render();}),label=el('button','project-directory-row');label.type='button';label.append(svgIcon(project.pinned?'pin':'folder'),el('span','project-directory-name',project.title));label.onclick=()=>{expanded.set(project.root,expanded.get(project.root)===false);actions.render();};CLATI18n.attribute(label,'title',()=>project.root);
-    const extras=[[()=>devText('close_ended'),'trash',()=>actions.cleanup(project)]],more=context.organization.menuButton(project,extras);context.organization.bind(head,project,more,extras);
+    const more=context.organization.menuButton(project);context.organization.bind(head,project,more);
     head.append(toggle,label,more,terminalIcon('new_terminal','plus',()=>actions.create(project)));group.append(head);
     const body=el('ul','session-list');body.hidden=!query&&expanded.get(project.root)===false;toggle.setAttribute('aria-expanded',String(!body.hidden));
     for(const row of [...rows].reverse()){

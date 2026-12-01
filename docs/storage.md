@@ -815,8 +815,10 @@ bytes, including binaries, and restore only against the captured post-discard ve
 Terminal metadata survives restart as ended records; input streams, credentials and live
 process handles do not. Output history is bounded Host memory and is not a durable shell
 transcript. Font/cursor preferences are client-device presentation state. Commit-language
-preferences are project state. Third-party widget notices are embedded at
-`/development-licenses.txt` and linked from Terminal settings.
+preferences are project state. Notices for components linked into CLAT and
+CLAT Desktop are embedded at `/third-party-notices.txt`. Third-party widget
+notices are embedded at `/development-licenses.txt`. About & updates opens the
+principal component licenses from their names. Terminal settings opens the xterm notice.
 
 The terminal registry also retains compact removal tombstones and idempotent
 removal receipts in the same atomic JSON document. Removed identifiers are never

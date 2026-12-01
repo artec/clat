@@ -749,6 +749,10 @@ impl App {
         if self.handle_attachment_command(&value) {
             return;
         }
+        if value == "/licenses" {
+            self.open_license_notices();
+            return;
+        }
         // 附件只随对话消息走：slash 命令不携带、也不清空（留待下一
         // 条消息）；纯附件（空文本）允许提交。
         let is_command = value.starts_with('/');
@@ -798,6 +802,11 @@ impl App {
                 self.input.insert_str(&value);
             }
         }
+    }
+
+    pub(super) fn open_license_notices(&mut self) {
+        self.content_view = Some(ContentView::Notices);
+        self.info_dialog = Some(InfoDialog::new(InfoDialogKind::Remote));
     }
 
     fn submit_local_command(&mut self, value: &str) {

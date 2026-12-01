@@ -39,20 +39,21 @@ test('terminalInputPolicy demotes after the retry budget is exhausted', () => {
 
 const terminalView=fs.readFileSync('web/development/terminal-view.js','utf8');
 
-test('terminal directory renders and preserves the project menu with the shared organization API',()=>{
+test('terminal directory uses the shared project menu without duplicate ended-terminal cleanup',()=>{
   const node=()=>({
     children:[],dataset:{},classList:{add(){},toggle(){}},setAttribute(){},
     append(...items){this.children.push(...items);},
     replaceChildren(){this.children=[];},
   });
   const bound=[];
+  const contextBound=[];
   const menu=node();
   const scope=vm.createContext({
     el:node,svgIcon:node,navigationIcon:node,
     CLATI18n:{attribute(){}},
     context:{organization:{
       menuButton(project,items){bound.push({project,items});return menu;},
-      bind(_header,project,button){assert.equal(button,menu);assert.equal(project,bound.at(-1).project);},
+      bind(_header,project,button,items){assert.equal(button,menu);assert.equal(project,bound.at(-1).project);contextBound.push({project,items});},
     }},
   });
   vm.runInContext(terminalView,scope);
@@ -62,10 +63,34 @@ test('terminal directory renders and preserves the project menu with the shared 
   scope.renderTerminalDirectory(ui,[project],null,actions,new Map());
   assert.equal(ui.list.children.length,1);
   assert.equal(bound[0].project,project);
-  let cleaned;
-  actions.cleanup=value=>{cleaned=value;};
-  bound[0].items[0][2]();
-  assert.equal(cleaned,project);
+  assert.equal((bound[0].items||[]).length,0);
+  assert.equal((contextBound[0].items||[]).length,0);
+});
+
+test('terminal toolbar overflow menu retains bulk ended-terminal cleanup',()=>{
+  const node=()=>({
+    children:[],dataset:{},classList:{add(){},toggle(){}},setAttribute(){},
+    append(...items){this.children.push(...items);},
+  });
+  let registered;
+  const scope=vm.createContext({
+    el:node,svgIcon:node,navigationIcon:node,devButton:node,
+    devText:key=>'localized:'+key,
+    devStatus(){},devUnavailable(){},
+    CLATI18n:{bind(){}},
+    navigationSearch:()=>({element:node(),input:node()}),
+    viewAction:(id,icon,label,run,primary,enabled)=>({id,icon,label,run,primary,enabled}),
+    registerView:(_node,config)=>{registered=config;},
+  });
+  vm.runInContext(terminalView,scope);
+  let cleaned=0;
+  scope.createTerminalPage({cleanup:()=>{cleaned++;}});
+  const cleanupAction=registered.actions().find(action=>action.id==='cleanup');
+  assert.ok(cleanupAction);
+  assert.equal(cleanupAction.primary,false);
+  assert.equal(cleanupAction.label(),'localized:close_ended');
+  cleanupAction.run();
+  assert.equal(cleaned,1);
 });
 
 test('terminal notices keep raw errors in collapsed details and clear only the recovered error',()=>{

@@ -286,10 +286,12 @@ html[data-theme="light"] #settings-dialog .remote-channel-tab[data-channel=teleg
 #settings-dialog .dev-font-controls:has(input:not([hidden])) { grid-template-columns:repeat(2,minmax(0,1fr)); }
 #settings-dialog .dev-font-controls > select:last-of-type:not(:first-child) { grid-column:1 / -1; }
 #settings-dialog .dev-terminal-preview { height:var(--terminal-preview-height,160px); margin:0; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--surface); overflow:hidden; }
-#settings-dialog .dev-licenses { margin-top:28px; color:var(--text-muted); font-size:12px; }
-#settings-dialog .dev-licenses summary { cursor:pointer; }
-#settings-dialog .dev-licenses pre { max-height:320px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; padding:16px; border:1px solid var(--line); border-radius:8px; font-size:11px; }
-#settings-dialog .dev-licenses button { margin:12px 8px 0 0; }
+.open-source-notices { margin-top: 28px; }
+.open-source-notices-card { padding: 16px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-input); }
+.open-source-notices-card h4 { margin: 0 0 8px; color: var(--text); font-size: 14px; }
+.open-source-notices-card p { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 2.2; }
+.open-source-notices-name { margin: 0 8px 0 0; padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font: 500 13px/1.5 var(--font-ui); cursor: pointer; }
+#settings-dialog .dev-licenses { margin-top: 28px; }
 #settings-dialog .desktop-settings-integrated { position:static !important; inset:auto !important; display:block; width:100% !important; max-width:none !important; max-height:none !important; margin:0 !important; padding:0 !important; border:0 !important; box-shadow:none !important; background:transparent !important; color:var(--text) !important; font:13px/1.7 var(--font-ui); }
 #settings-dialog .desktop-settings-integrated > h2 { display:none; }
 #settings-dialog .desktop-settings-integrated .actions { display:flex; flex-wrap:wrap; gap:8px; margin-block:18px; }

@@ -2135,7 +2135,10 @@ one. Slow readers are disconnected, without blocking the
 Host. Resynchronization explicitly marks lost older output; the VT projection is not a
 claim of complete historical replay or full fidelity for every terminal extension.
 
-CodeMirror/xterm widgets are pinned, built offline and checked in with notices. Cargo
+CodeMirror/xterm widgets are pinned, built offline and checked in with notices. Rust
+crates linked into the CLI and desktop binaries are listed in
+`licenses/THIRD-PARTY-NOTICES.txt`, which is embedded beside those widget notices.
+Cargo
 embeds the generated widget assets without a JavaScript runtime; font faces come
 from the viewing device. Desktop backend
 builds verify the source/output manifest and rebuild only stale widgets with build-time

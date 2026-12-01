@@ -177,6 +177,7 @@ fn create_window(app: &tauri::App) -> tauri::Result<()> {
         .initialization_script(include_str!("../../web/rail-popover.js"))
         .initialization_script(include_str!("../ui/update-controller.js"))
         .initialization_script(include_str!("../ui/update-rail.js"))
+        .initialization_script(include_str!("../../web/open-source-notices.js"))
         .initialization_script(include_str!("../ui/bridge.js"))
         .initialization_script(include_str!("../ui/background.js"))
         .on_new_window(move |url, _| {
@@ -351,6 +352,7 @@ pub fn run() {
             crate::commands::desktop_info,
             crate::commands::desktop_activate_backend,
             crate::commands::desktop_open_browser,
+            crate::commands::desktop_open_source_notices,
             crate::fonts::desktop_fonts,
             crate::commands::desktop_locale,
             crate::commands::desktop_open_project,

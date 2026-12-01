@@ -572,8 +572,48 @@ impl App {
         let Some(view) = self.content_view.as_ref() else {
             return;
         };
+        if matches!(view, ContentView::Notices) {
+            self.draw_notice_dialog(frame);
+            return;
+        }
         let lines = view.lines(popup_inner_width(84, frame.area()), self.locale);
         self.draw_readonly_dialog(frame, view.title(), lines);
+    }
+
+    fn draw_notice_dialog(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        let width = popup_inner_width(84, area);
+        let dialog = centered_rect(84, content_dialog_height(usize::MAX, area), area);
+        let visible = (dialog.height.saturating_sub(4) as usize).max(1);
+        let requested = self
+            .info_dialog
+            .as_ref()
+            .map(|item| item.offset)
+            .unwrap_or(0);
+        let page = super::notices::page(width, requested, visible);
+        self.info_scroll_max = page.total.saturating_sub(visible);
+        self.info_page = visible;
+        if let Some(item) = self.info_dialog.as_mut() {
+            item.offset = page.offset;
+        }
+        let mut body: Vec<Line<'static>> = page.lines.into_iter().map(Line::from).collect();
+        let footer = if self.info_scroll_max > 0 {
+            if page.offset < self.info_scroll_max {
+                self.locale
+                    .text("tui.pgup_pgdn_scroll_more_below_esc_close")
+            } else {
+                self.locale.text("tui.pgup_pgdn_scroll_end_esc_close")
+            }
+        } else {
+            self.locale.text("tui.esc_close")
+        };
+        body.push(Line::from(""));
+        body.push(Line::from(Span::styled(
+            footer.trim().to_owned(),
+            theme::style(theme::Role::Faint),
+        )));
+        clear_popup_with_guards(frame, dialog);
+        frame.render_widget(Paragraph::new(body).block(popup_block("/licenses")), dialog);
     }
 
     fn draw_info_dialog(&mut self, frame: &mut Frame) {
@@ -1218,7 +1258,7 @@ impl App {
         // application（单一数据源）；dsh 显示 preset 投影（journal 值 →
         // web 端产品标签，§2.6）。
         let mut block = Block::default()
-            .title(self.suggestion_input_title(title))
+            .title(self.append_upgrade_title_hint(self.suggestion_input_title(title)))
             .borders(Borders::ALL);
         if let Some(badge) = self.native_permission_badge() {
             block = block.title(badge.right_aligned());

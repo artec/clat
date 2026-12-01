@@ -225,3 +225,5 @@ Dogfood 驱动 · 泛化而非特化。
 ## 许可证
 
 [MIT](LICENSE)
+
+链进程序的开源组件协议随二进制一起发布。可以用 `clat licenses`、`/licenses`，或在「关于与更新」里点击名称打开。

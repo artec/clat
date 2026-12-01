@@ -85,10 +85,10 @@ pub fn save(
     Ok(payload(app))
 }
 #[cfg(target_os = "macos")]
-pub fn menu(app: &tauri::AppHandle) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu};
+fn application_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Submenu<tauri::Wry>> {
+    use tauri::menu::{MenuItem, PredefinedMenuItem as Item, Submenu};
     let l = context(app);
-    let application = Submenu::with_items(
+    Submenu::with_items(
         app,
         "CLAT",
         true,
@@ -120,7 +120,14 @@ pub fn menu(app: &tauri::AppHandle) -> tauri::Result<()> {
                 Some("CmdOrCtrl+Q"),
             )?,
         ],
-    )?;
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub fn menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu};
+    let l = context(app);
+    let application = application_menu(app)?;
     let edit = Submenu::with_items(
         app,
         l.text("desktop.menu_edit"),

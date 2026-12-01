@@ -25,6 +25,7 @@ mod logo;
 mod markdown;
 mod model_editor;
 mod native;
+mod notices;
 mod next_turn;
 mod permission_picker;
 mod plan_review;
@@ -138,10 +139,17 @@ struct NativeSteeringDraft {
     shares: Vec<session_share::DraftShare>,
 }
 
-pub fn run(project: Project) -> io::Result<()> {
-    run_with_locale(project, LocaleContext::default())
+/// TUI 正常退出后的后续意图：普通退出或同进程衔接执行 `clat upgrade`。
+#[derive(Clone, Copy, Debug)]
+pub enum TuiExit {
+    Done,
+    Upgrade(LocaleContext),
 }
-pub fn run_with_locale(project: Project, locale: LocaleContext) -> io::Result<()> {
+
+pub fn run(project: Project) -> io::Result<()> {
+    run_with_locale(project, LocaleContext::default()).map(|_| ())
+}
+pub fn run_with_locale(project: Project, locale: LocaleContext) -> io::Result<TuiExit> {
     let app = match App::open_deferred(project, None) {
         Ok(app) => app,
         Err(error) => return Err(io::Error::other(error)),
@@ -151,14 +159,14 @@ pub fn run_with_locale(project: Project, locale: LocaleContext) -> io::Result<()
 
 /// Explicit native attach during migration. Never opens a local runtime.
 pub fn run_host_mode(project: Project, port: u16, trust: bool) -> io::Result<()> {
-    run_host_mode_with_locale(project, port, trust, LocaleContext::default())
+    run_host_mode_with_locale(project, port, trust, LocaleContext::default()).map(|_| ())
 }
 pub fn run_host_mode_with_locale(
     project: Project,
     port: u16,
     trust: bool,
     locale: LocaleContext,
-) -> io::Result<()> {
+) -> io::Result<TuiExit> {
     let client = crate::host::HostClient::connect_local_presented(port)
         .map_err(|e| io::Error::other(e.render(locale)))?;
     let client = client
@@ -168,13 +176,13 @@ pub fn run_host_mode_with_locale(
 }
 
 pub fn run_host_client(project: Project, client: crate::host::HostClient) -> io::Result<()> {
-    run_host_client_with_locale(project, client, LocaleContext::default())
+    run_host_client_with_locale(project, client, LocaleContext::default()).map(|_| ())
 }
 pub fn run_host_client_with_locale(
     project: Project,
     client: crate::host::HostClient,
     locale: LocaleContext,
-) -> io::Result<()> {
+) -> io::Result<TuiExit> {
     run_frontend(localization::with_locale(
         App::open_native(project, client).map_err(io::Error::other)?,
         locale,
@@ -185,9 +193,9 @@ pub fn run_host_client_with_locale(
 /// 连接期由后台 ensure_online 线程驱动（`dsh_connect` 占位 + loading 状态），
 /// 复用同一终端生命周期与 App::run 主循环。
 pub fn run_dsh_mode(args: &[String]) -> io::Result<()> {
-    run_dsh_mode_with_locale(args, LocaleContext::default())
+    run_dsh_mode_with_locale(args, LocaleContext::default()).map(|_| ())
 }
-pub fn run_dsh_mode_with_locale(args: &[String], locale: LocaleContext) -> io::Result<()> {
+pub fn run_dsh_mode_with_locale(args: &[String], locale: LocaleContext) -> io::Result<TuiExit> {
     let port = parse_dsh_port(args).unwrap_or(crate::dsh::connect::DEFAULT_PORT);
     // DV-9/S4：`--url`（外起 0.1.2+ 宿主的 token 入口）。DSH 的 launch
     // token 只在宿主 stdout 打印一次（research §2），CLAT 无法探测外起
@@ -226,13 +234,39 @@ fn parse_dsh_url(args: &[String]) -> Option<String> {
 
 /// 两模式共用的终端生命周期：初始化（鼠标/粘贴/kitty + panic hook）→
 /// App::run 主循环 → 恢复 + 告别 LOGO + close 错误报告。
-fn run_frontend(mut app: App) -> io::Result<()> {
+fn run_frontend(mut app: App) -> io::Result<TuiExit> {
     let mut terminal = ratatui::init();
+    let focus_result = enable_terminal_modes()?;
+    let (result, close_error) = {
+        let run_result = app.run(&mut terminal);
+        app.finish_plugin_jobs();
+        app.close_application();
+        (run_result, app.take_close_error())
+    };
+    let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
+    let paste_result = execute!(stdout(), DisableBracketedPaste);
+    let _ = execute!(stdout(), DisableFocusChange);
+    let mouse_result = execute!(stdout(), DisableMouseCapture);
+    ratatui::restore();
+    // 告别 LOGO：普通退出主屏恢复后打印；Ctrl+U 升级退出直接衔接升级进度，不插告别页。
+    if !app.upgrade_on_exit {
+        crate::tui::logo::print_farewell(app.locale);
+    }
+    // 显式 shutdown 的失败在终端恢复后可见地报告（plan §16 阶段5）。
+    if let Some(error) = close_error {
+        let _ = writeln!(io::stderr(), "{}", user_facing_error_line(&error));
+    }
+    let exit = app.exit_outcome();
+    result
+        .and(mouse_result)
+        .and(paste_result)
+        .and(focus_result)
+        .map(|()| exit)
+}
 
+fn enable_terminal_modes() -> io::Result<io::Result<()>> {
     // ratatui::init() 安装的 panic hook 只恢复 raw mode 和备用屏幕，
     // 不覆盖下面手动启用的鼠标模式、bracketed paste 和 kitty 键盘增强。
-    // 这里补充一个 hook，确保这些模式在 panic 时也被清理，避免用户的
-    // 终端残留异常状态。
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = execute!(
@@ -246,12 +280,7 @@ fn run_frontend(mut app: App) -> io::Result<()> {
         let _ = stdout().flush();
         default_hook(info);
     }));
-
-    // Enable mouse reporting without any-event tracking (1003): CLAT only
-    // needs clicks (1000), drags (1002), and the wheel via SGR coordinates
-    // (1006). crossterm's EnableMouseCapture also turns on 1003, and in
-    // that mode some terminals report the wheel as motion events that
-    // crossterm parses as Moved instead of ScrollUp/ScrollDown.
+    // 启用 SGR 鼠标点击/拖拽/滚轮上报，不开启 1003 全移动上报。
     let mut out = stdout();
     if let Err(error) = out
         .write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h")
@@ -260,46 +289,15 @@ fn run_frontend(mut app: App) -> io::Result<()> {
         ratatui::restore();
         return Err(error);
     }
-    // bracketed paste（DEC 2004）：粘贴以专用转义序列包裹，crossterm
-    // 解析为 Event::Paste。没有它，多行粘贴的换行会逐个触发 Enter 把
-    // 输入提前提交。
     if let Err(error) = execute!(out, crossterm::event::EnableBracketedPaste) {
         ratatui::restore();
         return Err(error);
     }
-    // Ask supporting terminals (iTerm2, WezTerm, kitty, VS Code, …) to
-    // report key modifiers so Shift+Enter is distinguishable from Enter.
-    // Terminals without the kitty protocol silently ignore this.
     let _ = execute!(
         stdout(),
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     );
-    // Focus Reporting（DECSET 1004，B-1 前后台感知）：终端焦点变化上报
-    // 为 FocusGained/FocusLost——提醒铃据此区分「人在屏前看得见」与
-    // AFK。不支持的终端（含 tmux 默认不转发）静默忽略，App 保持
-    // None 未知态、铃铛保守响。
-    let focus_result = execute!(stdout(), crossterm::event::EnableFocusChange);
-
-    let (result, close_error) = {
-        let run_result = app.run(&mut terminal);
-        app.finish_plugin_jobs();
-        app.close_application();
-        (run_result, app.take_close_error())
-    };
-
-    let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
-    let paste_result = execute!(stdout(), DisableBracketedPaste);
-    let _ = execute!(stdout(), DisableFocusChange);
-    let mouse_result = execute!(stdout(), DisableMouseCapture);
-    ratatui::restore();
-    // 告别 LOGO：主屏恢复后打印，与启动欢迎页成对（TTY 守卫 + 静默
-    // 失败，纯装饰不影响退出码与管道输出）。
-    crate::tui::logo::print_farewell(app.locale);
-    // 显式 shutdown 的失败在终端恢复后可见地报告（plan §16 阶段5）。
-    if let Some(error) = close_error {
-        let _ = writeln!(io::stderr(), "{}", user_facing_error_line(&error));
-    }
-    result.and(mouse_result).and(paste_result).and(focus_result)
+    Ok(execute!(stdout(), crossterm::event::EnableFocusChange))
 }
 
 /// DV-10/C：存储的错误串（close_error 等）可能已带 `clat: ` 前缀——
@@ -456,6 +454,7 @@ struct App {
     /// 与复制仍然有效。
     selection: Option<TextSelection>,
     should_quit: bool,
+    upgrade_on_exit: bool,
     /// 信息弹窗（/help、/mcp）：`Some` = 打开。两类弹窗共用一套滚动/
     /// 翻页/绘制骨架（内容驱动高度，2026-08-19 第三轮反馈：旧 /help
     /// 恒取满额高度，内容再少也是整屏框、上下边距形同虚设）。
@@ -669,6 +668,7 @@ impl App {
             conversation_rows: 0,
             selection: None,
             should_quit: false,
+            upgrade_on_exit: false,
             plugins: plugins::PluginUi::default(),
             info_dialog: None,
             workbench: None,
@@ -787,6 +787,7 @@ impl App {
             conversation_rows: 0,
             selection: None,
             should_quit: false,
+            upgrade_on_exit: false,
             plugins: plugins::PluginUi::default(),
             info_dialog: None,
             workbench: None,
