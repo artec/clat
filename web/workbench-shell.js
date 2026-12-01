@@ -64,7 +64,6 @@ function createShellInspector(shell) {
   const resources = el('section', 'context-resources'); resources.id = 'context-resources';
   shell.conversationSummary = createConversationSummary();
   shell.workProgress = installWorkProgressPanel(plan);
-  overview.append(connection, shell.conversationSummary.card, status, plan, resources, details);
   const back = shellButton('context-overview-open', 'previous', () => experienceText('overview'), () => shell.overview());
   back.classList.add('extension-back'); back.hidden = true;
   const cards = el('nav', 'extension-modules');
@@ -76,7 +75,9 @@ function createShellInspector(shell) {
     content.append(button.querySelector('svg'), copy);
     button.append(content); cards.append(button);
   }
-  overview.insertBefore(cards,resources); scroll.append(back,overview);
+  // 任务进度放在五个工作区功能入口下方，保持无框清爽层级。
+  overview.append(connection, shell.conversationSummary.card, status, cards, plan, resources, details);
+  scroll.append(back,overview);
   for (const {id,key} of WORKSPACE_TOOLS) shell.tools.register(id,key);
 }
 

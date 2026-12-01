@@ -935,8 +935,11 @@ Clicking the permission icon opens a popup with the current mode and all three
 permission descriptions. Select Read Only or Project Write to apply it directly;
 Full Access requires confirming its warning and applying the change inside the
 same popup. Context usage and the adjacent output-speed gauge icon (matched 1:1 in
-diameter) preview on hover or keyboard focus; clicking pins that preview. The
-output-speed gauge stays icon-only and scales its dial and needle to the current
+diameter and ring stroke weight) preview on hover or keyboard focus; clicking pins that
+preview. While a run is active, both rings tint smoothly in sync with the rotating
+composer beam (context shifts by fill ratio from accent to warning to danger; output
+speed shifts by throughput from warning to accent to success) and return to the default
+neutral tone when the run finishes. The output-speed gauge stays icon-only and scales its dial and needle to the current
 session's peak output rate (100%), showing live/latest throughput, peak and average
 speed, first-token latency, output totals and a recent throughput sparkline inside its
 popup (live streaming uses incremental estimates, while settled request throughput is

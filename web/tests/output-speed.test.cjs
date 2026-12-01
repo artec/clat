@@ -166,3 +166,15 @@ test('hydrate restores persisted session speed stats after reload without clobbe
   assert.equal(snap.requestCount, 3);
   assert.equal(snap.peakTps, 300);
 });
+
+test('outputSpeedTone classifies throughput bands cleanly for active-run tinting', () => {
+  const { outputSpeedTone } = loadOutputSpeed();
+  assert.equal(outputSpeedTone(null, false), '');
+  assert.equal(outputSpeedTone(null, true), 'steady');
+  assert.equal(outputSpeedTone(12, true), 'slow');
+  assert.equal(outputSpeedTone(24.9, false), 'slow');
+  assert.equal(outputSpeedTone(25, false), 'steady');
+  assert.equal(outputSpeedTone(59.9, true), 'steady');
+  assert.equal(outputSpeedTone(60, true), 'fast');
+  assert.equal(outputSpeedTone(254, true), 'fast');
+});

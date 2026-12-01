@@ -32,7 +32,10 @@ function fixture() {
   };
   const popup = new FakeNode('section');
   const trigger = {
-    classList: { toggle() {} }, setAttribute() {},
+    attrs: new Map(),
+    classList: { toggle() {} },
+    setAttribute(k, v) { this.attrs.set(k, String(v)); },
+    removeAttribute(k) { this.attrs.delete(k); },
     disabled: false,
   };
   const updates = [];
@@ -72,6 +75,8 @@ function fixture() {
     setCapacity(value) { capacity = value; },
     setCalibrated(value) { calibrated = value; },
     popup,
+    trigger,
+    contextUsageTone: p => vm.runInContext(`contextUsageTone(${JSON.stringify(p)})`, scope),
   };
 }
 
@@ -114,4 +119,16 @@ test('uncalibrated context estimate explains the fallback and keeps actual reque
     assert.ok(app.popup.children.some(child => child.children[0]?.text === 'input'
       && child.children[1]?.text === '680,765'));
   }
+});
+
+test('contextUsageTone maps fill bands and falls back to normal when capacity is unknown', async () => {
+  const app = fixture();
+  assert.equal(app.contextUsageTone(null), 'normal');
+  assert.equal(app.contextUsageTone(20), 'normal');
+  assert.equal(app.contextUsageTone(65), 'warning');
+  assert.equal(app.contextUsageTone(84.9), 'warning');
+  assert.equal(app.contextUsageTone(85), 'critical');
+  app.state.sessionId = 'new-session';
+  await app.refreshUsage();
+  assert.equal(app.trigger.attrs.get('data-tone'), 'normal');
 });

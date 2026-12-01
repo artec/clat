@@ -269,10 +269,19 @@ function createOutputSpeedTracker() {
   };
 }
 
+function outputSpeedTone(tps, streaming = false) {
+  if (Number.isFinite(tps) && tps > 0) {
+    if (tps >= 60) return 'fast';
+    if (tps >= 25) return 'steady';
+    return 'slow';
+  }
+  return streaming ? 'steady' : '';
+}
+
 function createSpeedGaugeSvg() {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
-  // 18x18 与左侧上下文进度圆环（.context-ring）保持 1:1 外径对齐。
+  // 与左侧上下文圆环完全共享 18x18 视口、r=8.25 外径与 1.5px 描边粗细。
   svg.setAttribute('viewBox', '0 0 18 18');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
@@ -281,20 +290,21 @@ function createSpeedGaugeSvg() {
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('class', 'speed-gauge');
 
-  // 完整外圈底环（r=8.2, stroke=1.6 -> 外径精准 18.0px）。
+  // 完整外圈底环（r=8.25, stroke=1.5 -> 外径精准 18.0px）。
   const outerRing = document.createElementNS(ns, 'circle');
   outerRing.setAttribute('cx', '9');
   outerRing.setAttribute('cy', '9');
-  outerRing.setAttribute('r', '8.2');
-  outerRing.setAttribute('stroke-width', '1.6');
+  outerRing.setAttribute('r', '8.25');
+  outerRing.setAttribute('stroke-width', '1.5');
   outerRing.setAttribute('stroke-opacity', '0.28');
+  outerRing.setAttribute('class', 'speed-gauge-track');
 
   // 同心动态速率弧（230°：左下 -115° 顺时针扫至右下 +115°）。
-  const arcD = 'M 1.57 12.47 A 8.2 8.2 0 1 1 16.43 12.47';
+  const arcD = 'M 1.52 12.49 A 8.25 8.25 0 1 1 16.48 12.49';
   const fill = document.createElementNS(ns, 'path');
   fill.setAttribute('d', arcD);
   fill.setAttribute('pathLength', '100');
-  fill.setAttribute('stroke-width', '1.6');
+  fill.setAttribute('stroke-width', '1.5');
   fill.setAttribute('stroke-dasharray', '0 100');
   fill.setAttribute('class', 'speed-gauge-arc');
 
@@ -302,14 +312,14 @@ function createSpeedGaugeSvg() {
   needle.setAttribute('x1', '9');
   needle.setAttribute('y1', '9.2');
   needle.setAttribute('x2', '9');
-  needle.setAttribute('y2', '3.8');
-  needle.setAttribute('stroke-width', '1.6');
+  needle.setAttribute('y2', '4.0');
+  needle.setAttribute('stroke-width', '1.45');
   needle.setAttribute('class', 'speed-gauge-needle');
 
   const hub = document.createElementNS(ns, 'circle');
   hub.setAttribute('cx', '9');
   hub.setAttribute('cy', '9.2');
-  hub.setAttribute('r', '1.25');
+  hub.setAttribute('r', '1.2');
   hub.setAttribute('fill', 'currentColor');
   hub.setAttribute('stroke', 'none');
 
@@ -479,6 +489,9 @@ function installOutputSpeedPopover(actions) {
     gauge.fill.setAttribute('stroke-dasharray', `${(clamped * 100).toFixed(1)} 100`);
     trigger.dataset.ratio = hasData ? String(Math.round(clamped * 100)) : '';
     trigger.dataset.streaming = snap.streaming ? 'true' : 'false';
+    const tone = outputSpeedTone(snap.displayTps, snap.streaming);
+    if (tone) trigger.dataset.tone = tone;
+    else delete trigger.dataset.tone;
     const pct = Math.round(clamped * 100);
     const tpsText = formatTpsValue(snap.displayTps);
     CLATI18n.attribute(trigger, 'aria-label', () => hasData

@@ -362,6 +362,21 @@ test('plan mode in the add menu changes core policy without sending or clearing 
   await page.getByRole('button', {name:'Workspace', exact:true}).click();
   await expect(page.locator('#context-plan')).toBeVisible();
   await expect(page.locator('#context-plan .work-progress-orb canvas')).toBeVisible();
+  // 任务进度位于五个功能入口下方，且保持无外框清爽布局。
+  const progressLayout = await page.evaluate(() => {
+    const modules = document.querySelector('#context-overview .extension-modules');
+    const plan = document.getElementById('context-plan');
+    const card = plan.querySelector('.work-progress-card');
+    const style = getComputedStyle(card);
+    return {
+      belowModules: Boolean(modules && (modules.compareDocumentPosition(plan) & Node.DOCUMENT_POSITION_FOLLOWING)),
+      borderLeftWidth: style.borderLeftWidth,
+      backgroundColor: style.backgroundColor,
+    };
+  });
+  expect(progressLayout.belowModules).toBe(true);
+  expect(progressLayout.borderLeftWidth).toBe('0px');
+  expect(progressLayout.backgroundColor).toBe('rgba(0, 0, 0, 0)');
   await page.click('#composer-add');
 
   await page.click('#add-plan');

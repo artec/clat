@@ -499,10 +499,11 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
 .context-overview > #context-plan:empty,
 .context-overview > #context-plan[hidden] { display: none; }
 
-/* 右侧工作区任务进度卡片（3D 粒子球 + 20 点进度条 + 步骤清单 + 工具轨迹） */
+/* 右侧工作区任务进度区（位于功能入口下方，无外框背景，仅顶部分隔线） */
 .work-progress-card {
-  margin: 0 0 12px; padding: 12px; border-radius: 10px;
-  background: var(--surface-raised); border: 1px solid var(--line);
+  margin: 14px 0 8px; padding: 14px 0 4px;
+  border-top: 1px solid var(--line);
+  background: transparent;
 }
 .work-progress-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
 .work-progress-toggle {
@@ -672,14 +673,14 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
 }
 .work-trail-dot {
   width: 6px; height: 6px; border-radius: 50%;
-  background: var(--text-muted); box-shadow: 0 0 0 2.5px var(--surface-raised);
+  background: var(--text-muted); box-shadow: 0 0 0 2.5px var(--sidebar-bg);
 }
 .work-trail-node[data-status="complete"] .work-trail-dot { background: var(--success); }
 .work-trail-node[data-status="error"] .work-trail-dot { background: var(--danger); }
 @keyframes work-trail-beacon {
-  0% { box-shadow: 0 0 0 2.5px var(--surface-raised), 0 0 0 2.5px color-mix(in oklab, var(--accent) 45%, transparent); }
-  75% { box-shadow: 0 0 0 2.5px var(--surface-raised), 0 0 0 7px transparent; }
-  100% { box-shadow: 0 0 0 2.5px var(--surface-raised), 0 0 0 7px transparent; }
+  0% { box-shadow: 0 0 0 2.5px var(--sidebar-bg), 0 0 0 2.5px color-mix(in oklab, var(--accent) 45%, transparent); }
+  75% { box-shadow: 0 0 0 2.5px var(--sidebar-bg), 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 2.5px var(--sidebar-bg), 0 0 0 7px transparent; }
 }
 .work-trail-node[data-status="running"] .work-trail-dot {
   background: var(--accent); animation: work-trail-beacon 1.6s ease-out infinite;
@@ -787,17 +788,22 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
 .round-suggestions .followup-choice { display:flex;align-items:flex-start;gap:9px; padding: 7px 0; text-align: left; font-size: var(--text-size-reading); line-height:var(--text-leading); font-weight: 400; color: var(--text-muted); border: 0; background: transparent; }
 .round-suggestions .followup-choice:hover { color: var(--text); }
 .usage-seat { position: relative; flex: none; }
-.context-ring { --usage: 0deg; display: block; flex: none; width: 18px; height: 18px; translate: 0 1px; border-radius: 50%; background: conic-gradient(var(--text-soft) var(--usage),var(--line-strong) 0); mask: radial-gradient(transparent 57%,#000 61%); }
+.context-ring { --usage: 0deg; display: block; flex: none; width: 18px; height: 18px; translate: 0 1px; }
+.context-ring-svg { display: block; width: 18px; height: 18px; }
 .context-ring.unknown { opacity: .5; }
-.usage-trigger { position: relative; display: inline-grid; place-items: center; width: 36px; height: 36px; }
+.usage-trigger { position: relative; display: inline-grid; place-items: center; width: 36px; height: 36px; color: var(--text-soft); transition: color 400ms ease; }
 .usage-compaction-hint { color: var(--danger); margin: 8px 0; }
 .usage-compact { margin-bottom: 8px; color: var(--accent); }
 .usage-trigger.compaction-recommended { color: var(--danger); }
-.compaction-recommended .context-ring { background: conic-gradient(var(--danger) var(--usage),var(--line) 0); }
-.usage-trigger.compacting { opacity: 1; }
-.compacting .context-ring { background: conic-gradient(transparent,var(--accent)); animation: context-compacting 1s linear infinite; }
+.usage-trigger.compacting { opacity: 1; color: var(--accent); }
+.compacting .context-ring-svg { animation: context-compacting 1s linear infinite; }
+.compacting .context-ring-arc { opacity: 1 !important; stroke-dasharray: 28 100 !important; }
 @keyframes context-compacting { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .compacting .context-ring { animation: none; background: var(--accent); } }
+@media (prefers-reduced-motion: reduce) {
+  .usage-trigger, .speed-trigger { transition: none; }
+  .compacting .context-ring-svg { animation: none; }
+  .compacting .context-ring-arc { stroke-dasharray: 100 100 !important; }
+}
 
 .usage-popover, .speed-popover, .composer-add-menu, .model-picker {
   position: fixed; z-index: 100; inset: auto; margin: 0; height: auto; max-height: 65vh; overflow-y: auto;
@@ -822,14 +828,22 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
   }
 }
 
-/* 输出速率动态仪表盘与详情弹框（18x18 与 .context-ring 保持 1:1 直径一致） */
+/* 输出速率动态仪表盘与详情弹框（18x18 / 1.5px 与 .context-ring 保持 1:1 直径和描边粗细一致） */
 .speed-seat { position: relative; flex: none; }
-.speed-trigger { position: relative; display: inline-grid; place-items: center; width: 36px; height: 36px; color: var(--text-soft); }
+.speed-trigger { position: relative; display: inline-grid; place-items: center; width: 36px; height: 36px; color: var(--text-soft); transition: color 400ms ease; }
 .speed-gauge { display: block; flex: none; width: 18px; height: 18px; translate: 0 1px; }
 .speed-gauge.unknown { opacity: .5; }
-.speed-gauge.is-streaming { color: var(--accent); }
-.speed-gauge-needle { transform-origin: 9px 9.2px; transform: rotate(-115deg); }
+.context-ring-track, .context-ring-arc,
+.speed-gauge-track, .speed-gauge-arc { stroke-width: 1.5; }
+.speed-gauge-needle { stroke-width: 1.45; transform-origin: 9px 9.2px; transform: rotate(-115deg); }
 .speed-gauge-arc { transition: none; }
+/* 运行态语义色：与输入框流光 data-beam-active="true" 同现同隐，会话结束平滑恢复默认中性色 */
+.composer-shell[data-beam-active="true"] .usage-trigger[data-tone="normal"] { color: var(--accent); }
+.composer-shell[data-beam-active="true"] .usage-trigger[data-tone="warning"] { color: var(--warning); }
+.composer-shell[data-beam-active="true"] .usage-trigger[data-tone="critical"] { color: var(--danger); }
+.composer-shell[data-beam-active="true"] .speed-trigger[data-tone="fast"] { color: var(--success); }
+.composer-shell[data-beam-active="true"] .speed-trigger[data-tone="steady"] { color: var(--accent); }
+.composer-shell[data-beam-active="true"] .speed-trigger[data-tone="slow"] { color: var(--warning); }
 @media (prefers-reduced-motion: no-preference) {
   .speed-gauge-needle { transition: transform 240ms cubic-bezier(.22, 1, .36, 1); }
   .speed-gauge-arc { transition: stroke-dasharray 240ms cubic-bezier(.22, 1, .36, 1); }

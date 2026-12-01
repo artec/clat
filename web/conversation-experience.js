@@ -92,6 +92,44 @@ async function loadRoundFollowups(run, action = 'generate') {
   } catch (_) { if (current() && action !== 'read') renderRoundFollowups({status:'failed',run,owner}); }
 }
 let usageEpoch = 0, usageValue = null, usageCompactionRequest = false, usageScope = null;
+function contextUsageTone(percent) {
+  if (!Number.isFinite(percent)) return 'normal';
+  if (percent >= 85) return 'critical';
+  if (percent >= 65) return 'warning';
+  return 'normal';
+}
+function createContextRingSvg() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  // 与右侧输出速率仪表盘采用完全一致的 18x18 视口、r=8.25 外径与 1.5px 描边粗细。
+  svg.setAttribute('viewBox', '0 0 18 18');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'context-ring-svg');
+
+  const track = document.createElementNS(ns, 'circle');
+  track.setAttribute('cx', '9');
+  track.setAttribute('cy', '9');
+  track.setAttribute('r', '8.25');
+  track.setAttribute('stroke-width', '1.5');
+  track.setAttribute('stroke-opacity', '0.28');
+  track.setAttribute('class', 'context-ring-track');
+
+  const arc = document.createElementNS(ns, 'circle');
+  arc.setAttribute('cx', '9');
+  arc.setAttribute('cy', '9');
+  arc.setAttribute('r', '8.25');
+  arc.setAttribute('pathLength', '100');
+  arc.setAttribute('stroke-width', '1.5');
+  arc.setAttribute('stroke-dasharray', '0 100');
+  arc.setAttribute('transform', 'rotate(-90 9 9)');
+  arc.setAttribute('class', 'context-ring-arc');
+
+  svg.append(track, arc);
+  return { svg, arc };
+}
 function syncUsageTrigger() {
   if(state.switching||!state.connected)workbenchShell?.allowance?.update(null);
   const trigger = document.getElementById('context-usage');
@@ -102,6 +140,11 @@ function syncUsageTrigger() {
   trigger.classList.toggle('compacting', busy);
   trigger.setAttribute('aria-busy', String(busy));
   trigger.disabled = busy || state.switching || state.desktopUpdateLocked;
+  const used = usageValue?.context?.used, capacity = usageValue?.context?.capacity;
+  const percent = Number.isFinite(used) && capacity > 0 ? used / capacity * 100 : null;
+  const tone = contextUsageTone(percent);
+  if (tone) trigger.setAttribute('data-tone', tone);
+  else trigger.removeAttribute?.('data-tone');
   const key = busy ? 'compacting' : recommended && !state.runActive ? 'compact_recommended' : 'usage';
   CLATI18n.attribute(trigger,'aria-label',()=>experienceText(key));
 }
@@ -112,8 +155,13 @@ function paintUsageRing(ring, percent) {
   const previous = Number(ring.dataset.percent);
   ring._targetPercent = percent;
   const draw = value => {
-    ring.style.setProperty('--usage', `${Math.min(100,value) * 3.6}deg`);
+    const clamped = Math.min(100, Math.max(0, value));
+    ring.style.setProperty('--usage', `${clamped * 3.6}deg`);
     ring.dataset.percent = String(value);
+    if (ring._arc) {
+      ring._arc.style.opacity = percent === null || clamped <= 0 ? '0' : '1';
+      ring._arc.setAttribute('stroke-dasharray', `${clamped.toFixed(1)} 100`);
+    }
   };
   ring.classList.toggle('unknown', percent === null);
   if (percent === null || !Number.isFinite(previous) || matchMedia('(prefers-reduced-motion: reduce)').matches) { draw(target); return; }
@@ -151,6 +199,9 @@ function installUsagePopover(actions) {
   trigger.setAttribute('aria-expanded','false'); trigger.setAttribute('aria-haspopup','dialog');
   CLATI18n.attribute(trigger,'aria-label',() => experienceText('usage'));
   const ring = el('span', 'context-ring');
+  const ringSvg = createContextRingSvg();
+  ring._arc = ringSvg.arc;
+  ring.append(ringSvg.svg);
   trigger.append(ring);
   const popup = el('section','usage-popover context-usage-popover hidden'); popup.setAttribute('role','dialog');
   CLATI18n.attribute(popup,'aria-label',() => experienceText('usage'));

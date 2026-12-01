@@ -47,13 +47,19 @@ test('output speed gauge stays icon-only, scales to session peak, and opens its 
   await expect(trigger).toBeVisible(LIVE);
   expect((await trigger.textContent()).trim()).toBe('');
 
-  // 输出速率仪表盘与左侧上下文圆环外径严格保持 1:1（18x18）。
+  // 输出速率仪表盘与左侧上下文圆环外径（18x18）及描边粗细（1.5px）严格 1:1 一致。
   const ringBox=await page.locator('#context-usage .context-ring').boundingBox();
   const gaugeBox=await page.locator('#output-speed .speed-gauge').boundingBox();
   expect(ringBox).toBeTruthy();
   expect(gaugeBox).toBeTruthy();
   expect(Math.round(gaugeBox.width)).toBe(Math.round(ringBox.width));
   expect(Math.round(gaugeBox.height)).toBe(Math.round(ringBox.height));
+  const strokes=await page.evaluate(()=>({
+    ctx:getComputedStyle(document.querySelector('#context-usage .context-ring-track')).strokeWidth,
+    spd:getComputedStyle(document.querySelector('#output-speed .speed-gauge-track')).strokeWidth,
+  }));
+  expect(strokes.ctx).toBe('1.5px');
+  expect(strokes.spd).toBe('1.5px');
 
   await trigger.click();
   await expect(popover).toBeVisible();
@@ -83,4 +89,50 @@ test('output speed gauge stays icon-only, scales to session peak, and opens its 
   await expect(page.locator('.speed-popover')).toContainText('100% of session peak');
   await page.keyboard.press('Escape');
   await expect(page.locator('.speed-popover')).toBeHidden();
+
+  // 运行态语义色与输入框流光同现同隐：空闲为默认 --text-soft，流光点亮时切换精确语义色，结束后完整恢复 --text-soft。
+  await page.mouse.move(0, 0);
+  const resolveToken=token=>page.evaluate(name=>{
+    const probe=document.createElement('span');
+    probe.style.color=`var(${name})`;
+    document.body.append(probe);
+    const value=getComputedStyle(probe).color;
+    probe.remove();
+    return value;
+  },token);
+  const readTint=()=>page.evaluate(()=>{
+    const ctx=document.getElementById('context-usage');
+    const spd=document.getElementById('output-speed');
+    return {
+      ctxColor:getComputedStyle(ctx).color,
+      spdColor:getComputedStyle(spd).color,
+      ctxTone:ctx.getAttribute('data-tone'),
+      spdTone:spd.dataset.tone,
+    };
+  });
+  const idleExpected=await resolveToken('--text-soft');
+  const toneVar={ normal:'--accent', warning:'--warning', critical:'--danger', fast:'--success', steady:'--accent', slow:'--warning' };
+  await page.evaluate(()=>{ document.getElementById('composer-shell').dataset.beamActive='false'; });
+  await expect.poll(async()=>{
+    const now=await readTint();
+    return now.ctxColor===idleExpected && now.spdColor===idleExpected;
+  },LIVE).toBe(true);
+
+  const tones=await readTint();
+  expect(tones.ctxTone).toBeTruthy();
+  expect(tones.spdTone).toBeTruthy();
+  const ctxActiveExpected=await resolveToken(toneVar[tones.ctxTone]);
+  const spdActiveExpected=await resolveToken(toneVar[tones.spdTone]);
+
+  await page.evaluate(()=>{ document.getElementById('composer-shell').dataset.beamActive='true'; });
+  await expect.poll(async()=>{
+    const now=await readTint();
+    return now.ctxColor===ctxActiveExpected && now.spdColor===spdActiveExpected;
+  },LIVE).toBe(true);
+
+  await page.evaluate(()=>{ document.getElementById('composer-shell').dataset.beamActive='false'; });
+  await expect.poll(async()=>{
+    const now=await readTint();
+    return now.ctxColor===idleExpected && now.spdColor===idleExpected;
+  },LIVE).toBe(true);
 });
