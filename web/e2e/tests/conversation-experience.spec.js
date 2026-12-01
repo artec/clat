@@ -46,6 +46,15 @@ test('output speed gauge stays icon-only, scales to session peak, and opens its 
   const popover=page.locator('.speed-popover');
   await expect(trigger).toBeVisible(LIVE);
   expect((await trigger.textContent()).trim()).toBe('');
+
+  // 输出速率仪表盘与左侧上下文圆环外径严格保持 1:1（18x18）。
+  const ringBox=await page.locator('#context-usage .context-ring').boundingBox();
+  const gaugeBox=await page.locator('#output-speed .speed-gauge').boundingBox();
+  expect(ringBox).toBeTruthy();
+  expect(gaugeBox).toBeTruthy();
+  expect(Math.round(gaugeBox.width)).toBe(Math.round(ringBox.width));
+  expect(Math.round(gaugeBox.height)).toBe(Math.round(ringBox.height));
+
   await trigger.click();
   await expect(popover).toBeVisible();
   await expect(popover).toContainText('Waiting for output');
@@ -61,4 +70,17 @@ test('output speed gauge stays icon-only, scales to session peak, and opens its 
   await expect(popover).toContainText('100% of session peak');
   await page.keyboard.press('Escape');
   await expect(popover).toBeHidden();
+
+  // 刷新页面后，会话级持久化速率统计应从会话日志自动恢复，不退回初始态。
+  await page.reload();
+  await expect(page.locator('#output-speed')).toBeVisible(LIVE);
+  await expect.poll(()=>page.locator('#output-speed').getAttribute('data-ratio'),LIVE).toBe('100');
+  const persistedStats=await page.evaluate(()=>rpc('conversation.stats',{}));
+  expect(persistedStats.output_speed?.request_count).toBeGreaterThanOrEqual(1);
+  await page.locator('#output-speed').click();
+  await expect(page.locator('.speed-popover')).toBeVisible();
+  await expect(page.locator('.speed-popover')).toContainText('tok/s');
+  await expect(page.locator('.speed-popover')).toContainText('100% of session peak');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.speed-popover')).toBeHidden();
 });

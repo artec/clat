@@ -128,23 +128,23 @@ const COMPOSER_BEAM_FRAG = `
     float sd = sdRoundedBox(p, hs, r);
     if (sd > u_pad) { gl_FragColor = vec4(0.0); return; }
     float distIn = max(0.0, -sd);
-    float outsideMask = 1.0 - smoothstep(0.0, 4.4, max(0.0, sd));
-    float insideMask = smoothstep(2.4, -0.4, sd);
+    float outsideMask = 1.0 - smoothstep(0.0, 2.8, max(0.0, sd));
+    float insideMask = smoothstep(2.0, -0.35, sd);
     vec4 acc = vec4(0.0);
     float aParam = perimeterParam(p, hs, r);
     float tt = (fract(aParam - u_phase) - (1.0 - u_arc)) / u_arc;
     if (tt >= 0.0) {
-      float profile = pow(sin(PI * clamp(tt, 0.0, 1.0)), 1.2);
-      float crispBoost = mix(1.12, 1.0, u_dark);
-      float crisp = crispBoost * (1.0 - smoothstep(0.45, 2.05, abs(sd))) * smoothstep(2.1, -0.2, sd);
-      float haloWt = mix(0.42, 0.62, u_dark);
-      float halo = haloWt * exp(-distIn / max(u_glow * 0.14, 0.7)) * outsideMask;
+      float profile = pow(sin(PI * clamp(tt, 0.0, 1.0)), 1.25);
+      float crispBoost = mix(1.10, 1.0, u_dark);
+      float crisp = crispBoost * (1.0 - smoothstep(0.35, 1.45, abs(sd))) * smoothstep(1.6, -0.2, sd);
+      float haloWt = mix(0.22, 0.34, u_dark);
+      float halo = haloWt * exp(-distIn / max(u_glow * 0.12, 0.55)) * outsideMask;
       vec4 c4 = samplePalette(tt);
       float w = (crisp + halo) * profile * clamp(c4.a, 0.0, 1.0);
       acc += vec4(c4.rgb * w, w);
     }
-    vec4 blobs = orbitGlowBlobs(p, distIn, hs, r, max(u_glow, 0.001) * 0.72);
-    float blobGain = mix(0.28, 0.54, u_dark) * max(insideMask, 0.24 * outsideMask);
+    vec4 blobs = orbitGlowBlobs(p, distIn, hs, r, max(u_glow, 0.001) * 0.48);
+    float blobGain = mix(0.12, 0.22, u_dark) * max(insideMask, 0.20 * outsideMask);
     acc += blobGain * blobs;
     float total = acc.a;
     if (total <= 0.0001) { gl_FragColor = vec4(0.0); return; }
@@ -204,7 +204,7 @@ function initComposerBeamGl(canvas) {
   };
 }
 
-function buildComposerBeamSvgPath(w, h, r, pad = 5) {
+function buildComposerBeamSvgPath(w, h, r, pad = 3) {
   const inset = 0.5;
   const radius = Math.max(4, Math.min(r, (w - inset * 2) / 2, (h - inset * 2) / 2));
   const left = pad + inset, top = pad + inset, right = pad + w - inset, bottom = pad + h - inset;
@@ -213,7 +213,7 @@ function buildComposerBeamSvgPath(w, h, r, pad = 5) {
 
 function installComposerBeam(shell) {
   if (!shell) return { setActive() {}, isActive: () => false, mode: () => 'none', destroy() {} };
-  const pad = 6;
+  const pad = 4;
   const flatColors = new Float32Array(24);
   COMPOSER_BEAM_PALETTE.forEach((c, i) => flatColors.set(c, i * 4));
 
@@ -263,9 +263,9 @@ function installComposerBeam(shell) {
     path.setAttribute('class', 'composer-beam-fallback-arc');
     path.setAttribute('pathLength', '100');
     path.setAttribute('stroke', `url(#${gradId})`);
-    path.setAttribute('stroke-width', '2');
+    path.setAttribute('stroke-width', '1.75');
     path.setAttribute('stroke-linecap', 'round');
-    path.setAttribute('stroke-dasharray', '32 68');
+    path.setAttribute('stroke-dasharray', '24 76');
     svg.appendChild(defs);
     svg.appendChild(path);
     fallbackSvg = svg;
@@ -277,7 +277,7 @@ function installComposerBeam(shell) {
 
   function syncFallbackGeometry() {
     if (!fallbackSvg || !fallbackPath || state.box.w < 20 || state.box.h < 20) return;
-    const fbPad = 5;
+    const fbPad = 3;
     fallbackSvg.setAttribute('viewBox', `0 0 ${(state.box.w + fbPad * 2).toFixed(1)} ${(state.box.h + fbPad * 2).toFixed(1)}`);
     fallbackPath.setAttribute('d', buildComposerBeamSvgPath(state.box.w, state.box.h, state.box.r, fbPad));
     fallbackSvg.dataset.active = state.active && !composerBeamReducedMotion() ? 'true' : 'false';
@@ -346,9 +346,9 @@ function installComposerBeam(shell) {
     gl.uniform1f(loc.pad, pad);
     gl.uniform1f(loc.radius, Math.max(4, Math.min(state.box.r, state.box.w / 2, state.box.h / 2)));
     gl.uniform1f(loc.phase, state.phase);
-    gl.uniform1f(loc.arc, 0.34);
-    gl.uniform1f(loc.glow, dark ? 12.0 : 8.5);
-    gl.uniform1f(loc.intensity, dark ? 0.94 : 0.86);
+    gl.uniform1f(loc.arc, 0.24);
+    gl.uniform1f(loc.glow, dark ? 5.0 : 3.8);
+    gl.uniform1f(loc.intensity, dark ? 0.90 : 0.82);
     gl.uniform1f(loc.fade, easedFade);
     gl.uniform1f(loc.dark, dark ? 1.0 : 0.0);
     gl.uniform4fv(loc.colors, flatColors);

@@ -110,3 +110,59 @@ test('sessions isolate stats and fresh session materializes seamlessly without l
   assert.equal(otherSnap.requestCount, 0);
   assert.equal(otherSnap.gaugeRatio, null);
 });
+
+test('hydrate restores persisted session speed stats after reload without clobbering active stream', () => {
+  const { createOutputSpeedTracker } = loadOutputSpeed();
+  const tracker = createOutputSpeedTracker();
+  const sid = 'session-persisted';
+
+  // 空/缺失的 persisted 字段为安全空操作。
+  assert.equal(tracker.hydrate(sid, null), false);
+  assert.equal(tracker.hydrate(sid, undefined), false);
+
+  // 冷启动从 conversation.stats.output_speed 回填持久化统计。
+  const persisted = {
+    request_count: 2,
+    latest_tps: 60,
+    peak_tps: 120,
+    avg_tps: 80,
+    last_ttft_ms: 420,
+    avg_ttft_ms: 360,
+    ttft_count: 2,
+    total_output_tokens: 480,
+    total_reasoning_tokens: 90,
+    total_gen_ms: 6000,
+    requests: [
+      { index: 1, tps: 120, output_tokens: 240, reasoning_tokens: 60, duration_ms: 2000, ttft_ms: 300, model: 'm1', timestamp_ms: 1000 },
+      { index: 2, tps: 60, output_tokens: 240, reasoning_tokens: 30, duration_ms: 4000, ttft_ms: 420, model: 'm1', timestamp_ms: 2000 },
+    ],
+  };
+  assert.equal(tracker.hydrate(sid, persisted), true);
+  let snap = tracker.snapshot(sid);
+  assert.equal(snap.streaming, false);
+  assert.equal(snap.requestCount, 2);
+  assert.equal(snap.displayTps, 60);
+  assert.equal(snap.peakTps, 120);
+  assert.equal(snap.gaugeRatio, 0.5);
+  assert.equal(snap.avgTps, 80);
+  assert.equal(snap.lastTtftMs, 420);
+  assert.equal(snap.avgTtftMs, 360);
+  assert.equal(snap.totalOutputTokens, 480);
+  assert.equal(snap.totalReasoningTokens, 90);
+  assert.equal(snap.estimated, false);
+
+  // 流式进行期间再次 hydrate 不得打断活跃流。
+  tracker.onModelRequested(sid, { model: 'm1', now: 1000 });
+  tracker.onStreamDelta(sid, { text: 'streaming token', now: 1250 });
+  tracker.hydrate(sid, persisted);
+  snap = tracker.snapshot(sid);
+  assert.equal(snap.streaming, true);
+
+  // 新请求本地刚结算（第 3 次）时，陈旧的 2 次持久化响应不得回滚。
+  tracker.onUsage(sid, { output_tokens: 300 });
+  tracker.onModelResponded(sid, { now: 2250, timestampMs: 3000 });
+  assert.equal(tracker.hydrate(sid, persisted), false);
+  snap = tracker.snapshot(sid);
+  assert.equal(snap.requestCount, 3);
+  assert.equal(snap.peakTps, 300);
+});

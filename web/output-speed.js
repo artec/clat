@@ -39,6 +39,8 @@ function createOutputSpeedTracker() {
       sessions.set(key, {
         active: null,
         requests: [],
+        requestCount: 0,
+        localPending: 0,
         settledPeakTps: 0,
         latestTps: null,
         latestEstimated: false,
@@ -51,6 +53,44 @@ function createOutputSpeedTracker() {
       });
     }
     return sessions.get(key);
+  }
+
+  function hydrate(sessionId, persisted) {
+    if (!persisted || typeof persisted !== 'object') return false;
+    const count = Math.max(0, Math.round(Number(persisted.request_count) || 0));
+    if (count === 0) return false;
+    const bucket = ensureSession(sessionId);
+    if (count < bucket.requestCount && bucket.localPending > 0) return false;
+
+    const mapped = Array.isArray(persisted.requests)
+      ? persisted.requests.slice(-MAX_HISTORY).map((item, idx) => ({
+        index: Number(item.index) || idx + 1,
+        tps: roundTps(Number(item.tps)) || 0,
+        outputTokens: Math.max(0, Math.round(Number(item.output_tokens) || 0)),
+        reasoningTokens: Math.max(0, Math.round(Number(item.reasoning_tokens) || 0)),
+        durationMs: Math.max(0, Math.round(Number(item.duration_ms) || 0)),
+        ttftMs: item.ttft_ms == null ? null : Math.max(0, Math.round(Number(item.ttft_ms) || 0)),
+        model: String(item.model || ''),
+        timestampMs: Number(item.timestamp_ms) || 0,
+        estimated: false,
+      })).filter(item => item.tps > 0)
+      : [];
+
+    bucket.requests = mapped;
+    bucket.requestCount = count;
+    bucket.localPending = 0;
+    bucket.settledPeakTps = roundTps(Number(persisted.peak_tps)) || 0;
+    bucket.latestTps = roundTps(Number(persisted.latest_tps));
+    bucket.latestEstimated = false;
+    bucket.totalOutputTokens = Math.max(0, Math.round(Number(persisted.total_output_tokens) || 0));
+    bucket.totalReasoningTokens = Math.max(0, Math.round(Number(persisted.total_reasoning_tokens) || 0));
+    bucket.totalGenMs = Math.max(0, Math.round(Number(persisted.total_gen_ms) || 0));
+    bucket.lastTtftMs = persisted.last_ttft_ms == null ? null : Math.max(0, Math.round(Number(persisted.last_ttft_ms)));
+    const avgTtft = persisted.avg_ttft_ms == null ? null : Math.max(0, Math.round(Number(persisted.avg_ttft_ms)));
+    const ttftCount = Math.max(0, Math.round(Number(persisted.ttft_count) || (avgTtft != null ? count : 0)));
+    bucket.ttftCount = ttftCount;
+    bucket.ttftSumMs = avgTtft != null && ttftCount > 0 ? avgTtft * ttftCount : 0;
+    return true;
   }
 
   function materialize(newSessionId) {
@@ -138,8 +178,10 @@ function createOutputSpeedTracker() {
     if (!tps) return null;
 
     const ttftMs = active.firstTokenMs != null ? Math.max(0, active.firstTokenMs - active.requestStartMs) : null;
+    bucket.requestCount += 1;
+    bucket.localPending += 1;
     const record = {
-      index: bucket.requests.length + 1,
+      index: bucket.requestCount,
       tps,
       outputTokens,
       reasoningTokens,
@@ -207,7 +249,7 @@ function createOutputSpeedTracker() {
       avgTps,
       lastTtftMs: bucket.lastTtftMs,
       avgTtftMs,
-      requestCount: bucket.requests.length,
+      requestCount: bucket.requestCount,
       totalOutputTokens: bucket.totalOutputTokens,
       totalReasoningTokens: bucket.totalReasoningTokens,
       estimated: liveTps != null ? true : bucket.latestEstimated,
@@ -217,6 +259,7 @@ function createOutputSpeedTracker() {
 
   return {
     materialize,
+    hydrate,
     onModelRequested,
     onStreamDelta,
     onUsage,
@@ -229,7 +272,8 @@ function createOutputSpeedTracker() {
 function createSpeedGaugeSvg() {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
+  // 18x18 与左侧上下文进度圆环（.context-ring）保持 1:1 外径对齐。
+  svg.setAttribute('viewBox', '0 0 18 18');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
   svg.setAttribute('stroke-linecap', 'round');
@@ -237,36 +281,39 @@ function createSpeedGaugeSvg() {
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('class', 'speed-gauge');
 
-  // 外圈刻度底弧（约 230°：左下到右下）。
-  const arcD = 'M 5.6 17.6 A 8.4 8.4 0 1 1 18.4 17.6';
-  const track = document.createElementNS(ns, 'path');
-  track.setAttribute('d', arcD);
-  track.setAttribute('stroke-width', '2.1');
-  track.setAttribute('stroke-opacity', '0.26');
+  // 完整外圈底环（r=8.2, stroke=1.6 -> 外径精准 18.0px）。
+  const outerRing = document.createElementNS(ns, 'circle');
+  outerRing.setAttribute('cx', '9');
+  outerRing.setAttribute('cy', '9');
+  outerRing.setAttribute('r', '8.2');
+  outerRing.setAttribute('stroke-width', '1.6');
+  outerRing.setAttribute('stroke-opacity', '0.28');
 
+  // 同心动态速率弧（230°：左下 -115° 顺时针扫至右下 +115°）。
+  const arcD = 'M 1.57 12.47 A 8.2 8.2 0 1 1 16.43 12.47';
   const fill = document.createElementNS(ns, 'path');
   fill.setAttribute('d', arcD);
   fill.setAttribute('pathLength', '100');
-  fill.setAttribute('stroke-width', '2.1');
+  fill.setAttribute('stroke-width', '1.6');
   fill.setAttribute('stroke-dasharray', '0 100');
   fill.setAttribute('class', 'speed-gauge-arc');
 
   const needle = document.createElementNS(ns, 'line');
-  needle.setAttribute('x1', '12');
-  needle.setAttribute('y1', '13');
-  needle.setAttribute('x2', '12');
-  needle.setAttribute('y2', '6.6');
-  needle.setAttribute('stroke-width', '2');
+  needle.setAttribute('x1', '9');
+  needle.setAttribute('y1', '9.2');
+  needle.setAttribute('x2', '9');
+  needle.setAttribute('y2', '3.8');
+  needle.setAttribute('stroke-width', '1.6');
   needle.setAttribute('class', 'speed-gauge-needle');
 
   const hub = document.createElementNS(ns, 'circle');
-  hub.setAttribute('cx', '12');
-  hub.setAttribute('cy', '13');
-  hub.setAttribute('r', '1.6');
+  hub.setAttribute('cx', '9');
+  hub.setAttribute('cy', '9.2');
+  hub.setAttribute('r', '1.25');
   hub.setAttribute('fill', 'currentColor');
   hub.setAttribute('stroke', 'none');
 
-  svg.append(track, fill, needle, hub);
+  svg.append(outerRing, fill, needle, hub);
   return { svg, fill, needle };
 }
 
@@ -428,6 +475,7 @@ function installOutputSpeedPopover(actions) {
     gauge.svg.classList.toggle('unknown', !hasData);
     gauge.svg.classList.toggle('is-streaming', snap.streaming);
     gauge.needle.style.transform = `rotate(${deg}deg)`;
+    gauge.fill.style.opacity = hasData ? '1' : '0';
     gauge.fill.setAttribute('stroke-dasharray', `${(clamped * 100).toFixed(1)} 100`);
     trigger.dataset.ratio = hasData ? String(Math.round(clamped * 100)) : '';
     trigger.dataset.streaming = snap.streaming ? 'true' : 'false';
@@ -515,6 +563,9 @@ function installOutputSpeedPopover(actions) {
     onSessionChange(nextSessionId) {
       if (nextSessionId) tracker.materialize(nextSessionId);
       refreshNow();
+    },
+    hydrate(sessionId, persisted) {
+      if (tracker.hydrate(sessionId, persisted)) refreshNow();
     },
     onModelRequested(event) {
       tracker.onModelRequested(currentSession(), { model: event?.model || '' });

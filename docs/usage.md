@@ -934,14 +934,20 @@ controls described below; its Enter and Esc behavior differs from terminal steer
 Clicking the permission icon opens a popup with the current mode and all three
 permission descriptions. Select Read Only or Project Write to apply it directly;
 Full Access requires confirming its warning and applying the change inside the
-same popup. Context usage and the adjacent output-speed gauge icon preview on hover or
-keyboard focus; clicking pins that preview. The output-speed gauge stays icon-only and
-scales its dial and needle to the current session's peak output rate (100%), showing
-live/latest throughput, peak and average speed, first-token latency, output totals and a
-recent throughput sparkline inside its popup (live streaming uses incremental estimates
-and calibrates from provider usage after each response). While a run is active, the
-composer border animates a soft rotating multi-color glow (falling back to a static
-highlight under `prefers-reduced-motion`). Add, permission, model/thinking and
+same popup. Context usage and the adjacent output-speed gauge icon (matched 1:1 in
+diameter) preview on hover or keyboard focus; clicking pins that preview. The
+output-speed gauge stays icon-only and scales its dial and needle to the current
+session's peak output rate (100%), showing live/latest throughput, peak and average
+speed, first-token latency, output totals and a recent throughput sparkline inside its
+popup (live streaming uses incremental estimates, while settled request throughput is
+folded directly from the persisted DSH session journal so each session's stats restore
+automatically after reload, restart or session switching). While a run is active, the
+composer border animates a tight rotating multi-color glow along the edge (falling back
+to a static highlight under `prefers-reduced-motion`). In the right work area, the Task
+Progress card visualizes active runs and multi-step `todo_write` checklists with a 3D
+morphing particle orb, live phase title, 20-dot progress bar, real-time checklist
+updates, collapsible tool-call trail (linking to full operation history) and elapsed
+clock. Add, permission, model/thinking and
 pending-message popups open on click or explicit keyboard activation, and remain open
 when the pointer leaves. Click the trigger again, click outside or press Esc to close;
 Esc closes the popup before stopping a running task. Model/thinking is centered above its

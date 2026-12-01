@@ -10,7 +10,8 @@ use crate::plugin::{
     ServiceId,
 };
 use crate::plugins::services::{
-    SESSION_SERVICE_ID, TODO_SERVICE, TODO_SERVICE_ID, TOOL_SERVICE, TOOL_SERVICE_ID,
+    PROMPT_SERVICE, PROMPT_SERVICE_ID, PromptOrder, SESSION_SERVICE_ID, TODO_SERVICE,
+    TODO_SERVICE_ID, TOOL_SERVICE, TOOL_SERVICE_ID,
 };
 use crate::{CancelToken, Project, Tool, ToolDefinition, ToolEffect, ToolError};
 use serde_json::{Value, json};
@@ -21,13 +22,23 @@ pub(crate) use service::{TodoEntry, TodoService, TodoStatus};
 
 const ID: PluginId = PluginId::new("builtin.todo");
 const REQUIRES: &[ServiceId] = &[SESSION_SERVICE_ID, TOOL_SERVICE_ID];
+const OPTIONAL: &[ServiceId] = &[PROMPT_SERVICE_ID];
 const DESCRIPTOR: PluginDescriptor = PluginDescriptor {
     id: ID,
     scope: ScopeKind::TrustedProject,
     provides: &[TODO_SERVICE_ID],
     requires: REQUIRES,
-    optional: &[],
+    optional: OPTIONAL,
 };
+
+// 简明任务规划规范：由 builtin.todo 自身持有，卸载/禁用时自动随租约撤回。
+const TODO_WORKFLOW_GUIDANCE: &str = "For multi-step, multi-file, or multi-turn tasks \
+    (roughly 3 or more distinct steps, or any non-trivial implementation, debugging, or \
+    refactoring work), call `todo_write` early to plan the ordered steps before starting \
+    substantial edits or commands; if a task grows into multiple steps mid-way, add a \
+    checklist as soon as you recognize the scope. Mark the active step `in_progress`, \
+    update statuses promptly as steps finish, and mark every completed step `completed` \
+    before the final reply. Skip `todo_write` for trivial single-step questions or one-off lookups.";
 
 pub(crate) struct TodoPlugin;
 
@@ -54,6 +65,25 @@ impl Plugin for TodoPlugin {
                 .revoke()
                 .map_err(|error| DisposeError::new(error.to_string()))
         });
+        if let Some(prompts) = context
+            .try_require(PROMPT_SERVICE)
+            .map_err(|error| PluginError::new(error.to_string()))?
+        {
+            let prompt_lease = prompts
+                .contribute(
+                    context.owner(),
+                    PromptOrder::Presentation,
+                    "clat",
+                    "todo-workflow",
+                    TODO_WORKFLOW_GUIDANCE,
+                )
+                .map_err(|error| PluginError::new(error.to_string()))?;
+            context.defer(move || {
+                prompt_lease
+                    .revoke()
+                    .map_err(|error| DisposeError::new(error.to_string()))
+            });
+        }
         context
             .provide(TODO_SERVICE, service)
             .map_err(|error| PluginError::new(error.to_string()))
@@ -68,8 +98,10 @@ impl Tool for TodoWriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "todo_write".into(),
-            description: "Replace this session's todo list. Submit the complete list every \
-                 time (full-replacement semantics); entries omitted are dropped."
+            description: "Maintain this session's visible task checklist. For non-trivial \
+                 multi-step work, call early to plan ordered steps (`pending` / `in_progress` / \
+                 `completed`) and update promptly as steps finish. Submit the complete list every \
+                 time (full-replacement semantics); omitted entries are dropped."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -472,5 +504,78 @@ mod tests {
             )
             .expect_err("unbound tool invoke must fail");
         assert!(error.to_string().contains("active run"));
+    }
+
+    struct StubSessionPlugin;
+
+    impl Plugin for StubSessionPlugin {
+        fn descriptor(&self) -> &'static PluginDescriptor {
+            const PROVIDES: &[ServiceId] = &[SESSION_SERVICE_ID];
+            const DESC: PluginDescriptor = PluginDescriptor {
+                id: PluginId::new("test.stub-session"),
+                scope: ScopeKind::TrustedProject,
+                provides: PROVIDES,
+                requires: &[],
+                optional: &[],
+            };
+            &DESC
+        }
+
+        fn mount(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
+            context
+                .provide(
+                    crate::plugin::ServiceKey::<()>::new(SESSION_SERVICE_ID),
+                    Arc::new(()),
+                )
+                .map_err(|error| PluginError::new(error.to_string()))
+        }
+    }
+
+    #[test]
+    fn todo_plugin_contributes_and_revokes_planning_guidance_in_prompt_registry() {
+        use crate::plugin::PluginManager;
+        use crate::plugins::{DefaultPromptPlugin, PromptRegistryPlugin, ToolRegistryPlugin};
+
+        let mut manager = PluginManager::root(ScopeKind::TrustedProject);
+        manager
+            .mount_all(vec![
+                Arc::new(StubSessionPlugin),
+                Arc::new(ToolRegistryPlugin),
+                Arc::new(PromptRegistryPlugin),
+                Arc::new(DefaultPromptPlugin),
+                Arc::new(TodoPlugin),
+            ])
+            .expect("mount with prompt registry");
+
+        let prompts = manager.require(PROMPT_SERVICE).expect("prompt service");
+        let with_todo = prompts.snapshot().system;
+        assert!(
+            with_todo.contains("call `todo_write` early to plan the ordered steps"),
+            "todo planning norm must be present when builtin.todo is mounted"
+        );
+
+        // 卸载 builtin.todo 后规范应随租约自动撤回（遵循插件缺席契约）。
+        manager.remove_plugins(&[ID]).expect("unmount todo plugin");
+        let without_todo = prompts.snapshot().system;
+        assert!(
+            !without_todo.contains("call `todo_write` early to plan the ordered steps"),
+            "todo planning norm must disappear once builtin.todo is unmounted"
+        );
+    }
+
+    #[test]
+    fn todo_plugin_mounts_cleanly_without_prompt_registry() {
+        use crate::plugin::PluginManager;
+        use crate::plugins::ToolRegistryPlugin;
+
+        let mut manager = PluginManager::root(ScopeKind::TrustedProject);
+        manager
+            .mount_all(vec![
+                Arc::new(StubSessionPlugin),
+                Arc::new(ToolRegistryPlugin),
+                Arc::new(TodoPlugin),
+            ])
+            .expect("optional prompt service absence must not block TodoPlugin mount");
+        assert!(manager.require(TODO_SERVICE).is_ok());
     }
 }

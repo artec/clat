@@ -496,7 +496,210 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
 .context-work-preview{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--text-muted);font-size:var(--text-size-secondary);line-height:1.6;margin:3px 0 8px}.context-work-details[open]+.context-work-preview{display:none}
 .context-work-list{max-height:180px;overflow:auto;margin:6px 0}.context-work-item{display:flex;align-items:flex-start;gap:8px;padding:5px 0;font-size:var(--text-size-secondary);line-height:1.6;color:var(--text-muted)}.context-work-item>svg{width:14px;height:14px;flex:none;margin-top:3px}.context-work-item>span{min-width:0;overflow-wrap:anywhere}.context-work-item.is-current{color:var(--text)}.context-work-item.is-completed>span{text-decoration:line-through}
 .context-work-open.shell-button{padding:4px 0;min-height:26px;font-size:var(--text-size-secondary);color:var(--text-muted)}.context-work-heading>.context-work-open{margin-left:auto}.context-work-open>svg{width:14px;height:14px}
-.context-overview > #context-plan:empty { display: none; }
+.context-overview > #context-plan:empty,
+.context-overview > #context-plan[hidden] { display: none; }
+
+/* 右侧工作区任务进度卡片（3D 粒子球 + 20 点进度条 + 步骤清单 + 工具轨迹） */
+.work-progress-card {
+  margin: 0 0 12px; padding: 12px; border-radius: 10px;
+  background: var(--surface-raised); border: 1px solid var(--line);
+}
+.work-progress-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.work-progress-toggle {
+  flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px;
+  padding: 2px 0; border: 0; background: transparent; color: var(--text-soft);
+  font: 600 13px/1.4 var(--font-ui); cursor: pointer; text-align: left;
+}
+.work-progress-toggle:hover, .work-progress-toggle:focus-visible { color: var(--text); }
+.work-progress-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.work-progress-head-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-progress-badge {
+  flex: none; padding: 1px 7px; border-radius: 99px; font-size: 11px; line-height: 16px;
+  font-weight: 500; font-variant-numeric: tabular-nums;
+  background: var(--surface-input); color: var(--text-muted);
+}
+.work-progress-badge[data-tone="active"] {
+  background: color-mix(in oklab, var(--accent) 16%, transparent); color: var(--accent);
+}
+.work-progress-badge[data-tone="error"] {
+  background: color-mix(in oklab, var(--danger) 16%, transparent); color: var(--danger);
+}
+.work-progress-chev {
+  flex: none; width: 14px; height: 14px; color: var(--text-muted); opacity: .72;
+  transform: rotate(0deg); transition: transform 150ms ease, opacity 150ms ease;
+}
+.work-progress-toggle[aria-expanded="true"] .work-progress-chev { transform: rotate(90deg); }
+.work-progress-toggle:hover .work-progress-chev { opacity: 1; color: var(--text); }
+.work-progress-plan-btn.shell-button { flex: none; padding: 3px 5px; min-height: 24px; }
+.work-progress-plan-btn.shell-button > .shell-label { display: none; }
+.work-progress-body { display: flex; flex-direction: column; gap: 8px; }
+.work-progress-body[hidden] { display: none; }
+.work-progress-retained { margin: 0; font-size: 12px; }
+.work-progress-status { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.work-progress-orb {
+  position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 9999px; user-select: none;
+}
+.work-progress-orb canvas { display: block; width: 100%; height: 100%; }
+.work-progress-heading { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.work-progress-title {
+  font-size: 13px; line-height: 1.35; font-weight: 500; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.work-progress-title[data-phase="waiting"],
+.work-progress-title[data-phase="retrying"] { color: var(--warning); }
+.work-progress-title[data-status="error"] { color: var(--danger); }
+.work-progress-sub {
+  font-size: 11.5px; line-height: 1.35; color: var(--text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.work-progress-pct {
+  flex: none; font-size: 12px; line-height: 1; font-weight: 500;
+  font-variant-numeric: tabular-nums; color: var(--text-muted);
+}
+.work-progress-bar-slot:empty { display: none; }
+.work-dot-progress {
+  position: relative; width: 100%; height: 13px; border-radius: 6px; overflow: hidden;
+  box-sizing: border-box; user-select: none; pointer-events: none;
+  background: color-mix(in oklab, var(--text) 4%, transparent);
+  border: 1px solid color-mix(in oklab, var(--line) 85%, transparent);
+}
+.work-dot-progress-fill {
+  position: absolute; inset: 0 auto 0 0; border-radius: 5px 2px 2px 5px;
+  background: color-mix(in oklab, var(--text) 14%, transparent);
+  transition: width 260ms cubic-bezier(.22, 1, .36, 1), background-color 180ms ease;
+}
+.work-dot-progress-fill[data-full="true"] { border-radius: inherit; }
+.work-dot-progress[data-state="warning"] .work-dot-progress-fill {
+  background: color-mix(in oklab, var(--warning) 20%, transparent);
+}
+.work-dot-progress[data-state="error"] .work-dot-progress-fill {
+  background: color-mix(in oklab, var(--danger) 18%, transparent);
+}
+.work-dot-progress[data-state="stopped"] .work-dot-progress-fill {
+  background: color-mix(in oklab, var(--text) 8%, transparent);
+}
+.work-dot-progress-edge {
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+  width: 2px; height: 62%; border-radius: 1px;
+  background: color-mix(in oklab, var(--text) 64%, transparent);
+}
+.work-dot-progress[data-state="warning"] .work-dot-progress-edge {
+  background: color-mix(in oklab, var(--warning) 85%, transparent);
+}
+.work-dot-progress[data-state="error"] .work-dot-progress-edge {
+  background: color-mix(in oklab, var(--danger) 85%, transparent);
+}
+.work-dot-progress[data-state="stopped"] .work-dot-progress-edge {
+  background: color-mix(in oklab, var(--text) 34%, transparent);
+}
+.work-dot-progress-dots {
+  position: relative; z-index: 2; display: grid; grid-template-columns: repeat(20, 1fr);
+  align-items: center; justify-items: center; width: 100%; height: 100%; box-sizing: border-box;
+}
+.work-dot-progress-pip {
+  width: 2.5px; height: 2.5px; border-radius: 9999px;
+  background: color-mix(in oklab, var(--text) 22%, transparent);
+  transition: background-color 180ms ease;
+}
+.work-dot-progress-pip[data-filled="true"] {
+  background: color-mix(in oklab, var(--text) 62%, transparent);
+}
+.work-dot-progress[data-state="warning"] .work-dot-progress-pip[data-filled="true"] {
+  background: color-mix(in oklab, var(--warning) 82%, var(--text));
+}
+.work-dot-progress[data-state="error"] .work-dot-progress-pip[data-filled="true"] {
+  background: color-mix(in oklab, var(--danger) 82%, var(--text));
+}
+.work-dot-progress[data-state="stopped"] .work-dot-progress-pip[data-filled="true"] {
+  background: color-mix(in oklab, var(--text) 38%, transparent);
+}
+.work-task-list { display: flex; flex-direction: column; gap: 2px; max-height: 196px; overflow: auto; }
+.work-task-list[hidden] { display: none; }
+.work-task {
+  display: flex; align-items: center; gap: 7px; padding: 4px 7px; border-radius: 7px;
+  font-size: 12.5px; line-height: 1.45; color: var(--text-soft); min-width: 0;
+}
+.work-task[data-status="running"] {
+  background: color-mix(in oklab, var(--text) 7%, var(--surface-input));
+  color: var(--text); font-weight: 500;
+}
+.work-task[data-status="running"][data-paused="true"] {
+  background: color-mix(in oklab, var(--surface-input) 70%, transparent);
+}
+.work-task[data-status="complete"] { color: var(--text-muted); }
+.work-task-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-step-icon { width: 14px; height: 14px; flex: none; }
+@keyframes work-spin { to { transform: rotate(360deg); } }
+.work-step-icon.is-running { animation: work-spin 950ms linear infinite; }
+.work-progress-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding-top: 2px; font-size: 11.5px; color: var(--text-muted); font-variant-numeric: tabular-nums;
+}
+.work-progress-foot[hidden] { display: none; }
+.work-progress-tools-btn {
+  display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; margin-left: -6px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-muted);
+  font: inherit; cursor: pointer; transition: background 120ms ease, color 120ms ease;
+}
+.work-progress-tools-btn[hidden] { display: none; }
+.work-progress-tools-btn:hover, .work-progress-tools-btn:focus-visible {
+  background: var(--surface-input); color: var(--text);
+}
+.work-progress-tools-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.work-progress-tools-btn[aria-expanded="true"] { color: var(--text); }
+.work-progress-tools-btn[aria-expanded="true"] .work-progress-chev { transform: rotate(90deg); opacity: 1; }
+.work-progress-elapsed { margin-left: auto; }
+.work-progress-elapsed[hidden] { display: none; }
+.work-trail-wrap {
+  display: flex; flex-direction: column; gap: 6px;
+  padding-top: 6px; border-top: 1px solid var(--line);
+}
+.work-trail-wrap[hidden] { display: none; }
+.work-trail { position: relative; display: flex; flex-direction: column; gap: 2px; max-height: 184px; overflow: auto; }
+.work-trail::before {
+  content: ''; position: absolute; left: 9.5px; top: 11px; bottom: 11px; width: 1px;
+  background: var(--line); pointer-events: none;
+}
+.work-trail-node {
+  position: relative; display: flex; align-items: center; gap: 8px; min-height: 24px;
+  padding: 2px 6px 2px 4px; border-radius: 7px; font-size: 12px; min-width: 0;
+}
+.work-trail-node:hover { background: var(--surface-input); }
+.work-trail-dot-wrap {
+  position: relative; z-index: 1; width: 12px; height: 12px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.work-trail-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--text-muted); box-shadow: 0 0 0 2.5px var(--surface-raised);
+}
+.work-trail-node[data-status="complete"] .work-trail-dot { background: var(--success); }
+.work-trail-node[data-status="error"] .work-trail-dot { background: var(--danger); }
+@keyframes work-trail-beacon {
+  0% { box-shadow: 0 0 0 2.5px var(--surface-raised), 0 0 0 2.5px color-mix(in oklab, var(--accent) 45%, transparent); }
+  75% { box-shadow: 0 0 0 2.5px var(--surface-raised), 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 2.5px var(--surface-raised), 0 0 0 7px transparent; }
+}
+.work-trail-node[data-status="running"] .work-trail-dot {
+  background: var(--accent); animation: work-trail-beacon 1.6s ease-out infinite;
+}
+.work-trail-label {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-soft);
+}
+.work-trail-node[data-status="running"] .work-trail-label { color: var(--text); font-weight: 500; }
+.work-trail-dur { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.work-trail-node[data-status="running"] .work-trail-dur { color: var(--accent); }
+.work-trail-more {
+  align-self: flex-start; padding: 3px 6px; margin-left: -6px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--accent); font: 500 11.5px/1.4 var(--font-ui); cursor: pointer;
+}
+.work-trail-more:hover { background: var(--surface-input); }
+@media (prefers-reduced-motion: reduce) {
+  .work-step-icon.is-running, .work-trail-node[data-status="running"] .work-trail-dot { animation: none; }
+  .work-dot-progress-fill, .work-progress-chev { transition: none; }
+}
 .composer-shell { min-height: 0; padding-top: 10px; }
 .composer #prompt { min-height: 48px; height: auto; padding-block: 6px; }
 .composer-feedback { color: var(--text-muted); background: var(--surface); padding: 6px 12px; border-radius: 10px; margin-bottom: 6px; font-size: var(--text-size-secondary); }
@@ -605,8 +808,8 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
 .usage-popover, .speed-popover, .model-picker { width: min(350px,calc(100vw - 24px)); }
 
 /* 输入框旋转流光边框（WebGL 主路径 + SVG 降级 + 减弱动态静态光晕） */
-.composer-beam-canvas { position: absolute; inset: -6px; width: calc(100% + 12px); height: calc(100% + 12px); pointer-events: none; display: block; z-index: 3; }
-.composer-beam-fallback { position: absolute; inset: -5px; width: calc(100% + 10px); height: calc(100% + 10px); pointer-events: none; overflow: visible; z-index: 3; opacity: 0; transition: opacity 420ms ease; }
+.composer-beam-canvas { position: absolute; inset: -4px; width: calc(100% + 8px); height: calc(100% + 8px); pointer-events: none; display: block; z-index: 3; }
+.composer-beam-fallback { position: absolute; inset: -3px; width: calc(100% + 6px); height: calc(100% + 6px); pointer-events: none; overflow: visible; z-index: 3; opacity: 0; transition: opacity 420ms ease; }
 .composer-beam-fallback[data-active="true"] { opacity: 1; }
 @keyframes composer-beam-dash { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -100; } }
 .composer-beam-fallback-arc { animation: composer-beam-dash 2.8s linear infinite; }
@@ -619,13 +822,13 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
   }
 }
 
-/* 输出速率动态仪表盘与详情弹框 */
+/* 输出速率动态仪表盘与详情弹框（18x18 与 .context-ring 保持 1:1 直径一致） */
 .speed-seat { position: relative; flex: none; }
-.speed-trigger { position: relative; display: inline-grid; place-items: center; color: var(--text-soft); }
-.speed-gauge { display: block; flex: none; width: 19px; height: 19px; }
+.speed-trigger { position: relative; display: inline-grid; place-items: center; width: 36px; height: 36px; color: var(--text-soft); }
+.speed-gauge { display: block; flex: none; width: 18px; height: 18px; translate: 0 1px; }
 .speed-gauge.unknown { opacity: .5; }
 .speed-gauge.is-streaming { color: var(--accent); }
-.speed-gauge-needle { transform-origin: 12px 13px; transform: rotate(-115deg); }
+.speed-gauge-needle { transform-origin: 9px 9.2px; transform: rotate(-115deg); }
 .speed-gauge-arc { transition: none; }
 @media (prefers-reduced-motion: no-preference) {
   .speed-gauge-needle { transition: transform 240ms cubic-bezier(.22, 1, .36, 1); }

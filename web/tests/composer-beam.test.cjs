@@ -66,7 +66,7 @@ test('composer beam falls back cleanly to SVG when WebGL is unavailable and trac
   const svg = shell.children.find(child => child.tag === 'svg');
   assert.ok(svg, 'SVG fallback element should be attached');
   assert.equal(svg.dataset.active, 'true');
-  assert.match(svg.getAttribute('viewBox'), /^0 0 530\.0 106\.0$/);
+  assert.match(svg.getAttribute('viewBox'), /^0 0 526\.0 102\.0$/);
 
   beam.setActive(false);
   assert.equal(shell.dataset.beamActive, 'false');

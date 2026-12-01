@@ -59,10 +59,11 @@ function createShellInspector(shell) {
   while (scroll.firstChild) details.append(scroll.firstChild);
   const overview = el('section', 'context-overview'); overview.id = 'context-overview';
   const connection = el('div', 'context-status'); connection.id = 'context-connection'; connection.hidden=true; connection.setAttribute('role','status');
-  const status = el('div', 'context-status'); status.id = 'context-status';
+  const status = el('div', 'context-status'); status.id = 'context-status'; status.hidden = true;
   const plan = el('div', 'context-plan'); plan.id = 'context-plan';
   const resources = el('section', 'context-resources'); resources.id = 'context-resources';
   shell.conversationSummary = createConversationSummary();
+  shell.workProgress = installWorkProgressPanel(plan);
   overview.append(connection, shell.conversationSummary.card, status, plan, resources, details);
   const back = shellButton('context-overview-open', 'previous', () => experienceText('overview'), () => shell.overview());
   back.classList.add('extension-back'); back.hidden = true;
@@ -263,16 +264,13 @@ async function refreshShellContext() {
   if (!shell || !state.connected) return;
   const generation = ++shell.contextRequest;
   const owner = [state.stream, state.selectionGeneration];
-  const summary=document.getElementById('context-plan'),session=state.sessionId||'';
-  if(summary.dataset.session!==session){summary.replaceChildren();summary.dataset.session=session;}
   try {
     const value = await rpc('workflow.details', {});
     if (generation !== shell.contextRequest || owner[0] !== state.stream || owner[1] !== state.selectionGeneration) return;
     shell.workflow = value;
     [shell.workflowStream,shell.workflowSelection] = owner;
     const status = document.getElementById('context-status');
-    status.hidden = !value.busy;
-    CLATI18n.bind(status, 'textContent', () => CLATI18n.msg(value.busy ? 'web.running_short' : 'web.idle'));
+    status.hidden = true;
     renderShellWorkSummary(value);
     syncGoalHandoffTranscript();
     const badge = document.getElementById('composer-plan-toggle');
@@ -288,16 +286,7 @@ async function refreshShellContext() {
 }
 
 function renderShellWorkSummary(value){
-  const target=document.getElementById('context-plan'),session=state.sessionId||'',expanded=target.dataset.session===session&&target.querySelector('details')?.open;
-  target.dataset.session=session;target.replaceChildren();const todos=value.todos||[];
-  if(retainedPlan(value))target.append(el('p','picker-hint',()=>CLATI18n.msg('extension.retained_plan')));
-  if(!todos.length&&!value.approved_plan&&!value.plan_mode)return;
-  const open=shellButton('context-plan-open','open',()=>shellText('plan_details'),()=>document.getElementById('workflow-open').click());open.classList.add('context-work-open');
-  if(!todos.length){const row=el('div','context-work-heading');row.append(svgIcon('plan'),el('span','',()=>shellText(value.approved_plan?'approved_plan':'planning')),open);target.append(row);return;}
-  const done=todos.filter(todo=>todo.status==='completed').length,details=el('details','context-work-details'),summary=el('summary','context-work-heading');details.open=Boolean(expanded);
-  summary.append(svgIcon('task-list'),el('strong','',()=>shellText('run_tasks')),el('small','',()=>shellText('todo_progress',{done,total:todos.length})));details.append(summary);
-  const current=todos.find(todo=>todo.status==='in_progress')||todos.find(todo=>todo.status!=='completed'),preview=current?el('p','context-work-preview',current.content):null;if(preview)CLATI18n.attribute(preview,'title',()=>current.content);
-  const list=el('div','context-work-list');for(const todo of todos){const row=el('div','context-work-item');row.classList.toggle('is-completed',todo.status==='completed');row.classList.toggle('is-current',todo.status==='in_progress');row.append(svgIcon(todo.status==='completed'?'check':'task-list'),el('span','',todo.content));list.append(row);}details.append(list,open);target.append(details);if(preview)target.append(preview);
+  workbenchShell?.workProgress?.syncWorkflow(value);
 }
 
 function refreshShellResources() {

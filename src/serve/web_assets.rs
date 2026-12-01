@@ -180,6 +180,16 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "application/javascript",
     ),
     (
+        "/work-progress-orb.js",
+        include_bytes!("../../web/work-progress-orb.js"),
+        "application/javascript",
+    ),
+    (
+        "/work-progress.js",
+        include_bytes!("../../web/work-progress.js"),
+        "application/javascript",
+    ),
+    (
         "/output-speed.js",
         include_bytes!("../../web/output-speed.js"),
         "application/javascript",
@@ -658,6 +668,8 @@ const PROJECT_MODULES: &[&str] = &[
     "/workbench-resize.js",
     "/application-toolbar.js",
     "/acp.js",
+    "/work-progress-orb.js",
+    "/work-progress.js",
     "/workbench-shell.js",
     "/project-lifecycle.js",
     "/app.js",

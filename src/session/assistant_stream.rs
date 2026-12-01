@@ -324,6 +324,56 @@ pub(crate) fn validate_assistant_stream(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// 不展开文本字符串，仅扫描紧凑内嵌流中的时间戳边界，供会话输出速率折叠复用。
+/// 返回 `(首个输出分片时间, 整个流最后时间)`（毫秒）；无有效正时间戳返回 `None`。
+pub(crate) fn stream_timing_bounds(value: &Value) -> Option<(Option<i64>, i64)> {
+    let records = value.as_array()?;
+    let mut first_output: Option<i64> = None;
+    let mut last_time: Option<i64> = None;
+    for candidate in records {
+        let Some(object) = candidate.as_object() else {
+            continue;
+        };
+        let Some(kind) = object.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        match kind {
+            "text-chunks" | "reasoning-chunks" | "tool-call-chunks" => {
+                let Some(time0) = object.get("time0").and_then(Value::as_i64).filter(|&t| t > 0)
+                else {
+                    continue;
+                };
+                first_output = Some(first_output.map_or(time0, |prev| prev.min(time0)));
+                let mut end = time0;
+                if let Some(dts) = object.get("dt").and_then(Value::as_array) {
+                    for delta in dts {
+                        if let Some(step) = delta.as_i64() {
+                            end = end.saturating_add(step);
+                        }
+                    }
+                }
+                last_time = Some(last_time.map_or(end, |prev| prev.max(end)));
+            }
+            "chunk" => {
+                let Some(time) = object.get("time").and_then(Value::as_i64).filter(|&t| t > 0)
+                else {
+                    continue;
+                };
+                last_time = Some(last_time.map_or(time, |prev| prev.max(time)));
+                let chunk_type = object
+                    .get("chunk")
+                    .and_then(|c| c.get("type"))
+                    .and_then(Value::as_str);
+                if !matches!(chunk_type, Some("usage" | "finish")) {
+                    first_output = Some(first_output.map_or(time, |prev| prev.min(time)));
+                }
+            }
+            _ => {}
+        }
+    }
+    last_time.map(|end| (first_output, end))
+}
+
 fn integer_values<'a>(value: Option<&'a Value>, label: &str) -> Result<&'a [Value], String> {
     let values = value
         .and_then(Value::as_array)
@@ -538,6 +588,28 @@ mod tests {
                 {"type":"text-chunks","time0":10,"index":0,"dt":[3],"texts":["a","b"]},
                 {"type":"chunk","time":14,"chunk":{"type":"finish","reason":{"kind":"stop"}}}
             ])
+        );
+    }
+
+    #[test]
+    fn stream_timing_bounds_extracts_first_output_and_last_chunk_times() {
+        let stream = serde_json::json!([
+            {"type":"chunk","time":900,"chunk":{"type":"usage","outputTokens":10}},
+            {"type":"reasoning-chunks","time0":1000,"index":0,"dt":[100,200],"texts":["a","b","c"]},
+            {"type":"text-chunks","time0":1500,"index":1,"dt":[500],"texts":["x","y"]},
+            {"type":"chunk","time":2200,"chunk":{"type":"finish","reason":{"kind":"stop"}}}
+        ]);
+        // usage/finish 不作为首字输出时间，但 finish 计入流结束边界。
+        assert_eq!(stream_timing_bounds(&stream), Some((Some(1000), 2200)));
+
+        let only_finish = serde_json::json!([
+            {"type":"chunk","time":3000,"chunk":{"type":"finish"}}
+        ]);
+        assert_eq!(stream_timing_bounds(&only_finish), Some((None, 3000)));
+        assert_eq!(stream_timing_bounds(&serde_json::json!([])), None);
+        assert_eq!(
+            stream_timing_bounds(&serde_json::json!([{"type":"text-chunks","time0":0,"index":0,"dt":[],"texts":["a"]}])),
+            None
         );
     }
 }

@@ -2996,6 +2996,111 @@ fn usage_fold_buckets_by_model_route() {
     crate::test_support::cleanup_tree(&root);
 }
 
+#[test]
+fn output_speed_folds_from_persisted_journal_and_survives_reopen() {
+    use serde_json::json;
+    // 1. 精确时间戳折叠：验证 TTFT、峰值、均值、最新值与推理 token 累计。
+    let mut stats = UsageStats::default();
+    let usage1 = crate::model::Usage {
+        input_tokens: 100,
+        output_tokens: 200,
+        cached_input_tokens: None,
+        reasoning_tokens: Some(40),
+    };
+    let mut msg1 = payloads::assistant_message(
+        1,
+        1,
+        vec![payloads::text_block("fast reply")],
+        "OpenAI Compatible",
+        "demo-fast",
+        Some(&usage1),
+    );
+    msg1["stream"] = json!([
+        {"type": "text-chunks", "time0": 10_300, "index": 0, "dt": [1_700], "texts": ["a", "b"]},
+        {"type": "chunk", "time": 12_300, "chunk": {"type": "finish"}}
+    ]);
+    stats.record(&SessionEvent::new(
+        "step/start",
+        0,
+        10_000,
+        payloads::step_start(1, 1),
+    ));
+    stats.record(&SessionEvent::new("assistant/message", 1, 12_300, msg1.clone()));
+
+    let usage2 = crate::model::Usage {
+        input_tokens: 120,
+        output_tokens: 100,
+        cached_input_tokens: None,
+        reasoning_tokens: None,
+    };
+    let mut msg2 = payloads::assistant_message(
+        2,
+        1,
+        vec![payloads::text_block("steady reply")],
+        "OpenAI Compatible",
+        "demo-fast",
+        Some(&usage2),
+    );
+    msg2["stream"] = json!([
+        {"type": "text-chunks", "time0": 20_500, "index": 0, "dt": [2_000], "texts": ["c", "d"]}
+    ]);
+    stats.record(&SessionEvent::new(
+        "step/start",
+        2,
+        20_000,
+        payloads::step_start(2, 1),
+    ));
+    stats.record(&SessionEvent::new("assistant/message", 3, 22_500, msg2.clone()));
+
+    let json = stats.output_speed.to_json();
+    assert_eq!(json["request_count"], json!(2));
+    assert_eq!(json["peak_tps"], json!(100.0));
+    assert_eq!(json["latest_tps"], json!(50.0));
+    assert_eq!(json["avg_tps"], json!(75.0));
+    assert_eq!(json["last_ttft_ms"], json!(500));
+    assert_eq!(json["avg_ttft_ms"], json!(400));
+    assert_eq!(json["ttft_count"], json!(2));
+    assert_eq!(json["total_output_tokens"], json!(300));
+    assert_eq!(json["total_reasoning_tokens"], json!(40));
+    assert_eq!(json["requests"].as_array().unwrap().len(), 2);
+
+    // 2. 真实落盘与冷重启回放：重启后从既有日志恢复会话速率统计。
+    let (service, root) = service("output-speed-persist");
+    let summary = service.new_session(&project()).expect("session");
+    let key = SessionKey {
+        id: summary.id.clone(),
+        project: project(),
+    };
+    let journal = service.journal().expect("journal");
+    journal
+        .append_atomic(&[
+            crate::session::run_journal::NewSessionEvent::new(
+                "step/start",
+                payloads::step_start(1, 1),
+            ),
+            crate::session::run_journal::NewSessionEvent::new("assistant/message", msg1)
+                .append(Vec::new()),
+            crate::session::run_journal::NewSessionEvent::new(
+                "step/start",
+                payloads::step_start(2, 1),
+            ),
+            crate::session::run_journal::NewSessionEvent::new("assistant/message", msg2)
+                .append(Vec::new()),
+        ])
+        .expect("append");
+    journal.flush().expect("flush");
+
+    let (_replay, replayed_usage) = service.replay_with_usage(&key).expect("cold replay");
+    let persisted = replayed_usage.output_speed.to_json();
+    assert_eq!(persisted["request_count"], json!(2));
+    assert_eq!(persisted["peak_tps"], json!(100.0));
+    assert_eq!(persisted["latest_tps"], json!(50.0));
+    assert_eq!(persisted["avg_tps"], json!(75.0));
+    assert_eq!(persisted["total_output_tokens"], json!(300));
+    assert_eq!(persisted["total_reasoning_tokens"], json!(40));
+    crate::test_support::cleanup_tree(&root);
+}
+
 // A streamed suffix is provisional until stat→read→stat accepts its revision.
 // Simulate a writer committing after delivery, without timing or platform sleeps.
 fn replay_suffix_fixture() -> (Mutex<ResumeSink>, SessionEvent) {

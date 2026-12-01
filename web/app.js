@@ -885,6 +885,7 @@ function applyPresentation() {
     if (radio) radio.checked = true;
   }
   syncPanelAccessibility();
+  workbenchShell?.workProgress?.redrawTheme();
 }
 
 applyPresentation();
@@ -1115,6 +1116,7 @@ function dispatchFrame(frame) {
       composerReceiptIds.clear();
       conversationRounds.reset();
       runActivity.clear();
+      workbenchShell?.workProgress?.resetReplay();
       resetConversationFind();
       clearTranscriptAttachmentUrls();
       dom.transcript.replaceChildren();
@@ -1147,6 +1149,7 @@ function dispatchFrame(frame) {
       syncEmptyState();
       state.history.replaying = false;
       conversationRounds.refresh();
+      workbenchShell?.workProgress?.finishReplay();
       snapToLatest();
       syncActiveMapItem();
       // O3/C1（J1 冷恢复/重连，AG5-R1 F5）：回放重建后，最后一个 turn
@@ -1244,6 +1247,7 @@ function handleReplay(event) {
     updateConversationFind();
   }
   conversationRounds.replay(event,node);
+  workbenchShell?.workProgress?.onReplayEvent(event);
 }
 
 function handleLive(event) {
@@ -1265,6 +1269,7 @@ function handleLive(event) {
       state.nextTurnTarget = null;
       state.turnRevision++;
       runActivity.set(CLATI18n.msg('web.running'));
+      workbenchShell?.workProgress?.onRunStarted();
       // ORDER-1/CONT-1：新 run 开工即清配对与终态去重记忆——不同 run 的
       // 同名 call_id 不误合并，旧 run 的重复完成帧不再立第二张终态卡。
       clearToolCardScope();
@@ -1285,6 +1290,7 @@ function handleLive(event) {
     case 'model_requested':
       runActivity.set(CLATI18n.msg('web.thinking_in_progress'));
       outputSpeed?.onModelRequested(event);
+      workbenchShell?.workProgress?.onModelRequested();
       // ORDER-LIVE-1/O1：不急开回复气泡——气泡由首个正文/reasoning 增量懒
       // 开（无正文的纯工具步不产生空气泡）；气泡位置因此落在它之前的
       // 工具卡之后，保持因果顺序。重试（无 model_responded 分隔）继续追
@@ -1297,6 +1303,7 @@ function handleLive(event) {
       // 等非正文帧不得开空气泡（无正文的纯工具步不渲染回复项）。
       const inner = event.event || {};
       outputSpeed?.onModelStream(inner);
+      workbenchShell?.workProgress?.onModelStream(inner);
       if (inner.type === 'text_delta' || inner.type === 'refusal_delta') {
         runActivity.set(CLATI18n.msg('round.responding'));
         ensureAssistant().appendBody(inner.delta || '');
@@ -1321,6 +1328,7 @@ function handleLive(event) {
     case 'tool_requested': {
       state.run = state.run || {};
       runActivity.set(toolDisplayName(event.call?.name));
+      workbenchShell?.workProgress?.onToolRequested(event);
       const callId = event.call && event.call.id;
       state.lastCallId = callId || state.lastCallId;
       // live 帧 run 内配对：键 = call_id（run_started 已清场）。
@@ -1334,10 +1342,15 @@ function handleLive(event) {
       addPermissionRecord(event.tool, {deny:event.reason || ''}, event.type);
       // 与 TUI 同语义：live 拒绝不带 call id，落定最近一次请求的卡。
       denyToolCard(state.lastCallId, event.reason);
+      workbenchShell?.workProgress?.onPermissionDenied(state.lastCallId, event.tool);
       break;
-    case 'tool_started': runActivity.set(toolDisplayName(event.tool));break;
+    case 'tool_started':
+      runActivity.set(toolDisplayName(event.tool));
+      workbenchShell?.workProgress?.onToolStarted(event);
+      break;
     case 'tool_finished': {
       runActivity.set(CLATI18n.msg('web.running'));
+      workbenchShell?.workProgress?.onToolFinished(event);
       const result = event.result || {};
       settleToolCard(
         result.call_id || null,
@@ -1348,8 +1361,9 @@ function handleLive(event) {
         undefined,
         uiToolError(result.tool_name, result.output, result.is_error),
       );
-      if (result.tool_name === 'exit_plan_mode' && !result.is_error) {
-        refreshWorkbench();
+      if (!result.is_error && ['todo_write', 'update_plan', 'exit_plan_mode'].includes(result.tool_name)) {
+        if (result.tool_name === 'exit_plan_mode') refreshWorkbench();
+        void refreshShellContext();
       }
       break;
     }
@@ -1381,6 +1395,7 @@ function finishRun(event) {
   hideActiveRewind();
   invalidateSuggestion();
   outputSpeed?.onRunFinished(event);
+  workbenchShell?.workProgress?.onRunFinished(event);
   if (state.run && state.run.assistant) {
     state.run.assistant.finishReasoning();
     state.run.assistant.finishBody();
@@ -1431,6 +1446,7 @@ function onSubscribed(ctl) {
     state.sessionId = ctl.session_id || null;
   }
   outputSpeed?.onSessionChange(state.sessionId);
+  workbenchShell?.workProgress?.onSessionChange(state.sessionId);
   renderConversationSummary();
   syncContextUsageReader();
   conversationRounds.scope(state.sessionId);
@@ -1447,6 +1463,7 @@ function onSubscribed(ctl) {
 function onApprovalResolved(ctl) {
   if (!ctl || !ctl.rpc_id) return;
   runActivity.resume('round.waiting_approval',ctl.rpc_id);
+  workbenchShell?.workProgress?.onWaitingChange(ctl.rpc_id, false, 'approval');
   for (const card of document.querySelectorAll('.approval-card')) {
     if (card.dataset.rpcId !== ctl.rpc_id) continue;
     // A confirmed local answer owns its final wording. Other clients retain
@@ -1460,7 +1477,7 @@ function onApprovalResolved(ctl) {
 function onApprovalRequested(ctl) {
   if (!ctl || !ctl.rpc_id) return;
   const request = ctl.request || {};
-  if(!ctl.acp_session_id && (!ctl.automatic_session_id||ctl.automatic_session_id===state.sessionId))runActivity.wait(CLATI18n.msg('round.waiting_approval'),ctl.rpc_id);
+  if(!ctl.acp_session_id && (!ctl.automatic_session_id||ctl.automatic_session_id===state.sessionId)){runActivity.wait(CLATI18n.msg('round.waiting_approval'),ctl.rpc_id);workbenchShell?.workProgress?.onWaitingChange(ctl.rpc_id,true,'approval');}
   const card = el('div', 'approval-card');
   card.dataset.rpcId = ctl.rpc_id;
   const title = el('div', 'title', () => (CLATI18n.msg("web.line_permission_required_value",{value1:toolDisplayName(request.tool)},"Permission required — {value1}")));
@@ -1808,11 +1825,12 @@ function onQuestionNotice(ctl) {
     .find((card) => card.dataset.rpcId === payload.rpc_id);
   if (ctl.kind === 'question_resolved') {
     runActivity.resume('round.waiting_answer',payload.rpc_id);
+    workbenchShell?.workProgress?.onWaitingChange(payload.rpc_id, false, 'question');
     if (existing && !existing.classList.contains('resolved')) {
       resolveQuestionCard(existing, CLATI18n.msg("web.answered_or_closed_by_host_2", {}, "Answered or closed by host."));
     }
   } else if (!existing && payload.question && typeof payload.question.question === 'string') {
-    if(!payload.acp_session_id && (!payload.automatic_session_id||payload.automatic_session_id===state.sessionId))runActivity.wait(CLATI18n.msg('round.waiting_answer'),payload.rpc_id);
+    if(!payload.acp_session_id && (!payload.automatic_session_id||payload.automatic_session_id===state.sessionId)){runActivity.wait(CLATI18n.msg('round.waiting_answer'),payload.rpc_id);workbenchShell?.workProgress?.onWaitingChange(payload.rpc_id,true,'question');}
     const card = createQuestionCard(payload);
     if (payload.acp_session_id) appendAcpInteraction(payload.acp_session_id, card);
     else appendHostInteraction(card, payload.automatic_session_id);
@@ -3769,6 +3787,7 @@ function syncPanelAccessibility() {
   const inspectorVisible = state.inspector === 'open' && !dom.app.dataset.tool && !dom.app.dataset.page;
   dom.inspector.inert = !inspectorVisible;
   dom.inspector.setAttribute('aria-hidden', String(!inspectorVisible));
+  workbenchShell?.workProgress?.setVisible(Boolean(inspectorVisible && context.isActive()));
 }
 
 function closeMobileSidebar() {

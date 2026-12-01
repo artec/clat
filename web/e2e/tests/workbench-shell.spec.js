@@ -361,6 +361,7 @@ test('plan mode in the add menu changes core policy without sending or clearing 
   await expect(page.locator('#prompt')).toHaveValue('Do not send this');
   await page.getByRole('button', {name:'Workspace', exact:true}).click();
   await expect(page.locator('#context-plan')).toBeVisible();
+  await expect(page.locator('#context-plan .work-progress-orb canvas')).toBeVisible();
   await page.click('#composer-add');
 
   await page.click('#add-plan');

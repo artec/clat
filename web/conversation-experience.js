@@ -179,6 +179,7 @@ async function refreshUsage() {
     const value=await rpc('conversation.stats',{});
     if(epoch!==usageEpoch || session!==state.sessionId || generation!==state.selectionGeneration)return;
     usageValue=value;
+    outputSpeed?.hydrate(session, value?.output_speed);
   } catch (_) { if(epoch===usageEpoch)usageValue={unavailable:true}; }
   workbenchShell?.allowance?.update(usageValue);
   const popup=document.querySelector('.context-usage-popover'),ring=document.querySelector('.context-ring');

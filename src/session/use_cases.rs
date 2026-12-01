@@ -12,6 +12,8 @@ mod attachments;
 mod background;
 mod folding_journal;
 mod history;
+mod output_speed;
+pub(crate) use output_speed::OutputSpeedStats;
 mod lifecycle;
 mod maintenance;
 mod plans;
@@ -127,17 +129,24 @@ pub(crate) struct UsageStats {
     /// 按 `model_route_key`（journal source 的 provider/model）分桶的
     /// 累计；显示端取"当前配置路由"的桶。
     pub routes: std::collections::BTreeMap<String, crate::model::Usage>,
+    /// 按会话日志单趟折叠的持久化输出速率统计（重启/切换会话自动恢复）。
+    pub output_speed: OutputSpeedStats,
 }
 
 impl UsageStats {
     /// 单条事件入账（两处折叠共用，保证 live/replay 平价，INV-C2）。
     fn record(&mut self, event: &SessionEvent) {
+        if event.event_type == "step/start" {
+            self.output_speed.record_step_start(event);
+            return;
+        }
         if event.event_type != "assistant/message" {
             return;
         }
         let Some(report) = usage_from_event(event) else {
             return;
         };
+        self.output_speed.record_assistant(event, &report);
         self.session.add_assign(&report);
         if let Some(key) = route_key_of_event(event) {
             self.routes.entry(key).or_default().add_assign(&report);

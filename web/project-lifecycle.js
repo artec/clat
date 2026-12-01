@@ -57,6 +57,7 @@ function projectLifecycle() {
     conversationRounds.stop();
     runActivity.hide();
     composerBeam?.setActive(false);
+    workbenchShell?.workProgress?.setVisible(false);
     window.dispatchEvent(new Event('clat:development-deactivated'));
     workbenchShell?.tools?.suspend();
     activeComposerPopup?.close();
@@ -85,6 +86,7 @@ function projectLifecycle() {
     conversationRounds.tick();
     runActivity.sync();
     composerBeam?.setActive(Boolean(state.runActive));
+    workbenchShell?.workProgress?.setVisible(!dom.inspector.inert);
     resizePrompt();
     if (!saved) return;
     for (const [node, top, left] of saved.scrolls) { node.scrollTop = top; node.scrollLeft = left; }

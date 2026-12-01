@@ -2704,6 +2704,21 @@
   "workbench.settings": "设置",
   "workbench.show_more": "展开更多",
   "workbench.skills": "浏览技能",
+  "workbench.task_progress": "任务进度",
+  "workbench.progress_phase_thinking": "正在思考推演",
+  "workbench.progress_phase_waiting_model": "等待模型响应",
+  "workbench.progress_phase_running_tool": "正在执行：{tool}",
+  "workbench.progress_phase_streaming": "正在生成回复",
+  "workbench.progress_phase_waiting": "等待确认",
+  "workbench.progress_phase_retrying": "正在重试",
+  "workbench.progress_phase_complete": "已完成",
+  "workbench.progress_phase_stopped": "已停止",
+  "workbench.progress_phase_error": "执行异常",
+  "workbench.progress_phase_idle": "待命",
+  "workbench.progress_tool_calls_count": "工具调用 {count}",
+  "workbench.progress_elapsed_time": "用时 {time}",
+  "workbench.progress_view_all_operations": "查看全部操作记录",
+  "workbench.progress_step_running": "进行中",
   "workbench.tasks": "任务",
   "workbench.terminal": "终端",
   "workbench.tool_parameters": "工具参数",
@@ -4157,5 +4172,5 @@
   "experience.speed_trend_point": "#{index} · {tps} tok/s",
   "experience.speed_trend_aria": "近期请求输出速率趋势图",
   "experience.speed_estimated_badge": "估算",
-  "experience.speed_note": "仪表盘以本会话最高输出速率为 100% 刻度；流式期间实时估算，每次响应结束后按模型返回用量校准。"
+  "experience.speed_note": "仪表盘以本会话最高输出速率为 100% 刻度；流式期间实时估算，已落盘响应的速率统计会在重启或重新打开会话时自动恢复。"
 }

@@ -2704,6 +2704,21 @@
   "workbench.settings": "設定",
   "workbench.show_more": "展開更多",
   "workbench.skills": "瀏覽技能",
+  "workbench.task_progress": "任務進度",
+  "workbench.progress_phase_thinking": "正在思考推演",
+  "workbench.progress_phase_waiting_model": "等待模型回應",
+  "workbench.progress_phase_running_tool": "正在執行：{tool}",
+  "workbench.progress_phase_streaming": "正在產生回覆",
+  "workbench.progress_phase_waiting": "等待確認",
+  "workbench.progress_phase_retrying": "正在重試",
+  "workbench.progress_phase_complete": "已完成",
+  "workbench.progress_phase_stopped": "已停止",
+  "workbench.progress_phase_error": "執行異常",
+  "workbench.progress_phase_idle": "待命",
+  "workbench.progress_tool_calls_count": "工具呼叫 {count}",
+  "workbench.progress_elapsed_time": "用時 {time}",
+  "workbench.progress_view_all_operations": "檢視全部操作記錄",
+  "workbench.progress_step_running": "進行中",
   "workbench.tasks": "任務",
   "workbench.terminal": "終端",
   "workbench.tool_parameters": "工具參數",
@@ -4157,5 +4172,5 @@
   "experience.speed_trend_point": "#{index} · {tps} tok/s",
   "experience.speed_trend_aria": "近期請求輸出速率趨勢圖",
   "experience.speed_estimated_badge": "估算",
-  "experience.speed_note": "儀表板以本工作階段最高輸出速率為 100% 刻度；串流期間即時估算，每次回應結束後依模型回傳用量校準。"
+  "experience.speed_note": "儀表板以本工作階段最高輸出速率為 100% 刻度；串流期間即時估算，已落盤回應的速率統計會在重啟或重新開啟工作階段時自動恢復。"
 }

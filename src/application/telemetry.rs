@@ -46,6 +46,11 @@ impl TrustedProjectApplication {
         } else {
             false
         };
+        let output_speed = self
+            .sessions
+            .active_usage()
+            .map(|usage| usage.output_speed.to_json())
+            .unwrap_or(Value::Null);
         Ok(serde_json::json!({
             "compaction_recommended":recommended,
             "context":estimate.map(|value|serde_json::json!({"used":value.input_estimate,
@@ -53,6 +58,7 @@ impl TrustedProjectApplication {
                 "estimated":true,"calibrated":value.input_calibrated})),
             "last_request":snapshot.last_request_usage.as_ref().map(crate::wire::usage_to_json),
             "route":snapshot.route_usage.as_ref().map(crate::wire::usage_to_json),
+            "output_speed": output_speed,
             "allowance":super::console_quota::console_provider(&config.endpoint)
                 .map(|_| Self::console_allowance_or_unsupported(self))
                 .or_else(|| self.monitor.as_ref().map(|monitor| monitor.allowance(&config,&credentials))),

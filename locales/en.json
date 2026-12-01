@@ -2704,6 +2704,21 @@
   "workbench.settings": "Settings",
   "workbench.show_more": "Show more",
   "workbench.skills": "Browse skills",
+  "workbench.task_progress": "Task progress",
+  "workbench.progress_phase_thinking": "Thinking",
+  "workbench.progress_phase_waiting_model": "Waiting for model",
+  "workbench.progress_phase_running_tool": "Running: {tool}",
+  "workbench.progress_phase_streaming": "Writing response",
+  "workbench.progress_phase_waiting": "Waiting for your input",
+  "workbench.progress_phase_retrying": "Retrying",
+  "workbench.progress_phase_complete": "Completed",
+  "workbench.progress_phase_stopped": "Stopped",
+  "workbench.progress_phase_error": "Run failed",
+  "workbench.progress_phase_idle": "Ready",
+  "workbench.progress_tool_calls_count": "Tool calls {count}",
+  "workbench.progress_elapsed_time": "Elapsed {time}",
+  "workbench.progress_view_all_operations": "View all operations",
+  "workbench.progress_step_running": "Running",
   "workbench.tasks": "Tasks",
   "workbench.terminal": "Terminal",
   "workbench.tool_parameters": "Tool parameters",
@@ -4157,5 +4172,5 @@
   "experience.speed_trend_point": "#{index} · {tps} tok/s",
   "experience.speed_trend_aria": "Recent request output speed chart",
   "experience.speed_estimated_badge": "est.",
-  "experience.speed_note": "Gauge scales to this session's peak speed (100%). Live streaming uses incremental estimates and calibrates from provider usage after each response."
+  "experience.speed_note": "Gauge scales to this session's peak speed (100%). Live streaming uses incremental estimates; settled speeds are folded from the session log and restored on reload or restart."
 }
