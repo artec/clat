@@ -4140,8 +4140,9 @@ fn automatic_compaction_is_durable_and_survives_cold_reopen() {
     // allowance fits a summary plus retained turns, but still forces pressure
     // within the bounded long-turn sequence below.
     configure_test_model_with_budget(&application, u32::MAX);
-    let fixed = application.context_snapshot().unwrap().total_estimate;
-    let window = u32::try_from((fixed + 8_000) * 5 / 4).unwrap();
+    let fixed = application.context_snapshot().unwrap().input_estimate;
+    let output_limit = application.model_state().unwrap().0.output_limit;
+    let window = crate::model::ContextBudget::window_for_threshold(fixed + 11_500, output_limit);
     configure_test_model_with_budget(&application, window);
     if let Some(worker) = application.title_worker.as_mut() {
         worker.shutdown().unwrap();
@@ -4154,7 +4155,7 @@ fn automatic_compaction_is_durable_and_survives_cold_reopen() {
             "AUTO_COMPACT_SENTINEL_{turn}: {}",
             char::from(b'a' + (turn % 26) as u8)
                 .to_string()
-                .repeat(3_800)
+                .repeat(4_800)
         );
         run(&mut application, &prompt).expect("long-history turn completes");
         submitted += 1;

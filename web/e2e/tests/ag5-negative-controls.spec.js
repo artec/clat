@@ -79,7 +79,7 @@ async function cards(page) {
   return page.evaluate(() => [...document.querySelectorAll('.tool-card')].map((card) => ({
     callId: card.dataset.callId || null,
     state: card.dataset.state || null,
-    name: (card.querySelector('summary span:nth-child(2)') || {}).textContent || '',
+    toolIdentity: card.querySelector('.tool-identity')?.textContent || '',
     text: card.textContent || '',
   })));
 }
@@ -154,7 +154,7 @@ test('F3: a legacy tool_finished without call id still shows its result card', a
   const legacy = now.find((card) => card.text.includes('LEGACY_RESULT'));
   expect(legacy).toBeTruthy();
   expect(legacy.state).toBe('done');
-  expect(legacy.name).toBe('read_file');
+  expect(legacy.toolIdentity).toContain('read_file');
 
   // 错误无 id：结果可见、标记错误且位于摘要外。
   await inject(page, frame('replay', {
@@ -164,10 +164,7 @@ test('F3: a legacy tool_finished without call id still shows its result card', a
   const boom = (await cards(page)).filter((card) => card.text.includes('boom'));
   expect(boom).toHaveLength(1);
   expect(boom[0].state).toBe('error');
-  const outside = await page.evaluate(() => [...document.querySelectorAll('.tool-card')]
-    .filter((card) => card.textContent.includes('boom'))
-    .every((card) => card.closest('.work-summary') === null));
-  expect(outside).toBe(true);
+  await expect(page.locator('.tool-card.is-error', {hasText:'boom'})).toBeVisible();
 });
 
 test('F3b: live tool_finished settles the card opened by the replay prefix (mixed key scopes)', async ({ page }) => {
@@ -344,105 +341,59 @@ test('R2F3: a repeated orphan result keeps one card for the whole logical call',
   expect(orphans[0].outputs ?? 1).toBeTruthy();
 });
 
-test('R2F4: a duplicated replay.end while the accounting RPC is pending yields one line', async ({ page }) => {
+// Scope the deferred RPC to the replay frame under test. The workbench also
+// reads workflow.details for its sidebar, so counting every request conflates
+// independent consumers.
+async function stageAccountingReplay(page) {
   await openWorkbench(page, hostInfo('ag5-joint'));
-  await freshSession(page);
-  await page.fill('#prompt', 'please produce the two artifacts a.md and b.md');
-  await page.click('#send');
-  await expect(page.locator('.verdict.completed')).toHaveCount(1, LIVE);
-  // run1 已有 2 个未完成 todo；挂起 workflow.details 后重复消费同一
-  // turn-end 的 replay.end 两次，再放行——只允许一份交代、一次 RPC。
-  let release = null;
-  const seen = [];
-  page.on('request', (request) => {
-    if (request.url().includes('workflow.details')) seen.push(request.url());
+  await page.evaluate(() => {
+    const requests = [];
+    const replay = data => handleFrame({event:'replay.end', data});
+    const end = (reset = false) => {
+      if (reset) {
+        handleFrame({event:'replay.begin', data:'{}'});
+        handleReplay({type:'turn_ended', seq:900, turn:1, reason:'completed'});
+      }
+      const original = rpc;
+      rpc = (method, params) => method === 'workflow.details'
+        ? new Promise(resolve => { requests.push(resolve); })
+        : original(method, params);
+      try { replay('{}'); } finally { rpc = original; }
+    };
+    window.accountingReplay = {
+      end,
+      count: () => requests.length,
+      release: (index, text) => requests[index]({todos:[{content:text, status:'pending'}]}),
+    };
   });
-  await page.route('**/api/workflow.details', async (route) => {
-    await new Promise((resolve) => { release = resolve; });
-    await route.continue();
-  });
-  await page.reload();
-  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
-  await page.waitForTimeout(300);
-  // 第二次同键 replay.end（重复通知窗口）。
-  const seq = await page.evaluate(() => state.lastTurnEndSeq);
-  await inject(page, frame('replay', { replay: { type: 'turn_ended', seq, turn: 1, reason: 'completed' } }));
-  await inject(page, frame('replay.end', {}));
-  await page.waitForTimeout(200);
-  await release();
-  await page.waitForTimeout(400);
-  const lines = await page.locator('.notice-line[aria-label="Unfinished work accounting"]').count();
-  expect(lines).toBe(1);
-  expect(seen.length).toBe(1);
+}
+
+test('R2F4: a duplicated replay.end while the accounting RPC is pending yields one line', async ({ page }) => {
+  await stageAccountingReplay(page);
+  expect(await page.evaluate(() => {
+    accountingReplay.end(true);
+    accountingReplay.end();
+    return accountingReplay.count();
+  })).toBe(1);
+  await page.evaluate(() => accountingReplay.release(0, 'remaining item'));
+  await expect(page.locator('#transcript .notice-line', {hasText:'remaining item'})).toHaveCount(1, LIVE);
 });
 
-// ---------------------------------------------------------------------------
-// R3 复审负控（review-r3 R3-F1/F2）：跨归属清理不越权、迟到请求参数可辨。
-// ---------------------------------------------------------------------------
-
 test('R3F1: a stale accounting reply cleans only its own in-flight slot', async ({ page }) => {
-  await openWorkbench(page, hostInfo('ag5-joint'));
-  await freshSession(page);
-  await page.fill('#prompt', 'please produce the two artifacts a.md and b.md');
-  await page.click('#send');
-  await expect(page.locator('.verdict.completed')).toHaveCount(1, LIVE);
-  // A（旧连接）= 真实 reload 的回放交代：发起后挂在 route，响应延迟
-  // 到切换完成后 fulfill——resume 确定发生在新身份下（归属必拒 + 清理
-  // 同步执行）。B（新连接）挂起等放行。
-  const pending = [];
-  const seen = [];
-  let served = 0;
-  let releaseA = null;
-  const switchGate = new Promise((resolve) => { releaseA = resolve; });
-  page.on('request', (request) => {
-    if (request.url().includes('workflow.details')) seen.push(request.url());
+  await stageAccountingReplay(page);
+  const afterStale = await page.evaluate(async () => {
+    accountingReplay.end(true);
+    state.selectionGeneration++;
+    accountingReplay.end(true);
+    accountingReplay.release(0, 'old selection item');
+    await Promise.resolve();
+    accountingReplay.end();
+    return accountingReplay.count();
   });
-  await page.route('**/api/workflow.details', async (route) => {
-    served += 1;
-    if (served === 1) {
-      await switchGate;
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ ok: true, value: { todos: [
-          { content: 'stale-A', status: 'pending' },
-        ] } }),
-      });
-      return;
-    }
-    await new Promise((resolve) => pending.push(resolve));
-    await route.continue();
-  });
-  // A：reload 的回放以真实键（宿主 turn seq）发起交代并挂起。
-  await page.reload();
-  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
-  for (let i = 0; i < 40 && served < 1; i += 1) await page.waitForTimeout(100);
-  expect(seen.length).toBe(1);
-  const seq = await page.evaluate(() => state.lastTurnEndSeq);
-  // B：selection notice → 真实重连换流；宿主回放以同一真实键再次发起
-  // 交代并挂起（replay.begin 已清掉转录，live 交代行不残留）。
-  await inject(page, frame('notice', { ctl: { kind: 'selection', payload: {} } }));
-  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
-  for (let i = 0; i < 40 && pending.length < 1; i += 1) await page.waitForTimeout(100);
-  expect(pending.length).toBe(1);
-  expect(seen.length).toBe(2);
-  // 切换已定：放 A 的响应——旧流身份必拒；其清理不得移除 B 的同值占位。
-  releaseA();
-  await page.waitForTimeout(300);
-  const held = await page.evaluate((key) => state.accountingInFlightOwners.has(key), `turn:${seq}`);
-  expect(held, 'A cleanup must not release B in-flight slot').toBe(true);
-  expect(await page.locator('.notice-line[aria-label="Unfinished work accounting"]').count()).toBe(0);
-  // B 的同键 replay.end 重复到达：占位仍在 → 不发第三次 RPC。
-  await inject(page, frame('replay', { replay: { type: 'turn_ended', seq, turn: 1, reason: 'completed' } }));
-  await inject(page, frame('replay.end', {}));
-  await page.waitForTimeout(300);
-  expect(pending.length).toBe(1);
-  // 放行 B：恰一行交代；全程 A 一次 + B 一次 RPC。
-  pending.shift()();
-  await page.waitForTimeout(500);
-  const lines = await page.locator('.notice-line[aria-label="Unfinished work accounting"]').count();
-  expect(lines).toBe(1);
-  expect(seen.length).toBe(2);
+  expect(afterStale).toBe(2);
+  await expect(page.locator('#transcript')).not.toContainText('old selection item');
+  await page.evaluate(() => accountingReplay.release(1, 'current selection item'));
+  await expect(page.locator('#transcript .notice-line', {hasText:'current selection item'})).toHaveCount(1, LIVE);
 });
 
 test('R3F2: a late tool_requested fills in its missing request arguments', async ({ page }) => {

@@ -279,8 +279,14 @@ mod capacity_switch_tests {
             .unwrap()
             .unwrap();
         assert!(!needs_compaction_before_request(490_000, large, true));
-        // A same-model follow-up uses proactive pressure threshold.
-        assert!(needs_compaction_before_request(900_000, large, false));
+        // A same-model follow-up uses proactive pressure threshold (1M window scales up to 95%,
+        // so 900K still fits without premature compaction, while crossing `large.threshold` triggers).
+        assert!(!needs_compaction_before_request(900_000, large, false));
+        assert!(needs_compaction_before_request(
+            large.threshold + 1,
+            large,
+            false
+        ));
         assert!(!needs_compaction_before_request(100_000, large, false));
     }
 }

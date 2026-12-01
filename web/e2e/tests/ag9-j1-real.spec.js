@@ -143,7 +143,9 @@ interact
 function startTui(home, project) {
   const tcl = path.join(os.tmpdir(), `j1-tui-${Date.now()}.exp`);
   fs.writeFileSync(tcl, EXPECT_TCL);
-  const child = spawn('expect', [tcl, home, project, BIN], { cwd: project });
+  const child = spawn('expect', [tcl, home, project, BIN], {
+    cwd: project, env: {...process.env, CLAT_LANG:'en'},
+  });
   let out = '';
   child.stdout.on('data', (d) => { out += d.toString('utf8'); });
   child.stderr.on('data', (d) => { out += d.toString('utf8'); });
@@ -168,12 +170,22 @@ async function bootJointEnv(page) {
   const modelLog = [];
   const fake = await fakeModelServer(modelLog);
   const serve = await startServe();
+  let tui, stopped = false;
+  const shutdown = () => {
+    if (stopped) return;
+    stopped = true;
+    tui?.child.kill('SIGTERM');
+    serve.child.kill('SIGTERM');
+    fake.server.close();
+  };
+  page.once('close', shutdown);
   await page.goto(`http://127.0.0.1:${serve.port}/`);
   await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', { timeout: 30_000 });
   await page.click('#nav-settings');
   await page.click('[data-settings-category="models"]');
   await page.click('#model-profile-new');
   await page.fill('#model-profile-name', 'j1-fake');
+  await page.locator('.settings-advanced summary').click();
   await page.selectOption('#model-profile-protocol', 'open_ai_compatible');
   await page.fill('#model-profile-model', 'j1-fake');
   await page.fill('#model-profile-endpoint', `http://127.0.0.1:${fake.port}`);
@@ -181,17 +193,13 @@ async function bootJointEnv(page) {
   await page.fill('#model-profile-key', 'j1-fake-key');
   await page.click('#model-profile-save');
   await expect(page.locator('#model-settings-saved')).toHaveAttribute('data-i18n-key', 'web.profile_saved_choose_use_to_activate_it', { timeout: 15_000 });
-  await page.keyboard.press('Escape');
+  await page.click('#nav-workbench');
   await page.click('#model-picker-trigger');
-  await page.getByRole('radio', { name: 'Use j1-fake', exact: false }).click();
+  await page.click('#model-picker-custom');
+  await page.getByRole('radio').filter({hasText:'j1-fake'}).click({timeout:15_000});
   await expect(page.locator('#model-picker-label')).toContainText('j1-fake', { timeout: 15_000 });
-  const tui = startTui(serve.home, serve.project);
+  tui = startTui(serve.home, serve.project);
   await tui.waitFor('Conversation');
-  const shutdown = () => {
-    tui.child.kill('SIGTERM');
-    serve.child.kill('SIGTERM');
-    fake.server.close();
-  };
   return { serve, fake, tui, modelLog, shutdown };
 }
 

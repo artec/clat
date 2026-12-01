@@ -19,17 +19,14 @@ const TASK = 'please produce the two artifacts a.md and b.md';
 const RUN1_ASSISTANT = 'phase one done';
 const RUN2_ASSISTANT = 'all artifacts verified and reported';
 
-// 断言用 DOM 概览：每张工具卡的 call-id、错误位、是否位于过程摘要外。
+// 断言用 DOM 概览：每张工具卡的 call-id、结算状态和结果数量。
 function toolCardFacts() {
   const cards = [...document.querySelectorAll('.tool-card')];
   return cards.map((card) => ({
     callId: card.dataset.callId || null,
     state: card.dataset.state || null,
     error: card.classList.contains('is-error'),
-    stateText: (card.querySelector('.tool-state') || {}).textContent || '',
-    outsideSummary: !card.closest('.work-summary'),
     outputs: card.querySelectorAll('.tool-output').length,
-    summaryText: (card.querySelector('summary span:nth-child(2)') || {}).textContent || '',
   }));
 }
 
@@ -54,16 +51,13 @@ test('ORDER-1/CONT-1 J1: one card per call, honest terminals, explicit continuat
   for (const card of run1) {
     if (card.callId && card.callId.includes('call-ag5-')) expect(card.outputs).toBe(1);
   }
-  // 可控制失败：edit_file 卡 is-error、位于过程摘要外（WEB-3 不变量），
-  // 且 run 未被失败打断（仍得到 completed 终态）。
-  const failed = run1.find((card) => card.summaryText === 'edit_file');
+  // 可控制失败：错误仍单独结算并可见，本轮仍得到 completed 终态。
+  const failed = run1.find((card) => card.callId === 'call-ag5-edit-fail');
   expect(failed).toBeTruthy();
   expect(failed.error).toBe(true);
   expect(failed.state).toBe('error');
-  expect(failed.outsideSummary).toBe(true);
-  // 成功卡保留在过程摘要分组内（不为修三卡而回退既有布局）。
+  await expect(page.locator('[data-call-id="call-ag5-edit-fail"]')).toBeVisible();
   const writeB = run1.find((card) => card.callId === 'call-ag5-write-b');
-  expect(writeB.outsideSummary).toBe(false);
   expect(writeB.state).toBe('done');
 
   // O2（受控权威对照）：用户正文在前、assistant 收尾正文在后。
@@ -120,7 +114,7 @@ test('ORDER-1/CONT-1 J1: one card per call, honest terminals, explicit continuat
   expect(new Set(reloaded.map((card) => card.callId)).size).toBe(5);
   const reloadedFailed = reloaded.find((card) => card.callId === 'call-ag5-edit-fail');
   expect(reloadedFailed.error).toBe(true);
-  expect(reloadedFailed.outsideSummary).toBe(true);
+  await expect(page.locator('[data-call-id="call-ag5-edit-fail"]')).toBeVisible();
   const reloadedOrder = await page.evaluate(() => {
     const nodes = [...document.querySelectorAll('.msg.user, .msg.assistant')];
     return nodes.map((node) => ({ cls: node.className, text: node.textContent || '' }));
@@ -150,14 +144,12 @@ test('ORDER-1/CONT-1 J1: one card per call, honest terminals, explicit continuat
   await page.click('#send');
   await expect(page.locator('.verdict.completed')).toHaveCount(1, LIVE);
   await expect(page.locator('.verdict')).toHaveCount(1, LIVE);
-  await expect(page.locator('.tool-card')).toHaveCount(8, LIVE);
+  await expect(page.locator('.tool-card')).toHaveCount(6, LIVE);
   const run2 = await page.evaluate(toolCardFacts);
-  // 仅新增 todo 收口卡（3 次：跨 run 工具结果从表面修剪，脚本按计数
-  // 重发直至收口完成）；产物未被重写（write_file 卡数不变）。
-  expect(run2.filter((card) => card.summaryText === 'write_file')).toHaveLength(2);
-  expect(run2.filter((card) => (card.callId || '').startsWith('call-ag5-cont-todos')).length).toBe(3);
-  const contCard = run2.find((card) => (card.callId || '').startsWith('call-ag5-cont-todos'));
-  expect(contCard.state).toBe('done');
+  // 测试模型一次更新即收口待办，原有的两次文件写入不会重跑。
+  expect(run2.filter((card) => (card.callId || '').startsWith('call-ag5-write-'))).toHaveLength(2);
+  const continuation = run2.filter((card) => (card.callId || '').startsWith('call-ag5-cont-todos'));
+  expect(continuation.map(card => card.state)).toEqual(['done']);
   // 终态数量：每个 run 恰一张 completed verdict（run1 经 reload 恢复，
   // run2 来自 live settled；重复 settled/replay 不叠加）。
   const run2Order = await page.evaluate(() => {

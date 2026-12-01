@@ -57,6 +57,14 @@ async function sendWorkflowIntent(intent,snapshot){
   }
   return result;
 }
+async function confirmWorkflowGoalClear(id, current) {
+  if (!await CLATDialog.confirm(workflowText('end_goal_confirm')) || !current()) return;
+  const value = await rpc('workflow.details', {});
+  if (!current()) return;
+  const goal = value.goal?.goal;
+  if (goal?.id !== id) throw CLATI18n.error(workflowText('changed'));
+  return sendWorkflowIntent({action:'goal',verb:'clear',id,revision:goal.revision,summary:null}, value);
+}
 async function loadWorkflowView(view){
   const request=++view.epoch,owner=[state.stream,state.selectionGeneration];
   const current=()=>toolViewIsOpen(view.page)&&request===view.epoch&&owner[0]===state.stream&&owner[1]===state.selectionGeneration;
@@ -69,9 +77,16 @@ async function loadWorkflowView(view){
 }
 async function actWorkflowView(view,intent){
   if(view.acting)return false;view.acting=true;
-  const owner=[state.sessionId,state.selectionGeneration],token=view.intent;
-  const current=()=>token===view.intent&&owner[0]===state.sessionId&&owner[1]===state.selectionGeneration&&toolViewIsOpen(view.page);
-  try{const result=await sendWorkflowIntent(intent,view.value);if(result===undefined||!current())return false;await loadWorkflowView(view);return current();}
+  const owner=[state.sessionId,state.selectionGeneration,state.stream],token=view.intent;
+  const current=()=>token===view.intent&&owner[0]===state.sessionId&&owner[1]===state.selectionGeneration&&owner[2]===state.stream&&toolViewIsOpen(view.page);
+  try {
+    const result = intent.action === 'goal' && intent.verb === 'clear'
+      ? await confirmWorkflowGoalClear(intent.id, current)
+      : await sendWorkflowIntent(intent, view.value);
+    if (result === undefined || !current()) return false;
+    await loadWorkflowView(view);
+    return current();
+  }
   catch(error){if(current())CLATI18n.bind(view.status,'textContent',()=>error.message);return false;}
   finally{view.acting=false;}
 }

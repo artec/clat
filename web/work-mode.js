@@ -100,15 +100,16 @@ function installComposerGoalBar() {
   async function act(verb) {
     const value = composerWorkflow(), goal = value?.goal?.goal;
     if (!goal || acting || goalComposerLocked()) return;
-    if (verb === 'clear' && !await CLATDialog.confirm(workflowText('end_goal_confirm'))) return;
-    const owner = composerScope, stream = state.stream;
+    const owner = composerScope, stream = state.stream, selection = state.selectionGeneration;
+    const current = () => composerOwns(owner) && stream === state.stream && selection === state.selectionGeneration;
     acting = true; render();
     try {
+      if (verb === 'clear') return await confirmWorkflowGoalClear(goal.id, current);
       if (verb === 'start' && !await modelSetup.ensure()) return;
-      if (!composerOwns(owner) || stream !== state.stream) return;
+      if (!current()) return;
       await sendWorkflowIntent({action:'goal',verb,id:goal.id,revision:goal.revision,summary:null},value);
     } catch (error) {
-      if (composerOwns(owner) && stream === state.stream) updateRunState(error.message);
+      if (current()) updateRunState(error.message);
     } finally {
       acting = false; render(); void refreshShellContext();
     }

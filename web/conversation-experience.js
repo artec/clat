@@ -92,10 +92,17 @@ async function loadRoundFollowups(run, action = 'generate') {
   } catch (_) { if (current() && action !== 'read') renderRoundFollowups({status:'failed',run,owner}); }
 }
 let usageEpoch = 0, usageValue = null, usageCompactionRequest = false, usageScope = null;
-function contextUsageTone(percent) {
+function contextUsageTone(percent, used = null, compactionThreshold = null) {
+  // 优先锚定后端 ContextBudget 计算出的真实自动压缩门槛：达门槛 80% 预警，触及/越过门槛转红。
+  if (Number.isFinite(used) && Number.isFinite(compactionThreshold) && compactionThreshold > 0) {
+    const pressure = used / compactionThreshold;
+    if (pressure >= 1) return 'critical';
+    if (pressure >= 0.8) return 'warning';
+    return 'normal';
+  }
   if (!Number.isFinite(percent)) return 'normal';
-  if (percent >= 85) return 'critical';
-  if (percent >= 65) return 'warning';
+  if (percent >= 90) return 'critical';
+  if (percent >= 75) return 'warning';
   return 'normal';
 }
 function createContextRingSvg() {
@@ -141,8 +148,9 @@ function syncUsageTrigger() {
   trigger.setAttribute('aria-busy', String(busy));
   trigger.disabled = busy || state.switching || state.desktopUpdateLocked;
   const used = usageValue?.context?.used, capacity = usageValue?.context?.capacity;
+  const threshold = usageValue?.context?.compaction_threshold;
   const percent = Number.isFinite(used) && capacity > 0 ? used / capacity * 100 : null;
-  const tone = contextUsageTone(percent);
+  const tone = contextUsageTone(percent, used, threshold);
   if (tone) trigger.setAttribute('data-tone', tone);
   else trigger.removeAttribute?.('data-tone');
   const key = busy ? 'compacting' : recommended && !state.runActive ? 'compact_recommended' : 'usage';

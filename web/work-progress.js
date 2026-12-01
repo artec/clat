@@ -39,7 +39,7 @@ function createWorkProgressTracker() {
       waitingKeys: new Map(),
       runStartMs: null,
       elapsedBaseMs: 0,
-      replayFirstMs: null,
+      replayTurnStartMs: null,
       toolCount: 0,
       openTools: new Map(),
       recentTools: [],
@@ -134,8 +134,11 @@ function createWorkProgressTracker() {
     if (!event || !event.type) return;
     const bucket = ensure(REPLAY_KEY);
     const timeMs = Number.isFinite(event.time_ms) && event.time_ms > 0 ? event.time_ms : null;
-    if (timeMs != null && (bucket.replayFirstMs == null || timeMs < bucket.replayFirstMs)) {
-      bucket.replayFirstMs = timeMs;
+    if (event.type === 'user_message') {
+      // 每轮新用户消息开启本轮计时，避免把跨轮/隔天的空闲等待算进用时。
+      if (timeMs != null && bucket.replayTurnStartMs == null) bucket.replayTurnStartMs = timeMs;
+    } else if (timeMs != null && bucket.replayTurnStartMs == null && event.type !== 'turn_ended') {
+      bucket.replayTurnStartMs = timeMs;
     }
     if (event.type === 'tool_requested') {
       const id = event.call?.id || null;
@@ -153,9 +156,10 @@ function createWorkProgressTracker() {
       });
     } else if (event.type === 'turn_ended') {
       bucket.hasRun = true;
-      if (timeMs != null && bucket.replayFirstMs != null && timeMs >= bucket.replayFirstMs) {
-        bucket.elapsedBaseMs = Math.max(bucket.elapsedBaseMs, timeMs - bucket.replayFirstMs);
+      if (timeMs != null && bucket.replayTurnStartMs != null && timeMs >= bucket.replayTurnStartMs) {
+        bucket.elapsedBaseMs += timeMs - bucket.replayTurnStartMs;
       }
+      bucket.replayTurnStartMs = null;
       for (const entry of bucket.openTools.values()) {
         if (entry.status === 'running') entry.status = 'complete';
       }

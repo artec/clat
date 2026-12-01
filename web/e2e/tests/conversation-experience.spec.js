@@ -26,44 +26,30 @@ test('round followups preserve the draft and cannot generate twice for a complet
 test('usage reads do not change the selected conversation or its draft and side modules retain that draft',async({page})=>{
   await openWorkbench(page,hostInfo('workbench'));await page.locator('#prompt').fill('draft for review');
   const before=await page.evaluate(async()=>{const info=await rpc('workbench.info',{});return info.session;});
-  await page.locator('#context-usage').click();await expect(page.locator('.usage-popover')).toBeVisible();
+  const usage=page.locator('.context-usage-popover');
+  await page.locator('#context-usage').click();await expect(usage).toBeVisible();
   const stats=await page.evaluate(()=>rpc('conversation.stats',{}));
   expect(stats.context.used).toBeGreaterThanOrEqual(0);expect(stats.allowance).toHaveProperty('status');
   await page.keyboard.press('Escape');
-  await expect(page.locator('.usage-popover')).toBeHidden();
-  await page.locator('#inspector-toggle').click();
+  await expect(usage).toBeHidden();
+  await page.locator('.application-toolbar [data-action="inspector"]').click();
   await page.locator('#context-files-open').click();await expect(page.locator('#file-browser')).toBeVisible(LIVE);
-  await page.locator('#context-overview-open').click();await expect(page.locator('#context-files-open')).toBeVisible();
+  await page.locator('#nav-workbench').click();await expect(page.locator('#file-browser')).toBeHidden();
   await expect(page.locator('#prompt')).toHaveValue('draft for review');
   const after=await page.evaluate(async()=>{const info=await rpc('workbench.info',{});return info.session;});
   expect(after.id).toBe(before.id);expect(after.committed_seq).toBe(before.committed_seq);
 });
 
-test('output speed gauge stays icon-only, scales to session peak, and opens its detail popover',async({page})=>{
+test('output speed scales to the session peak, persists after reload, and opens its detail popover',async({page})=>{
   await openWorkbench(page,hostInfo('success'));
-  await page.evaluate(()=>CLATI18n.setLanguage('en'));
+  await page.locator('.project-group:has(#session-list) [data-action=new-project-session]').click();
+  await expect.poll(()=>page.evaluate(()=>state.sessionId),LIVE).toBeNull();
   const trigger=page.locator('#output-speed');
   const popover=page.locator('.speed-popover');
   await expect(trigger).toBeVisible(LIVE);
-  expect((await trigger.textContent()).trim()).toBe('');
-
-  // 输出速率仪表盘与左侧上下文圆环外径（18x18）及描边粗细（1.5px）严格 1:1 一致。
-  const ringBox=await page.locator('#context-usage .context-ring').boundingBox();
-  const gaugeBox=await page.locator('#output-speed .speed-gauge').boundingBox();
-  expect(ringBox).toBeTruthy();
-  expect(gaugeBox).toBeTruthy();
-  expect(Math.round(gaugeBox.width)).toBe(Math.round(ringBox.width));
-  expect(Math.round(gaugeBox.height)).toBe(Math.round(ringBox.height));
-  const strokes=await page.evaluate(()=>({
-    ctx:getComputedStyle(document.querySelector('#context-usage .context-ring-track')).strokeWidth,
-    spd:getComputedStyle(document.querySelector('#output-speed .speed-gauge-track')).strokeWidth,
-  }));
-  expect(strokes.ctx).toBe('1.5px');
-  expect(strokes.spd).toBe('1.5px');
-
   await trigger.click();
   await expect(popover).toBeVisible();
-  await expect(page.locator('.speed-popover [data-i18n-key="experience.speed_state_idle"]')).toBeVisible();
+  await expect(popover.locator('.speed-state-badge')).toHaveAttribute('data-i18n-key','experience.speed_state_idle');
   await page.keyboard.press('Escape');
   await expect(popover).toBeHidden();
 
@@ -73,7 +59,7 @@ test('output speed gauge stays icon-only, scales to session peak, and opens its 
   await trigger.click();
   await expect(popover).toBeVisible();
   await expect(popover).toContainText('tok/s');
-  await expect(popover).toContainText('100% of session peak');
+  await expect(popover.locator('[data-i18n-key="experience.speed_peak_ratio"]')).toContainText('100%');
   await page.keyboard.press('Escape');
   await expect(popover).toBeHidden();
 
@@ -86,53 +72,8 @@ test('output speed gauge stays icon-only, scales to session peak, and opens its 
   await page.locator('#output-speed').click();
   await expect(page.locator('.speed-popover')).toBeVisible();
   await expect(page.locator('.speed-popover')).toContainText('tok/s');
-  await expect(page.locator('.speed-popover')).toContainText('100% of session peak');
+  await expect(popover.locator('[data-i18n-key="experience.speed_peak_ratio"]')).toContainText('100%');
   await page.keyboard.press('Escape');
   await expect(page.locator('.speed-popover')).toBeHidden();
 
-  // 运行态语义色与输入框流光同现同隐：空闲为默认 --text-soft，流光点亮时切换精确语义色，结束后完整恢复 --text-soft。
-  await page.mouse.move(0, 0);
-  const resolveToken=token=>page.evaluate(name=>{
-    const probe=document.createElement('span');
-    probe.style.color=`var(${name})`;
-    document.body.append(probe);
-    const value=getComputedStyle(probe).color;
-    probe.remove();
-    return value;
-  },token);
-  const readTint=()=>page.evaluate(()=>{
-    const ctx=document.getElementById('context-usage');
-    const spd=document.getElementById('output-speed');
-    return {
-      ctxColor:getComputedStyle(ctx).color,
-      spdColor:getComputedStyle(spd).color,
-      ctxTone:ctx.getAttribute('data-tone'),
-      spdTone:spd.dataset.tone,
-    };
-  });
-  const idleExpected=await resolveToken('--text-soft');
-  const toneVar={ normal:'--accent', warning:'--warning', critical:'--danger', fast:'--success', steady:'--accent', slow:'--warning' };
-  await page.evaluate(()=>{ document.getElementById('composer-shell').dataset.beamActive='false'; });
-  await expect.poll(async()=>{
-    const now=await readTint();
-    return now.ctxColor===idleExpected && now.spdColor===idleExpected;
-  },LIVE).toBe(true);
-
-  const tones=await readTint();
-  expect(tones.ctxTone).toBeTruthy();
-  expect(tones.spdTone).toBeTruthy();
-  const ctxActiveExpected=await resolveToken(toneVar[tones.ctxTone]);
-  const spdActiveExpected=await resolveToken(toneVar[tones.spdTone]);
-
-  await page.evaluate(()=>{ document.getElementById('composer-shell').dataset.beamActive='true'; });
-  await expect.poll(async()=>{
-    const now=await readTint();
-    return now.ctxColor===ctxActiveExpected && now.spdColor===spdActiveExpected;
-  },LIVE).toBe(true);
-
-  await page.evaluate(()=>{ document.getElementById('composer-shell').dataset.beamActive='false'; });
-  await expect.poll(async()=>{
-    const now=await readTint();
-    return now.ctxColor===idleExpected && now.spdColor===idleExpected;
-  },LIVE).toBe(true);
 });

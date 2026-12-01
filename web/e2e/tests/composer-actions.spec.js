@@ -286,11 +286,15 @@ test('the running pencil stops and opens the editor without a second click', asy
   const pencil = message.locator('.message-rewind-pencil');
   await prompt.hover();
   await expect(pencil).toBeHidden(LIVE);
-  await expect(message.locator('.message-actions')).toHaveCSS('pointer-events', 'none');
+  const copy = message.locator('[data-action="copy-message"]');
+  expect(await copy.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  })).toBe(false);
   await prompt.fill('Keep this draft');
   await message.hover();
   await expect(pencil).toBeVisible(LIVE);
-  await expect(message.locator('[data-action="copy-message"]')).toBeVisible();
+  await expect(copy).toBeVisible();
   await expect(message.locator('.message-time')).toHaveAttribute('datetime', /T/, LIVE);
 
   let releaseCancel, releaseCheck;

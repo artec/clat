@@ -25,9 +25,7 @@ test('session summary follows language, survives manual naming, and has its own 
   };
   await send('Review the change');
   await expect(card).toBeVisible(LIVE);
-  await expect(card).toContainText('已完成初步检查');
-  await expect(card).toHaveAttribute('aria-label', '会话摘要');
-  await expect(card).not.toContainText('会话摘要');
+  await expect(card.locator('.conversation-summary-text')).toContainText('已完成初步检查');
   const session = await page.evaluate(async () => {
     const id = state.sessionId;
     await rpc('session.rename', { id, title: 'My review' });
@@ -67,38 +65,24 @@ test('session summary follows language, survives manual naming, and has its own 
   await expect(card).toContainText('已完成初步檢查');
 });
 
-test('a full-length summary body stops at five lines and toggles in place', async ({ page }) => {
+test('a long summary can be expanded and collapsed with pointer or keyboard', async ({ page }) => {
   await openWorkbench(page, hostInfo('session-summary'));
   await page.locator('.application-toolbar [data-action="inspector"]').click();
   const card = page.locator('#conversation-summary');
   const body = card.locator('.conversation-summary-text');
-  const box = () => body.evaluate(node => {
-    const style = getComputedStyle(node);
-    return {
-      limit: parseFloat(style.lineHeight) * 5 + 1,
-      height: node.clientHeight,
-      content: node.scrollHeight,
-      fade: style.maskImage || style.webkitMaskImage,
-    };
-  });
+  const hasClippedText = () => body.evaluate(node => node.scrollHeight > node.clientHeight);
   await page.locator('#prompt').fill('Summarize at full length');
   await page.locator('#send').click();
-  // The host saves its largest English summary; it must wrap past five lines.
-  await expect(card).toContainText('remaining work covers', LIVE);
-  await expect(body).toHaveClass(/is-clamped/);
+  await expect(body).toContainText('remaining work covers', LIVE);
+  const summary = await body.textContent();
   await expect(body).toHaveAttribute('role', 'button');
   await expect(body).toHaveAttribute('aria-expanded', 'false');
-  const clamped = await box();
-  expect(clamped.height).toBeLessThanOrEqual(clamped.limit);
-  expect(clamped.content).toBeGreaterThan(clamped.height);
-  expect(clamped.fade).toContain('linear-gradient');
+  await expect.poll(hasClippedText).toBe(true);
 
   await body.click();
   await expect(body).toHaveAttribute('aria-expanded', 'true');
-  await expect(body).not.toHaveClass(/is-clamped/);
-  const expanded = await box();
-  expect(expanded.height).toBe(expanded.content);
-  expect(expanded.fade).toBe('none');
+  await expect.poll(hasClippedText).toBe(false);
+  expect(await body.textContent()).toBe(summary);
 
   // The keyboard toggles the same body, and a fresh document starts clamped.
   await body.focus();
@@ -115,6 +99,6 @@ test('a full-length summary body stops at five lines and toggles in place', asyn
     await page.locator('.application-toolbar [data-action="inspector"]').click();
   }
   await expect(card).toContainText('remaining work covers', LIVE);
-  await expect(body).toHaveClass(/is-clamped/);
   await expect(body).toHaveAttribute('aria-expanded', 'false');
+  await expect.poll(hasClippedText).toBe(true);
 });

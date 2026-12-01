@@ -50,6 +50,11 @@ dropping their useful behavior coverage:
 | Routine screenshots and repeated translated display strings | Manual screenshots for appearance; stable action identifiers/catalog keys for behavior. |
 | Exact inventory of visible public links | Explicit external-destination allowlist; unknown addresses and credential-bearing URL variants remain rejected. |
 | Adjacent `.work-summary` wrappers, nested group counts and per-message map counts | Live/replay process content parity, history fragment ownership, tool disclosure identity, drafts, failure ordering and notices remain checked; map fixtures use round representatives and retain bounded DOM, previews and exact-message navigation. |
+| Image preview animation frames and Think animation names | Attached bytes are loaded from the protected preview, the viewer opens and closes with pointer and Escape under either motion preference, and live and replayed Think disclosures retain the expected reasoning content. |
+| Message action CSS property and exact model trace or image-capability wording | Hidden action targets do not capture mouse input, hover exposes the actions, trace details retain the event ID, and the vision indicator has an accessible label. |
+| Legacy draft-discard confirmation and message-map hit-row geometry | Switching keeps text and images with their owning conversation. Hover moves the map preview between messages and selecting an unloaded entry retrieves and jumps to it. |
+| Exact provider inventory, extension card counts and tool labels | The expected providers can still be authorized, marketplace search retains the matching plugin without leaking credentials, and legacy tool results retain their raw identity in technical details. |
+| Retired controls and request routes | Current composer, inspector, task, search and settings actions exercise the same operations. The legacy queue and steering tests negotiate the legacy capability and use keyboard submission. |
 
 Feature-page focus checks cover navigation ownership and keyboard reachability:
 opening a page must not steal focus, and Tab must still reach its actions. They
@@ -1319,12 +1324,9 @@ drag selection is not a toggle, that new text and a resized inspector are
 measured again, and that a hidden card is not measured. `web/e2e/tests/session-summary.spec.js`
 runs the real path on the `session-summary` Host: the prompt
 `Summarize at full length` makes the deterministic Host save a long
-(315-character) English summary — well beyond the advisory prompt budget —
-which must wrap past
-five lines in the default inspector. The spec measures the clamped height against
-five line boxes, the fade mask, the expanded height against the content height,
-keyboard toggling and the clamped default after a reload. No test may hardcode
-the card's pixel size or copy.
+(315-character) English summary. The browser test checks that expanding
+reveals the full summary, that pointer and keyboard controls toggle it, and
+that a reload restores the collapsed state.
 
 Desktop resume checks: `cargo test -p clat-desktop --bin clat-desktop startup::`
 covers first launch, an existing Host, one startup attempt, explicit-stop/manual

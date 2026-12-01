@@ -76,7 +76,8 @@ function fixture() {
     setCalibrated(value) { calibrated = value; },
     popup,
     trigger,
-    contextUsageTone: p => vm.runInContext(`contextUsageTone(${JSON.stringify(p)})`, scope),
+    contextUsageTone: (p, used = null, threshold = null) =>
+      vm.runInContext(`contextUsageTone(${JSON.stringify(p)}, ${JSON.stringify(used)}, ${JSON.stringify(threshold)})`, scope),
   };
 }
 
@@ -121,13 +122,25 @@ test('uncalibrated context estimate explains the fallback and keeps actual reque
   }
 });
 
-test('contextUsageTone maps fill bands and falls back to normal when capacity is unknown', async () => {
+test('contextUsageTone anchors to dynamic compaction threshold and falls back cleanly', async () => {
   const app = fixture();
+  // 1M 窗口（压缩门槛 950K）：80% 门槛（760K）才进入 warning，达到 950K 才转 critical。
+  assert.equal(app.contextUsageTone(70, 700_000, 950_000), 'normal');
+  assert.equal(app.contextUsageTone(76, 760_000, 950_000), 'warning');
+  assert.equal(app.contextUsageTone(94, 940_000, 950_000), 'warning');
+  assert.equal(app.contextUsageTone(95, 950_000, 950_000), 'critical');
+
+  // 128K 窗口（压缩门槛 107.8K ≈ 82.2%）：约 65.8% 预警、82.2% 转红。
+  assert.equal(app.contextUsageTone(60, 78_600, 107_807), 'normal');
+  assert.equal(app.contextUsageTone(66, 86_500, 107_807), 'warning');
+  assert.equal(app.contextUsageTone(83, 108_000, 107_807), 'critical');
+
+  // 未提供 compaction_threshold 时的兜底比例与未知容量降级。
   assert.equal(app.contextUsageTone(null), 'normal');
-  assert.equal(app.contextUsageTone(20), 'normal');
-  assert.equal(app.contextUsageTone(65), 'warning');
-  assert.equal(app.contextUsageTone(84.9), 'warning');
-  assert.equal(app.contextUsageTone(85), 'critical');
+  assert.equal(app.contextUsageTone(74), 'normal');
+  assert.equal(app.contextUsageTone(75), 'warning');
+  assert.equal(app.contextUsageTone(90), 'critical');
+
   app.state.sessionId = 'new-session';
   await app.refreshUsage();
   assert.equal(app.trigger.attrs.get('data-tone'), 'normal');

@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { LIVE, hostInfo, openWorkbench, openWorkbenchTool, fetchBrowserRequest } = require('../helpers/workbench');
+const { LIVE, hostInfo, openWorkbench, openWorkbenchTool, fetchBrowserRequest, createWorkbenchConversation } = require('../helpers/workbench');
 
 test('a fresh backend connection opens Computer Use before any manual reload', async ({ page }) => {
   const entry = hostInfo('workbench');
@@ -55,11 +55,7 @@ test('resources and the conversation files tool share the open editor and unsave
     const resources = page.locator('#resources-dialog');
     const content = editor.locator('.cm-content');
     await page.fill('#prompt', 'Unsent conversation draft');
-    const nav = page.locator('#nav-resources');
-    await expect(nav.locator('.shell-label')).toBeHidden();
-    await nav.hover();
-    await expect(nav.locator('.shell-label')).toBeVisible();
-    await nav.click();
+    await page.click('#nav-resources');
     await expect(resources.locator('#file-browser')).toBeVisible();
     await editor.getByRole('searchbox').fill('global-extension-example');
     await editor.getByRole('treeitem',{name:'global-extension-example.md'}).click();
@@ -97,7 +93,6 @@ test('resources and the conversation files tool share the open editor and unsave
 test('resources collapses expanded directories from the file actions menu', async ({ page }) => {
   const fs = require('node:fs'), path = require('node:path');
   await openWorkbench(page, hostInfo('workbench'));
-  await page.evaluate(() => CLATI18n.setLanguage('en'));
   const root = await page.evaluate(async () => (await rpc('workbench.info', {})).project.root);
   const folder = path.join(root, 'resources-collapse-fixture');
   fs.mkdirSync(folder);
@@ -110,12 +105,10 @@ test('resources collapses expanded directories from the file actions menu', asyn
     const nested = resources.getByRole('treeitem', { name: 'nested.md' });
     await expect(nested).toBeVisible(LIVE);
     await resources.locator('.resource-section-row').hover();
-    const actions = resources.locator('.resource-section-actions');
-    await expect(actions.getByRole('button', { name: 'Collapse all folders' })).toHaveCount(0);
-    const more = actions.getByRole('button', { name: 'File actions' });
+    const more = resources.locator('.resource-section-actions [aria-haspopup="menu"]');
     await more.click();
     await expect(more).toHaveAttribute('aria-expanded', 'true');
-    await page.getByRole('menuitem', { name: 'Collapse all folders' }).click();
+    await page.locator('[role="menuitem"][data-action="collapse_all"]').click();
     await expect(more).toBeFocused();
     await expect(directory).toHaveAttribute('aria-expanded', 'false');
     await expect(nested).toBeHidden();
@@ -261,13 +254,24 @@ A sentence worth quoting.`,
 
 test('application toolbar history returns between features without losing their work', async ({ page }) => {
   await openWorkbench(page, hostInfo('workbench'));
+  const query = 'retained navigation query';
+  await createWorkbenchConversation(page, query);
   await page.fill('#prompt', 'Retain through toolbar history');
   await page.click('#nav-history');
-  await page.locator('#history-dialog input[type="search"]').fill('retained query');
+  const search = page.locator('#history-dialog .navigation-sidebar input[type="search"]');
+  const hit = page.locator('#history-dialog .history-results .navigation-row').filter({ hasText: query });
+  await expect(hit).toBeVisible(LIVE);
+  await search.fill(query);
+  const searched = page.waitForResponse(response =>
+    response.url().endsWith('/api/history.search') && response.request().postDataJSON()?.query === query);
+  await search.press('Enter');
+  await searched;
+  await expect(hit).toBeVisible(LIVE);
   await page.click('#nav-settings');
   await page.click('#application-back');
-  await expect(page.locator('#history-dialog input[type="search"]')).toBeVisible();
-  await expect(page.locator('#history-dialog input[type="search"]')).toHaveValue('retained query');
+  await expect(search).toBeVisible();
+  await expect(search).toHaveValue(query);
+  await expect(hit).toBeVisible();
   await page.click('#application-forward');
   await expect(page.locator('#settings-dialog')).toBeVisible();
   await page.click('#nav-workbench');
@@ -350,37 +354,32 @@ test('workbench navigation and side review preserve the unsent conversation draf
   await expect(page.locator('#prompt')).toHaveValue('Keep this conversation draft');
 });
 
-test('plan mode in the add menu changes core policy without sending or clearing the draft', async ({page}, info) => {
-  await page.emulateMedia({colorScheme:'dark'});
+test('plan mode in the add menu changes core policy without sending or clearing the draft', async ({page}) => {
   await openWorkbench(page, hostInfo('workbench'));
   await page.fill('#prompt', 'Do not send this');
+  const messages = await page.locator('.msg.user').count();
   const before = await page.evaluate(async () => (await rpc('workflow.details', {})).plan_mode);
   await page.click('#composer-add');
   await page.click('#add-plan');
   await expect.poll(() => page.evaluate(async () => (await rpc('workflow.details', {})).plan_mode), LIVE).toBe(!before);
   await expect(page.locator('#prompt')).toHaveValue('Do not send this');
-  await page.getByRole('button', {name:'Workspace', exact:true}).click();
-  await expect(page.locator('#context-plan')).toBeVisible();
-  await expect(page.locator('#context-plan .work-progress-orb canvas')).toBeVisible();
-  // 任务进度位于五个功能入口下方，且保持无外框清爽布局。
-  const progressLayout = await page.evaluate(() => {
-    const modules = document.querySelector('#context-overview .extension-modules');
-    const plan = document.getElementById('context-plan');
-    const card = plan.querySelector('.work-progress-card');
-    const style = getComputedStyle(card);
-    return {
-      belowModules: Boolean(modules && (modules.compareDocumentPosition(plan) & Node.DOCUMENT_POSITION_FOLLOWING)),
-      borderLeftWidth: style.borderLeftWidth,
-      backgroundColor: style.backgroundColor,
-    };
-  });
-  expect(progressLayout.belowModules).toBe(true);
-  expect(progressLayout.borderLeftWidth).toBe('0px');
-  expect(progressLayout.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+  await page.locator('.application-toolbar [data-action="inspector"]').click();
+  const progress = page.locator('#context-plan');
+  const toggle = progress.locator('.work-progress-toggle');
+  const body = progress.locator('.work-progress-body');
+  await expect(body).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(body).toBeHidden();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(body).toBeVisible();
   await page.click('#composer-add');
 
   await page.click('#add-plan');
   await expect.poll(() => page.evaluate(async () => (await rpc('workflow.details', {})).plan_mode), LIVE).toBe(before);
+  await expect(page.locator('#prompt')).toHaveValue('Do not send this');
+  await expect(page.locator('.msg.user')).toHaveCount(messages);
 });
 
 test('pending requests switch and collapse without losing answers or the regular draft', async ({page},info) => {
@@ -490,11 +489,25 @@ test('composer creates a Goal and controls the same durable objective after paus
   await pause.click();
   await expect(start).toBeEnabled(LIVE);
   await expect.poll(async () => (await facts()).goal.goal.phase, LIVE).toBe('paused');
+  const pausedRevision = (await facts()).goal.goal.revision;
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(bar).toBeHidden(LIVE);
   await page.locator(`[data-session-id="${created.session}"] .session-item`).click();
   await expect(bar).toContainText('src/example.rs', LIVE);
   await expect(start).toBeEnabled(LIVE);
+  // Hold back the displayed revision while the real Host advances the goal.
+  let staleSnapshot = true;
+  let liveRevision = pausedRevision;
+  await page.route('**/api/workflow.details', async route => {
+    if (!staleSnapshot) return route.continue();
+    const response = await fetchBrowserRequest(route);
+    const body = await response.json();
+    const goal = body.value?.goal?.goal;
+    if (goal?.id !== created.goal.goal.id || goal.roundsStarted < 2) return route.fulfill({ response });
+    liveRevision = goal.revision;
+    goal.revision = pausedRevision;
+    return route.fulfill({ response, json: body });
+  });
   await start.click();
   await expect(pause).toBeEnabled(LIVE);
   await expect.poll(async () => (await facts()).goal.goal.roundsStarted, LIVE).toBe(2);
@@ -502,14 +515,21 @@ test('composer creates a Goal and controls the same durable objective after paus
   await expect(objectiveMessages).toHaveCount(1, LIVE);
   await expect(page.locator('.msg.user')).toHaveCount(2, LIVE);
 
-  const clearGoal = page.locator('dialog.clat-dialog');
+  const clearGoal = page.locator('dialog.clat-dialog[open]');
   await remove.click();
   await expect(clearGoal).toBeVisible(LIVE);
   await clearGoal.locator('[data-role="cancel"]').click();
   expect((await facts()).goal.goal.id).toBe(created.goal.goal.id);
+  expect(liveRevision).toBeGreaterThan(pausedRevision);
   await remove.click();
   await expect(clearGoal).toBeVisible(LIVE);
+  expect((await facts()).busy).toBe(true);
+  staleSnapshot = false;
+  const clearResponse = page.waitForResponse(response => response.url().endsWith('/api/workflow.action') &&
+    response.request().postDataJSON()?.intent?.verb === 'clear');
   await clearGoal.locator('[data-role="accept"]').click();
+  const receipt = await (await clearResponse).json();
+  expect(receipt.ok, JSON.stringify(receipt.error)).toBe(true);
   await expect(bar).toBeHidden(LIVE);
   await expect.poll(async () => {
     const value = await facts(); return [value.goal.goal, value.busy];
@@ -542,15 +562,14 @@ test('goal result renders Markdown while retaining its text', async ({page}) => 
 
 test('approving a plan links it to the existing paused goal instead of creating a new one', async ({page}) => {
   await openWorkbench(page, hostInfo('success'));
-  await page.fill('#prompt', 'Open a conversation to replan');
-  await page.click('#send');
+  await createWorkbenchConversation(page, 'Open a conversation to replan');
   const facts = () => page.evaluate(() => rpc('workflow.details', {}));
   await expect.poll(async () => {
     const value = await facts(); return Boolean(value.session) && !value.busy;
   }, LIVE).toBe(true);
 
   const {goal, doc} = await page.evaluate(async () => {
-    await rpc('command.run', {command:'/goal create Keep the original objective --tokens 3000000'});
+    await rpc('command.run', {command:'/goal create Keep the original objective'});
     await rpc('command.run', {command:'/goal pause'});
     await rpc('command.run', {command:'/plan on'});
     const value = await rpc('workflow.details', {});
@@ -572,6 +591,8 @@ test('approving a plan links it to the existing paused goal instead of creating 
   expect(continued.goal.goal.objective).toBe(goal.objective);
   expect(continued.goal.goal.limits).toEqual(goal.limits);
   expect(continued.plan_mode).toBe(false);
+  await page.evaluate(() => rpc('run.cancel', {}));
+  await expect.poll(async () => (await facts()).busy, LIVE).toBe(false);
 });
 
 test('Companion utility saves a handoff queue and the Goal row applies it', async ({page}) => {

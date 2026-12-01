@@ -270,8 +270,9 @@ the raw body becomes the single source of truth.
 
 **Context Window** is the automatic compaction budget. Presets seed it with the
 catalog value; a user-entered value wins. CLAT estimates context before the
-next run, triggers around 80% of the window, and compacts toward the same ratio
-while preserving the original journal.
+next run, triggers from a headroom-driven threshold (`min(95% of window, W - O - H)`,
+typically ~82–88% on 128K–500K windows and up to 94–95% on 1M-class windows), and
+compacts toward the same target while preserving the original journal.
 
 **Spend Budget** optionally limits total input+output tokens for one run.
 The default is **no cap**: CLAT no longer applies a silent local default

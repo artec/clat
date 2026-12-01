@@ -78,6 +78,21 @@ async function fetchBrowserRequest(route) {
   return route.fetch({ headers });
 }
 
+// Exercise clients attached to a Host that only advertises the legacy input API.
+async function useLegacyInputRoutes(page) {
+  await page.addInitScript(() => {
+    const fetchHost = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await fetchHost(url, options);
+      if (!String(url).endsWith('/api/workbench.info') || !response.ok) return response;
+      const body = await response.clone().json();
+      if (!body.ok || !Array.isArray(body.value.methods)) return response;
+      body.value.methods = body.value.methods.filter(method => method !== 'input.submit');
+      return Response.json(body, {status:response.status});
+    };
+  });
+}
+
 async function addWorkbenchProject(page, root) {
   await page.click('#nav-settings');
   await page.click('[data-settings-category="projects"]');
@@ -102,4 +117,4 @@ async function createWorkbenchConversation(page, title) {
     await rpc('session.rename', { id, title }); await refreshWorkbench(); await refreshSessions(); return id;
   }, title);
 }
-module.exports = { LIVE, hostInfo, openWorkbench, openWorkbenchTool, fetchBrowserRequest, addWorkbenchProject, createWorkbenchConversation };
+module.exports = { LIVE, hostInfo, openWorkbench, openWorkbenchTool, fetchBrowserRequest, useLegacyInputRoutes, addWorkbenchProject, createWorkbenchConversation };

@@ -124,12 +124,14 @@ fn workspace_directory_keeps_persistent_identity_after_unmount_and_cold_reopen()
     assert!(!unmounted[0].mounted);
     host.close().unwrap();
     drop(host);
-    let app = BootstrapApplication::open(second, root.join("state"))
-        .unwrap()
-        .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin {
-            behavior: TestBehavior::Success,
-        }))
-        .unwrap();
+    // close(2) 释放 flock 后，满载下有毫秒级可见性窗口。只重试这一条
+    // 误拒；真实占用会在 1 秒后失败。
+    let app = crate::test_support::reopen_after_close(|| {
+        BootstrapApplication::open(second.clone(), root.join("state"))?
+            .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin {
+                behavior: TestBehavior::Success,
+            }))
+    });
     let mut reopened = HostApplication::new(app);
     let directory = reopened.workspace_directory();
     let saved = directory

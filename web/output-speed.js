@@ -551,7 +551,6 @@ function installOutputSpeedPopover(actions) {
     }
     const spark = renderSpeedSparkline(snap.requests, snap.avgTps);
     if (spark) popup.append(spark);
-    popup.append(el('small', 'speed-note', () => experienceText('speed_note')));
   }
 
   function refreshNow() {

@@ -937,9 +937,10 @@ Full Access requires confirming its warning and applying the change inside the
 same popup. Context usage and the adjacent output-speed gauge icon (matched 1:1 in
 diameter and ring stroke weight) preview on hover or keyboard focus; clicking pins that
 preview. While a run is active, both rings tint smoothly in sync with the rotating
-composer beam (context shifts by fill ratio from accent to warning to danger; output
-speed shifts by throughput from warning to accent to success) and return to the default
-neutral tone when the run finishes. The output-speed gauge stays icon-only and scales its dial and needle to the current
+composer beam (context shifts by fill ratio relative to the model's actual compaction
+threshold from accent to warning at 80% of the threshold to danger at the threshold;
+output speed shifts by throughput from warning to accent to success) and return to the
+default neutral tone when the run finishes. The output-speed gauge stays icon-only and scales its dial and needle to the current
 session's peak output rate (100%), showing live/latest throughput, peak and average
 speed, first-token latency, output totals and a recent throughput sparkline inside its
 popup (live streaming uses incremental estimates, while settled request throughput is
@@ -982,8 +983,9 @@ automatic compaction checks run both at run/Goal-round startup and before every
 model request inside a long task. The common meter includes the effective
 instructions, visible tools, messages and images. For window `W` and output
 reserve `O`, message capacity is `B = W - O`, headroom is
-`H = min(65536, max(512, floor(B * 0.10)))`, the maintenance trigger is
-`T = min(floor(W * 0.80), B - H)`, and recent-text retention is
+`H = min(32768, max(512, floor(B * 0.06)))`, the maintenance trigger is
+`T = min(floor(W * 0.95), B - H)` (scaling naturally from ~82–88% on 128K–500K windows
+up to 94–95% on 1M-class windows), and recent-text retention is
 `K = floor(B * 0.16)`. Output is reserved once. Invalid capacity fails explicitly;
 the maintenance trigger is separate from the hard request capacity. A single user turn
 can therefore continue through many model/tool exchanges without waiting for a
@@ -2744,7 +2746,8 @@ In Web and Desktop, choose **+ → Goal**, enter the objective and send it.
 The bottom work mode control shows **Goal** while drafting. After sending, the goal strip offers pause,
 continue, delete and details. The conversation shows the objective once when
 the goal starts. Continuing the goal adds execution progress to that conversation.
-Deletion clears the current goal while retaining its recorded history. The **Plans and goals** view still shows plan documents
+Confirm deletion to clear the selected goal while retaining its recorded history.
+If that goal is running, deletion also stops its run. The **Plans and goals** view still shows plan documents
 and goal progress. Goal controls use typed, session-bound, idempotent Host
 operations and goal ID/revision checks. Existing TUI commands and
 legacy approval keep their contracts. Plans/goals survive restart, while the

@@ -17,7 +17,7 @@ const RERUN_FINAL = 'final answer after rerun';
 
 async function freshSession(page) {
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
-  await page.waitForFunction(() => document.querySelector('#conn-status')?.textContent === 'live'
+  await page.waitForFunction(() => document.querySelector('#conn-status')?.dataset.state === 'live'
     && document.querySelectorAll('.tool-card').length === 0, null, { timeout: 15_000 });
 }
 
@@ -30,7 +30,6 @@ function timelineFacts() {
     text: (node.textContent || '').trim(),
     callId: node.dataset.callId || null,
     cardState: node.dataset.state || null,
-    inSummary: Boolean(node.closest('.work-summary')),
   }));
 }
 
@@ -76,12 +75,11 @@ test('ORDER-LIVE-1 live DOM: tools stay before the final answer, middle no-text 
   const assistants = facts.filter((entry) => entry.kind === 'assistant');
   expect(assistants).toHaveLength(2);
 
-  // 三张卡、各自落定、成功卡仍在过程摘要分组（AG5 布局不回归）。
+  // 三张工具卡分别落定，保留同一轮的执行顺序。
   const cards = facts.filter((entry) => entry.kind === 'tool');
   expect(cards).toHaveLength(3);
   for (const card of cards) {
     expect(card.cardState).toBe('done');
-    expect(card.inSummary).toBe(true);
   }
   await expectJournalMessageIdentity(page);
 });

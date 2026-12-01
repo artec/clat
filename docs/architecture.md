@@ -531,7 +531,9 @@ Application mutable borrow, so an intent for an earlier session cannot rename a
 later selection. The same auxiliary worker also handles session summaries.
 Naming and summary policies are independent. A user-owned title narrows the
 request to summary only, and a combined request returns both fields when both
-policies apply. The summary append requires the original active coordinator and
+policies apply. Automatic titles are cleaned before saving, including Markdown
+heading markers, outer formatting, and model-added labels such as `**Title:**`.
+The summary append requires the original active coordinator and
 uses an ignorable, log-only event with the source message sequences. The
 workbench reads the bounded summary projection from the active session and
 refreshes it on a session-scoped Application notice. Session RPC adaptation is

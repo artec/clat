@@ -4171,6 +4171,5 @@
   "experience.speed_trend_meta": "近 {count} 次 · 均值 {avg} tok/s",
   "experience.speed_trend_point": "#{index} · {tps} tok/s",
   "experience.speed_trend_aria": "近期請求輸出速率趨勢圖",
-  "experience.speed_estimated_badge": "估算",
-  "experience.speed_note": "儀表板以本工作階段最高輸出速率為 100% 刻度；串流期間即時估算，已落盤回應的速率統計會在重啟或重新開啟工作階段時自動恢復。"
+  "experience.speed_estimated_badge": "估算"
 }

@@ -147,17 +147,18 @@ test('HIST-PWA-1 W3: the open command picker owns the arrow keys', async ({ page
   await page.locator('#prompt').press('Escape');
 });
 
-test('HIST-PWA-1 W1 negative: a failed prompt.send never becomes recallable history', async ({ page }) => {
+test('HIST-PWA-1 W1 negative: a rejected input never becomes recallable history', async ({ page }) => {
   await openWorkbench(page, hostInfo('ag8-hist'));
   await freshSession(page);
   await sendAndSettle(page, 'committed anchor', 1);
   await historyReady(page, 1);
 
-  await page.route('**/api/prompt.send', (route) => route.abort());
+  await page.route('**/api/input.submit', route => route.fulfill({
+    status: 409, json: {ok:false, error:{message:'fixture rejected input'}},
+  }), {times:1});
   await page.fill('#prompt', 'never committed');
   await page.click('#send');
-  await expect(page.locator('#run-state')).toHaveAttribute('data-i18n-key', 'web.line_send_failed_value', LIVE);
-  await page.unroute('**/api/prompt.send');
+  await expect(page.locator('#run-state')).toContainText('fixture rejected input', LIVE);
 
   await expect(page.locator('#prompt')).toHaveValue('never committed');
   await page.locator('#prompt').press('ArrowUp');

@@ -4,7 +4,8 @@ test('task editing requires authorization and runs in its fixed conversation whi
  await openWorkbench(page,hostInfo('success'));await page.evaluate(()=>CLATI18n.setLanguage('en'));
  const origin=await createWorkbenchConversation(page,'schedule origin seed');
  await page.fill('#prompt','未发送的中文草稿');await page.click('#nav-tasks');
- await page.locator('#jobs-dialog [data-action=create_task]').first().click();const editor=page.locator('#schedule-editor');
+ await page.locator('#task-project-scope').hover();
+ await page.locator('#jobs-dialog [data-action=create_task]').click(LIVE);const editor=page.locator('#schedule-editor');
  await editor.locator('[name=title]').fill('Scheduled behavior fixture');await editor.locator('[name=instruction]').fill('scheduled-e2e-original-instruction');await editor.locator('[name=delay]').fill('0');
  await editor.locator('[data-action=save]').click();const review=page.locator('.schedule-review');await expect(review).toBeVisible(LIVE);
  const draft=await page.evaluate(async()=> (await rpc('schedule.list',{})).rules.find(r=>r.spec.instruction==='scheduled-e2e-original-instruction'));

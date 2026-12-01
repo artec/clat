@@ -68,6 +68,8 @@ function createShellInspector(shell) {
   back.classList.add('extension-back'); back.hidden = true;
   const cards = el('nav', 'extension-modules');
   for (const {entry:id,icon,key,trigger} of WORKSPACE_TOOLS) {
+    // 操作记录入口收拢至下方任务进度的「查看全部操作记录」，顶部功能入口不再重复展示。
+    if (key === 'turn') continue;
     const button = shellButton(id,icon,() => experienceText(key),() => document.getElementById(trigger).click());
     const content = el('span', 'extension-module-content');
     const copy = el('span', 'extension-module-copy');

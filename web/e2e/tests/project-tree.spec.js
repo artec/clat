@@ -113,22 +113,28 @@ test('double-clicking a project row activates it and opens the project files wor
   await expect.poll(() => page.evaluate(() => dom.app.dataset.tool), LIVE).toBe('files');
 });
 
-test('pinned projects expose an unpin control that restores the folder icon', async ({ page }) => {
+test('pinning a project exposes an unpin control and updates the project record', async ({ page }) => {
   const fixture = hostInfo('project-tree'), root = fixture.secondaryProject.root;
   await openWorkbench(page, fixture);
   const route = await addWorkbenchProject(page, root);
   const group = page.locator(`[data-project-owner="${route}"]`);
   await group.locator('.project-group-head').hover();
   await group.locator('.project-more').click();
-  await page.getByRole('menuitem').filter({ hasText: 'Pin project' }).click();
+  await page.locator('[role="menuitem"]').filter({ has: page.locator('[data-i18n-key="project_org.pin"]') }).click();
   await group.locator('.project-group-head').hover();
   const unpin = group.locator('[data-action="unpin-project"]');
   await expect(unpin).toBeVisible(LIVE);
-  await expect(group.locator('.project-directory-row > svg')).toBeHidden(LIVE);
+  const pinned = () => page.evaluate(async root => {
+    const response = await fetch('/api/workspace.directory', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    const directory = (await response.json()).value;
+    return directory.projects.find(project => project.root === root)?.pinned;
+  }, root);
+  await expect.poll(pinned, LIVE).toBe(true);
   await unpin.click();
   await expect(unpin).toBeHidden(LIVE);
-  await page.locator('#prompt').hover();
-  await expect(group.locator('.project-directory-row > svg')).toBeVisible(LIVE);
+  await expect.poll(pinned, LIVE).toBe(false);
 });
 
 test('a conversation waiting for another project to connect cannot override a newer navigation', async ({ page }) => {
@@ -174,20 +180,22 @@ test('archive tabs classify selected conversations in both active and retained p
     await expect(archiveDialog).toBeVisible(LIVE);
     await archiveDialog.locator('[data-role="accept"]').click();
     await expect(entry(page,id)).toBeHidden(LIVE);
-    expect(await page.evaluate(() => state.sessionId)).toBe(id);
+    await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).toBeNull();
   };
   await archive(a);
   await addWorkbenchProject(page, fixture.secondaryProject.root);
   const b = fixture.secondaryProject.sessions[1];
   await entry(page,b).click();
   await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).toBe(b);
-  await page.fill('#prompt','Keep B draft when filtering');
   await archive(b);
   await expect(entry(page,a)).toBeHidden(LIVE);
   await page.click('#archived-sessions');
   await expect(entry(page,a)).toBeVisible(LIVE);
   await expect(entry(page,b)).toBeVisible(LIVE);
   await expect(entry(page,fixture.secondaryProject.sessions[0])).toBeHidden();
+  await entry(page,b).click();
+  await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).toBe(b);
+  await page.fill('#prompt','Keep B draft when filtering');
   await page.click('#archived-sessions');
   await expect(entry(page,a)).toBeHidden(LIVE);
   await expect(entry(page,b)).toBeHidden(LIVE);

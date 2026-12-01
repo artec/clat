@@ -12,8 +12,11 @@ test('desktop updates use the complete settings page and preserve the conversati
       return {desktopVersion:'2.1.4',backendVersion:'2.1.4',hostVersion:'2.1.4',hostConnected:true,autoCheck:true};
     }}};
   });
-  await page.route('**/desktop-bridge-fixture.js',route=>route.fulfill({contentType:'application/javascript',body:fs.readFileSync(path.resolve(__dirname,'../../../desktop/ui/bridge.js'),'utf8')}));
-  await page.addScriptTag({url:hostInfo('success').origin+'/desktop-bridge-fixture.js'});
+  for (const script of ['update-controller.js', 'update-rail.js', 'bridge.js']) {
+    const url = `${hostInfo('success').origin}/desktop-fixture/${script}`;
+    await page.route(url, route => route.fulfill({contentType:'application/javascript',body:fs.readFileSync(path.resolve(__dirname,'../../../desktop/ui',script),'utf8')}));
+    await page.addScriptTag({url});
+  }
   await page.evaluate(()=>CLATDesktop.showSettings());
   await expect(page.locator('#settings-dialog')).toBeVisible();
   await expect(page.locator('#clat-desktop-settings')).toBeVisible();

@@ -166,36 +166,26 @@ test('UX-1c unclaimed steering echo leaves the transcript when the run ends and 
   expect(result.restored).toBe(true);
 });
 
-test('UX-1d deferred pending-input steering echoes immediately and is swept at run end', async ({ page }) => {
-  await open(page);
-  const result = await page.evaluate(async () => {
-    state.runActive = true; state.switching = false; state.compactionActive = false;
-    state.workbench = { ...(state.workbench || {}), methods: [...((state.workbench && state.workbench.methods) || []), 'input.submit'] };
-    const original = rpc;
-    const queue = [];
-    rpc = (method, params) => {
-      if (method === 'input.submit') {
-        queue.push({ id: params.clientMessageId, version: 1, text: params.text, draft: { uploads: [], references: [] } });
-        return Promise.resolve({});
-      }
-      if (method === 'input.pending') return Promise.resolve({ items: [...queue], paused: false, interrupting: false });
-      return original(method, params);
-    };
-    dom.prompt.value = 'deferred input echo'; state.composerGeneration += 1; saveComposerText();
-    await submitPrompt();
-    rpc = original;
-    const provisional = document.querySelector('.msg.user.provisional');
-    const echoed = Boolean(provisional) && provisional.textContent.includes('deferred input echo');
-    handleLive({ type: 'run_completed' });
-    const ghost = [...document.querySelectorAll('.msg.user')]
-      .some((node) => node.textContent.includes('deferred input echo'));
-    // 现代 input.submit 路径：条目留在 Host 队列（不由前端退草稿）。
-    return { echoed, stillQueued: queue.length === 1, ghost, promptCleared: dom.prompt.value === '' };
-  });
-  expect(result.echoed).toBe(true);
-  expect(result.stillQueued).toBe(true);
-  expect(result.ghost).toBe(false);
-  expect(result.promptCleared).toBe(true);
+test('UX-1d pending steering echoes during the run and leaves no transcript ghost on stop', async ({ page }) => {
+  await open(page, 'run-command');
+  const prompt = page.locator('#prompt');
+  await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
+  await expect(page.locator('#send')).toBeEnabled(LIVE);
+  await page.evaluate(() => rpc('permission.set', {mode:'read-only'}));
+  await prompt.fill('Hold the run at an approval');
+  await page.click('#send');
+  await expect(page.locator('.approval-card').last()).toBeVisible(LIVE);
+
+  const text = 'deferred input echo';
+  const echo = page.locator('.msg.user', {hasText:text});
+  await prompt.fill(text);
+  await prompt.press('Enter');
+  await expect(echo).toBeVisible(LIVE);
+  await expect(prompt).toHaveValue('', LIVE);
+  await page.click('#cancel');
+  await expect(page.locator('#cancel')).toBeHidden(LIVE);
+  await expect(echo).toHaveCount(0, LIVE);
+  await expect.poll(() => page.evaluate(async () => (await rpc('input.pending', {})).items.map(item => item.text)), LIVE).toContain(text);
 });
 
 // 事故回归（2026-11-08 插话冻结事故）：任何事件处理异常只损失该事件的
@@ -254,7 +244,7 @@ test('UX-2 structured skills, unavailable reason, paste and composition do not e
   await page.locator('#prompt').press('Enter');
   await expect(page.locator('#prompt')).toHaveValue('/rename');
   await page.fill('#prompt', '/中文');
-  await expect(page.getByRole('option')).toContainText('requires-execution');
+  await expect(page.getByRole('option').locator('[data-i18n-key="skill_settings.requires_execution"]')).toBeVisible(LIVE);
   await page.locator('#prompt').press('Tab');
   await expect(page.locator('#prompt')).toHaveValue('/skill 中文审计 ');
   await page.evaluate(() => {
@@ -276,7 +266,7 @@ test('UX-2 structured skills, unavailable reason, paste and composition do not e
 test('UX-3 finds earlier message data and keeps the selected message after prefix insertion and new tokens', async ({ page }) => {
   await open(page, 'history');
   await expect(page.locator('#history-status')).toBeVisible(LIVE);
-  await page.click('#find-open');
+  await page.click('.application-toolbar [data-action="find"]');
   await page.fill('#find-query', 'history question 00');
   await expect(page.locator('#find-status')).toHaveAttribute('data-matches', '0');
   await expect(page.locator('#find-status')).toHaveAttribute('data-range', 'window');
@@ -291,7 +281,7 @@ test('UX-3 finds earlier message data and keeps the selected message after prefi
     const bubble = addAssistantMessage(); bubble.appendBody('history question 00 new token');
   });
   expect(await page.evaluate(() => findActive.id)).toBe(id);
-  await expect(page.locator('#find-status').getAttribute('data-matches')).toContain('/3', 'match counter keeps denominator');
+  await expect(page.locator('#find-status')).toHaveAttribute('data-matches', /\/3$/);
   await page.locator('#find-query').press('Enter');
   expect(await page.evaluate(() => findActive.id)).not.toBe(id);
   await page.locator('#find-query').press('Escape');
@@ -339,7 +329,7 @@ test('UX-3 Unicode case expansion keeps offsets in the original source', async (
   await open(page);
   const source = 'İ 中文 needle';
   await page.evaluate((text) => addUserMessage(text, []), source);
-  await page.click('#find-open');
+  await page.click('.application-toolbar [data-action="find"]');
   await page.fill('#find-query', 'needle');
   const offset = await page.evaluate(() => findActive.offset);
   expect(offset).toBe(source.indexOf('needle'));

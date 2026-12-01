@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
-const { LIVE, hostInfo, openWorkbench, openWorkbenchTool } = require('../helpers/workbench');
+const { LIVE, hostInfo, openWorkbench, openWorkbenchTool, createWorkbenchConversation } = require('../helpers/workbench');
 test.setTimeout(60_000);
 
 async function open(page, host = 'success') {
@@ -66,7 +66,8 @@ test('CAP-2 native write preview, conflict refusal, confirmed recovery and retai
   await openWorkbenchTool(page, 'turn-review-open');
   // 现行 UI：选中操作行 → 展开「Turn N file captures」折叠区（懒加载）→
   // 点捕获文件行看预览（旧 .review-file 属文件树，不在此视图）。
-  const operationRow = page.locator('#turn-review .navigation-row').filter({ hasText: 'Save a file' }).first();
+  const operationRows = page.locator('#turn-review .navigation-row').filter({ hasText: 'generated.txt' });
+  const operationRow = operationRows.first();
   const captureSummary = page.locator('#turn-review .operation-capture summary');
   await operationRow.click();
   await captureSummary.click();
@@ -74,7 +75,6 @@ test('CAP-2 native write preview, conflict refusal, confirmed recovery and retai
   await expect(capturedFile).toBeVisible(LIVE);
   await capturedFile.click();
   await expect(page.locator('#turn-review')).toContainText('human dirty baseline');
-  await expect(page.locator('#turn-review')).toContainAttributeNote;
   // 预览态没有返回控件：重新选中操作行重建捕获区（恢复按钮只在列表态）。
   // 先让捕获区以干净盘完成加载（按钮渲染为可用），再编辑磁盘制造冲突；
   // 确认后由后端拒绝（identity/contents 不匹配），磁盘现状保留。
@@ -96,7 +96,7 @@ test('CAP-2 native write preview, conflict refusal, confirmed recovery and retai
   await expect.poll(() => fs.readFileSync(path.join(root, 'generated.txt'), 'utf8'), LIVE).toBe('from headless test');
   await expect(page.locator('#cancel')).toBeHidden(LIVE);
   await openWorkbenchTool(page, 'turn-review-open');
-  const latestOperationRow = page.locator('#turn-review .navigation-row').filter({ hasText: 'Save a file' }).last();
+  const latestOperationRow = operationRows.last();
   await latestOperationRow.click();
   await captureSummary.click();
   await expect(capturedFile).toContainText('safe', LIVE);
@@ -368,7 +368,7 @@ test('UX-4 archiving the current conversation jumps to a fresh one; archived res
   for (const attempt of [1, 2]) {
     await settle();
     await menuAction('Delete archived conversation…');
-    const confirmDelete = page.locator('dialog.clat-dialog');
+  const confirmDelete = page.locator('dialog.clat-dialog[open]');
     await expect(confirmDelete).toBeVisible(LIVE);
     if (attempt === 1) {
       await confirmDelete.locator('[data-role="cancel"]').click();
@@ -376,7 +376,7 @@ test('UX-4 archiving the current conversation jumps to a fresh one; archived res
       await expect(row).toBeVisible(LIVE);
     } else {
       await confirmDelete.locator('[data-role="accept"]').click();
-      const second = page.locator('dialog.clat-dialog');
+      const second = confirmDelete;
       await expect(second).toBeVisible(LIVE);
       // 第二确认点名该会话的实际标题（行文本带归档后缀，取纯标题）。
       const title = await page.evaluate(id => (state.sessions || []).find(s => s.id === id)?.title, id);
@@ -402,17 +402,17 @@ test('UX-4 archiving the current conversation jumps to a fresh one; archived res
   await expect.poll(() => page.evaluate(() => state.switching), LIVE).toBe(false);
 });
 
-test('UX-5 structured Plan/Goal details preserve four concepts and confirm actions', async ({ page }, info) => {
+test('UX-5 structured Plan/Goal details preserve four concepts and confirm actions', async ({ page }) => {
   await open(page);
-  await materializeSession(page, 'workflow session');
+  await createWorkbenchConversation(page, 'workflow session');
   await page.evaluate(async () => { await rpc('command.run', { command: '/plan on' }); await rpc('command.run', { command: '/goal create structured objective' }); await refreshWorkbench(); });
   // 目标激活时 composer 显示目标条，其「Goal details」按钮打开同一
   // workflow-details 视图；#plan-mode-badge 是 legacy 入口且滞后于
   // state.workbench 快照（详见修复报告）。
   await page.locator('#goal-badge').click();
   await expect(page.locator('#workflow-details')).toContainText('structured objective', LIVE);
-  await expect(page.locator('#workflow-details')).toContainText('Generate a plan in Plan mode');
-  await expect(page.locator('#workflow-details')).toContainText('Rounds 0');
+  await expect(page.locator('#workflow-details [data-i18n-key="workflow.no_plans"]')).toBeVisible();
+  expect(await page.evaluate(async () => (await rpc('workflow.details', {})).goal.goal.roundsStarted)).toBe(0);
   const clearGoal = page.locator('dialog.clat-dialog');
   await page.getByRole('button', { name: 'End goal', exact: true }).click();
   await expect(clearGoal).toBeVisible(LIVE);
@@ -421,7 +421,10 @@ test('UX-5 structured Plan/Goal details preserve four concepts and confirm actio
   await page.getByRole('button', { name: 'End goal', exact: true }).click();
   await expect(clearGoal).toBeVisible(LIVE);
   await clearGoal.locator('[data-role="accept"]').click();
-  await expect(page.locator('#workflow-details [data-i18n-key="workflow.no_goal"]')).toBeVisible(LIVE);
+  const goalHeading = page.locator('#workflow-details').getByRole('heading')
+    .and(page.locator('[data-i18n-key="workflow.no_goal"]'));
+  await expect(goalHeading).toBeVisible(LIVE);
+  await expect.poll(() => page.evaluate(async () => (await rpc('workflow.details', {})).goal.goal), LIVE).toBeNull();
   // 覆盖映射（UI 演进）：旧 workflowSections 截断提示（First 100 todo entries
   // only）在现行 web 包中已无渲染方（键 web.first_100_todo_entries_only_*
   // 未被引用）；该直调段随函数一并退役，截断提示的回归待其恢复时重建。

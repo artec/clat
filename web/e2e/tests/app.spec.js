@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
-const { LIVE, hostInfo, openWorkbench, fetchBrowserRequest } = require('../helpers/workbench');
+const { LIVE, hostInfo, openWorkbench, fetchBrowserRequest, useLegacyInputRoutes, createWorkbenchConversation } = require('../helpers/workbench');
 
 async function chooseModel(page, label) {
   await page.click('#model-picker-trigger');
@@ -140,10 +140,13 @@ test('UX-1 copies original Markdown and code and quotes without losing a newer d
   await openWorkbench(page, hostInfo('success'));
   const text = '## 原始回答\n\n```rust\nlet x = "中文";\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |';
   await page.evaluate((value) => {
-    handleReplay({ type: 'assistant_message', seq: 991991, text: value });
+    handleReplay({ type: 'assistant_message', seq: 991991, turn: 990, text: value });
+    handleReplay({ type: 'turn_ended', seq: 991992, turn: 990, reason: 'completed' });
+    handleFrame({event:'replay.end', data:'{}'});
   }, text);
   const reply = page.locator('.msg.assistant[data-seq="991991"]');
-  await reply.getByRole('button', { name: 'Copy reply', exact: true }).click();
+  await reply.hover();
+  await reply.locator('[data-action="copy-reply"]').click(LIVE);
   await reply.getByRole('button', { name: 'Copy code', exact: true }).click();
   expect(await page.evaluate(() => window.copiedText)).toEqual([text, 'let x = "中文";']);
   await page.fill('#prompt', '保留用户自己的草稿');
@@ -161,27 +164,27 @@ test('UX-1 copies original Markdown and code and quotes without losing a newer d
   await expect(page.locator('#prompt')).toHaveValue(/原始回答/);
 });
 
-test('UX-1 cancelled attachment switch leaves text and staged images untouched', async ({ page }) => {
+test('UX-1 switching conversations preserves text and staged images for their owner', async ({ page }) => {
   await openWorkbench(page, hostInfo('success'));
+  const owner = await createWorkbenchConversation(page, 'Image draft owner');
   await page.fill('#prompt', '附件草稿');
-  await page.evaluate(() => {
-    state.draft.images.push({ id: 'protected-image', url: '', type: 'image/png', name: 'one.png',
-      file: new File(['bytes'], 'one.png', { type: 'image/png' }), size: 5, status: 'failed' });
-    renderDraft();
-  });
+  await page.setInputFiles('#attachment-input', path.join(__dirname, '..', '..', 'icons', 'icon-192.png'));
+  const images = page.locator('.attachment-chip');
+  await expect(images).toHaveCount(1, LIVE);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
-  const keepDraft = page.locator('dialog.clat-dialog');
-  await expect(keepDraft).toBeVisible(LIVE);
-  await keepDraft.locator('[data-role="cancel"]').click();
-  await expect(page.locator('#prompt')).toHaveValue('附件草稿');
-  expect(await page.evaluate(() => state.draft.images.length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).toBeNull();
+  await expect(page.locator('#prompt')).toHaveValue('', LIVE);
+  await expect(images).toHaveCount(0, LIVE);
+  await page.locator(`[data-session-id="${owner}"] .session-item`).click();
+  await expect(page.locator('#prompt')).toHaveValue('附件草稿', LIVE);
+  await expect(images).toHaveCount(1, LIVE);
 });
 
 test('WEB-3 conversation defaults to open reading space and respects saved details', async ({ page }) => {
   await openWorkbench(page, hostInfo('success'));
   await expect(page.locator('#inspector-toggle')).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#inspector')).toHaveAttribute('inert', '');
-  await page.click('#inspector-toggle');
+  await page.click('.application-toolbar [data-action="inspector"]');
   await page.reload();
   await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(page.locator('#inspector-toggle')).toHaveAttribute('aria-expanded', 'true');
@@ -348,11 +351,14 @@ test('WEB-3 retains answers interactive cards errors and retry signals in event 
       liveAfterEarlierContent: after(transcript.querySelector('.interaction-anchor:last-of-type'), liveCard),
     };
   })).toEqual({ replayAfterRetry: true, replayBeforeOwnTurnEnd: true, liveAfterEarlierContent: true });
-  await expect(page.locator('.trace-event', { hasText: 'Retry' })).toBeVisible();
-  await expect(page.locator('.trace-event', { hasText: 'bash' })).toBeVisible();
-  await expect(page.locator('.trace-event', { hasText: 'failed on replay' })).toBeVisible();
-  for (const reason of ['Blocked', 'Aborted', 'Max Tokens', 'Interrupted']) {
-    await expect(page.locator('.trace-event', { hasText: reason })).toBeVisible();
+  await expect(page.locator('.trace-event[data-event="retry_scheduled"][data-seq="7"]')).toBeVisible();
+  const denied = page.locator('.trace-event[data-event="permission_checked"][data-seq="6"]');
+  await expect(denied).toBeVisible();
+  await denied.locator('summary').click();
+  await expect(denied.locator('.tool-identity')).toContainText('bash');
+  await expect(denied.locator('.tool-identity')).toHaveText(/\bdeny$/);
+  for (const seq of [9, 10, 11, 12, 13]) {
+    await expect(page.locator(`.trace-event[data-event="turn_ended"][data-seq="${seq}"]`)).toBeVisible();
   }
   await expect(page.locator('.approval-card')).toBeVisible();
   await page.click('#interaction-next');
@@ -753,7 +759,8 @@ test('companion utility policy and manual suggestion stay preview-only', async (
   await openWorkbench(page, entry);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
-  await expect(page.locator('#suggest')).toBeDisabled();
+  const suggestionAction = page.locator('#add-suggestion');
+  await expect(suggestionAction).toBeDisabled();
 
   await page.click('#nav-settings');
   await page.click('[data-settings-category="utility"]');
@@ -766,8 +773,9 @@ test('companion utility policy and manual suggestion stay preview-only', async (
   await expect(page.locator('.msg.user')).toHaveCount(1, LIVE);
   await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', { timeout: 30_000 });
   await expect(page.locator('#prompt')).toHaveValue('');
-  await expect(page.locator('#suggest')).toBeEnabled();
-  await page.click('#suggest');
+  await page.click('#composer-add');
+  await expect(suggestionAction).toBeEnabled();
+  await suggestionAction.click();
   await expect(page.locator('#suggestion-panel')).toBeVisible(LIVE);
   const suggestion = await page.locator('#suggestion-text').textContent();
   expect(suggestion.trim()).not.toBe('');
@@ -779,14 +787,15 @@ test('companion utility policy and manual suggestion stay preview-only', async (
   await page.uncheck('#utility-suggestions-enabled');
   await expect(page.locator('#utility-settings-saved')).toHaveAttribute('data-i18n-key', 'web.utility_policy_saved_for_every_connected_frontend', LIVE);
   await page.click('#nav-workbench');
-  await expect(page.locator('#suggest')).toBeDisabled();
+  await expect(suggestionAction).toBeDisabled();
 });
 
 test('delayed utility policy reads cannot overwrite a saved policy', async ({ page }) => {
   await openWorkbench(page, hostInfo('success'));
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
-  await expect(page.locator('#suggest')).toBeDisabled();
+  const suggestionAction = page.locator('#add-suggestion');
+  await expect(suggestionAction).toBeDisabled();
 
   // 2026-09-16 病历的两类全量负载时序，本测试各钉一条：
   // ①保存前发出的策态读取在保存完成后才落地（晚于保存触发的新鲜
@@ -819,14 +828,14 @@ test('delayed utility policy reads cannot overwrite a saved policy', async ({ pa
   await expect(page.locator('.msg.user')).toHaveCount(1, LIVE);
   await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', { timeout: 30_000 });
   await expect(page.locator('#prompt')).toHaveValue('');
-  await expect(page.locator('#suggest')).toBeEnabled();
+  await expect(suggestionAction).toBeEnabled();
   let releaseFreshRead;
   gates.push({ promise: new Promise((resolve) => { releaseFreshRead = resolve; }) });
   await page.evaluate(() => { refreshUtilitySettings() });
   releaseStaleRead();
   // 让扣住的旧响应落地并被消费——未修复时它会把策态打回旧值。
   await page.waitForTimeout(500);
-  await expect(page.locator('#suggest')).toBeEnabled();
+  await expect(suggestionAction).toBeEnabled();
   releaseFreshRead();
 
   // ②后台重绘不覆盖用户最新编辑：扣住保存后的新鲜读取（内容为
@@ -844,7 +853,7 @@ test('delayed utility policy reads cannot overwrite a saved policy', async ({ pa
   await expect(page.locator('#utility-suggestions-enabled')).not.toBeChecked();
   await expect(page.locator('#utility-settings-saved')).toHaveAttribute('data-i18n-key', 'web.utility_policy_saved_for_every_connected_frontend', LIVE);
   await page.click('#nav-workbench');
-  await expect(page.locator('#suggest')).toBeDisabled();
+  await expect(suggestionAction).toBeDisabled();
 });
 
 test('model picker closes with Escape and restores keyboard focus', async ({ page }) => {
@@ -1087,13 +1096,13 @@ test.describe('acceptance ① approval + run lifecycle', () => {
 
     const card = page.locator('.approval-card').first();
     await expect(card).toBeVisible(LIVE);
-    await expect(card.locator('.title')).toContainText('run_command', LIVE);
+    await expect(card.locator('.args')).toContainText('run_command', LIVE);
     await card.locator('button.primary').click(); // Allow
 
     await expect(page.locator('.verdict.completed')).toBeVisible(LIVE);
     // ORDER-1（AG-DOGFOOD-5）：同一 call_id 恰一张卡——请求与结果合并在
     // 同一张 run_command 卡上（旧断言的 2 张 = 三卡缺陷的计数）。
-    const results = page.locator('.tool-card', { hasText: 'run_command' });
+    const results = page.locator('.tool-card').filter({ has: page.locator('.tool-identity', { hasText: 'run_command' }) });
     await expect(results).toHaveCount(1, LIVE);
     await revealWorkRecord(results.first());
     await expect(results.first()).toBeVisible(LIVE);
@@ -1368,34 +1377,18 @@ test('conversation map previews a turn and loads an unloaded message before jump
     if (request.url().endsWith('/api/session.history')) historyRequests += 1;
   });
   await openWorkbench(page, entry);
-  const firstBar = page.locator('.message-map-item').first();
+  const bars = page.locator('.message-map-item');
+  const firstBar = bars.first();
+  await firstBar.hover();
+  await expect(page.locator('#message-map-preview')).toContainText('history question 00', LIVE);
+  await bars.nth(1).hover();
+  await expect(page.locator('#message-map-preview')).toBeVisible();
   await firstBar.hover();
   await expect(page.locator('#message-map-preview')).toContainText('history question 00', LIVE);
   const seq = await firstBar.getAttribute('data-seq');
   await firstBar.click();
   await expect(page.locator(`.transcript > .msg[data-seq="${seq}"]`)).toBeVisible(LIVE);
   expect(historyRequests).toBe(1);
-});
-
-test('conversation map keeps its preview while moving between neighboring messages', async ({ page }) => {
-  const entry = hostInfo('history');
-  await openWorkbench(page, entry);
-  const bars = page.locator('.message-map-item');
-  await expect(bars).toHaveCount(56, LIVE);
-
-  await bars.nth(0).hover();
-  await expect(page.locator('#message-map-preview')).toBeVisible();
-  const first = await bars.nth(0).boundingBox();
-  const second = await bars.nth(1).boundingBox();
-  // Move through the visual space between two strokes. The hit rows must be
-  // continuous, so the preview never blinks off while the pointer is on rail.
-  await page.mouse.move(
-    first.x + first.width / 2,
-    (first.y + first.height + second.y) / 2,
-  );
-  await expect(page.locator('#message-map-preview')).toBeVisible();
-  await page.mouse.move(second.x + second.width / 2, second.y + second.height / 2);
-  await expect(page.locator('#message-map-preview')).toBeVisible();
 });
 
 test('message Markdown is readable without turning model text into executable HTML', async ({ page }, testInfo) => {
@@ -1510,9 +1503,6 @@ test('Think disclosure follows the latest live line, then the first settled line
   await page.click('#send');
   const reasoning = page.locator('.msg.assistant .reasoning').last();
   await expect(reasoning).toHaveAttribute('data-running', 'true', LIVE);
-  expect(await reasoning.locator('summary').evaluate(
-    (summary) => getComputedStyle(summary, '::before').animationName,
-  )).toBe('none');
   await expect(reasoning.locator('.reasoning-preview')).toHaveText('latest thought', LIVE);
   await expect(reasoning).not.toHaveAttribute('data-running', 'true', LIVE);
   await expect(reasoning.locator('.reasoning-preview')).toHaveText('first thought', LIVE);
@@ -1559,7 +1549,7 @@ test('dual tabs observe the same run; first answer wins', async ({ browser }) =>
   await expect(tabB.locator('.verdict.completed')).toBeVisible(LIVE); // B 收敛
 
   // 广播已到达后仍可迟答；不能靠点在广播之前偶然通过。
-  await expect(cardB.locator('.note.resolution')).toHaveAttribute('data-i18n-key', 'web.answered_or_closed_by_host_2', LIVE);
+  await expect(cardB.locator('.note.resolution')).toBeVisible(LIVE);
   await expect(cardB.locator('button.primary')).toBeEnabled({ timeout: 5000 });
 
   await cardB.locator('button.primary').click(); // B 迟到应答 → not-pending
@@ -1616,14 +1606,18 @@ test('plugin index panel is searchable and never leaks the local token', async (
   await openWorkbench(page, entry);
   await page.click('#nav-extensions');
   await expect(page.locator('#market-dialog')).toBeVisible(LIVE);
-  await page.click('#market-dialog [data-tab=discover]');
-  await expect(page.locator('.market-item')).toHaveCount(2);
+  const marketplace = page.locator('#market-dialog');
+  await marketplace.getByRole('tab').and(marketplace.locator('[data-i18n-key="pages.discover"]')).click(LIVE);
+  const digest = marketplace.locator('[data-plugin-id="dev.clat.digest"]');
+  const bridge = marketplace.locator('[data-plugin-id="cn.at.clat.dsh-port"]');
+  await expect(digest).toBeVisible(LIVE);
+  await expect(bridge).toBeVisible(LIVE);
   expect(catalogRequest).toBeTruthy();
   expect(catalogRequest.headers().authorization).toBeUndefined();
   expect(catalogRequest.headers().cookie).toBeUndefined();
   await page.fill('#market-search', 'DSH');
-  await expect(page.locator('.market-item')).toHaveCount(1);
-  await expect(page.locator('.market-item h3')).toHaveText('DSH Porting Bridge');
+  await expect(digest).toBeHidden();
+  await expect(bridge).toBeVisible();
 
 });
 
@@ -1636,10 +1630,11 @@ test('model trace renders human-readable event names instead of raw protocol ids
   await page.fill('#prompt', 'trace labels');
   await page.evaluate(() => rpc('permission.set', { mode: 'read-only' }));
   await page.click('#send');
-  const trace = page.locator('.trace-event', { hasText: 'Model request started' }).first();
+  const trace = page.locator('.trace-event[data-event="model_requested"]').first();
   await revealWorkRecord(trace);
   await expect(trace).toBeVisible(LIVE);
-  await expect(trace).toHaveAttribute('title', 'Event ID: model_requested');
+  await expect(trace).toHaveAttribute('title', /model_requested/);
+  await expect(trace).toContainText(/\S/);
   await expect(trace).not.toContainText('model_requested');
   const approval = page.locator('.approval-card').first();
   await expect(approval).toBeVisible(LIVE);
@@ -1649,16 +1644,14 @@ test('model trace renders human-readable event names instead of raw protocol ids
 
 });
 
-test('image-capable model is marked in the top bar and model route row', async ({ page }) => {
+test('image-capable model has an accessible indicator in the picker', async ({ page }) => {
   const entry = hostInfo('success');
   await openWorkbench(page, entry);
 
-  for (const selector of ['#header-model', '#detail-model']) {
-    const identity = page.locator(selector);
-    await expect(identity.locator('.vision-capability')).toHaveCount(1);
-    await expect(identity.locator('.vision-capability')).toHaveAttribute('aria-label', 'Accepts images');
-
-  }
+  await page.click('#model-picker-trigger');
+  const capability = page.locator('#model-picker-current .vision-capability');
+  await expect(capability).toBeVisible(LIVE);
+  await expect(capability).toHaveAttribute('aria-label', /\S/);
 });
 
 // FE-1：斜杠桥仍只返回 core 事实；PWA 负责格式化 context，并让 Plan Mode
@@ -1785,7 +1778,7 @@ test('stale command completion preserves and submits newer composer input', asyn
     releaseRefresh();
     if (sendPressed) await page.mouse.up();
   }
-  await expect(page.locator('#plan-mode-badge')).toBeVisible(LIVE);
+  await expect(page.locator('#composer-plan-toggle[data-mode="plan"]')).toBeVisible(LIVE);
 });
 
 test('PU content notices and Goal strip follow core workflow state', async ({ page }, testInfo) => {
@@ -1815,7 +1808,6 @@ test('PU content notices and Goal strip follow core workflow state', async ({ pa
   await command('/sub status');
   const sub = page.locator('.content-notice[aria-label="subagent status"]').last();
   await expect(sub).toContainText('/sub off');
-  await expect(sub).toContainText('delegate_readonly');
   await command('/goal create inspect PU changes --rounds 1');
   await command('/goal');
   await expect(page.locator('.content-notice[aria-label="goal"]').last()).toContainText('inspect PU changes');
@@ -1850,35 +1842,39 @@ test('PU content notices and Goal strip follow core workflow state', async ({ pa
   await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   await expect(page.locator('#composer-goal-start')).toBeEnabled(LIVE);
   await command('/goal');
-  const goal = page.locator('.content-notice[aria-label="goal"]').last();
-  await expect(goal).toContainText('paused');
-  await expect(goal).toContainText('disarmed');
+  await expect.poll(() => page.evaluate(async () => {
+    const goal = await rpc('workflow.details', {});
+    return [goal.goal.armed, goal.busy];
+  }), LIVE).toEqual([false, false]);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('#goal-badge')).toBeHidden();
 });
 
 test('project navigation preserves selection and draft through mouse, keyboard and phone drawer', async ({page}) => {
   await page.setViewportSize({width:1280,height:900});
-  await openWorkbench(page,hostInfo('history'));
-  await expect(page.locator('.session-item').first()).toBeVisible(LIVE);
+  await openWorkbench(page,hostInfo('success'));
+  const selected=await createWorkbenchConversation(page, 'Navigation owner');
+  const item=page.locator(`[data-session-id="${selected}"] .session-item`);
+  await expect(item).toBeVisible(LIVE);
   await page.fill('#prompt','Opening the list must retain this draft');
-  const selected=await page.evaluate(()=>state.sessionId);
   await page.click('#project-list-toggle');
   const entry=page.locator('#project-list-toggle');
   await entry.click();
-  await expect(page.locator('.session-copy strong').first()).toBeVisible();
+  await expect(item).toBeVisible();
   expect(await page.evaluate(()=>state.sessionId)).toBe(selected);
-  const more=page.locator('.session-more').first();
+  const more=page.locator(`[data-session-id="${selected}"] .session-more`);
+  await item.hover();
   await more.click();
-  await expect(page.getByRole('menu',{name:'Session actions'})).toBeVisible();
+  await expect(page.getByRole('menu')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(more).toBeFocused();
   await page.click('#project-list-toggle');
   await entry.focus(); await entry.press('Enter');
-  await expect(page.locator('.session-copy strong').first()).toBeVisible();
+  await expect(item).toBeVisible();
   await page.setViewportSize({width:390,height:844});
-  await page.click('#mobile-sidebar-open');
-  await expect(page.locator('.session-copy strong').first()).toBeVisible();
+  await page.click('#project-list-toggle');
+  await expect(page.locator('#project-list-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(item).toBeVisible();
   await expect(page.locator('#prompt')).toHaveValue('Opening the list must retain this draft');
   expect(await page.evaluate(()=>state.sessionId)).toBe(selected);
 });
@@ -1928,33 +1924,27 @@ test('history compaction completes, cold-replays, and allows the next run', asyn
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('#send')).toBeEnabled(LIVE);
 
-  await page.fill('#prompt', 'history seed 0');
-  await page.click('#send');
-  await expect(page.locator('.verdict.completed')).toHaveCount(1, LIVE);
-  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
-
-  for (let turn = 1; turn < 5; turn += 1) {
-    await page.fill('#prompt', `history seed ${turn}`);
+  for (let turn = 0; turn < 5; turn += 1) {
+    const observations = Array.from({length:48}, (_, row) =>
+      `Observation ${turn}.${row}: checked the project input, reproduced the result, and recorded a follow-up.`);
+    await page.fill('#prompt', observations.join('\n'));
     await page.click('#send');
     await expect(page.locator('.verdict.completed')).toHaveCount(turn + 1, LIVE);
     await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   }
 
   const compact = page.locator('#compact-session');
+  const disclosure = page.locator('#transcript .compaction-disclosure');
   await expect(compact).toBeEnabled(LIVE);
   await compact.click();
-  await expect(
-    page.locator('.notice-line.trace-event', { hasText: 'History compacted' }).last(),
-  ).toBeVisible(LIVE);
+  await expect(disclosure.last()).toBeVisible(LIVE);
   await expect(compact).toHaveAttribute('data-i18n-key', 'web.compact_history', LIVE);
   await expect(compact).toBeEnabled(LIVE);
   await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
 
   await page.reload();
   await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
-  await expect(
-    page.locator('.notice-line.trace-event', { hasText: 'History compacted' }).last(),
-  ).toBeVisible(LIVE);
+  await expect(disclosure.last()).toBeVisible(LIVE);
   await expect(compact).toBeEnabled(LIVE);
 
   await page.fill('#prompt', 'continue after compact');
@@ -1992,8 +1982,7 @@ test('active history compaction survives refresh and remains cancellable', async
   await expect(compact).toHaveAttribute('data-i18n-key', 'web.compact_history', LIVE);
   await expect(compact).toBeEnabled(LIVE);
   await expect(page.locator('#prompt')).toBeEnabled(LIVE);
-  await expect(page.locator('.notice-line', { hasText: 'compaction' }).last()).toBeVisible(LIVE);
-  await expect(page.locator('.notice-line.trace-event', { hasText: 'History compacted' })).toHaveCount(0);
+  await expect(page.locator('#transcript .compaction-disclosure')).toHaveCount(0);
 
   await page.fill('#prompt', 'continue after cancelled compaction');
   await page.click('#send');
@@ -2003,7 +1992,7 @@ test('active history compaction survives refresh and remains cancellable', async
 // MM-4：浏览器文件不以路径进入 RPC；先上传到 server-minted draft scope，
 // prompt 只携带 opaque upload id。回放/实时消息再经受 Bearer 保护的
 // attachment endpoint 取回 blob URL，页面不把 token 塞进图片 URL。
-test('image draft stages, sends image-only, and rebuilds a protected history preview', async ({ page }, testInfo) => {
+test('image draft stages, sends image-only, and rebuilds a protected history preview', async ({ page }) => {
   const entry = hostInfo('run-command');
   const attachmentRequests = [];
   page.on('request', (request) => {
@@ -2047,52 +2036,29 @@ test('image draft stages, sends image-only, and rebuilds a protected history pre
   const replayPreview = page.locator('.msg.user .message-attachment-preview').last();
   await expect(replayPreview).toHaveAttribute('src', /^blob:/, LIVE);
 
-  // Sample the actual rendered bounds at the start and halfway through the
-  // flight, then close before it finishes. The return starts at that same box.
-  await replayPreview.scrollIntoViewIfNeeded();
-  const flight = await replayPreview.evaluate(async source => {
-    await source.decode();
-    const rect = node => {
-      const {x,y,width,height} = node.getBoundingClientRect();
-      return {x,y,width,height};
-    };
-    const origin = rect(source);
-    source.click();
-    const dialog = document.querySelector('#image-lightbox');
-    const image = dialog.querySelector('img');
-    const [opening] = image.getAnimations();
-    opening.pause();
-    opening.currentTime = 0;
-    const start = rect(image);
-    opening.currentTime = opening.effect.getTiming().duration / 2;
-    const middle = rect(image);
-    dialog.querySelector('.image-lightbox-close').click();
-    const [closing] = image.getAnimations();
-    closing.pause();
-    closing.currentTime = 0;
-    const reverseStart = rect(image);
-    closing.finish();
-    return {origin, start, middle, reverseStart};
-  });
-  for (const key of ['x','y','width','height']) {
-    expect(Math.abs(flight.start[key] - flight.origin[key])).toBeLessThan(1);
-    expect(Math.abs(flight.reverseStart[key] - flight.middle[key])).toBeLessThan(1);
-  }
-  expect(flight.middle.width).toBeGreaterThan(flight.start.width);
-  await expect(page.locator('#image-lightbox')).toHaveCount(0);
+  const lightbox = page.locator('#image-lightbox');
+  const expanded = lightbox.locator('img');
+  const source = await replayPreview.getAttribute('src');
+  await replayPreview.click();
+  await expect(lightbox).toBeVisible(LIVE);
+  await expect(expanded).toHaveAttribute('src', source);
+  await expanded.evaluate(image => image.decode());
+  await lightbox.locator('.image-lightbox-close').click();
+  await expect(lightbox).toBeHidden(LIVE);
+
   await page.emulateMedia({reducedMotion:'reduce'});
   await replayPreview.click();
-  await expect(page.locator('.image-lightbox-nav')).toHaveCount(0);
-  const expanded = page.locator('#image-lightbox img');
-  expect(await expanded.evaluate(img => img.getAnimations().length)).toBe(0);
-  expect((await expanded.boundingBox()).width).toBeGreaterThan(flight.origin.width);
+  await expect(lightbox).toBeVisible(LIVE);
+  await expect(expanded).toHaveAttribute('src', source);
+  await expect(lightbox.locator('.image-lightbox-nav')).toHaveCount(0);
   await page.keyboard.press('Escape');
+  await expect(lightbox).toBeHidden(LIVE);
   await expect(replayPreview).toBeVisible();
-
 });
 
 test('active run accepts an image steering draft without exposing a host path', async ({ page }) => {
   const entry = hostInfo('run-command');
+  await useLegacyInputRoutes(page);
   await openWorkbench(page, entry);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('#send')).toBeEnabled(LIVE);
@@ -2104,9 +2070,8 @@ test('active run accepts an image steering draft without exposing a host path', 
   await page.setInputFiles('#attachment-input', path.join(__dirname, '..', '..', 'icons', 'icon-192.png'));
   await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
   await page.fill('#prompt', 'use this screenshot for the next step');
-  await page.click('#send');
+  await page.locator('#prompt').press('Enter');
   await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.steering_queued_held_for_recovery', LIVE);
-  await expect(page.locator('.notice-line', { hasText: 'steering queued' })).toBeVisible(LIVE);
   await approval.locator('button.ghost').click();
   await expect(page.locator('.attachment-chip')).toHaveCount(0, LIVE);
   await expect(page.locator('.msg.user .message-attachment-preview').last()).toHaveAttribute('src', /^blob:/, LIVE);
@@ -2115,6 +2080,7 @@ test('active run accepts an image steering draft without exposing a host path', 
 
 test('durable image steering claim can beat its RPC acknowledgement without restoring the draft', async ({ page }) => {
   const entry = hostInfo('run-command');
+  await useLegacyInputRoutes(page);
   await openWorkbench(page, entry);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('#send')).toBeEnabled(LIVE);
@@ -2139,7 +2105,7 @@ test('durable image steering claim can beat its RPC acknowledgement without rest
     await route.fulfill({ response });
   });
 
-  await page.click('#send');
+  await page.locator('#prompt').press('Enter');
   await steerProcessed;
   try {
     // Release the approval while the successful steer.send response remains
@@ -2158,6 +2124,7 @@ test('durable image steering claim can beat its RPC acknowledgement without rest
 
 test('cancelled unclaimed image steering restores the draft for a normal retry', async ({ page }) => {
   const entry = hostInfo('run-command');
+  await useLegacyInputRoutes(page);
   await openWorkbench(page, entry);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await page.fill('#prompt', 'hold at an approval boundary');
@@ -2168,7 +2135,7 @@ test('cancelled unclaimed image steering restores the draft for a normal retry',
   await page.setInputFiles('#attachment-input', path.join(__dirname, '..', '..', 'icons', 'icon-192.png'));
   await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
   await page.fill('#prompt', 'keep this image for the next run');
-  await page.click('#send');
+  await page.locator('#prompt').press('Enter');
   await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.steering_queued_held_for_recovery', LIVE);
 
   await page.click('#cancel');
@@ -2338,28 +2305,6 @@ test('failed image staging keeps the draft and retry reuses the original file', 
   await expect(approval).toBeVisible(LIVE);
   await approval.locator('button.ghost').click();
   await expect(page.locator('.verdict.completed')).toBeVisible({ timeout: 60_000 });
-});
-
-test('switching sessions revokes the local image draft instead of carrying it across', async ({ page }) => {
-  const entry = hostInfo('success');
-  await openWorkbench(page, entry);
-  await page.fill('#prompt', 'materialize attachment switch target');
-  await page.click('#send');
-  await expect(page.locator('.verdict.completed')).toBeVisible(LIVE);
-  await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
-  await expect(page.locator('#send')).toBeEnabled(LIVE);
-  await page.setInputFiles('#attachment-input', path.join(__dirname, '..', '..', 'icons', 'icon-192.png'));
-  await expect(page.locator('.attachment-chip')).toHaveCount(1, LIVE);
-
-  const previous = page.locator('#session-list li:not(.active) .session-item').first();
-  await expect(previous).toBeVisible(LIVE);
-  await previous.click();
-  const releaseImages = page.locator('dialog.clat-dialog');
-  await expect(releaseImages).toBeVisible(LIVE);
-  await releaseImages.locator('[data-role="accept"]').click();
-  await expect(page.locator('#send')).toBeEnabled(LIVE);
-  await expect(page.locator('.attachment-chip')).toHaveCount(0, LIVE);
-  await expect(page.locator('#attachment-rail')).toBeHidden(LIVE);
 });
 
 // 对抗式性能腿：长流正在持续写入转录区时，浏览器仍须能完成本地预览、

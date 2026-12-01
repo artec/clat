@@ -115,13 +115,17 @@ test('replay staging commits cleanly to target session without corrupting previo
   tracker.onReplayEvent({ type: 'tool_requested', time_ms: 11_300, call: { id: 'b2', name: 'edit_file' } });
   tracker.onReplayEvent({ type: 'tool_finished', time_ms: 12_300, call_id: 'b2', tool: 'edit_file', is_error: false });
   tracker.onReplayEvent({ type: 'turn_ended', time_ms: 15_000, reason: 'completed' });
+  // 10 小时后开启第 2 轮（耗时 3 秒）：回放累计用时只算活跃轮次（5s + 3s = 8s），不计入 10 小时静置间隔。
+  const tenHoursLater = 15_000 + 10 * 3600 * 1000;
+  tracker.onReplayEvent({ type: 'user_message', time_ms: tenHoursLater });
+  tracker.onReplayEvent({ type: 'turn_ended', time_ms: tenHoursLater + 3000, reason: 'completed' });
   tracker.commitReplay('sess-b');
 
   const snapB = tracker.snapshot('sess-b');
   assert.equal(snapB.visible, true);
   assert.equal(snapB.status, 'complete');
   assert.equal(snapB.toolCount, 2);
-  assert.equal(snapB.elapsedMs, 5000);
+  assert.equal(snapB.elapsedMs, 8000);
   assert.equal(snapB.recentTools[0].durationMs, 1000);
 
   // 原会话 A 数据完全未受影响。

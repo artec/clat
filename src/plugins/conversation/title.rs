@@ -349,8 +349,42 @@ fn is_word_internal_char(character: char) -> bool {
         )
 }
 
-fn title_line_content(text: &str) -> &str {
-    unwrap_title(strip_markdown_heading(unwrap_title(text)))
+fn title_line_content(mut text: &str) -> &str {
+    loop {
+        // Unwrap the label first: in "**Title:** **Text**", the outer
+        // asterisks belong to different spans.
+        if let Some(body) = strip_title_label(text) {
+            return unwrap_title(strip_markdown_heading(unwrap_title(body)));
+        }
+        let inner = strip_wrapping_markup(text)
+            .map(str::trim)
+            .unwrap_or_else(|| strip_markdown_heading(text));
+        if inner == text {
+            return text;
+        }
+        text = inner;
+    }
+}
+
+fn strip_title_label(text: &str) -> Option<&str> {
+    let (label, body) = text.split_once([':', '：'])?;
+    let mut label = label.trim_end();
+    let mut body = body.trim_start();
+    if let Some(marker) = ["**", "__", "*", "_", "`"]
+        .into_iter()
+        .find(|marker| label.starts_with(marker))
+    {
+        let inner = label.strip_prefix(marker)?;
+        if let Some(unwrapped) = inner.strip_suffix(marker) {
+            label = unwrapped;
+        } else {
+            label = inner;
+            body = body.strip_prefix(marker)?;
+        }
+    }
+    let label = label.trim();
+    (label.eq_ignore_ascii_case("title") || matches!(label, "标题" | "標題"))
+        .then(|| body.trim_start())
 }
 
 fn unwrap_title(mut text: &str) -> &str {
@@ -500,6 +534,25 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn sanitizer_strips_model_title_labels_before_using_the_title() {
+        for (raw, expected) in [
+            ("**title:** 纳兰词与营救", "纳兰词与营救"),
+            ("### **Title:** **修复登录**", "修复登录"),
+            ("__标题__： 修复 C# 与 foo_bar", "修复 C# 与 foo_bar"),
+            ("\"**Title: Fix login**\"", "Fix login"),
+            ("TITLE: Rust: Keep the colon", "Rust: Keep the colon"),
+            ("**title:**", ""),
+            ("Title case: Fix login", "Title case: Fix login"),
+            (
+                "**title** in a Markdown example",
+                "**title** in a Markdown example",
+            ),
+        ] {
+            assert_eq!(sanitize_title(raw), expected, "{raw:?}");
+        }
     }
 
     #[test]

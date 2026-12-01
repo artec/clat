@@ -4171,6 +4171,5 @@
   "experience.speed_trend_meta": "近 {count} 次 · 均值 {avg} tok/s",
   "experience.speed_trend_point": "#{index} · {tps} tok/s",
   "experience.speed_trend_aria": "近期请求输出速率趋势图",
-  "experience.speed_estimated_badge": "估算",
-  "experience.speed_note": "仪表盘以本会话最高输出速率为 100% 刻度；流式期间实时估算，已落盘响应的速率统计会在重启或重新打开会话时自动恢复。"
+  "experience.speed_estimated_badge": "估算"
 }

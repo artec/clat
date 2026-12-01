@@ -41,8 +41,8 @@ test('review the combined CLAT navigation icon, gear and grouped project convers
   await page.click('#nav-workbench');
   await page.evaluate(() => { state.theme = 'dark'; applyPresentation(); });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.click('#mobile-sidebar-open'); await shot('project-groups-phone');
-  await page.click('#mobile-sidebar-close');
+  await page.click('#project-list-toggle'); await shot('project-groups-phone');
+  await page.click('#project-list-toggle');
   await page.setViewportSize({ width: 1487, height: 1058 });
   await page.click('#project-list-toggle'); await shot('combined-navigation-icon');
 });

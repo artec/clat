@@ -36,7 +36,7 @@ test('same-window projects retain drafts and reconcile late responses with their
       const reply = await fetchBrowserRequest(route);
       issued(); await delayed; await route.fulfill({ response: reply });
     }, { times: 1 });
-    await page.click('#inspector-toggle');
+    await page.locator('.application-toolbar [data-action="inspector"]').click();
     await page.locator('.session-technical > summary').click();
     await page.click('#inspector-refresh');
     await started;
@@ -52,13 +52,14 @@ test('same-window projects retain drafts and reconcile late responses with their
     await expect(page.locator('#prompt')).toHaveValue('second project draft');
     await page.setViewportSize({ width: 1487, height: 1058 });
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
-    await page.click('#inspector-toggle');
+    await page.locator('.application-toolbar [data-action="inspector"]').click();
 
     await page.click('#project-list-toggle');
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.click('#inspector-close');
-    await page.click('#mobile-sidebar-open');
+    await page.click('#project-list-toggle');
+    await expect(page.locator('#project-list-toggle')).toHaveAttribute('aria-expanded', 'true');
 
     await page.reload();
     await expect(page.locator('#project-root')).toHaveText(root, LIVE);
@@ -118,16 +119,17 @@ test('an accepted prompt receipt updates its original project while another proj
   let release;
   try {
     await openWorkbench(page, entry);
-    let committed;
-    const accepted = new Promise(resolve => { committed = resolve; });
+    let accepted;
     const delayed = new Promise(resolve => { release = resolve; });
-    await page.route('**/api/prompt.send', async route => {
+    await page.route('**/api/input.submit', async route => {
       const reply = await fetchBrowserRequest(route);
-      expect(reply.ok()).toBe(true); committed(); await delayed;
+      accepted = await reply.json();
+      await delayed;
       await route.fulfill({ response: reply });
     }, { times: 1 });
     await page.fill('#prompt', 'submitted in the original project');
-    await page.click('#send'); await accepted;
+    await page.click('#send');
+    await expect.poll(() => accepted, LIVE).toMatchObject({ ok: true });
     await page.fill('#prompt', 'new text after submitting');
     const second = await addProject(page, root);
     await page.fill('#prompt', 'independent second project text');
@@ -139,6 +141,8 @@ test('an accepted prompt receipt updates its original project while another proj
     await expect(page.locator('.msg.user')).toContainText('submitted in the original project', LIVE);
     await expect(page.locator('#prompt')).toHaveValue('new text after submitting');
     await expect(page.locator('#send')).toBeEnabled(LIVE);
+    await page.evaluate(() => rpc('run.cancel', {}));
+    await expect(page.locator('#cancel')).toBeHidden(LIVE);
     await page.click(`[data-project-route="${second}"]`);
     await expect(page.locator('#prompt')).toHaveValue('independent second project text');
   } finally { release?.(); fs.rmSync(root, { recursive: true, force: true }); }

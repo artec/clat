@@ -200,16 +200,6 @@ fn view_budget_tokens(
     ) as usize
 }
 
-/// 触发阈值（DSH `thresholdRatio` 默认 0.8，2026-08-19）：估算超过
-/// 窗口的 80% 即压缩、也压回 80% 以下——20% 余量吸收"两次检查之间"
-/// 的单步膨胀（巨量工具结果一次就能吃满贴窗触发的余量），压缩后
-/// 落在阈值之下，不会在窗口边缘反复抖动重压。触发与 `choose_cut`
-/// 的目标同源，保证收敛性同判据。
-#[cfg(test)]
-fn pressure_threshold(budget: Option<usize>) -> Option<usize> {
-    budget.map(|limit| limit * 4 / 5)
-}
-
 /// Read-only pressure advice shares the runtime threshold and manual cut eligibility.
 pub(crate) fn compaction_recommended(
     config: &ModelConfig,
@@ -418,29 +408,22 @@ mod tests {
         assert!(tight >= 2, "a cut must at least leave the last turn");
     }
 
-    /// DSH thresholdRatio（0.8）：阈值 = 预算的 80%，触发与压缩目标同
-    /// 源。pre-fix（阈值 = 全额预算）上：贴窗触发没有余量，两次检查
-    /// 之间的单步膨胀直接撞厂商上限。
+    /// 压缩建议与 `ContextBudget::resolve` 共享余量驱动门槛（1M 窗口默认
+    /// `output_limit=4096` 时触达 95% 上限 `950_000`），仅在越过门槛且存在
+    /// 可压缩历史时推荐压缩。
     #[test]
     fn compaction_advice_requires_pressure_and_compressible_history() {
         let mut config = ModelConfig::default();
         let nodes = nodes_from(&[user("old"), assistant("answer"), user("recent")]);
-        assert!(!compaction_recommended(&config, 900_000, &nodes, None));
+        assert!(!compaction_recommended(&config, 960_000, &nodes, None));
         config.max_context_tokens = Some(1_000_000);
-        assert!(!compaction_recommended(&config, 800_000, &nodes, None));
-        assert!(compaction_recommended(&config, 800_001, &nodes, None));
-        assert!(!compaction_recommended(&config, 900_000, &nodes, Some(1)));
-        assert!(!compaction_recommended(&config, 900_000, &[], None));
-        assert!(!compaction_recommended(&config, 900_000, &nodes[..1], None));
-    }
-
-    #[test]
-    fn pressure_threshold_leaves_headroom_below_the_window() {
-        assert_eq!(pressure_threshold(None), None);
-        assert_eq!(pressure_threshold(Some(1_000_000)), Some(800_000));
-        assert_eq!(pressure_threshold(Some(10)), Some(8));
-        // 向下取整不越界。
-        assert_eq!(pressure_threshold(Some(0)), Some(0));
+        // 旧 80% 线（800_001）在大窗口下不再过早建议压缩，精确在 95% 门槛处触发。
+        assert!(!compaction_recommended(&config, 800_001, &nodes, None));
+        assert!(!compaction_recommended(&config, 950_000, &nodes, None));
+        assert!(compaction_recommended(&config, 950_001, &nodes, None));
+        assert!(!compaction_recommended(&config, 960_000, &nodes, Some(1)));
+        assert!(!compaction_recommended(&config, 960_000, &[], None));
+        assert!(!compaction_recommended(&config, 960_000, &nodes[..1], None));
     }
 }
 

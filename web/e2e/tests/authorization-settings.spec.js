@@ -18,8 +18,11 @@ test('authorization settings are available before choosing a quota-capable model
   await expect(action(providerCard(panel, 'qianwen'), 'sign_in')).toBeEnabled(LIVE);
   await expect(action(providerCard(panel, 'tencent'), 'add_key')).toBeEnabled(LIVE);
   const view = await page.evaluate(() => rpc('quota.authorizations.get', {}));
-  expect(view.providers.map(({provider, configured, allowance}) => [provider, configured, allowance.status]))
-    .toEqual([['qianwen', false, 'needs_auth'], ['tencent', false, 'needs_auth']]);
+  for (const provider of ['qianwen', 'tencent']) {
+    expect(view.providers.find(row => row.provider === provider)).toMatchObject({
+      configured: false, allowance: {status:'needs_auth'},
+    });
+  }
   const afterRemoval = await page.evaluate(async () => {
     await rpc('quota.tencent.key', { secret_id: 'local-fixture-id', secret_key: 'local-fixture-secret' });
     await rpc('quota.authorizations.remove', { provider: 'tencent' });

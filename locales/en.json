@@ -4171,6 +4171,5 @@
   "experience.speed_trend_meta": "Last {count} · avg {avg} tok/s",
   "experience.speed_trend_point": "#{index} · {tps} tok/s",
   "experience.speed_trend_aria": "Recent request output speed chart",
-  "experience.speed_estimated_badge": "est.",
-  "experience.speed_note": "Gauge scales to this session's peak speed (100%). Live streaming uses incremental estimates; settled speeds are folded from the session log and restored on reload or restart."
+  "experience.speed_estimated_badge": "est."
 }

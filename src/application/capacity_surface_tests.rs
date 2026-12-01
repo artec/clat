@@ -30,6 +30,15 @@ fn context_capacity_surfaces_follow_active_model_and_membership_immediately() {
             serde_json::to_value(expected).unwrap(),
             "composer popover must read the current Host model window"
         );
+        let expected_threshold = crate::model::ContextBudget::resolve(&application.model_state().unwrap().0)
+            .ok()
+            .flatten()
+            .map(|b| b.threshold);
+        assert_eq!(
+            stats["context"]["compaction_threshold"],
+            serde_json::to_value(expected_threshold).unwrap(),
+            "conversation.stats must publish the authoritative compaction threshold for UI ring tinting"
+        );
     };
 
     application

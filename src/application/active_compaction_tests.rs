@@ -311,9 +311,15 @@ impl TestModelScript for LongTask {
             reply.text.clear();
             reply.finish_reason = FinishReason::ToolCalls;
             // The failure fixture needs one more main step between the pressure
-            // threshold and hard capacity to exercise both summary attempts.
+            // threshold and hard capacity to exercise both summary attempts,
+            // staying below the 8192-char pruner cutoff and <= 5 groups so
+            // round 2 still hits capacity after sweep.
             let page_bytes = if matches!(self.mode, SummaryMode::Failure) {
-                7600
+                match n {
+                    0 | 1 => 7_600,
+                    2 => 5_000,
+                    _ => 1_600,
+                }
             } else {
                 16000
             };
@@ -363,17 +369,21 @@ fn fixture(
         worker.shutdown().unwrap();
     }
     configure_test_model_with_budget(&app, u32::MAX);
-    let fixed = app.context_snapshot().unwrap().total_estimate;
+    let fixed = app.context_snapshot().unwrap().input_estimate;
+    let output_limit = app.model_state().unwrap().0.output_limit;
     // The failure case must exceed the frozen request limit, not merely the
     // earlier compaction trigger (which includes an extra safety reserve).
     // Leave less history room so a failed summary cannot still fit and allow
     // another main-model step after changes to the fixed tool catalog.
     let history_room = if matches!(mode, SummaryMode::Failure) {
-        8000
+        11_000
     } else {
-        9000
+        12_500
     };
-    configure_test_model_with_budget(&app, u32::try_from((fixed + history_room) * 5 / 4).unwrap());
+    configure_test_model_with_budget(
+        &app,
+        crate::model::ContextBudget::window_for_threshold(fixed + history_room, output_limit),
+    );
     let (mut config, credentials) = app.model_state().unwrap();
     config.run_token_budget = budget;
     app.save_model_state(&config, &credentials).unwrap();
@@ -535,8 +545,15 @@ fn startup_pressure_is_relieved_model_free_and_no_summary_is_charged() {
     configure_test_model_with_budget(&app, u32::MAX);
     run(&mut app, "KEEP_USER_INTENT").expect("seed completed tool exchanges");
     assert_eq!(script.summaries.load(Ordering::SeqCst), 0);
-    let history = app.context_snapshot().unwrap().total_estimate;
-    configure_test_model_with_budget(&app, u32::try_from(history * 11 / 10).unwrap());
+    let input = app.context_snapshot().unwrap().input_estimate;
+    let output_limit = app.model_state().unwrap().0.output_limit;
+    configure_test_model_with_budget(
+        &app,
+        crate::model::ContextBudget::window_for_threshold(
+            input.saturating_sub(256),
+            output_limit,
+        ),
+    );
 
     run(&mut app, "KEEP_USER_INTENT").expect("sweep relieved the startup pressure model-free");
     assert_eq!(
@@ -601,8 +618,12 @@ fn two_images_cross_automatic_compaction_threshold_and_survive_either_outcome() 
             })
             .sum::<u64>();
         let input = app.context_snapshot().unwrap().input_estimate;
-        config.overrides.max_context_tokens =
-            crate::Override::Set(u32::try_from((input + image_tokens / 2) * 5 / 4).unwrap());
+        config.overrides.max_context_tokens = crate::Override::Set(
+            crate::model::ContextBudget::window_for_threshold(
+                input + image_tokens / 2,
+                config.output_limit,
+            ),
+        );
         app.save_model_state(&config, &credentials).unwrap();
         let effective = app.model_state().unwrap().0;
         assert!(effective.capabilities.accepts_image_input());
@@ -1122,8 +1143,15 @@ fn cp4_micro_sweep_clears_old_groups_before_any_paid_summary() {
     run(&mut app, "KEEP_USER_INTENT").expect("seed turns accumulate tool groups");
     // 第二轮：窄窗制造压力——startup/活动维护先清组（旧组 seq < 本轮
     // replay 地板），压力泄到阈下则零付费摘要（摘要到达即 panic）。
-    let history = app.context_snapshot().unwrap().total_estimate;
-    configure_test_model_with_budget(&app, u32::try_from(history * 11 / 10).unwrap());
+    let input = app.context_snapshot().unwrap().input_estimate;
+    let output_limit = app.model_state().unwrap().0.output_limit;
+    configure_test_model_with_budget(
+        &app,
+        crate::model::ContextBudget::window_for_threshold(
+            input.saturating_sub(256),
+            output_limit,
+        ),
+    );
     run(&mut app, "KEEP_USER_INTENT").expect("the sweep absorbs the pressure model-free");
     assert_eq!(
         script.summaries.load(Ordering::SeqCst),
