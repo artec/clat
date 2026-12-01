@@ -10,8 +10,8 @@ test('signed WASM search installs with exact-origin consent, invokes, and uninst
  await openWorkbench(page,hostInfo('plugin-market'));
  await page.click('#nav-extensions');
  await page.click('[data-tab=discover]'); await page.getByRole('button',{name:'Install…',exact:true}).click();
- await expect(page.locator('.plugin-review')).toContainText('Network restricted to:',LIVE);
- await expect(page.locator('.plugin-review')).not.toContainText('Native executable');
+ await expect(page.locator('.plugin-review [data-i18n-key="web.line_network_restricted_to_value"]')).toBeVisible(LIVE);
+ await expect(page.locator('.plugin-review [data-i18n-key="web.native_executable_runs_with_your_user_account_s_file_network_and_process_access_in"]')).toHaveCount(0);
  const install=page.locator('.plugin-review').getByRole('button',{name:'Install',exact:true});
  await expect(install).toBeDisabled();
  await page.getByLabel('DeepSeek API key',{exact:true}).fill('private-fixture-key');
@@ -21,7 +21,7 @@ test('signed WASM search installs with exact-origin consent, invokes, and uninst
  await install.click();expect((await(await committed).json()).ok).toBe(true);
  await page.click('[data-tab=installed]');
  const installed=page.locator(`.plugin-installed [data-plugin-id="${id}"]`);
- await expect(installed).toContainText('Enabled',LIVE);
+ await expect(installed.locator('[data-i18n-key="web.enabled"]')).toBeVisible(LIVE);
  await page.click('#nav-workbench');
  await page.fill('#prompt','perform fixture search');await page.click('#send');
  for (let approval=0;approval<3;approval++) await page.getByRole('button',{name:'Allow',exact:true}).click({timeout:60000});

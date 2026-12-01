@@ -240,7 +240,7 @@ test('F1: an in-flight accounting reply is dropped when the session changes mid-
     await route.continue();
   });
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await page.waitForTimeout(300);
 
   // 切换到 B 会话：replay.begin 清转录 + 新订阅身份（新 session/selection/stream 语义）。
@@ -265,14 +265,14 @@ test('F5: cold reload restores the persistent run terminal state', async ({ page
   await page.fill('#prompt', 'please produce the two artifacts a.md and b.md');
   await page.click('#send');
   await expect(page.locator('.verdict.completed')).toHaveCount(1, LIVE);
-  await expect(page.locator('#run-state')).toContainText('run completed', LIVE);
+  await expect(page.locator('#run-state')).toHaveAttribute('data-i18n-key', 'web.run_completed_send_a_message_to_continue', LIVE);
 
   // 乙方真实宿主复现点：刷新后转录/卡/交代仍在而 #run-state 变空。
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(page.locator('.tool-card')).toHaveCount(5, LIVE);
   await expect(page.locator('.notice-line[aria-label="Unfinished work accounting"]')).toHaveCount(1, LIVE);
-  await expect(page.locator('#run-state')).toContainText('run completed — send a message to continue', LIVE);
+  await expect(page.locator('#run-state')).toHaveAttribute('data-i18n-key', 'web.run_completed_send_a_message_to_continue', LIVE);
 });
 
 // ---------------------------------------------------------------------------
@@ -362,7 +362,7 @@ test('R2F4: a duplicated replay.end while the accounting RPC is pending yields o
     await route.continue();
   });
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await page.waitForTimeout(300);
   // 第二次同键 replay.end（重复通知窗口）。
   const seq = await page.evaluate(() => state.lastTurnEndSeq);
@@ -415,14 +415,14 @@ test('R3F1: a stale accounting reply cleans only its own in-flight slot', async 
   });
   // A：reload 的回放以真实键（宿主 turn seq）发起交代并挂起。
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   for (let i = 0; i < 40 && served < 1; i += 1) await page.waitForTimeout(100);
   expect(seen.length).toBe(1);
   const seq = await page.evaluate(() => state.lastTurnEndSeq);
   // B：selection notice → 真实重连换流；宿主回放以同一真实键再次发起
   // 交代并挂起（replay.begin 已清掉转录，live 交代行不残留）。
   await inject(page, frame('notice', { ctl: { kind: 'selection', payload: {} } }));
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   for (let i = 0; i < 40 && pending.length < 1; i += 1) await page.waitForTimeout(100);
   expect(pending.length).toBe(1);
   expect(seen.length).toBe(2);

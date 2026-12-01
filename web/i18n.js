@@ -80,6 +80,13 @@
       } else existing.get(property).compute = compute;
     } else if(existing.has(property)) existing.get(property).compute = null;
     assign(node,property,value);
+    // B 档（2026-12-01）：i18n 绑定的文本元素公开稳定消息键，作为
+    // e2e 的机器可读状态契约（文案自由改、键即状态）；非动态值清空。
+    // nodeType===1（元素节点）判定避免引用 Element 全局（vm 沙箱兼容）。
+    if (property === 'textContent' && node.nodeType === 1) {
+      if (dynamic && value && typeof value === 'object' && value.key) node.dataset.i18nKey = value.key;
+      else node.removeAttribute('data-i18n-key');
+    }
   }
 
   function applyStatic(root = document) {

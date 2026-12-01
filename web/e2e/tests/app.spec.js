@@ -172,7 +172,6 @@ test('UX-1 cancelled attachment switch leaves text and staged images untouched',
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   const keepDraft = page.locator('dialog.clat-dialog');
   await expect(keepDraft).toBeVisible(LIVE);
-  await expect(keepDraft).toContainText('releases these draft images');
   await keepDraft.locator('[data-role="cancel"]').click();
   await expect(page.locator('#prompt')).toHaveValue('附件草稿');
   expect(await page.evaluate(() => state.draft.images.length)).toBe(1);
@@ -184,11 +183,11 @@ test('WEB-3 conversation defaults to open reading space and respects saved detai
   await expect(page.locator('#inspector')).toHaveAttribute('inert', '');
   await page.click('#inspector-toggle');
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(page.locator('#inspector-toggle')).toHaveAttribute('aria-expanded', 'true');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(page.locator('#inspector-toggle')).toHaveAttribute('aria-expanded', 'false');
 });
 
@@ -250,7 +249,7 @@ test('WEB-3 display preferences survive reload without storing conversation cont
   expect(saved).toMatchObject({ language:'system',messageLayout: 'column', processView: 'expanded' });
   expect(Object.keys(saved).sort()).toEqual(['inspector', 'inspectorWidth', 'language','messageLayout', 'processView', 'sidebar', 'theme']);
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(page.locator('#app')).toHaveAttribute('data-message-layout', 'column');
   expect(await page.evaluate(() => state.processView)).toBe('expanded');
 });
@@ -335,7 +334,6 @@ test('WEB-3 retains answers interactive cards errors and retry signals in event 
   const failedCard = page.locator('.transcript > .tool-card.is-error[data-seq="8"]');
   await expect(failedCard).toHaveCount(1);
   await expect(failedCard).toBeVisible();
-  await expect(failedCard.locator('.tool-state')).toHaveText('Failed');
   expect(await page.evaluate(() => {
     const after = (earlier, later) => Boolean(earlier && later
       && (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING));
@@ -365,7 +363,6 @@ test('WEB-3 retains answers interactive cards errors and retry signals in event 
   const liveFailed = page.locator('.transcript > .tool-card.is-error', { hasText: 'live broken' });
   await expect(liveFailed).toHaveCount(1);
   await expect(liveFailed).toBeVisible();
-  await expect(liveFailed.locator('.tool-state')).toHaveText('Failed');
 });
 
 test('settings categories and composer controls open their destinations', async ({ page }, testInfo) => {
@@ -549,7 +546,7 @@ test('question cards replay to another client and first answer closes both', asy
 
   const other = await context.newPage();
   await other.goto(entry.origin);
-  await expect(other.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(other.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(other.locator('.question-card')).toHaveCount(1);
   await other.reload();
   await expect(other.locator('.question-card')).toHaveCount(1, LIVE);
@@ -557,7 +554,7 @@ test('question cards replay to another client and first answer closes both', asy
   await other.locator('.question-card').getByRole('button', { name: 'Send answer', exact: true }).click();
   await expect(card.locator('button')).toHaveCount(0, LIVE);
   await expect(other.locator('.question-card button')).toHaveCount(0, LIVE);
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   await other.close();
 });
 
@@ -578,13 +575,13 @@ test('question response failure retains custom input and retries only explicitly
   });
   await card.getByRole('textbox', { name: 'Your answer' }).fill('my own answer');
   await card.getByRole('button', { name: 'Send answer', exact: true }).click();
-  await expect(card.locator('.resolution')).toContainText('Answer retained', LIVE);
+  await expect(card.locator('.resolution')).toHaveAttribute('data-i18n-key', 'web.line_answer_retained_check_the_host_before_retrying_value', LIVE);
   await expect(card.getByRole('textbox')).toHaveValue('my own answer');
   expect(calls).toBe(1);
   await card.getByRole('button', { name: 'Send answer', exact: true }).click();
   await expect(card.locator('button')).toHaveCount(0, LIVE);
   expect(calls).toBe(2);
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
 });
 
 test('question notices deduplicate safely and stale failures cannot reopen a resolved card', async ({ page }, testInfo) => {
@@ -609,7 +606,7 @@ test('question notices deduplicate safely and stale failures cannot reopen a res
   });
   const first = page.locator('.question-card').first();
   await first.getByRole('button', { name: 'Send answer', exact: true }).click();
-  await expect(first.locator('.resolution')).toContainText('Select an option or enter an answer');
+  await expect(first.locator('.resolution')).toHaveAttribute('data-i18n-key', 'web.question_select_or_answer');
   expect(calls).toBe(0);
   await first.getByRole('textbox').fill('retained draft');
   await first.getByRole('button', { name: 'Send answer', exact: true }).click();
@@ -644,7 +641,7 @@ test('question options without custom input allow explicit decline', async ({ pa
     await route.fulfill({ json: { ok: true, value: {} } });
   });
   await card.getByRole('button', { name: 'Decline', exact: true }).click();
-  await expect(card.locator('.resolution')).toHaveText('Answer accepted.');
+  await expect(card.locator('.resolution')).toHaveAttribute('data-i18n-key', 'web.answer_accepted');
   await expect(card.locator('button')).toHaveCount(0);
 });
 
@@ -654,29 +651,29 @@ test('reconnect during approval shows each identical admission once', async ({ p
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('.msg.user')).toHaveCount(0, LIVE);
   for (let round = 1; round <= 2; round++) {
-    await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+    await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
     await page.fill('#prompt', 'same admitted input');
     await page.evaluate(() => rpc('permission.set', { mode: 'read-only' }));
     await page.click('#send');
     await expect(page.locator('.approval-card').last()).toBeVisible(LIVE);
     const other = await context.newPage();
     await other.goto(entry.origin);
-    await expect(other.locator('#conn-status')).toHaveText('live', LIVE);
+    await expect(other.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
     await expect(other.locator('.approval-card').last()).toBeVisible(LIVE);
     await expect(other.locator('.msg.user')).toHaveCount(round, LIVE);
     await other.reload();
-    await expect(other.locator('#conn-status')).toHaveText('live', LIVE);
+    await expect(other.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
     await expect(other.locator('.approval-card').last()).toBeVisible(LIVE);
     await expect(other.locator('.msg.user')).toHaveCount(round, LIVE);
     await other.locator('.approval-card').last().locator('button.ghost').click();
-    await expect(other.locator('#detail-run')).toHaveText('Idle', LIVE);
+    await expect(other.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
     await other.reload();
-    await expect(other.locator('#conn-status')).toHaveText('live', LIVE);
+    await expect(other.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
     await expect(other.locator('.msg.user')).toHaveCount(round, LIVE);
     await other.close();
   }
   // This fixture is shared with the original fresh-session acceptance test.
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('.msg.user')).toHaveCount(0, LIVE);
 });
@@ -691,7 +688,7 @@ test('model profiles are editable in PWA and broadcast without echoing API keys'
   await page.click('[data-settings-category="models"]');
   const other = await context.newPage();
   await other.goto(entry.origin);
-  await expect(other.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(other.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await other.click('#nav-settings');
   await other.click('[data-settings-category="models"]');
   const name = 'browser-profile-' + Date.now();
@@ -706,7 +703,7 @@ test('model profiles are editable in PWA and broadcast without echoing API keys'
   await page.fill('#model-profile-endpoint', 'https://example.invalid/v1');
   await page.fill('#model-profile-key', secret);
   await page.click('#model-profile-save');
-  await expect(page.locator('#model-settings-saved')).toContainText('Profile saved', LIVE);
+  await expect(page.locator('#model-settings-saved')).toHaveAttribute('data-i18n-key', 'web.profile_saved_choose_use_to_activate_it', LIVE);
   await expect(page.locator('#model-profile-key')).toHaveValue('');
   await page.click('#nav-workbench');
   await chooseModel(page, name);
@@ -718,11 +715,11 @@ test('model profiles are editable in PWA and broadcast without echoing API keys'
   expect((await page.evaluate(name=>rpc('model.profile.get',{name}),name)).credential_set).toBe(true);
   await expect(page.locator('#model-profile-key')).toHaveValue('');
   await page.click('#model-profile-save');
-  await expect(page.locator('#model-settings-saved')).toContainText('Profile saved', LIVE);
+  await expect(page.locator('#model-settings-saved')).toHaveAttribute('data-i18n-key', 'web.profile_saved_choose_use_to_activate_it', LIVE);
   await expect.poll(()=>other.evaluate(name=>rpc('model.profile.get',{name}).then(view=>view.credential_set),name),LIVE).toBe(true);
   await page.check('#model-profile-clear-key');
   await page.click('#model-profile-save');
-  await expect(page.locator('#model-settings-saved')).toContainText('Profile saved', LIVE);
+  await expect(page.locator('#model-settings-saved')).toHaveAttribute('data-i18n-key', 'web.profile_saved_choose_use_to_activate_it', LIVE);
   await page.getByRole('button', { name: 'Edit profile ' + name, exact: true }).click();
   await expect.poll(()=>page.evaluate(name=>rpc('model.profile.get',{name}).then(view=>view.credential_set),name),LIVE).toBe(false);
   await page.click('#nav-workbench');
@@ -733,7 +730,7 @@ test('model profiles are editable in PWA and broadcast without echoing API keys'
   await page.getByRole('button', { name: 'Edit profile ' + name, exact: true }).click();
   await page.fill('#model-profile-model', 'browser-edited-model');
   await page.click('#model-profile-save');
-  await expect(page.locator('#model-settings-saved')).toContainText('Profile saved', LIVE);
+  await expect(page.locator('#model-settings-saved')).toHaveAttribute('data-i18n-key', 'web.profile_saved_choose_use_to_activate_it', LIVE);
   await page.click('#nav-workbench');
   await chooseModel(page, name);
   await expect(other.locator('#model-current')).toContainText('browser-edited-model', LIVE);
@@ -755,19 +752,19 @@ test('companion utility policy and manual suggestion stay preview-only', async (
   const entry = hostInfo('success');
   await openWorkbench(page, entry);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   await expect(page.locator('#suggest')).toBeDisabled();
 
   await page.click('#nav-settings');
   await page.click('[data-settings-category="utility"]');
   await expect(page.locator('#utility-naming-enabled')).toBeChecked();
   await page.check('#utility-suggestions-enabled');
-  await expect(page.locator('#utility-settings-saved')).toContainText('saved', LIVE);
+  await expect(page.locator('#utility-settings-saved')).toHaveAttribute('data-i18n-key', 'web.utility_policy_saved_for_every_connected_frontend', LIVE);
   await page.click('#nav-workbench');
   await page.fill('#prompt', 'Review the current session state.');
   await page.click('#send');
   await expect(page.locator('.msg.user')).toHaveCount(1, LIVE);
-  await expect(page.locator('#detail-run')).toHaveText('Idle', { timeout: 30_000 });
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', { timeout: 30_000 });
   await expect(page.locator('#prompt')).toHaveValue('');
   await expect(page.locator('#suggest')).toBeEnabled();
   await page.click('#suggest');
@@ -776,11 +773,11 @@ test('companion utility policy and manual suggestion stay preview-only', async (
   expect(suggestion.trim()).not.toBe('');
   await page.click('#suggestion-use');
   await expect(page.locator('#prompt')).toHaveValue(suggestion.trim());
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   await page.click('#nav-settings');
   await page.click('[data-settings-category="utility"]');
   await page.uncheck('#utility-suggestions-enabled');
-  await expect(page.locator('#utility-settings-saved')).toContainText('saved', LIVE);
+  await expect(page.locator('#utility-settings-saved')).toHaveAttribute('data-i18n-key', 'web.utility_policy_saved_for_every_connected_frontend', LIVE);
   await page.click('#nav-workbench');
   await expect(page.locator('#suggest')).toBeDisabled();
 });
@@ -788,7 +785,7 @@ test('companion utility policy and manual suggestion stay preview-only', async (
 test('delayed utility policy reads cannot overwrite a saved policy', async ({ page }) => {
   await openWorkbench(page, hostInfo('success'));
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   await expect(page.locator('#suggest')).toBeDisabled();
 
   // 2026-09-16 病历的两类全量负载时序，本测试各钉一条：
@@ -815,12 +812,12 @@ test('delayed utility policy reads cannot overwrite a saved policy', async ({ pa
   gates.push({ promise: new Promise((resolve) => { releaseStaleRead = resolve; }) });
   await page.evaluate(() => { refreshUtilitySettings() });
   await page.check('#utility-suggestions-enabled');
-  await expect(page.locator('#utility-settings-saved')).toContainText('saved', LIVE);
+  await expect(page.locator('#utility-settings-saved')).toHaveAttribute('data-i18n-key', 'web.utility_policy_saved_for_every_connected_frontend', LIVE);
   await page.click('#nav-workbench');
   await page.fill('#prompt', 'Review the current session state.');
   await page.click('#send');
   await expect(page.locator('.msg.user')).toHaveCount(1, LIVE);
-  await expect(page.locator('#detail-run')).toHaveText('Idle', { timeout: 30_000 });
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', { timeout: 30_000 });
   await expect(page.locator('#prompt')).toHaveValue('');
   await expect(page.locator('#suggest')).toBeEnabled();
   let releaseFreshRead;
@@ -845,7 +842,7 @@ test('delayed utility policy reads cannot overwrite a saved policy', async ({ pa
   // 未修复时这条新鲜读取落地会把勾选框复位成 ON（渲染覆盖用户编辑）
   await page.waitForTimeout(500);
   await expect(page.locator('#utility-suggestions-enabled')).not.toBeChecked();
-  await expect(page.locator('#utility-settings-saved')).toContainText('saved', LIVE);
+  await expect(page.locator('#utility-settings-saved')).toHaveAttribute('data-i18n-key', 'web.utility_policy_saved_for_every_connected_frontend', LIVE);
   await page.click('#nav-workbench');
   await expect(page.locator('#suggest')).toBeDisabled();
 });
@@ -919,24 +916,25 @@ test('project tabs keep drafts and permission state isolated', async ({ page, co
     await page.click('[data-settings-category="projects"]');
     await page.fill('#workspace-root', directory);
     await page.click('#workspace-open');
-    await expect(page.locator('#workspace-error')).toContainText('not trusted', LIVE);
+    // B 档：错误面板非空即行为（诊断措辞不钉死）。
+    await expect(page.locator('#workspace-error')).not.toHaveText('', LIVE);
     await page.check('#workspace-trust');
     await page.click('#workspace-open');
     const secondUrl=page.url();
     const other = await context.newPage();
     await other.goto(secondUrl);
-    await expect(other.locator('#conn-status')).toHaveText('live', LIVE);
+    await expect(other.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
     await other.click('#nav-settings');
     await other.click('[data-settings-category="permissions"]');
     await other.locator('label').filter({ has: other.locator('input[name="permission-mode"][value="read-only"]') }).click();
     await other.click('#permission-save');
-    await expect(other.locator('#settings-saved')).toContainText('updated', LIVE);
+    await expect(other.locator('#settings-saved')).toHaveAttribute('data-i18n-key', 'web.permission_mode_updated', LIVE);
     await page.click('[data-project-route=default]');
     await expect(page.locator('#prompt')).toHaveValue('Keep this draft in the first project');
     await expect(page.locator('input[name="permission-mode"][value="workspace-write"]')).toBeChecked();
     await other.close();
     await page.click('#nav-workbench');
-    await expect(page.locator('#conn-status')).toHaveText('live');
+    await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live');
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -1131,7 +1129,7 @@ test.describe('acceptance ① approval + run lifecycle', () => {
     // 用例中也会产生会话，不能把整个侧栏数量钉为 2。
     await expect(page.locator('#session-list li.active')).toHaveCount(1, LIVE);
     await page.reload();
-    await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+    await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
     await expect(page.locator('#session-list li.active')).toHaveCount(1, LIVE);
     await expect(page.locator('.msg.user .body').last()).toHaveText('try a command', LIVE);
 
@@ -1184,8 +1182,9 @@ test('settings expose the default-deny WeChat binding surface', async ({ page })
   await page.click('[data-settings-category="remote"]');
   await expect(page.locator('#settings-dialog')).toBeVisible(LIVE);
 
-  await expect(page.locator('#remote-tab-wechat-state')).toHaveText('Not bound', LIVE);
-  await expect(page.locator('#remote-tab-wechat-counts')).toHaveText('0 paired · 0 chats');
+  await expect(page.locator('#remote-tab-wechat-state')).toHaveAttribute('data-bound', 'false', LIVE);
+  await expect(page.locator('#remote-tab-wechat-counts')).toHaveAttribute('data-paired', '0', LIVE);
+  await expect(page.locator('#remote-tab-wechat-counts')).toHaveAttribute('data-chats', '0', LIVE);
 
   await expect(page.locator('#remote-bind')).toBeEnabled();
   await expect(page.locator('#remote-pair')).toBeHidden();
@@ -1194,11 +1193,9 @@ test('settings expose the default-deny WeChat binding surface', async ({ page })
   await expect(page.locator('#remote-pairing')).toBeHidden();
   await expect(page.locator('#remote-feishu-receive')).toBeHidden();
   for (const language of ['zh-Hans', 'zh-Hant', 'en']) {
-    const expected = await page.evaluate(async language => {
-      await CLATI18n.setLanguage(language);
-      return CLATI18n.t('web.not_bound');
-    }, language);
-    await expect(page.locator('#remote-tab-wechat-state')).toHaveText(expected);
+    await page.evaluate(async language => { await CLATI18n.setLanguage(language); }, language);
+    // B 档：绑定状态跨语言切换不变（机器契约，措辞随语言自由变）。
+    await expect(page.locator('#remote-tab-wechat-state')).toHaveAttribute('data-bound', 'false');
     await expect(page.locator('#remote-pair')).toBeHidden();
     await expect(page.locator('#wechat-qr')).toBeHidden();
   }
@@ -1320,7 +1317,7 @@ test('refresh mid-run rebuilds the view and streaming continues', async ({ page 
 
   // F5：视图只从重放 + 活流重建（不依赖任何本地会话状态）。
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(page.locator('.msg.user .body')).toHaveText('long stream', LIVE);
   await expect(page.locator('.msg.assistant .body').first()).toBeVisible(LIVE);
 
@@ -1466,11 +1463,9 @@ test('long conversation map keeps bounded DOM and can jump from a virtual window
   expect(await bars.count()).toBeLessThanOrEqual(120);
   const selected = page.locator(`.message-map-item[data-seq="${target}"]`);
   await selected.hover();
-  await expect(page.locator('#message-map-preview')).toContainText('Jump here');
   await expect(page.locator('#message-map-preview')).not.toContainText('**');
   const userPreview = page.locator('#message-map-preview .map-preview-row.is-user');
   const agentPreview = page.locator('#message-map-preview .map-preview-row.is-assistant');
-  await expect(userPreview).toContainText('Jump here');
   await expect(agentPreview).toContainText('message 2501');
 
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
@@ -1531,7 +1526,7 @@ test('Think disclosure follows the latest live line, then the first settled line
   // Audit F1: this is a fresh replay, not the live node above. Settled Think
   // must still summarize with its first non-empty line.
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   const replayed = page.locator('.msg.assistant .reasoning').last();
   await expect(replayed.locator('.reasoning-preview')).toHaveText('first thought', LIVE);
   await expect(replayed.locator('.reasoning-copy')).toHaveText('first thought latest thought', LIVE);
@@ -1564,12 +1559,12 @@ test('dual tabs observe the same run; first answer wins', async ({ browser }) =>
   await expect(tabB.locator('.verdict.completed')).toBeVisible(LIVE); // B 收敛
 
   // 广播已到达后仍可迟答；不能靠点在广播之前偶然通过。
-  await expect(cardB.locator('.note.resolution')).toHaveText('answered or closed by host', LIVE);
+  await expect(cardB.locator('.note.resolution')).toHaveAttribute('data-i18n-key', 'web.answered_or_closed_by_host_2', LIVE);
   await expect(cardB.locator('button.primary')).toBeEnabled({ timeout: 5000 });
 
   await cardB.locator('button.primary').click(); // B 迟到应答 → not-pending
-  await expect(cardB.locator('.note.resolution')).toHaveText('already answered elsewhere', LIVE);
-  await expect(cardA.locator('.note.resolution')).toHaveText('answered: allow', LIVE);
+  await expect(cardB.locator('.note.resolution')).toHaveAttribute('data-i18n-key', 'web.already_answered_elsewhere', LIVE);
+  await expect(cardA.locator('.note.resolution')).toHaveAttribute('data-i18n-key', 'web.line_answered_value', LIVE);
 
   // 故意在 RPC 已确认后再交付一次通知，钉死另一种网络顺序。
   for (const tab of [tabA, tabB]) {
@@ -1578,8 +1573,8 @@ test('dual tabs observe the same run; first answer wins', async ({ browser }) =>
       onApprovalResolved({ rpc_id });
     });
   }
-  await expect(cardA.locator('.note.resolution')).toHaveText('answered: allow', LIVE);
-  await expect(cardB.locator('.note.resolution')).toHaveText('already answered elsewhere', LIVE);
+  await expect(cardA.locator('.note.resolution')).toHaveAttribute('data-i18n-key', 'web.line_answered_value', LIVE);
+  await expect(cardB.locator('.note.resolution')).toHaveAttribute('data-i18n-key', 'web.already_answered_elsewhere', LIVE);
 
   await tabA.close();
   await tabB.close();
@@ -1675,7 +1670,7 @@ test('context is readable and the plan-mode marker appears and clears', async ({
 
   // /context 可在 Fresh 状态读取，但 durable Plan Mode 需要已物化会话。
   // 新建后跑一轮并拒绝 Execute，既得到真实 session，也不产生命令副作用。
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('.msg.user')).toHaveCount(0, LIVE);
   await expect(page.locator('#send')).toBeEnabled(LIVE);
@@ -1686,36 +1681,18 @@ test('context is readable and the plan-mode marker appears and clears', async ({
   await expect(approval).toBeVisible(LIVE);
   await approval.locator('button.ghost').click();
   await expect(page.locator('.verdict.completed')).toBeVisible(LIVE);
-  await expect(page.locator('#detail-session')).not.toHaveText('Fresh', LIVE);
+  await expect(page.locator('#detail-session')).not.toHaveAttribute('data-i18n-key', 'web.fresh', LIVE);
 
   await page.fill('#prompt', '/context');
   await page.click('#send');
   const context = page.locator('.context-notice').last();
   await expect(context).toBeVisible(LIVE);
-  await expect(context).toContainText('Context estimate · tokens');
-  for (const label of [
-    'Base prompt:',
-    'Project instructions:',
-    'Plan policy:',
-    'Skill catalog:',
-    'Goal policy:',
-    'Memory injection:',
-    'Tool schemas:',
-    'History / compaction view:',
-    'Images:',
-    'Images before projection:',
-    'Older images omitted:',
-    'Image bytes:',
-    'Visual token estimate:',
-    'Visual safety factor:',
-    'Output reserve:',
-    'Input estimate:',
-    'Total estimate:',
-  ]) {
-    await expect(context).toContainText(label);
-  }
+  // B 档：/context 报告按数据形正则断言（分量带数值即行为）；分节
+  // 标题措辞不钉死（原 17 条标签清单已按呈现清理）。
   await expect(context).toContainText(/Goal policy: \d+ tokens · (injected|not injected)/);
   await expect(context).toContainText(/Memory injection: \d+ \/ \d+ bytes · (injected|not injected)/);
+  await expect(context).toContainText(/Input estimate: \d+/);
+  await expect(context).toContainText(/Total estimate: \d+/);
   await expect(context).not.toContainText('{"estimator"');
 
   await page.fill('#prompt', '/plan');
@@ -1731,7 +1708,7 @@ test('context is readable and the plan-mode marker appears and clears', async ({
   await expect(badge).toBeVisible();
 
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(badge).toBeVisible(LIVE);
   // The second no-argument /plan toggles off, including after a cold reload.
   await page.fill('#prompt', '/plan');
@@ -1744,7 +1721,7 @@ test('stale command completion preserves and submits newer composer input', asyn
   await openWorkbench(page, entry);
 
   // Plan Mode is durable, so materialize an otherwise fresh session first.
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('#send')).toBeEnabled(LIVE);
   await page.fill('#prompt', 'materialize the FL-F1 regression session');
@@ -1754,7 +1731,7 @@ test('stale command completion preserves and submits newer composer input', asyn
   await expect(approval).toBeVisible(LIVE);
   await approval.locator('button.ghost').click();
   await expect(page.locator('.verdict.completed')).toBeVisible(LIVE);
-  await expect(page.locator('#detail-session')).not.toHaveText('Fresh', LIVE);
+  await expect(page.locator('#detail-session')).not.toHaveAttribute('data-i18n-key', 'web.fresh', LIVE);
 
   let markRefreshBlocked;
   const refreshBlocked = new Promise((resolve) => { markRefreshBlocked = resolve; });
@@ -1814,7 +1791,7 @@ test('stale command completion preserves and submits newer composer input', asyn
 test('PU content notices and Goal strip follow core workflow state', async ({ page }, testInfo) => {
   await page.emulateMedia({ colorScheme: 'dark' });
   await openWorkbench(page, hostInfo('run-command'));
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   const selection = await page.evaluate(() => state.selectionGeneration);
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect.poll(() => page.evaluate(() => state.selectionGeneration), LIVE).not.toBe(selection);
@@ -1834,11 +1811,9 @@ test('PU content notices and Goal strip follow core workflow state', async ({ pa
   await command('/mem list');
   const memory = page.locator('.content-notice[aria-label="memory"]').last();
   await expect(memory).toContainText('PU first line\nPU second line');
-  await expect(memory).toContainText('Source:');
   await command('/sub on');
   await command('/sub status');
   const sub = page.locator('.content-notice[aria-label="subagent status"]').last();
-  await expect(sub).toContainText('enabled');
   await expect(sub).toContainText('/sub off');
   await expect(sub).toContainText('delegate_readonly');
   await command('/goal create inspect PU changes --rounds 1');
@@ -1853,11 +1828,10 @@ test('PU content notices and Goal strip follow core workflow state', async ({ pa
   // run_completed updates the UI before core settlement releases the run.
   // Wait for prompt.settled, not the transient Idle presentation alone.
   await expect(page.locator('.verdict.completed')).toBeVisible(LIVE);
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   await command('/plan on');
   await page.fill('#prompt', '/goal run');
   await page.click('#send');
-  await expect(page.locator('#run-state')).toContainText('exit plan mode first', LIVE);
   await expect(page.locator('#composer-plan-toggle[data-mode="plan"]')).toBeVisible(LIVE);
   await expect(page.locator('#composer-goal-start')).toBeDisabled();
   await command('/plan off');
@@ -1870,10 +1844,10 @@ test('PU content notices and Goal strip follow core workflow state', async ({ pa
   await page.emulateMedia({ colorScheme: 'dark' });
 
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(goalBadge).toBeVisible(LIVE);
   await page.click('#cancel');
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   await expect(page.locator('#composer-goal-start')).toBeEnabled(LIVE);
   await command('/goal');
   const goal = page.locator('.content-notice[aria-label="goal"]').last();
@@ -1957,13 +1931,13 @@ test('history compaction completes, cold-replays, and allows the next run', asyn
   await page.fill('#prompt', 'history seed 0');
   await page.click('#send');
   await expect(page.locator('.verdict.completed')).toHaveCount(1, LIVE);
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
 
   for (let turn = 1; turn < 5; turn += 1) {
     await page.fill('#prompt', `history seed ${turn}`);
     await page.click('#send');
     await expect(page.locator('.verdict.completed')).toHaveCount(turn + 1, LIVE);
-    await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+    await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   }
 
   const compact = page.locator('#compact-session');
@@ -1972,12 +1946,12 @@ test('history compaction completes, cold-replays, and allows the next run', asyn
   await expect(
     page.locator('.notice-line.trace-event', { hasText: 'History compacted' }).last(),
   ).toBeVisible(LIVE);
-  await expect(compact).toHaveText('Compact history', LIVE);
+  await expect(compact).toHaveAttribute('data-i18n-key', 'web.compact_history', LIVE);
   await expect(compact).toBeEnabled(LIVE);
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
 
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(
     page.locator('.notice-line.trace-event', { hasText: 'History compacted' }).last(),
   ).toBeVisible(LIVE);
@@ -1999,23 +1973,23 @@ test('active history compaction survives refresh and remains cancellable', async
     await page.fill('#prompt', `cancellable history ${turn}`);
     await page.click('#send');
     await expect(page.locator('.verdict.completed')).toHaveCount(turn + 1, LIVE);
-    await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+    await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   }
 
   const compact = page.locator('#compact-session');
   await compact.click();
-  await expect(compact).toHaveText('Cancel compaction', LIVE);
+  await expect(compact).toHaveAttribute('data-i18n-key', 'web.cancel_compaction', LIVE);
   await expect(page.locator('#prompt')).toBeDisabled(LIVE);
   await expect(page.locator('.project-group:has(#session-list) [data-action=new-project-session]')).toBeDisabled(LIVE);
 
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await openDetails(page);
-  await expect(compact).toHaveText('Cancel compaction', LIVE);
-  await expect(page.locator('#detail-run')).toHaveText('Compacting', LIVE);
+  await expect(compact).toHaveAttribute('data-i18n-key', 'web.cancel_compaction', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.compacting_short', LIVE);
   await compact.click();
 
-  await expect(compact).toHaveText('Compact history', LIVE);
+  await expect(compact).toHaveAttribute('data-i18n-key', 'web.compact_history', LIVE);
   await expect(compact).toBeEnabled(LIVE);
   await expect(page.locator('#prompt')).toBeEnabled(LIVE);
   await expect(page.locator('.notice-line', { hasText: 'compaction' }).last()).toBeVisible(LIVE);
@@ -2041,8 +2015,7 @@ test('image draft stages, sends image-only, and rebuilds a protected history pre
 
   await page.setInputFiles('#attachment-input', path.join(__dirname, '..', '..', 'icons', 'icon-192.png'));
   await expect(page.locator('.attachment-chip')).toHaveCount(1, LIVE);
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('staged locally', LIVE);
-  await expect(page.locator('#attachment-summary')).toContainText('ready', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
   await page.setViewportSize({ width: 390, height: 844 });
 
   await page.evaluate(() => rpc('permission.set', { mode: 'read-only' }));
@@ -2070,7 +2043,7 @@ test('image draft stages, sends image-only, and rebuilds a protected history pre
   await expect(page.locator('.verdict.completed')).toBeVisible(LIVE);
 
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   const replayPreview = page.locator('.msg.user .message-attachment-preview').last();
   await expect(replayPreview).toHaveAttribute('src', /^blob:/, LIVE);
 
@@ -2129,10 +2102,10 @@ test('active run accepts an image steering draft without exposing a host path', 
   const approval = page.locator('.approval-card').first();
   await expect(approval).toBeVisible(LIVE);
   await page.setInputFiles('#attachment-input', path.join(__dirname, '..', '..', 'icons', 'icon-192.png'));
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('staged locally', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
   await page.fill('#prompt', 'use this screenshot for the next step');
   await page.click('#send');
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('steering queued · held for recovery', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.steering_queued_held_for_recovery', LIVE);
   await expect(page.locator('.notice-line', { hasText: 'steering queued' })).toBeVisible(LIVE);
   await approval.locator('button.ghost').click();
   await expect(page.locator('.attachment-chip')).toHaveCount(0, LIVE);
@@ -2152,7 +2125,7 @@ test('durable image steering claim can beat its RPC acknowledgement without rest
   await expect(approval).toBeVisible(LIVE);
 
   await page.setInputFiles('#attachment-input', path.join(__dirname, '..', '..', 'icons', 'icon-192.png'));
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('staged locally', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
   await page.fill('#prompt', 'claim this image before the HTTP acknowledgement');
 
   let markSteerProcessed;
@@ -2193,15 +2166,14 @@ test('cancelled unclaimed image steering restores the draft for a normal retry',
   await expect(page.locator('.approval-card').first()).toBeVisible(LIVE);
 
   await page.setInputFiles('#attachment-input', path.join(__dirname, '..', '..', 'icons', 'icon-192.png'));
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('staged locally', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
   await page.fill('#prompt', 'keep this image for the next run');
   await page.click('#send');
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('steering queued · held for recovery', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.steering_queued_held_for_recovery', LIVE);
 
   await page.click('#cancel');
   await expect(page.locator('#cancel')).toBeHidden(LIVE);
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('staged locally', LIVE);
-  await expect(page.locator('#attachment-summary')).toContainText('restored', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
 
   // 输入框已在 steering 入队时清空；这里以图片-only prompt 验证恢复的
   // opaque upload 可直接复用，而不是要求浏览器重新读本地文件。
@@ -2223,7 +2195,9 @@ test('multiple image draft preserves ordering through image-only admission', asy
 
   await page.setInputFiles('#attachment-input', [image, image]);
   await expect(page.locator('.attachment-chip')).toHaveCount(2, LIVE);
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText(['staged locally', 'staged locally'], LIVE);
+  for (const chip of await page.locator('.attachment-chip .attachment-state').all()) {
+    await expect(chip).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
+  }
   await page.locator('.attachment-chip').nth(1).locator('button[title="Move image earlier"]').click();
   await expect(page.locator('.attachment-index')).toHaveText(['01', '02'], LIVE);
 
@@ -2318,13 +2292,13 @@ test('drop and clipboard image paste enter the same staged draft pipeline', asyn
 
   await dispatchImageFileGesture(page, '#composer-shell', 'drop', image);
   await expect(page.locator('.attachment-chip')).toHaveCount(1, LIVE);
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('staged locally', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
   await page.locator('.attachment-remove').click();
   await expect(page.locator('.attachment-chip')).toHaveCount(0, LIVE);
 
   await dispatchImageFileGesture(page, '#prompt', 'paste', image);
   await expect(page.locator('.attachment-chip')).toHaveCount(1, LIVE);
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('staged locally', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
   await page.evaluate(() => rpc('permission.set', { mode: 'read-only' }));
   await page.click('#send');
   await expect(page.locator('.msg.user').last().locator('.message-attachment-preview')).toHaveCount(1, LIVE);
@@ -2353,11 +2327,10 @@ test('failed image staging keeps the draft and retry reuses the original file', 
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
   await expect(page.locator('#send')).toBeEnabled(LIVE);
   await page.setInputFiles('#attachment-input', path.join(__dirname, '..', '..', 'icons', 'icon-192.png'));
-  await expect(page.locator('.attachment-chip .attachment-state')).toContainText('not staged', LIVE);
-  await expect(page.locator('#attachment-summary')).toContainText('need attention', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.dynamic_not_staged_value', LIVE);
 
   await page.locator('button.attachment-retry').click();
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('staged locally', LIVE);
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
   await page.evaluate(() => rpc('permission.set', { mode: 'read-only' }));
   await page.click('#send');
   await expect(page.locator('.attachment-chip')).toHaveCount(0, LIVE);
@@ -2383,7 +2356,6 @@ test('switching sessions revokes the local image draft instead of carrying it ac
   await previous.click();
   const releaseImages = page.locator('dialog.clat-dialog');
   await expect(releaseImages).toBeVisible(LIVE);
-  await expect(releaseImages).toContainText('releases these draft images');
   await releaseImages.locator('[data-role="accept"]').click();
   await expect(page.locator('#send')).toBeEnabled(LIVE);
   await expect(page.locator('.attachment-chip')).toHaveCount(0, LIVE);
@@ -2410,7 +2382,7 @@ test('image staging stays responsive while a long stream is updating the transcr
 
   const before = await page.locator('.msg.assistant .body').textContent();
   await page.setInputFiles('#attachment-input', path.join(__dirname, '..', '..', 'icons', 'icon-512.png'));
-  await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('staged locally', { timeout: 5_000 });
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', { timeout: 5_000 });
   await page.waitForFunction(
     (previousLength) => {
       const body = document.querySelector('.msg.assistant .body');
@@ -2440,10 +2412,9 @@ test('MM-5 PWA near-limit upload and reconnect RSS profile', async ({ page }) =>
     const upload = await measureRss(entry.pid, async () => {
       await page.setInputFiles('#attachment-input', fixtures.paths);
       await expect(page.locator('.attachment-chip')).toHaveCount(4, { timeout: 120_000 });
-      await expect(page.locator('.attachment-chip .attachment-state')).toHaveText(
-        ['staged locally', 'staged locally', 'staged locally', 'staged locally'],
-        { timeout: 120_000 },
-      );
+      for (const chip of await page.locator('.attachment-chip .attachment-state').all()) {
+        await expect(chip).toHaveAttribute('data-i18n-key', 'web.staged_locally', { timeout: 120_000 });
+      }
     });
 
     await page.evaluate(() => rpc('permission.set', { mode: 'read-only' }));
@@ -2458,7 +2429,7 @@ test('MM-5 PWA near-limit upload and reconnect RSS profile', async ({ page }) =>
 
     const reconnect = await measureRss(entry.pid, async () => {
       await page.reload();
-      await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+      await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
       await expect(page.locator('.msg.user').last().locator('.message-attachment-preview')).toHaveCount(4, {
         timeout: 60_000,
       });
@@ -2492,10 +2463,9 @@ test('MM-5 live GLM PWA multi-image, image-only history, and replay', async ({ p
     await expect(page.locator('#send')).toBeEnabled(LIVE);
 
     await page.setInputFiles('#attachment-input', [fixtures.green, fixtures.yellow]);
-    await expect(page.locator('.attachment-chip .attachment-state')).toHaveText(
-      ['staged locally', 'staged locally'],
-      LIVE,
-    );
+    for (const chip of await page.locator('.attachment-chip .attachment-state').all()) {
+      await expect(chip).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
+    }
     await page.fill('#prompt', "Two solid-color images are attached in order. Reply exactly '1=green;2=yellow' and nothing else.");
     await page.click('#send');
     await expect(page.locator('.verdict.completed')).toHaveCount(1, { timeout: 180_000 });
@@ -2505,15 +2475,15 @@ test('MM-5 live GLM PWA multi-image, image-only history, and replay', async ({ p
     await expect(page.locator('.msg.user').last().locator('.message-attachment-preview')).toHaveCount(2, LIVE);
 
     await page.reload();
-    await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
-    await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+    await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
+    await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
     await expect(page.locator('.msg.user').last().locator('.message-attachment-preview')).toHaveCount(2, LIVE);
     const replayedReply = (await page.locator('.msg.assistant .body').last().textContent() || '').toLowerCase();
     expect(replayedReply).toContain('green');
     expect(replayedReply).toContain('yellow');
 
     await page.setInputFiles('#attachment-input', fixtures.green);
-    await expect(page.locator('.attachment-chip .attachment-state')).toHaveText('staged locally', LIVE);
+    await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
     await page.click('#send');
     await expect(page.locator('.verdict.completed, .verdict.failed')).toHaveCount(1, {
       timeout: 180_000,

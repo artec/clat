@@ -63,7 +63,7 @@ test('output speed gauge stays icon-only, scales to session peak, and opens its 
 
   await trigger.click();
   await expect(popover).toBeVisible();
-  await expect(popover).toContainText('Waiting for output');
+  await expect(page.locator('.speed-popover [data-i18n-key="experience.speed_state_idle"]')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(popover).toBeHidden();
 

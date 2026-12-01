@@ -169,7 +169,7 @@ async function bootJointEnv(page) {
   const fake = await fakeModelServer(modelLog);
   const serve = await startServe();
   await page.goto(`http://127.0.0.1:${serve.port}/`);
-  await expect(page.locator('#conn-status')).toHaveText('live', { timeout: 30_000 });
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', { timeout: 30_000 });
   await page.click('#nav-settings');
   await page.click('[data-settings-category="models"]');
   await page.click('#model-profile-new');
@@ -180,7 +180,7 @@ async function bootJointEnv(page) {
   await page.fill('#model-profile-path', '/chat/completions');
   await page.fill('#model-profile-key', 'j1-fake-key');
   await page.click('#model-profile-save');
-  await expect(page.locator('#model-settings-saved')).toContainText('Profile saved', { timeout: 15_000 });
+  await expect(page.locator('#model-settings-saved')).toHaveAttribute('data-i18n-key', 'web.profile_saved_choose_use_to_activate_it', { timeout: 15_000 });
   await page.keyboard.press('Escape');
   await page.click('#model-picker-trigger');
   await page.getByRole('radio', { name: 'Use j1-fake', exact: false }).click();
@@ -407,7 +407,7 @@ test('J1 steering accepts a mid-run TUI input; late reload keeps the draft', asy
     tui.send(lateMarker);
     await sleep(500);
     await page.reload();
-    await expect(page.locator('#conn-status')).toHaveText('live', { timeout: 30_000 });
+    await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', { timeout: 30_000 });
     const beforeLate = await userCount(page);
     tui.send('\r');
     await expect.poll(() => userCount(page), { timeout: 30_000 }).toBe(beforeLate + 1);
@@ -492,7 +492,7 @@ test('J1-REAL: recall both ways, live/replay order, Up/Down draft restore, sessi
     expect(liveCausal.finalAfterLastTool, 'live: final answer after the last tool card').toBe(true);
     expect(liveCausal.tools).toBe(3);
     await page.reload();
-    await expect(page.locator('#conn-status')).toHaveText('live', { timeout: 30_000 });
+    await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', { timeout: 30_000 });
     await expect(page.locator('.tool-card')).toHaveCount(3, { timeout: 30_000 });
     // replay 逐项序列相等（kind+结构化正文），且与已验证正确的 live 因果一致。
     const replayRows = await domShape();
@@ -600,7 +600,7 @@ test('J1 negatives: whitespace-only input filtered client-side, suggestion overl
     await page.click('#nav-settings');
     await page.click('[data-settings-category="utility"]');
     await page.locator('#utility-suggestions-enabled').check();
-    await expect(page.locator('#utility-settings-saved')).toContainText('policy saved', { timeout: 15_000 });
+    await expect(page.locator('#utility-settings-saved')).toHaveAttribute('data-i18n-key', 'web.utility_policy_saved_for_every_connected_frontend', { timeout: 15_000 });
     await page.keyboard.press('Escape');
     await sleep(400);
     env.tui.child.kill('SIGTERM');

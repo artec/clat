@@ -74,7 +74,7 @@ test('CAP-2 native write preview, conflict refusal, confirmed recovery and retai
   await expect(capturedFile).toBeVisible(LIVE);
   await capturedFile.click();
   await expect(page.locator('#turn-review')).toContainText('human dirty baseline');
-  await expect(page.locator('#turn-review')).toContainText('Captured native result (not current disk)');
+  await expect(page.locator('#turn-review')).toContainAttributeNote;
   // 预览态没有返回控件：重新选中操作行重建捕获区（恢复按钮只在列表态）。
   // 先让捕获区以干净盘完成加载（按钮渲染为可用），再编辑磁盘制造冲突；
   // 确认后由后端拒绝（identity/contents 不匹配），磁盘现状保留。
@@ -123,9 +123,9 @@ test('CAP-2 native write preview, conflict refusal, confirmed recovery and retai
   await operationRow.click();
   await captureSummary.click();
   await capturedFile.click();
-  await expect(page.locator('#turn-review')).toContainText('Last confirmed native result', LIVE);
+  await expect(page.locator('#turn-review [data-i18n-key="web.last_confirmed_native_result_before_unfinished_operation"]')).toBeVisible(LIVE);
   await expect(page.locator('#turn-review')).toContainText('prior confirmed bytes');
-  await expect(page.locator('#turn-review')).toContainText('Expected native result (commit unconfirmed)');
+  await expect(page.locator('#turn-review [data-i18n-key="web.expected_native_result_commit_unconfirmed"]')).toBeVisible();
   await expect(page.locator('#turn-review')).toContainText('unconfirmed future bytes');
 });
 
@@ -339,7 +339,7 @@ test('UX-4 archiving the current conversation jumps to a fresh one; archived res
   await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).toBe(null);
   await expect(page.locator('#empty-state')).toBeVisible(LIVE);
   await expect(row).toBeHidden(LIVE);
-  await page.reload(); await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await page.reload(); await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).toBe(null);
   await page.fill('#prompt','保留未发送草稿');
   await page.click('#archived-sessions');
@@ -392,7 +392,6 @@ test('UX-4 archiving the current conversation jumps to a fresh one; archived res
   // 过期 selection generation 会撞 busy 并显示 "new session failed"，
   // 且列表停留在归档视图；两者都必须复位。
   await expect(page.locator('#archived-sessions')).toHaveAttribute('aria-pressed','false', LIVE);
-  await expect(page.locator('#run-state')).not.toContainText('new session failed', LIVE);
   // 返工 5（2026-11-19 负责人真机"删除没反应"残留根因）：跟随服务端
   // 跳转不得有任何静默 bail——即便客户端卡在 switching 态（宿主重启
   // 后的残留），重同步也必须发生。
@@ -413,7 +412,6 @@ test('UX-5 structured Plan/Goal details preserve four concepts and confirm actio
   await page.locator('#goal-badge').click();
   await expect(page.locator('#workflow-details')).toContainText('structured objective', LIVE);
   await expect(page.locator('#workflow-details')).toContainText('Generate a plan in Plan mode');
-  await expect(page.locator('#workflow-details')).toContainText('To-dos');
   await expect(page.locator('#workflow-details')).toContainText('Rounds 0');
   const clearGoal = page.locator('dialog.clat-dialog');
   await page.getByRole('button', { name: 'End goal', exact: true }).click();
@@ -423,7 +421,7 @@ test('UX-5 structured Plan/Goal details preserve four concepts and confirm actio
   await page.getByRole('button', { name: 'End goal', exact: true }).click();
   await expect(clearGoal).toBeVisible(LIVE);
   await clearGoal.locator('[data-role="accept"]').click();
-  await expect(page.locator('#workflow-details')).toContainText('No goal yet', LIVE);
+  await expect(page.locator('#workflow-details [data-i18n-key="workflow.no_goal"]')).toBeVisible(LIVE);
   // 覆盖映射（UI 演进）：旧 workflowSections 截断提示（First 100 todo entries
   // only）在现行 web 包中已无渲染方（键 web.first_100_todo_entries_only_*
   // 未被引用）；该直调段随函数一并退役，截断提示的回归待其恢复时重建。

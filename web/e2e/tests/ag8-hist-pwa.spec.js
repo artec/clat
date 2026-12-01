@@ -60,7 +60,7 @@ test('HIST-PWA-1 W1: cold reload rebuilds the recall list from the host journal'
   await sendAndSettle(page, 'reload beta', 2);
 
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await historyReady(page, 2);
   await page.locator('#prompt').press('ArrowUp');
   await expect(page.locator('#prompt')).toHaveValue('reload beta');
@@ -156,7 +156,7 @@ test('HIST-PWA-1 W1 negative: a failed prompt.send never becomes recallable hist
   await page.route('**/api/prompt.send', (route) => route.abort());
   await page.fill('#prompt', 'never committed');
   await page.click('#send');
-  await expect(page.locator('#run-state')).toContainText('send failed', LIVE);
+  await expect(page.locator('#run-state')).toHaveAttribute('data-i18n-key', 'web.line_send_failed_value', LIVE);
   await page.unroute('**/api/prompt.send');
 
   await expect(page.locator('#prompt')).toHaveValue('never committed');

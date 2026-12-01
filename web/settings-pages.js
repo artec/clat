@@ -523,6 +523,9 @@ function renderRemoteChannelTab({ tab, status, counts }, selected, snapshot) {
   tab.setAttribute('aria-selected', String(selected));
   tab.tabIndex = selected ? 0 : -1;
   status.dataset.bound = String(Boolean(snapshot?.bound));
+  // B 档（2026-12-01）：配对/会话计数的机器可读契约（格式文案自由改）。
+  counts.dataset.paired = String(snapshot?.paired_users ?? 0);
+  counts.dataset.chats = String(snapshot?.mapped_chats ?? 0);
   CLATI18n.bind(status, 'textContent', () => CLATI18n.msg(snapshot?.error
     ? 'web.unavailable_short' : snapshot ? (snapshot.bound ? 'web.bound_short' : 'web.not_bound') : 'web.checking'));
   CLATI18n.bind(counts, 'textContent', () => snapshot && !snapshot.error

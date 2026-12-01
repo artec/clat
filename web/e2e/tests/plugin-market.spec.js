@@ -20,11 +20,11 @@ test('PLG-2 signed compiled DSH package installs after consent, executes, and un
   await expect(page.locator('#cancel')).toBeHidden(LIVE);
   await expect(page.locator('.msg.assistant').last()).toContainText('done', LIVE);
   await page.click('#nav-extensions');
-  await expect(page.locator('.plugin-installed')).toContainText('No plugins installed.', LIVE);
+  await expect(page.locator('.plugin-installed [data-i18n-key="web.no_plugins_installed"]')).toBeVisible(LIVE);
   const preparedReply = page.waitForResponse(r => r.url().endsWith('/api/plugin.prepare'));
   await page.click('[data-tab=discover]'); await page.getByRole('button', { name: 'Install…', exact: true }).click();
   const proposal = (await (await preparedReply).json()).value;
-  await expect(page.locator('.plugin-review')).toContainText('Native executable', LIVE);
+  await expect(page.locator('.plugin-review [data-i18n-key="web.native_executable_runs_with_your_user_account_s_file_network_and_process_access_in"]')).toBeVisible(LIVE);
   await page.setViewportSize({ width: 390, height: 844 });
 
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -42,7 +42,7 @@ test('PLG-2 signed compiled DSH package installs after consent, executes, and un
   expect((await (await committedReply).json()).ok).toBe(true);
   await page.click('[data-tab=installed]');
   const installed = page.locator('.plugin-installed [data-plugin-id="io.artec.dsh-official-web"]');
-  await expect(installed).toContainText('Enabled', LIVE);
+  await expect(installed.locator('[data-i18n-key="web.enabled"]')).toBeVisible(LIVE);
   await expect(page.locator('.plugin-review')).toBeHidden();
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(secret);
   const described = await page.evaluate(() => rpc('host.describe', {}));
@@ -58,12 +58,12 @@ test('PLG-2 signed compiled DSH package installs after consent, executes, and un
   expect(await page.locator('#transcript').textContent()).not.toContain(secret);
   await page.click('#nav-extensions');
   await expect(installed).toBeVisible(LIVE); await installed.getByRole('button', { name: 'Disable', exact: true }).click();
-  await expect(installed).toContainText('Disabled', LIVE);
+  await expect(installed.locator('[data-i18n-key="web.disabled"]')).toBeVisible(LIVE);
   await installed.getByRole('button', { name: 'Enable', exact: true }).click();
   await page.locator('.plugin-consent input').check(); await page.locator('.plugin-review').getByRole('button', { name: 'Apply', exact: true }).click();
-  await expect(installed).toContainText('Enabled', LIVE);
+  await expect(installed.locator('[data-i18n-key="web.enabled"]')).toBeVisible(LIVE);
   await installed.getByRole('button', { name: 'Uninstall', exact: true }).click();
-  await expect(page.locator('.plugin-installed')).toContainText('No plugins installed.', LIVE);
+  await expect(page.locator('.plugin-installed [data-i18n-key="web.no_plugins_installed"]')).toBeVisible(LIVE);
   expect(fs.existsSync(path.join(described.storage_root, 'plugin-store', 'artifacts', 'io.artec.dsh-official-web'))).toBe(false);
   expect(fs.readFileSync(registry, 'utf8')).not.toContain(secret);
   expect(fs.readFileSync(registry, 'utf8')).not.toContain('io.artec.dsh-official-web');

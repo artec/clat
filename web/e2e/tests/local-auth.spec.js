@@ -29,7 +29,7 @@ test('UX-1 localhost canonicalizes workspace and stale credentials recover silen
   await page.addInitScript(() => localStorage.setItem('clat.auth.v1', 'invalid-legacy-credential'));
   await page.goto(entry.origin.replace('127.0.0.1', 'localhost') + '/?workspace=default');
   await expect(page).toHaveURL(entry.origin + '/?workspace=default');
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(page.locator('#landing')).toBeHidden();
   expect(await page.evaluate(() => localStorage.getItem('clat.auth.v1'))).toBeNull();
 });
@@ -46,7 +46,7 @@ test('UX-1 clears credentials only for explicit invalid_credentials', async ({ p
   });
   await page.evaluate(() => resubscribe());
   await expect.poll(() => rejected, LIVE).toBeGreaterThan(0);
-  await expect(page.locator('#conn-status')).toHaveText('reconnecting…', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'reconnecting', LIVE);
   expect(await page.evaluate(() => localStorage.getItem('clat.auth.v1'))).toBe('retain-on-policy-401');
   await expect(page.locator('#landing')).toBeHidden();
   await page.unroute('**/api/events');
@@ -60,7 +60,7 @@ test('UX-1 clears credentials only for explicit invalid_credentials', async ({ p
   });
   await page.evaluate(() => resubscribe());
   await expect.poll(() => invalid, LIVE).toBeGreaterThan(1);
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   expect(await page.evaluate(() => localStorage.getItem('clat.auth.v1'))).toBeNull();
   await expect(page.locator('#landing')).toBeHidden();
 });

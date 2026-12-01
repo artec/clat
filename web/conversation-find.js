@@ -70,7 +70,13 @@ function updateConversationFind() {
   let index = findMatches.findIndex((m) => m.id === findActive?.id && m.offset === findActive?.offset);
   if (index < 0) { index = 0; findActive = findMatches[0] || null; }
   for (const message of findMessages.values()) message.node.classList.toggle('find-current', message.id === findActive?.id);
-  CLATI18n.bind(document.getElementById('find-status'), "textContent", () => CLATI18n.msg("web.line_value_user_agent_original_body_value",{value1:((findMatches.length ? `${index + 1}/${findMatches.length}${findMatches.length === 2000 ? '+' : ''}` : CLATI18n.t('web.no_matches'))),value2:((state.history.hasMore ? CLATI18n.msg("web.loaded_window_only_earlier_available", {}, "loaded window only; earlier available") : CLATI18n.msg("web.all_messages_loaded", {}, "all messages loaded")))},"{value1} · user/agent original body · {value2}"));
+  // B 档（2026-12-01）：查找计数与加载范围的机器可读契约（措辞自由改）。
+  const findStatusNode = document.getElementById('find-status');
+  findStatusNode.dataset.matches = findMatches.length
+    ? `${index + 1}/${findMatches.length}${findMatches.length === 2000 ? '+' : ''}`
+    : '0';
+  findStatusNode.dataset.range = state.history.hasMore ? 'window' : 'all';
+  CLATI18n.bind(findStatusNode, "textContent", () => CLATI18n.msg("web.line_value_user_agent_original_body_value",{value1:((findMatches.length ? `${index + 1}/${findMatches.length}${findMatches.length === 2000 ? '+' : ''}` : CLATI18n.t('web.no_matches'))),value2:((state.history.hasMore ? CLATI18n.msg("web.loaded_window_only_earlier_available", {}, "loaded window only; earlier available") : CLATI18n.msg("web.all_messages_loaded", {}, "all messages loaded")))},"{value1} · user/agent original body · {value2}"));
   document.getElementById('find-earlier').disabled = !state.history.hasMore || state.history.loading;
   for (const id of ['find-prev', 'find-next']) document.getElementById(id).disabled = !findMatches.length;
 }

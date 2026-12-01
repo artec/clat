@@ -95,7 +95,7 @@ test('ORDER-LIVE-1 reload replay: journal replay keeps the same causal order', a
 
   // O2 冷恢复：整页重载，转录只能由 journal replay 重建。
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(page.locator('.tool-card')).toHaveCount(3, LIVE);
 
   const facts = await page.evaluate(timelineFacts);

@@ -11,7 +11,7 @@ const { LIVE, hostInfo, openWorkbench } = require('../helpers/workbench');
 /// 保证 run1 的形状断言（5 卡 / 2 of 4 未完成）不受前序测试累积影响。
 async function freshSession(page) {
   await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
-  await page.waitForFunction(() => document.querySelector('#conn-status')?.textContent === 'live'
+  await page.waitForFunction(() => document.querySelector('#conn-status')?.dataset.state === 'live'
     && document.querySelectorAll('.tool-card').length === 0, null, { timeout: 15_000 });
 }
 
@@ -109,11 +109,11 @@ test('ORDER-1/CONT-1 J1: one card per call, honest terminals, explicit continuat
   await expect(accounting).toContainText('task completion not verified', LIVE);
   await expect(accounting).toContainText('verify outputs', LIVE);
   // C1：settled 后的常驻 run 状态可见（不是瞬时 4s 提示）。
-  await expect(page.locator('#run-state')).toContainText('run completed', LIVE);
+  await expect(page.locator('#run-state')).toHaveAttribute('data-i18n-key', 'web.run_completed_send_a_message_to_continue', LIVE);
 
   // —— O3/J1 冷恢复：整页重载，转录只能从 journal 回放重建 ——
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(page.locator('.tool-card')).toHaveCount(5, LIVE);
   const reloaded = await page.evaluate(toolCardFacts);
   expect(reloaded.filter((card) => card.callId)).toHaveLength(5);
@@ -167,5 +167,5 @@ test('ORDER-1/CONT-1 J1: one card per call, honest terminals, explicit continuat
   expect(run2Order.filter((node) => node.text.includes(RUN2_ASSISTANT))).toHaveLength(1);
   // 续办后无未尽项：不再新增交代行（仍为 run 1 的那一条）。
   await expect(page.locator('.notice-line[aria-label="Unfinished work accounting"]')).toHaveCount(1, LIVE);
-  await expect(page.locator('#run-state')).toContainText('run completed', LIVE);
+  await expect(page.locator('#run-state')).toHaveAttribute('data-i18n-key', 'web.run_completed_send_a_message_to_continue', LIVE);
 });

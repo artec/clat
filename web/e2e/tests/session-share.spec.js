@@ -41,7 +41,7 @@ test('recalls a queued share and lets the user remove it', async ({ page }) => {
   const question = page.locator('.question-card').last();
   await question.getByRole('button', { name: 'stable', exact: true }).click(LIVE);
   await question.getByRole('button', { name: 'Send answer', exact: true }).click();
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
   const source = await page.evaluate(async () => {
     const id = state.sessionId;
     await rpc('session.rename', { id, title: 'Queue share source' });
@@ -67,5 +67,5 @@ test('recalls a queued share and lets the user remove it', async ({ page }) => {
   await expect(chip).toHaveCount(0);
   await expect(page.locator('#session-share-rail')).toBeHidden();
   await question.getByRole('button', { name: 'Decline', exact: true }).click();
-  await expect(page.locator('#detail-run')).toHaveText('Idle', LIVE);
+  await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
 });

@@ -515,7 +515,7 @@ test('composer creates a Goal and controls the same durable objective after paus
     const value = await facts(); return [value.goal.goal, value.busy];
   }, LIVE).toEqual([null, false]);
   await page.reload();
-  await expect(page.locator('#conn-status')).toHaveText('live', LIVE);
+  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(bar).toBeHidden();
   expect((await facts()).goal.goal).toBeNull();
   await expect(objectiveMessages).toHaveCount(1, LIVE);

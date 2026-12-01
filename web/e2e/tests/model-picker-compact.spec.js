@@ -26,7 +26,8 @@ test('picker groups built-ins by route, preserves custom profiles and aligns to 
   const choices = page.locator('#model-picker-list .model-choice');
   await expect(choices).toHaveCount(12);
   await expect(choices.first().locator('strong')).toHaveText('DeepSeek V4 Pro');
-  await expect(choices.first()).not.toContainText('built-in preset');
+  // B 档：紧凑行不含详情文本节点（结构断言替代旧文案反查）。
+  await expect(choices.first().locator('small, .model-choice-detail')).toHaveCount(0);
   await expect(choices.nth(1).locator(':scope > :last-child')).toHaveClass(/model-choice-vision/);
   // A channel with more models than fit must scroll inside its own pane,
   // never paint rows beneath the fixed thinking-intensity panel.
@@ -178,7 +179,7 @@ test('thinking preview rolls back after a rejected save', async ({ page }) => {
   const slider = page.locator('#model-thinking');
   await expect(slider).toHaveValue('1');
   await slider.press('End');
-  await expect(page.locator('#model-picker-error')).toContainText('Override rejected', LIVE);
+  await expect(page.locator('#model-picker-error')).not.toHaveText('', LIVE);
   await expect(slider).toBeEnabled(LIVE);
   await expect(slider).toHaveValue('1', LIVE);
   await expect(page.locator('#model-thinking-ticks > span[data-current="true"]')).toHaveCount(1);
