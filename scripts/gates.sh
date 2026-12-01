@@ -17,6 +17,11 @@
 #                                  #   （网络 / 并发 / 时序敏感改动用）
 #   scripts/gates.sh --rust-only   # 跳过 node 两步（无 node 环境时；
 #                                  #   注意这不是完整的 CI 镜像）
+#   scripts/gates.sh --precommit   # 提交前快面（2026-12-01 立，连续五批
+#                                  #   fmt/clippy 首红后）：fmt → 整树 clippy
+#                                  #   → xwin clippy → 目录校验（bun 两步）；
+#                                  #   预设判官仅在本批触及 locales/presets
+#                                  #   时加跑。不跑测试——测试分层仍按 TS-1。
 #
 # DSH 互锁与 official-cohort 两条外部 checkout 测试默认跳过，避免兄弟
 # 目录 pull 后把未钉靶的本机状态混入 CLAT 门禁。显式 opt-in：
@@ -38,6 +43,7 @@ while [ $# -gt 0 ]; do
         --full) mode=full; shift ;;
         --ci) mode=ci; shift ;;
         --fast) mode=fast; shift ;;
+        --precommit) mode=precommit; shift ;;
         --stress) stress="${2:?--stress needs a repeat count}"; mode=full; shift 2 ;;
         --rust-only) rust_only=1; mode=full; shift ;;
         --plan) filters+=("--plan"); shift ;;
@@ -65,6 +71,30 @@ rust_tests() {
 }
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
+
+if [ "$mode" = precommit ]; then
+    step "Format (cargo fmt --all -- --check)"
+    cargo fmt --all -- --check
+    step "Clippy (cargo clippy --all-targets --all-features -- -D warnings)"
+    cargo clippy --all-targets --all-features -- -D warnings
+    step "Windows static face (cargo xwin clippy --target x86_64-pc-windows-msvc --all-targets)"
+    if ! cargo xwin --version >/dev/null 2>&1; then
+        echo "cargo-xwin 缺席：cargo install cargo-xwin && rustup target add x86_64-pc-windows-msvc" >&2
+        exit 1
+    fi
+    cargo xwin clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+    step "Locale catalogs (i18n-check + installers --check)"
+    bun scripts/i18n-check.ts
+    bun scripts/i18n-installers.ts --check
+    if git status --porcelain -- locales src/presets.rs src/presets | grep -q .; then
+        step "Preset catalog oracle (every_builtin_preset)"
+        cargo test -p clat-core --lib every_builtin_preset -- --quiet
+    else
+        echo "presets/locales untouched — preset oracle skipped"
+    fi
+    printf '\n\033[1m提交前面板全绿（不替代测试分层与发布盒）\033[0m\n'
+    exit 0
+fi
 
 step "Test selection contract"
 python3 -m unittest discover -s scripts -p test_test_fast.py -q

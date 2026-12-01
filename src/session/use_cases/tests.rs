@@ -3025,7 +3025,12 @@ fn output_speed_folds_from_persisted_journal_and_survives_reopen() {
         10_000,
         payloads::step_start(1, 1),
     ));
-    stats.record(&SessionEvent::new("assistant/message", 1, 12_300, msg1.clone()));
+    stats.record(&SessionEvent::new(
+        "assistant/message",
+        1,
+        12_300,
+        msg1.clone(),
+    ));
 
     let usage2 = crate::model::Usage {
         input_tokens: 120,
@@ -3050,7 +3055,12 @@ fn output_speed_folds_from_persisted_journal_and_survives_reopen() {
         20_000,
         payloads::step_start(2, 1),
     ));
-    stats.record(&SessionEvent::new("assistant/message", 3, 22_500, msg2.clone()));
+    stats.record(&SessionEvent::new(
+        "assistant/message",
+        3,
+        22_500,
+        msg2.clone(),
+    ));
 
     let json = stats.output_speed.to_json();
     assert_eq!(json["request_count"], json!(2));

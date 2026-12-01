@@ -339,7 +339,10 @@ pub(crate) fn stream_timing_bounds(value: &Value) -> Option<(Option<i64>, i64)> 
         };
         match kind {
             "text-chunks" | "reasoning-chunks" | "tool-call-chunks" => {
-                let Some(time0) = object.get("time0").and_then(Value::as_i64).filter(|&t| t > 0)
+                let Some(time0) = object
+                    .get("time0")
+                    .and_then(Value::as_i64)
+                    .filter(|&t| t > 0)
                 else {
                     continue;
                 };
@@ -355,7 +358,10 @@ pub(crate) fn stream_timing_bounds(value: &Value) -> Option<(Option<i64>, i64)> 
                 last_time = Some(last_time.map_or(end, |prev| prev.max(end)));
             }
             "chunk" => {
-                let Some(time) = object.get("time").and_then(Value::as_i64).filter(|&t| t > 0)
+                let Some(time) = object
+                    .get("time")
+                    .and_then(Value::as_i64)
+                    .filter(|&t| t > 0)
                 else {
                     continue;
                 };
@@ -608,7 +614,9 @@ mod tests {
         assert_eq!(stream_timing_bounds(&only_finish), Some((None, 3000)));
         assert_eq!(stream_timing_bounds(&serde_json::json!([])), None);
         assert_eq!(
-            stream_timing_bounds(&serde_json::json!([{"type":"text-chunks","time0":0,"index":0,"dt":[],"texts":["a"]}])),
+            stream_timing_bounds(
+                &serde_json::json!([{"type":"text-chunks","time0":0,"index":0,"dt":[],"texts":["a"]}])
+            ),
             None
         );
     }

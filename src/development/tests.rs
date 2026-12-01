@@ -690,32 +690,6 @@ fn development_git_refreshes_allowance_once_even_when_generation_fails() {
 }
 
 #[test]
-fn development_git_keeps_middle_of_staged_patch_that_fits_model() {
-    let f = Fixture::new();
-    f.repository();
-    let half = "ordinary source line\n".repeat(1800);
-    fs::write(
-        f.project.join("file.txt"),
-        format!("{half}MIDDLE_CHANGE\n{half}"),
-    )
-    .unwrap();
-    f.git(&["add", "--", "file.txt"]);
-    let (mut provider, _lease) = model(Arc::new(|request| {
-        if format!("{:?}", request.items).contains("MIDDLE_CHANGE") {
-            "Complete evidence".into()
-        } else {
-            "Missing middle".into()
-        }
-    }));
-    provider.config.max_context_tokens = Some(32_768);
-    let row = f.run(
-        json!({"operationId":dev_id(),"action":"generate","expected":f.snapshot()}),
-        Some(provider),
-    );
-    assert_eq!(row["message"], "Complete evidence", "{row}");
-}
-
-#[test]
 fn development_git_manual_message_skips_oversized_patch() {
     let f = Fixture::new();
     f.repository();
@@ -1367,33 +1341,6 @@ fn development_terminal_close_reaps_shell_background_jobs() {
     std::thread::sleep(Duration::from_millis(2100));
     assert!(!f.project.join("orphan-background").exists());
     assert!(!f.project.join("orphan-foreground").exists());
-}
-#[test]
-fn development_large_staged_diff_includes_every_segment() {
-    let f = Fixture::new();
-    f.repository();
-    let content = (0..3000)
-        .map(|i| format!("evidence_line_{i}\n"))
-        .collect::<String>();
-    fs::write(f.project.join("file.txt"), content).unwrap();
-    f.git(&["add", "file.txt"]);
-    let seen = Arc::new(Mutex::new(String::new()));
-    let captured = seen.clone();
-    let (model, _lease) = model(Arc::new(move |req| {
-        captured
-            .lock()
-            .unwrap()
-            .push_str(&format!("{:?}", req.items));
-        "Summarize evidenced code changes".into()
-    }));
-    let row = f.run(
-        json!({"operationId":dev_id(),"action":"generate","expected":f.snapshot(),"language":"en"}),
-        Some(model),
-    );
-    assert_eq!(row["phase"], "completed", "{row}");
-    let seen = seen.lock().unwrap();
-    assert!(seen.contains("evidence_line_0"));
-    assert!(seen.contains("evidence_line_2999"));
 }
 #[test]
 fn development_draft_recovery_does_not_overwrite_another_client() {

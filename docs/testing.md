@@ -126,6 +126,11 @@ scripts/gates.sh session::admission::   # one Rust area
 scripts/gates.sh model:: tui::         # OR filters, one test harness build
 scripts/gates.sh --plan                # inspect automatic selection; no build
 scripts/gates.sh                       # choose from changed paths
+scripts/gates.sh --precommit           # seconds-to-a-minute pre-commit face:
+                                       #   fmt + whole-tree clippy + xwin clippy
+                                       #   + locale catalog checks (preset oracle
+                                       #   only when locales/presets changed);
+                                       #   no tests — testing stays layered (TS-1)
 python3 scripts/measure-inner-loop.py --package clat tui::model_editor::
 ```
 

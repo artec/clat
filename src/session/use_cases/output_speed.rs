@@ -85,7 +85,9 @@ impl OutputSpeedStats {
             .to_owned();
 
         self.request_count += 1;
-        self.total_output_tokens = self.total_output_tokens.saturating_add(report.output_tokens);
+        self.total_output_tokens = self
+            .total_output_tokens
+            .saturating_add(report.output_tokens);
         self.total_reasoning_tokens = self.total_reasoning_tokens.saturating_add(reasoning_tokens);
         self.total_gen_ms = self.total_gen_ms.saturating_add(duration_ms);
         self.peak_tps_tenths = self.peak_tps_tenths.max(tps_tenths);
@@ -125,7 +127,10 @@ impl OutputSpeedStats {
             return Value::Null;
         }
         let avg_tps_tenths = if self.total_gen_ms > 0 && self.total_output_tokens > 0 {
-            Some(round_tps_tenths(self.total_output_tokens, self.total_gen_ms))
+            Some(round_tps_tenths(
+                self.total_output_tokens,
+                self.total_gen_ms,
+            ))
         } else {
             None
         };

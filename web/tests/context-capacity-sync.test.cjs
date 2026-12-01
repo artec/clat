@@ -50,6 +50,7 @@ function fixture() {
     CLATI18n: { locale: 'en-US', attribute() {} },
     experienceText: label => label,
     matchMedia: () => ({matches:true}),
+    outputSpeed: { hydrate() {} },
     rpc: async method => {
       assert.equal(method, 'conversation.stats');
       return { context: { used: 12000, capacity, calibrated },
