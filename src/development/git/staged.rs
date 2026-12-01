@@ -6,6 +6,12 @@ use std::ffi::OsString;
 
 const CAP: usize = 16 * 1024 * 1024;
 
+/// One file's patch above this size stays out of the commit-message prompt.
+/// Generated bundles and other sudden large diffs are described by path and
+/// line counts. The conservative token estimate can still call a multi-megabyte
+/// patch small enough for the model window.
+pub(super) const MODEL_PATCH_LIMIT: usize = 32 * 1024;
+
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Paths {
     pub(super) old: Vec<u8>,
@@ -26,6 +32,8 @@ pub(super) struct StagedFile {
     pub(super) new_mode: String,
     pub(super) lines: Option<(usize, usize)>,
     pub(super) patch: Option<String>,
+    /// Set when a captured patch exceeded [`MODEL_PATCH_LIMIT`] and was dropped.
+    pub(super) omitted_patch_bytes: Option<usize>,
 }
 
 impl StagedFile {
@@ -208,7 +216,9 @@ fn collect_patches(
         let file = &mut files[index];
         if let Some(body) = patches.get(&file.paths) {
             let text = String::from_utf8_lossy(body);
-            if text.len() <= *remaining {
+            if text.len() > MODEL_PATCH_LIMIT {
+                file.omitted_patch_bytes = Some(text.len());
+            } else if text.len() <= *remaining {
                 *remaining -= text.len();
                 file.patch = Some(text.into_owned());
             }
@@ -286,6 +296,7 @@ fn raw_files<'a>(
             new_mode: (*new_mode).into(),
             lines: None,
             patch: None,
+            omitted_patch_bytes: None,
         });
     }
     Ok(files)

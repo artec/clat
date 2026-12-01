@@ -292,6 +292,7 @@ mod tests {
                 new_mode: "100644".into(),
                 lines: Some((lines_per_file, 0)),
                 patch: None,
+                omitted_patch_bytes: None,
             })
             .collect()
     }

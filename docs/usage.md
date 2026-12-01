@@ -3887,9 +3887,11 @@ System means the initiating client's OS/browser language, independently of UI la
 Generation uses the configured utility profile, otherwise the project's current model;
 it makes one tool-free model request using staged changes. CLAT builds a local
 inventory of changed files and sends binary files, recognized dependency lockfiles,
-and minified JavaScript and CSS as statistics. When text patches exceed the
-model window, it keeps small patches and selects changed lines from larger patches
-across files. Handwritten messages use a staged-change check without building patches.
+and minified JavaScript and CSS as statistics. A single text patch larger than
+32 KiB is also statistics only: the prompt keeps the path and added/deleted
+counts and records that the patch was omitted for size. When the remaining text
+patches exceed the model window, it keeps small patches and selects changed
+lines from larger patches across files. Handwritten messages use a staged-change check without building patches.
 When a commit-message request ends, CLAT refreshes the allowance for the
 account that generated it, including when generation fails. A successful
 handwritten commit refreshes the active model’s allowance. These lookups run

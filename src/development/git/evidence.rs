@@ -111,6 +111,9 @@ fn file_row(file: &StagedFile) -> String {
     } else {
         row.push_str(" binary");
     }
+    if let Some(bytes) = file.omitted_patch_bytes {
+        let _ = write!(row, " patch omitted ({bytes} bytes)");
+    }
     if file.old_mode != file.new_mode {
         let _ = write!(row, " mode {} -> {}", file.old_mode, file.new_mode);
     }
@@ -284,6 +287,7 @@ mod tests {
             new_mode: "100644".into(),
             lines: Some((801, 0)),
             patch: Some(patch),
+            omitted_patch_bytes: None,
         }];
         let evidence = render(&files, 256, &CancelToken::new()).unwrap();
         assert!(tokens(&evidence) <= 256);
@@ -305,6 +309,7 @@ mod tests {
                 new_mode: "100644".into(),
                 lines: Some((10, 4)),
                 patch: None,
+                omitted_patch_bytes: None,
             })
             .collect();
         let evidence = render(&files, 256, &CancelToken::new()).unwrap();
@@ -317,5 +322,27 @@ mod tests {
         assert!(evidence.contains(&format!("{} added", 499 - listed)));
         assert!(evidence.contains("1 deleted"));
         assert!(evidence.contains("500 staged file(s)"));
+    }
+
+    #[test]
+    fn oversized_patch_inventory_names_the_omission_without_the_body() {
+        let body = "A".repeat(64);
+        let files = [StagedFile {
+            paths: Paths {
+                old: b"web/vendor/dist/entry.js".to_vec(),
+                new: None,
+            },
+            kind: b'M',
+            old_mode: "100644".into(),
+            new_mode: "100644".into(),
+            lines: Some((62, 62)),
+            patch: None,
+            omitted_patch_bytes: Some(3_492_658),
+        }];
+        let evidence = render(&files, 4_096, &CancelToken::new()).unwrap();
+        assert!(evidence.contains("web/vendor/dist/entry.js"));
+        assert!(evidence.contains("+62 -62"));
+        assert!(evidence.contains("patch omitted (3492658 bytes)"));
+        assert!(!evidence.contains(&body));
     }
 }

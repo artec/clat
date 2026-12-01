@@ -785,6 +785,39 @@ fn development_git_large_staged_patch_uses_one_model_request() {
 }
 
 #[test]
+fn development_git_patch_over_32kib_is_statistics_only() {
+    let f = Fixture::new();
+    f.repository();
+    let blob = "A".repeat(33 * 1024);
+    fs::write(f.project.join("entry.js"), &blob).unwrap();
+    fs::write(f.project.join("note.txt"), "SMALL_SOURCE_CHANGE\n").unwrap();
+    f.git(&["add", "--", "entry.js", "note.txt"]);
+    let (provider, _lease) = model(Arc::new(|request| {
+        let crate::model::ModelItem::User { content } = &request.items[0] else {
+            panic!("expected staged evidence");
+        };
+        let crate::model::ContentPart::Text(input) = &content[0] else {
+            panic!("expected text");
+        };
+        if input.contains("entry.js")
+            && input.contains("patch omitted")
+            && input.contains("SMALL_SOURCE_CHANGE")
+            && !input.contains(&"A".repeat(64))
+        {
+            "Update source beside a generated bundle".into()
+        } else {
+            "Partial evidence".into()
+        }
+    }));
+    let row = f.run(
+        json!({"operationId":dev_id(),"action":"generate","expected":f.snapshot()}),
+        Some(provider),
+    );
+    assert_eq!(row["phase"], "completed", "{row}");
+    assert_eq!(row["message"], "Update source beside a generated bundle");
+}
+
+#[test]
 fn development_git_excerpt_keeps_unique_middle_changes_and_samples_multiple_files() {
     let f = Fixture::new();
     f.repository();
