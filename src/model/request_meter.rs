@@ -71,7 +71,7 @@ fn key(
 ) -> String {
     let mut digest = Sha256::new();
     // Bump the domain when the estimator or request identity changes incompatibly.
-    digest.update(b"clat-request-calibration-v1");
+    digest.update(b"clat-request-calibration-v2");
     for value in [
         session,
         &config.protocol.to_string(),

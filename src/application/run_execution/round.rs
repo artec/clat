@@ -223,6 +223,7 @@ impl RoundExecution {
             ledger: Arc::clone(&self.spend_ledger),
             checkpoints: worker.deps.sessions.compaction_checkpoints(),
             automatic_summary_failures: Arc::clone(&worker.automatic_summary_failures),
+            switched_first_request: worker.switched_first_request,
             history_changed: false,
         }))
     }

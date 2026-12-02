@@ -2792,6 +2792,8 @@
   "experience.estimate_uncalibrated": "Local estimate for the next request. It may differ from provider usage and excludes unsent drafts.",
   "experience.last_request": "This conversation · most recent request",
   "experience.route": "Current model route · cumulative",
+  "experience.session": "This conversation (cumulative)",
+  "experience.source_model": "Model",
   "experience.input": "Input tokens",
   "experience.output": "Output tokens",
   "experience.cached": "Cached input tokens",

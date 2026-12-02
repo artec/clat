@@ -1008,26 +1008,33 @@ fn resolve_cache_usage(
     {
         return (total, Some(cached));
     }
-    // 修复 P1b：兼容 Anthropic / 代理转发的 `cache_read_input_tokens` 与 `cache_creation_input_tokens`。
-    if let Some(cache_read) =
-        super::clamp_usage_field(value.get("cache_read_input_tokens").and_then(Value::as_u64))
-    {
-        let cache_write = super::clamp_usage_field(
-            value
-                .get("cache_creation_input_tokens")
-                .and_then(Value::as_u64),
-        )
-        .unwrap_or(0);
-        let total = if reported_input < cache_read {
-            reported_input
-                .saturating_add(cache_read)
-                .saturating_add(cache_write)
+    // 修复 P1b & 审计项 #4：兼容 Anthropic / 代理转发的 `cache_read_input_tokens`
+    // 与 `cache_creation_input_tokens`。
+    // Anthropic 原生 usage（仅含 `input_tokens`，无 OpenAI `prompt_tokens` / `input_tokens_details`）
+    // 中 `input_tokens` 恒为未命中/未写缓存的新增部分，总输入恒为三者之和；
+    // OpenAI 风格 `prompt_tokens` 通常已含缓存，仅在明确无法覆盖读写缓存总量时才补加，避免重复累加。
+    let cache_read =
+        super::clamp_usage_field(value.get("cache_read_input_tokens").and_then(Value::as_u64));
+    let cache_write = super::clamp_usage_field(
+        value
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_u64),
+    );
+    if cache_read.is_some() || cache_write.is_some() {
+        let anthropic_native =
+            value.get("prompt_tokens").is_none() && value.get("input_tokens_details").is_none();
+        let read = cache_read.unwrap_or(0);
+        let write = cache_write.unwrap_or(0);
+        let total = if anthropic_native || reported_input < read.saturating_add(write) {
+            reported_input.saturating_add(read).saturating_add(write)
         } else {
             reported_input
         };
-        if standard_cached.is_none() || cache_read > 0 {
-            return (total, Some(cache_read));
-        }
+        let resolved_cached = match cache_read {
+            Some(read) if standard_cached.is_none() || read > 0 => Some(read),
+            _ => standard_cached,
+        };
+        return (total, resolved_cached);
     }
     (reported_input, standard_cached)
 }
@@ -2160,16 +2167,60 @@ mod tests {
         assert_eq!(responses_style.input_tokens, 12_000);
         assert_eq!(responses_style.cached_input_tokens, Some(9_600));
 
-        // Anthropic / Bedrock 风格兼容层透传：总输入含 cache_read + cache_creation。
-        let anthropic_style = parse_usage(&json!({
+        // Anthropic / Bedrock 风格兼容层透传：总输入恒等于未缓存 + cache_read + cache_creation。
+        // 1) 读+写并存（未缓存 < cache_read）
+        let anthropic_mixed = parse_usage(&json!({
             "input_tokens": 400,
             "output_tokens": 120,
             "cache_read_input_tokens": 8_000,
             "cache_creation_input_tokens": 600
         }))
-        .expect("anthropic usage");
-        assert_eq!(anthropic_style.input_tokens, 9_000);
-        assert_eq!(anthropic_style.cached_input_tokens, Some(8_000));
+        .expect("anthropic mixed usage");
+        assert_eq!(anthropic_mixed.input_tokens, 9_000);
+        assert_eq!(anthropic_mixed.cached_input_tokens, Some(8_000));
+
+        // 2) 审计项 #4：首次写缓存（cache_read = 0, cache_creation = 12_000）不得漏掉写入量。
+        let anthropic_first_write = parse_usage(&json!({
+            "input_tokens": 800,
+            "output_tokens": 12,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 12_000
+        }))
+        .expect("anthropic first cache write");
+        assert_eq!(anthropic_first_write.input_tokens, 12_800);
+        assert_eq!(anthropic_first_write.cached_input_tokens, Some(0));
+
+        // 3) 未缓存输入大于缓存读取（input_tokens = 15_000 > cache_read = 3_000）。
+        let anthropic_large_fresh = parse_usage(&json!({
+            "input_tokens": 15_000,
+            "output_tokens": 200,
+            "cache_read_input_tokens": 3_000,
+            "cache_creation_input_tokens": 2_000
+        }))
+        .expect("anthropic large fresh input");
+        assert_eq!(anthropic_large_fresh.input_tokens, 20_000);
+        assert_eq!(anthropic_large_fresh.cached_input_tokens, Some(3_000));
+
+        // 4) 仅携带 cache_creation_input_tokens（未报读字段）仍计入总输入，且不伪造 0 读命中。
+        let anthropic_write_only = parse_usage(&json!({
+            "input_tokens": 800,
+            "output_tokens": 12,
+            "cache_creation_input_tokens": 12_000
+        }))
+        .expect("anthropic write-only usage");
+        assert_eq!(anthropic_write_only.input_tokens, 12_800);
+        assert_eq!(anthropic_write_only.cached_input_tokens, None);
+
+        // 5) 对照：OpenAI 风格 prompt_tokens 已包含缓存，附带 Anthropic 扩展字段时绝不重复累加。
+        let openai_with_extra = parse_usage(&json!({
+            "prompt_tokens": 12_800,
+            "completion_tokens": 12,
+            "cache_read_input_tokens": 8_000,
+            "cache_creation_input_tokens": 1_000
+        }))
+        .expect("openai prompt_tokens with extra cache fields");
+        assert_eq!(openai_with_extra.input_tokens, 12_800);
+        assert_eq!(openai_with_extra.cached_input_tokens, Some(8_000));
     }
 
     #[test]

@@ -199,3 +199,120 @@ test('route cache rate uses cache_rate_input_tokens denominator and clamps to 0.
     .map(child => child.children[1].text);
   assert.deepEqual(cacheRows, ['90.0%', '90.0%']);
 });
+
+test('refreshUsage ignores stale workbench generation on reconnect and popover open retries after failure', async () => {
+  const state = {
+    sessionId: 'reconnected-session',
+    selectionGeneration: 2,
+    connected: true,
+    runActive: false,
+    compactionActive: false,
+    switching: false,
+    desktopUpdateLocked: false,
+    // 模拟重启/重连后 workbench 快照仍滞留在上一代数（generation=1, old-session）。
+    workbench: {
+      selection_generation: 1,
+      session: { id: 'old-session' },
+      model: { model: 'old-model', max_context_tokens: 128000 },
+    },
+  };
+  let calls = 0;
+  let shouldFail = false;
+  let openPopover = null;
+  let now = 10_000;
+  const ring = {
+    dataset: {}, style: { setProperty() {} },
+    classList: { toggle() {} },
+    hasAttribute() { return false; },
+    removeAttribute() {},
+    append() {},
+  };
+  const popup = new FakeNode('section');
+  popup.setAttribute = () => {};
+  const trigger = {
+    attrs: new Map(), classList: { toggle() {} },
+    setAttribute(k, v) { this.attrs.set(k, String(v)); },
+    removeAttribute(k) { this.attrs.delete(k); },
+    append() {},
+    disabled: false,
+  };
+  const scope = {
+    state,
+    Date: { now: () => now },
+    workbenchShell: { allowance: { update() {} } },
+    document: {
+      createElementNS() {
+        return {
+          setAttribute() {},
+          append() {},
+          style: {},
+        };
+      },
+      querySelector(selector) {
+        if (selector === '.context-ring') return ring;
+        if (selector === '.context-usage-popover') return popup;
+        return null;
+      },
+      getElementById(id) { return id === 'context-usage' ? trigger : null; },
+    },
+    el: (tag, css, value) => {
+      if (css === 'context-ring') return ring;
+      if (css.includes('context-usage-popover')) return popup;
+      if (css.includes('usage-trigger')) return trigger;
+      return new FakeNode(tag, css, value);
+    },
+    CLATI18n: { locale: 'en-US', attribute() {}, onChange() {} },
+    experienceText: label => label,
+    matchMedia: () => ({ matches: true }),
+    outputSpeed: { hydrate() {} },
+    attachComposerPopup(_seat, _trigger, _popup, onOpen) {
+      openPopover = onOpen;
+      return { toggle() {} };
+    },
+    rpc: async () => {
+      calls += 1;
+      if (shouldFail) throw new Error('host restarting');
+      return {
+        context: { used: 8000, capacity: 200000, compaction_threshold: 172600, calibrated: true },
+        last_request: { input_tokens: 8000, output_tokens: 200, cached_input_tokens: 6000, model: 'model-a' },
+        route: null,
+        session: { input_tokens: 16000, output_tokens: 400, cached_input_tokens: 6000, cache_rate_input_tokens: 8000 },
+        compaction_recommended: false,
+      };
+    },
+  };
+  const source = fs.readFileSync('web/conversation-experience.js', 'utf8');
+  vm.createContext(scope);
+  vm.runInContext(source.slice(source.indexOf('let usageEpoch = 0')), scope);
+  const actions = { prepend() {} };
+  vm.runInContext('installUsagePopover', scope)(actions);
+
+  // 1. 即使 workbench 仍停留在旧 generation，refreshUsage 也以权威 state.sessionId 落地响应。
+  await vm.runInContext('refreshUsage()', scope);
+  assert.equal(calls, 1);
+  assert.match(popup.children[0].children[1].text, /8,000 \/ 200,000/);
+
+  // 2. 切换新模型（route: null）：不输出多余空路由提示，而是展示带来源模型的 last_request 与全会话 session 累计。
+  state.workbench = {
+    selection_generation: 2,
+    session: { id: 'reconnected-session' },
+    model: { model: 'model-b', max_context_tokens: 200000 },
+  };
+  await vm.runInContext('refreshUsage()', scope);
+  const headings = popup.children.filter(c => c.tag === 'h3').map(c => c.text);
+  assert.deepEqual(headings, ['last_request', 'session', 'allowance']);
+  assert.ok(
+    popup.children.some(c => c.css === 'usage-row' && c.children[0]?.text === 'source_model' && c.children[1]?.text === 'model-a'),
+    'switched model popover must label source_model for last_request'
+  );
+
+  // 3. 若一次拉取因重启瞬断失败，超过节流窗口后悬停打开弹框必须自动触发补拉并恢复数据。
+  shouldFail = true;
+  await vm.runInContext('refreshUsage()', scope);
+  assert.equal(popup.children[0].children[1].text, 'unavailable');
+  shouldFail = false;
+  now += 2_000;
+  openPopover();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(popup.children[0].children[1].text, /8,000 \/ 200,000/);
+});

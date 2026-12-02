@@ -118,6 +118,105 @@ fn modality_preflight_counts_user_and_tool_result_images() {
     assert!(error.contains("1 image part"), "{error}");
 }
 
+#[test]
+fn replayed_reasoning_is_counted_only_when_endpoint_or_tool_step_replays_it() {
+    let long_reasoning = "证".repeat(30_000);
+    let plain_items = vec![
+        ModelItem::user_text("hi"),
+        ModelItem::assistant_with_reasoning("same reply", None),
+    ];
+    let reasoned_items = vec![
+        ModelItem::user_text("hi"),
+        ModelItem::assistant_with_reasoning("same reply", Some(long_reasoning.clone())),
+    ];
+    let tools = vec![crate::tool::ToolDefinition {
+        name: "read".into(),
+        description: "read file".into(),
+        input_schema: json!({"type": "object"}),
+        effect: crate::tool::ToolEffect::Read,
+        strict: false,
+    }];
+
+    // 1. DeepSeek 携带工具（replay_plain = true）：必须计入 30,000 字 reasoning。
+    let deepseek = ModelConfig {
+        protocol: ModelProtocol::OpenAiCompatible,
+        endpoint: "https://api.deepseek.com".into(),
+        ..Default::default()
+    };
+    let ds_delta = estimate_request_tokens_for_config(&deepseek, None, &reasoned_items, &tools, None)
+        - estimate_request_tokens_for_config(&deepseek, None, &plain_items, &tools, None);
+    assert!(
+        ds_delta >= 30_000,
+        "DeepSeek with tools replays reasoning_content; expected >=30000 token delta, got {ds_delta}"
+    );
+    assert_eq!(
+        RequestMeasurement::new(&deepseek, None, &reasoned_items, &tools).input
+            - RequestMeasurement::new(&deepseek, None, &plain_items, &tools).input,
+        ds_delta
+    );
+
+    // 2. GLM Coding Plan 无工具（replay_plain = true）：同样计入 reasoning；禁用思考则归零。
+    let mut glm = ModelConfig {
+        protocol: ModelProtocol::OpenAiCompatible,
+        endpoint: "https://open.bigmodel.cn/api/coding/paas/v4".into(),
+        ..Default::default()
+    };
+    let glm_delta = estimate_request_tokens_for_config(&glm, None, &reasoned_items, &[], None)
+        - estimate_request_tokens_for_config(&glm, None, &plain_items, &[], None);
+    assert!(glm_delta >= 30_000, "GLM coding endpoint replays plain reasoning");
+    glm.extra_body = json!({"thinking": {"type": "disabled"}});
+    assert_eq!(
+        estimate_request_tokens_for_config(&glm, None, &reasoned_items, &[], None),
+        estimate_request_tokens_for_config(&glm, None, &plain_items, &[], None),
+        "disabled thinking must not add reasoning tokens"
+    );
+
+    // 3. 普通兼容端点：无工具纯文本不回传（增量为 0），带工具调用步会回传（增量 >= 30,000）。
+    let generic = ModelConfig {
+        protocol: ModelProtocol::OpenAiCompatible,
+        endpoint: "https://example.test/v1".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        estimate_request_tokens_for_config(&generic, None, &reasoned_items, &tools, None),
+        estimate_request_tokens_for_config(&generic, None, &plain_items, &tools, None),
+        "unknown endpoint plain reply omits reasoning_content"
+    );
+    let call = crate::tool::ToolCall {
+        id: "call-1".into(),
+        name: "read".into(),
+        arguments: json!({}),
+    };
+    let tool_step_plain = vec![
+        ModelItem::user_text("hi"),
+        ModelItem::assistant_with_reasoning("", None),
+        ModelItem::ToolCall(call.clone()),
+    ];
+    let tool_step_reasoned = vec![
+        ModelItem::user_text("hi"),
+        ModelItem::assistant_with_reasoning("", Some(long_reasoning)),
+        ModelItem::ToolCall(call),
+    ];
+    let tool_step_delta =
+        estimate_request_tokens_for_config(&generic, None, &tool_step_reasoned, &tools, None)
+            - estimate_request_tokens_for_config(&generic, None, &tool_step_plain, &tools, None);
+    assert!(
+        tool_step_delta >= 30_000,
+        "tool-calling assistant steps always replay reasoning_content on OpenAI Compatible"
+    );
+
+    // 4. OpenAI Responses 不回传 Assistant.reasoning（增量严格为 0）。
+    let responses = ModelConfig {
+        protocol: ModelProtocol::OpenAiResponses,
+        endpoint: "https://api.openai.com/v1".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        estimate_request_tokens_for_config(&responses, None, &tool_step_reasoned, &tools, None),
+        estimate_request_tokens_for_config(&responses, None, &tool_step_plain, &tools, None)
+    );
+}
+
 /// Request-wide estimation must not repeat for text-only history entries.
 /// Count estimator invocations rather than relying on machine timing.
 #[test]

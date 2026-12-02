@@ -493,3 +493,49 @@ fn drain_intent_continues_above_drain_target_and_stops_at_low_watermark() {
         .unwrap();
     assert!(drain_low.summary.is_none() && drain_low.degraded.is_none());
 }
+
+#[test]
+fn tiny_unshrinkable_prior_history_yields_to_active_tool_exchange() {
+    // 精确复现审计项 #3：前两条短历史共 ~140 token，无法容纳合法 8 节骨架 + 证据框架；
+    // choose_range 必须放弃 0..2，转而选中当前轮可大幅缩短的旧工具交互 group(4, &["old"])。
+    let mut nodes = vec![
+        node(1, "ok"),
+        CompactionNode {
+            checkpoint: false,
+            seq: 2,
+            item: ModelItem::assistant_text("a".repeat(368)),
+        },
+        node(3, "current"),
+    ];
+    nodes.extend(group(4, &["old"]));
+    nodes.extend(group(6, &["new"]));
+
+    let config = ModelConfig::default();
+    let credentials = crate::ProviderCredentials::default();
+    let request = CompactionRequest {
+        config: &config,
+        credentials: &credentials,
+        nodes: &nodes,
+        measured_input: None,
+        protected_boundaries: vec![],
+        active_checkpoints: Some(&[]),
+        active_protected_floor: Some(3),
+        protected_head: None,
+        spend_ledger: None,
+        instructions: String::new(),
+        tool_definitions: vec![],
+        intent: CompactionIntent::Forced,
+        cancel: CancelToken::new(),
+    };
+    let range = selection::choose_range(&request, None, "", &[])
+        .expect("should fall back to compactable active tool exchange");
+    assert_ne!(range, 0..2, "unshrinkable tiny prior prefix must be skipped");
+    let call_ids: Vec<_> = nodes[range]
+        .iter()
+        .filter_map(|n| match &n.item {
+            ModelItem::ToolCall(call) => Some(call.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(call_ids, vec!["old"]);
+}

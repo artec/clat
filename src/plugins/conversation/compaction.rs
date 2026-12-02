@@ -135,7 +135,12 @@ impl DefaultHistoryCompactor {
             &request.tool_definitions,
         )
         .ok_or("no new conversation to compact")?;
-        let plan = plan::CompactionPlan::new(request.nodes, range)?;
+        let plan = plan::CompactionPlan::new_for_config(
+            request.nodes,
+            range,
+            request.config,
+            !request.tool_definitions.is_empty(),
+        )?;
         // Empty is an effective snapshot, never a request to restore registry defaults.
         let _ = (&self.prompts, &self.tools);
         let job = match summary::SummaryJob::new(&self.providers, request, self.guidance.clone()) {
@@ -196,11 +201,12 @@ fn view_budget_tokens(
     config: &ModelConfig,
 ) -> usize {
     let owned = view.iter().map(|item| (*item).clone()).collect::<Vec<_>>();
-    let _ = config;
-    crate::model::estimate_request_tokens(
+    crate::model::estimate_request_tokens_for_config(
+        config,
         (!instructions.is_empty()).then_some(instructions),
         &owned,
         tool_definitions,
+        None,
     ) as usize
 }
 

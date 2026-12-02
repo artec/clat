@@ -3083,6 +3083,45 @@ fn usage_fold_excludes_unreported_cache_requests_from_route_denominator_and_scop
         usage.route_last_requests[glm_route].cached_input_tokens,
         Some(0)
     );
+    // 全会话级有效缓存分母（1_000 + 300 = 1_300，排除了 5_000 无缓存字段请求）与最近来源模型。
+    assert_eq!(usage.session_cache_eligible_input, 1_300);
+    assert_eq!(usage.last_request_model.as_deref(), Some("glm-5.3"));
+
+    // 精确匹配优先；DSH 异构 provider 且模型名唯一时安全回退命中，多异构冲突时拒绝混桶。
+    assert_eq!(
+        usage
+            .route_bucket_for("OpenAI Compatible", "deepseek-v4-pro")
+            .map(|(_, u)| u.input_tokens),
+        Some(6_000)
+    );
+    let mut dsh_stats = UsageStats::default();
+    dsh_stats.routes.insert(
+        "deepseek/deepseek-v4-pro".into(),
+        crate::model::Usage {
+            input_tokens: 4_200,
+            cached_input_tokens: Some(3_000),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        dsh_stats
+            .route_bucket_for("OpenAI Compatible", "deepseek-v4-pro")
+            .map(|(k, u)| (k, u.input_tokens)),
+        Some(("deepseek/deepseek-v4-pro".into(), 4_200))
+    );
+    // 同模型存在多个不同 provider 桶时拒绝猜测混桶。
+    dsh_stats.routes.insert(
+        "custom/deepseek-v4-pro".into(),
+        crate::model::Usage {
+            input_tokens: 100,
+            ..Default::default()
+        },
+    );
+    assert!(
+        dsh_stats
+            .route_bucket_for("OpenAI Compatible", "deepseek-v4-pro")
+            .is_none()
+    );
     crate::test_support::cleanup_tree(&root);
 }
 

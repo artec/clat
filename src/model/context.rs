@@ -112,6 +112,132 @@ pub(crate) fn estimate_model_item_tokens(item: &ModelItem) -> u64 {
     tokens as u64
 }
 
+/// 判定指定端点与生效请求体是否会回传纯文本助手消息的 `reasoning_content`；
+/// `providers::openai_compatible::messages` 与本地上下文估算共用这一唯一判定规则。
+pub(crate) fn replay_plain_reasoning(
+    endpoint: &str,
+    body: &serde_json::Map<String, Value>,
+) -> bool {
+    if body
+        .get("thinking")
+        .and_then(|v| v.get("type"))
+        .and_then(Value::as_str)
+        == Some("disabled")
+    {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(endpoint) else {
+        return false;
+    };
+    match url.host_str().unwrap_or_default() {
+        "api.deepseek.com" => body
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_some_and(|tools| !tools.is_empty()),
+        "open.bigmodel.cn" | "api.z.ai" => body
+            .get("thinking")
+            .and_then(|v| v.get("clear_thinking"))
+            .and_then(Value::as_bool)
+            .map(|clear| !clear)
+            .unwrap_or_else(|| url.path().starts_with("/api/coding/")),
+        _ => false,
+    }
+}
+
+/// 从 `ModelConfig`、是否携带工具及可选的请求级 `provider_options` 推导纯文本思考回传策略。
+pub(crate) fn config_replays_plain_reasoning(
+    config: &ModelConfig,
+    has_tools: bool,
+    provider_options: Option<&Value>,
+) -> bool {
+    if config.protocol != ModelProtocol::OpenAiCompatible {
+        return false;
+    }
+    let mut body = serde_json::Map::new();
+    if let Value::Object(extra) = &config.extra_body
+        && let Some(thinking) = extra.get("thinking")
+    {
+        body.insert("thinking".into(), thinking.clone());
+    }
+    if let Some(Value::Object(options)) = provider_options
+        && let Some(thinking) = options.get("thinking")
+    {
+        body.insert("thinking".into(), thinking.clone());
+    }
+    if has_tools {
+        body.insert("tools".into(), serde_json::json!([true]));
+    }
+    replay_plain_reasoning(&config.endpoint, &body)
+}
+
+/// 检查某条 `ModelItem::Assistant` 所属的助手步是否紧随工具调用（与 Chat Completions 分组一致）。
+fn assistant_has_tool_calls(items: &[ModelItem], assistant_index: usize) -> bool {
+    for next in &items[assistant_index + 1..] {
+        match next {
+            ModelItem::ToolCall(_) => return true,
+            ModelItem::User { .. } | ModelItem::Assistant { .. } => return false,
+            ModelItem::ToolResult(_) | ModelItem::ProviderState(_) => {}
+        }
+    }
+    false
+}
+
+/// 按当前模型协议与端点规则估算消息切片的 token，准确计入会上线的 `reasoning_content` 开销。
+pub(crate) fn estimate_items_tokens_for_config(
+    config: &ModelConfig,
+    items: &[ModelItem],
+    has_tools: bool,
+    provider_options: Option<&Value>,
+) -> u64 {
+    let replay_reasoning = config.protocol == ModelProtocol::OpenAiCompatible;
+    let replay_plain = config_replays_plain_reasoning(config, has_tools, provider_options);
+    let mut tokens = 0u64;
+    for (index, item) in items.iter().enumerate() {
+        tokens = tokens.saturating_add(estimate_model_item_tokens(item));
+        if replay_reasoning
+            && let ModelItem::Assistant {
+                reasoning: Some(reasoning),
+                ..
+            } = item
+            && !reasoning.is_empty()
+            && (replay_plain || assistant_has_tool_calls(items, index))
+        {
+            tokens = tokens.saturating_add(estimate_tokens_conservative(reasoning) as u64);
+        }
+    }
+    tokens
+}
+
+/// 按目标模型配置估算完整请求输入 token（含按端点规则实际回传的 `reasoning_content`）。
+pub(crate) fn estimate_request_tokens_for_config(
+    config: &ModelConfig,
+    instructions: Option<&str>,
+    items: &[ModelItem],
+    tools: &[crate::tool::ToolDefinition],
+    provider_options: Option<&Value>,
+) -> u64 {
+    let mut tokens = 0u64;
+    if let Some(text) = instructions {
+        tokens = tokens.saturating_add(estimate_tokens_conservative(text) as u64);
+    }
+    tokens = tokens.saturating_add(estimate_items_tokens_for_config(
+        config,
+        items,
+        !tools.is_empty(),
+        provider_options,
+    ));
+    for definition in tools {
+        let schema = serde_json::to_string(&definition.input_schema)
+            .map(|text| estimate_tokens_conservative(&text))
+            .unwrap_or(256);
+        let tool_tokens = estimate_tokens_conservative(&definition.name)
+            + estimate_tokens_conservative(&definition.description)
+            + schema;
+        tokens = tokens.saturating_add(tool_tokens as u64);
+    }
+    tokens
+}
+
 /// FP-01 预留制的请求估算（非 tokenizer，宁可高估）：instructions +
 /// 对话 items + 工具定义全部计入——兼容端点每轮请求都会真实计费
 /// 这些 input（累计制账单的同构面）。

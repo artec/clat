@@ -2792,6 +2792,8 @@
   "experience.estimate_uncalibrated": "下一次请求的本地估算，可能与供应商实测有较大差异，不含未发送草稿。",
   "experience.last_request": "本会话 · 最近一次请求",
   "experience.route": "当前模型路由 · 累计",
+  "experience.session": "本会话累计",
+  "experience.source_model": "来源模型",
   "experience.input": "输入 token",
   "experience.output": "输出 token",
   "experience.cached": "缓存命中 token",

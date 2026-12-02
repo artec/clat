@@ -849,12 +849,8 @@ impl TrustedProjectApplication {
                 .as_ref()
                 .and_then(|monitor| monitor.snapshot(&config, &credentials)),
             route_usage: usage
-                .routes
-                .get(&crate::model::model_route_key(
-                    &config.protocol.to_string(),
-                    &config.model,
-                ))
-                .cloned(),
+                .route_bucket_for(&config.protocol.to_string(), &config.model)
+                .map(|(_, bucket)| bucket.clone()),
             last_request_usage: usage.last_request,
             project: crate::WorkbenchProjectSnapshot {
                 root,

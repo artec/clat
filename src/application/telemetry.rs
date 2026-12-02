@@ -18,7 +18,6 @@ impl TrustedProjectApplication {
     }
 
     pub fn conversation_stats(&self) -> Result<Value, ApplicationError> {
-        let snapshot = self.workbench_snapshot()?;
         let (config, credentials) = self.model_state()?;
         let estimate = self.context_snapshot().ok();
         let recommended = if let Some(estimate) = &estimate {
@@ -48,32 +47,14 @@ impl TrustedProjectApplication {
         };
         let budget = crate::model::ContextBudget::resolve(&config).ok().flatten();
         let active_usage = self.sessions.active_usage().ok();
-        let route_key = crate::model::model_route_key(&config.protocol.to_string(), &config.model);
         let output_speed = active_usage
             .as_ref()
             .map(|usage| usage.output_speed.to_json())
             .unwrap_or(Value::Null);
-        // 弹窗“最近一次请求”严格归属当前模型路由，避免切换模型后串台展示旧路由数据。
-        let last_request = active_usage
+        let (last_request, route, session) = active_usage
             .as_ref()
-            .and_then(|usage| usage.route_last_requests.get(&route_key))
-            .map(crate::wire::usage_to_json);
-        let route = snapshot.route_usage.as_ref().map(|usage| {
-            let mut json = crate::wire::usage_to_json(usage);
-            if usage.cached_input_tokens.is_some()
-                && let Some(eligible) = active_usage
-                    .as_ref()
-                    .and_then(|stats| stats.route_cache_eligible_input.get(&route_key))
-                    .copied()
-                && let Some(obj) = json.as_object_mut()
-            {
-                obj.insert(
-                    "cache_rate_input_tokens".into(),
-                    serde_json::json!(eligible),
-                );
-            }
-            json
-        });
+            .map(|usage| usage_stats_json(usage, &config))
+            .unwrap_or((None, None, None));
         Ok(serde_json::json!({
             "compaction_recommended":recommended,
             "context":estimate.map(|value|serde_json::json!({"used":value.input_estimate,
@@ -83,10 +64,58 @@ impl TrustedProjectApplication {
                 "estimated":true,"calibrated":value.input_calibrated})),
             "last_request":last_request,
             "route":route,
+            "session":session,
             "output_speed": output_speed,
             "allowance":super::console_quota::console_provider(&config.endpoint)
                 .map(|_| Self::console_allowance_or_unsupported(self))
                 .or_else(|| self.monitor.as_ref().map(|monitor| monitor.allowance(&config,&credentials))),
         }))
     }
+}
+
+/// 组装上下文弹框的三层用量视图（方案 A）：
+/// - `last_request`：本会话最近一次请求（附来源 `model`，换模型仍可见且绝不串台）；
+/// - `route`：当前模型路由累计（支持 DSH 异构 provider 唯一回退，附精确缓存分母）；
+/// - `session`：本会话跨模型全量累计（与全会话速率仪表盘对称）。
+fn usage_stats_json(
+    usage: &crate::session::use_cases::UsageStats,
+    config: &crate::ModelConfig,
+) -> (Option<Value>, Option<Value>, Option<Value>) {
+    let last_request = usage.last_request.as_ref().map(|report| {
+        let mut json = crate::wire::usage_to_json(report);
+        if let Some(model) = &usage.last_request_model
+            && let Some(obj) = json.as_object_mut()
+        {
+            obj.insert("model".into(), serde_json::json!(model));
+        }
+        json
+    });
+    let route = usage
+        .route_bucket_for(&config.protocol.to_string(), &config.model)
+        .map(|(matched_key, bucket)| {
+            let mut json = crate::wire::usage_to_json(bucket);
+            if bucket.cached_input_tokens.is_some()
+                && let Some(eligible) = usage.route_cache_eligible_input.get(&matched_key).copied()
+                && let Some(obj) = json.as_object_mut()
+            {
+                obj.insert(
+                    "cache_rate_input_tokens".into(),
+                    serde_json::json!(eligible),
+                );
+            }
+            json
+        });
+    let session = (usage.session.input_tokens > 0 || usage.session.output_tokens > 0).then(|| {
+        let mut json = crate::wire::usage_to_json(&usage.session);
+        if usage.session.cached_input_tokens.is_some()
+            && let Some(obj) = json.as_object_mut()
+        {
+            obj.insert(
+                "cache_rate_input_tokens".into(),
+                serde_json::json!(usage.session_cache_eligible_input),
+            );
+        }
+        json
+    });
+    (last_request, route, session)
 }

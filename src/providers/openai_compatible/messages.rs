@@ -3,30 +3,7 @@ use super::*;
 
 /// Decide from the effective request, after config and per-request overrides.
 pub(super) fn replay_plain_reasoning(endpoint: &str, body: &Map<String, Value>) -> bool {
-    if body
-        .get("thinking")
-        .and_then(|v| v.get("type"))
-        .and_then(Value::as_str)
-        == Some("disabled")
-    {
-        return false;
-    }
-    let Ok(url) = url::Url::parse(endpoint) else {
-        return false;
-    };
-    match url.host_str().unwrap_or_default() {
-        "api.deepseek.com" => body
-            .get("tools")
-            .and_then(Value::as_array)
-            .is_some_and(|tools| !tools.is_empty()),
-        "open.bigmodel.cn" | "api.z.ai" => body
-            .get("thinking")
-            .and_then(|v| v.get("clear_thinking"))
-            .and_then(Value::as_bool)
-            .map(|clear| !clear)
-            .unwrap_or_else(|| url.path().starts_with("/api/coding/")),
-        _ => false,
-    }
+    crate::model::replay_plain_reasoning(endpoint, body)
 }
 
 #[derive(Default)]

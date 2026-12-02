@@ -77,16 +77,24 @@ fn prior_history_range(
     if selected.len() == 1 && nodes[selected.start].checkpoint {
         return None;
     }
-    // Tiny prior spans may not even cover the checkpoint's required evidence
-    // framing. Try the current turn's older exchanges in that case.
+    // 过短的旧对话前缀即使套上最短合法 8 节骨架与证据框架也无法缩短原文；
+    // 直接放弃并把压缩机会让给当前轮可缩短的旧工具交互，避免浪费一次摘要调用。
     let source = &nodes[selected.clone()];
-    if super::evidence::frame("", source, None, &|_| None).is_ok_and(|framed| {
-        estimate_item(&ModelItem::user_text(framed))
-            >= source
-                .iter()
-                .map(|node| estimate_item(&node.item))
-                .sum::<usize>()
-    }) {
+    let source_items: Vec<_> = source.iter().map(|node| node.item.clone()).collect();
+    let source_tokens = crate::model::estimate_items_tokens_for_config(
+        request.config,
+        &source_items,
+        !request.tool_definitions.is_empty(),
+        None,
+    );
+    if super::evidence::frame(
+        super::structure::MIN_VALID_SUMMARY_FLOOR,
+        source,
+        None,
+        &|_| None,
+    )
+    .is_ok_and(|framed| estimate_item(&ModelItem::user_text(framed)) as u64 >= source_tokens)
+    {
         return None;
     }
     Some(selected)

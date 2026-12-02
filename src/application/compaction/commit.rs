@@ -110,7 +110,12 @@ impl IdleCompaction<'_> {
             .shadowed_start
             .checked_add(outcome.shadowed_count)
             .ok_or("compaction range overflow")?;
-        let plan = crate::plugins::CompactionPlan::new(nodes, outcome.shadowed_start..end)?;
+        let plan = crate::plugins::CompactionPlan::new_for_config(
+            nodes,
+            outcome.shadowed_start..end,
+            self.config,
+            !self.definitions.is_empty(),
+        )?;
         let candidate = source_candidate(self.sessions, &plan, summary)?;
         let shadowed = candidate.shadowed();
         if self

@@ -126,10 +126,14 @@ pub(crate) struct ActiveAttachmentReader {
 pub(crate) struct UsageStats {
     pub session: crate::model::Usage,
     pub last_request: Option<crate::model::Usage>,
+    /// 最近一次请求的来源模型名（配合会话级 `last_request` 在换模型后标明归属，避免串台误解）。
+    pub last_request_model: Option<String>,
+    /// 全会话维度仅累计上报过缓存字段（`cached_input_tokens.is_some()`）的请求输入分母。
+    pub session_cache_eligible_input: u64,
     /// 按 `model_route_key`（journal source 的 provider/model）分桶的
     /// 累计；显示端取"当前配置路由"的桶。
     pub routes: std::collections::BTreeMap<String, crate::model::Usage>,
-    /// 按路由记录最近一次请求用量，供上下文弹窗严格归属当前路由展示，避免切模型后串台。
+    /// 按路由记录最近一次请求用量。
     pub route_last_requests: std::collections::BTreeMap<String, crate::model::Usage>,
     /// 按路由仅累计上报了缓存字段（`cached_input_tokens.is_some()`）的请求输入，
     /// 避免未报缓存的请求将累计命中率分母拉低（INV-CACHE3）。
@@ -139,6 +143,32 @@ pub(crate) struct UsageStats {
 }
 
 impl UsageStats {
+    /// 按 `(protocol, model)` 精准查找当前路由桶；若未命中且日志中仅存在唯一一个
+    /// 异构 provider 的同模型桶（如 DSH 会话写入的 `deepseek/<model>`），安全回退命中。
+    pub(crate) fn route_bucket_for(
+        &self,
+        protocol: &str,
+        model: &str,
+    ) -> Option<(String, &crate::model::Usage)> {
+        let exact = crate::model::model_route_key(protocol, model);
+        if let Some(usage) = self.routes.get(&exact) {
+            return Some((exact, usage));
+        }
+        if model.is_empty() {
+            return None;
+        }
+        let suffix = format!("/{model}");
+        let mut matches = self
+            .routes
+            .iter()
+            .filter(|(key, _)| key.ends_with(&suffix));
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some((first.0.clone(), first.1))
+    }
+
     /// 单条事件入账（两处折叠共用，保证 live/replay 平价，INV-C2）。
     fn record(&mut self, event: &SessionEvent) {
         if event.event_type == "step/start" {
@@ -153,7 +183,12 @@ impl UsageStats {
         };
         self.output_speed.record_assistant(event, &report);
         self.session.add_assign(&report);
-        if let Some(key) = route_key_of_event(event) {
+        if report.cached_input_tokens.is_some() {
+            self.session_cache_eligible_input = self
+                .session_cache_eligible_input
+                .saturating_add(report.input_tokens);
+        }
+        if let Some((key, model)) = route_key_and_model_of_event(event) {
             self.routes
                 .entry(key.clone())
                 .or_default()
@@ -166,22 +201,25 @@ impl UsageStats {
                 *denom = denom.saturating_add(report.input_tokens);
             }
             self.route_last_requests.insert(key, report.clone());
+            self.last_request_model = Some(model);
+        } else {
+            self.last_request_model = None;
         }
         self.last_request = Some(report);
     }
 }
 
 /// journal `assistant/message.message.source {kind: model, provider,
-/// model}` → 路由键；无 source 或非模型来源（旧日志/异常形状）不入桶
+/// model}` → `(路由键, 模型名)`；无 source 或非模型来源（旧日志/异常形状）不入桶
 /// （session 口径仍计，Cache 显示按 `--%` 兜底）。
-fn route_key_of_event(event: &SessionEvent) -> Option<String> {
+fn route_key_and_model_of_event(event: &SessionEvent) -> Option<(String, String)> {
     let source = event.data.get("message")?.get("source")?;
     if source.get("kind").and_then(serde_json::Value::as_str) != Some("model") {
         return None;
     }
     let provider = source.get("provider")?.as_str()?;
     let model = source.get("model")?.as_str()?;
-    Some(crate::model::model_route_key(provider, model))
+    Some((crate::model::model_route_key(provider, model), model.to_owned()))
 }
 
 /// Extract a usage report from an `assistant/message` event's DSH-shaped

@@ -1622,3 +1622,248 @@ fn active_compaction_hysteresis_drains_past_threshold_down_to_drain_target() {
     app.close().unwrap();
     crate::test_support::cleanup_tree(storage.parent().unwrap());
 }
+
+struct SwitchBriefScript {
+    summaries: AtomicUsize,
+}
+
+impl TestModelScript for SwitchBriefScript {
+    fn stream(
+        &self,
+        request: ModelRequest<'_>,
+        events: &mut dyn ModelEventSink,
+    ) -> Result<ModelResponse, ModelError> {
+        if crate::test_support::is_summary_request(&request) {
+            let n = self.summaries.fetch_add(1, Ordering::SeqCst) + 1;
+            return Ok(crate::test_support::response(
+                &crate::test_support::checkpoint(&format!("Switch summary #{n}")),
+                FinishReason::Completed,
+            ));
+        }
+        let last_user = request.items.iter().rev().find_map(|item| match item {
+            ModelItem::User { content } => content.first().and_then(|part| match part {
+                crate::model::ContentPart::Text(text) => Some(text.as_str()),
+                _ => None,
+            }),
+            _ => None,
+        });
+        let reply = if let Some(tag) = last_user.and_then(|t| t.strip_prefix("SEED_PRIOR_")) {
+            format!("PRIOR_REPLY_{tag}_").repeat(650)
+        } else {
+            "ok".into()
+        };
+        events.emit(ModelEvent::TextDelta {
+            delta: reply.clone(),
+        });
+        Ok(crate::test_support::response(&reply, FinishReason::Completed))
+    }
+}
+
+#[test]
+fn model_switch_within_hard_capacity_skips_active_threshold_summaries_and_over_capacity_stops_at_capacity()
+{
+    let (storage, root) = roots("audit-switch-hard-capacity");
+    std::fs::create_dir_all(&root).unwrap();
+    let script = Arc::new(SwitchBriefScript {
+        summaries: AtomicUsize::new(0),
+    });
+    let mut app = mount(
+        &Project::new(&root),
+        &storage,
+        TestBehavior::Scripted(script.clone()),
+    );
+    if let Some(worker) = app.title_worker.as_mut() {
+        worker.shutdown().unwrap();
+    }
+    configure_test_model_with_budget(&app, 1_000_000);
+    app.edit_utility_settings(crate::application::UtilitySettingsEdit {
+        naming_enabled: false,
+        summary_enabled: Some(false),
+        suggestions_enabled: false,
+        automatic_followups: false,
+        profile: None,
+    })
+    .unwrap();
+
+    // 按审计项 #1 复现步骤：在大窗口中运行 SEED_PRIOR_0..5 六轮。
+    for idx in 0..6 {
+        run(&mut app, &format!("SEED_PRIOR_{idx}")).unwrap();
+    }
+    assert_eq!(script.summaries.load(Ordering::SeqCst), 0);
+
+    // 切换到新模型名，并将窗口设为当前输入估算 + 800（使估算处于 (threshold, capacity) 之间）。
+    let used = app.context_snapshot().unwrap().input_estimate;
+    let (mut switched_config, creds) = app.model_state().unwrap();
+    let switched_window = (used + 800) as u32;
+    switched_config.model = "switched-target-model".into();
+    switched_config.max_context_tokens = Some(switched_window);
+    switched_config.overrides.max_context_tokens = crate::Override::Set(switched_window);
+    switched_config.output_limit = Some(256);
+    switched_config.overrides.output_limit = crate::Override::Set(256);
+    app.save_model_state(&switched_config, &creds).unwrap();
+    let (effective_switched, _) = app.model_state().unwrap();
+    assert_eq!(effective_switched.max_context_tokens, Some(switched_window));
+    let switched_budget = crate::model::ContextBudget::resolve(&effective_switched)
+        .unwrap()
+        .expect("switched budget");
+    assert!(
+        used > switched_budget.threshold && used < switched_budget.capacity,
+        "test setup must place estimate ({used}) strictly between threshold ({}) and hard capacity ({})",
+        switched_budget.threshold,
+        switched_budget.capacity
+    );
+
+    // 发送短消息：仍在硬容量内，切换策略必须零摘要放行。
+    run(&mut app, "brief").unwrap();
+    assert_eq!(
+        script.summaries.load(Ordering::SeqCst),
+        0,
+        "switching models within target hard capacity must not trigger active threshold summaries"
+    );
+
+    // 对照腿：再次切换到更小窗口使总输入超出目标硬容量，应触发必要摘要并在 <= capacity 后立即停止。
+    let used_before_tight = app.context_snapshot().unwrap().input_estimate;
+    let tighter_window = used_before_tight.saturating_sub(4_000) as u32;
+    let mut tighter = effective_switched.clone();
+    tighter.model = "tighter-switched-model".into();
+    tighter.max_context_tokens = Some(tighter_window);
+    tighter.overrides.max_context_tokens = crate::Override::Set(tighter_window);
+    app.save_model_state(&tighter, &creds).unwrap();
+    let (effective_tighter, _) = app.model_state().unwrap();
+    assert_eq!(effective_tighter.max_context_tokens, Some(tighter_window));
+    let tighter_budget = crate::model::ContextBudget::resolve(&effective_tighter)
+        .unwrap()
+        .expect("tighter budget");
+
+    run(&mut app, "brief after tighter switch").unwrap();
+    let calls = script.summaries.load(Ordering::SeqCst);
+    assert!(
+        calls >= 1,
+        "switching to a window smaller than current input must trigger necessary compaction"
+    );
+    let final_used = app.context_snapshot().unwrap().input_estimate;
+    assert!(
+        final_used <= tighter_budget.capacity,
+        "compacted history ({final_used}) must fit target hard capacity ({})",
+        tighter_budget.capacity
+    );
+
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
+}
+
+struct TinyPriorToolScript {
+    summaries: AtomicUsize,
+    step: AtomicUsize,
+    snapshots: Mutex<Vec<Vec<ModelItem>>>,
+}
+
+impl TestModelScript for TinyPriorToolScript {
+    fn stream(
+        &self,
+        request: ModelRequest<'_>,
+        events: &mut dyn ModelEventSink,
+    ) -> Result<ModelResponse, ModelError> {
+        if crate::test_support::is_summary_request(&request) {
+            self.summaries.fetch_add(1, Ordering::SeqCst);
+            let rendered = format!("{:?}", request.items);
+            assert!(
+                rendered.contains("tiny-prior-tool-0"),
+                "compactor wasted a summary call on unshrinkable tiny prior history: {rendered}"
+            );
+            return Ok(crate::test_support::response(
+                &crate::test_support::checkpoint("Summarized older tool exchange cleanly."),
+                FinishReason::Completed,
+            ));
+        }
+        let last_user = request.items.iter().rev().find_map(|item| match item {
+            ModelItem::User { content } => content.first().and_then(|part| match part {
+                crate::model::ContentPart::Text(text) => Some(text.as_str()),
+                _ => None,
+            }),
+            _ => None,
+        });
+        if last_user == Some("ok") {
+            return Ok(crate::test_support::response(
+                &"a".repeat(368),
+                FinishReason::Completed,
+            ));
+        }
+        self.snapshots.lock().unwrap().push(request.items.to_vec());
+        let step = self.step.fetch_add(1, Ordering::SeqCst);
+        if step < 3 {
+            let call = crate::ToolCall {
+                id: format!("tiny-prior-tool-{step}"),
+                name: "read_file".into(),
+                arguments: json!({
+                    "path": format!("tiny-obs-{step}.txt"),
+                    "max_bytes": 12_000
+                }),
+            };
+            events.emit(ModelEvent::ToolCallCompleted { call: call.clone() });
+            let mut reply = crate::test_support::response("", FinishReason::ToolCalls);
+            reply.tool_calls.push(call);
+            return Ok(reply);
+        }
+        Ok(crate::test_support::response("all done", FinishReason::Completed))
+    }
+}
+
+#[test]
+fn active_compaction_skips_unshrinkable_tiny_prior_prefix_and_compacts_older_tool_exchange() {
+    let (storage, root) = roots("audit-tiny-prior-skip");
+    std::fs::create_dir_all(&root).unwrap();
+    for step in 0..3 {
+        std::fs::write(
+            root.join(format!("tiny-obs-{step}.txt")),
+            format!("tool-evidence-{step}-").repeat(700),
+        )
+        .unwrap();
+    }
+    let script = Arc::new(TinyPriorToolScript {
+        summaries: AtomicUsize::new(0),
+        step: AtomicUsize::new(0),
+        snapshots: Mutex::new(Vec::new()),
+    });
+    let mut app = mount(
+        &Project::new(&root),
+        &storage,
+        TestBehavior::Scripted(script.clone()),
+    );
+    if let Some(worker) = app.title_worker.as_mut() {
+        worker.shutdown().unwrap();
+    }
+    configure_test_model_with_budget(&app, u32::MAX);
+    let fixed = app.context_snapshot().unwrap().input_estimate;
+    let output_limit = app.model_state().unwrap().0.output_limit;
+    configure_test_model_with_budget(
+        &app,
+        crate::model::ContextBudget::window_for_threshold(fixed + 6_500, output_limit),
+    );
+
+    // 种一轮无法缩短的极短旧对话（与审计项 #3 同形）。
+    run(&mut app, "ok").unwrap();
+    assert_eq!(script.summaries.load(Ordering::SeqCst), 0);
+
+    // 当前轮通过 3 步工具调用跨过阈值，断言直接压缩旧工具交互且零浪费摘要调用。
+    run(&mut app, "current").unwrap();
+    assert!(
+        script.summaries.load(Ordering::SeqCst) >= 1,
+        "older tool exchange inside current turn must be compacted"
+    );
+    let snapshots = script.snapshots.lock().unwrap();
+    let final_req = format!("{:?}", snapshots.last().expect("final model request"));
+    assert!(final_req.contains("current"), "current user prompt must survive");
+    assert!(
+        final_req.contains("tiny-prior-tool-2"),
+        "newest tool exchange must survive"
+    );
+    assert!(
+        final_req.contains("Summarized older tool exchange cleanly."),
+        "compacted tool checkpoint must be present"
+    );
+
+    drop(snapshots);
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
+}

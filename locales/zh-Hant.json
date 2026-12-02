@@ -2792,6 +2792,8 @@
   "experience.estimate_uncalibrated": "下一次請求的本機估算，可能與供應商實測有較大差異，不含未傳送草稿。",
   "experience.last_request": "本對話 · 最近一次請求",
   "experience.route": "目前模型路由 · 累計",
+  "experience.session": "本對話累計",
+  "experience.source_model": "來源模型",
   "experience.input": "輸入 token",
   "experience.output": "輸出 token",
   "experience.cached": "快取命中 token",

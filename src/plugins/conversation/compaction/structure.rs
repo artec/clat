@@ -1,4 +1,8 @@
 //! Validate the requested checkpoint shape without fixing wording or language.
+/// 任意能通过 [`valid`] 校验的 8 节非空检查点摘要的数学最小长度下界。
+pub(super) const MIN_VALID_SUMMARY_FLOOR: &str =
+    "## 1\nx\n## 2\nx\n## 3\nx\n## 4\nx\n## 5\nx\n## 6\nx\n## 7\nx\n## 8\nx";
+
 pub(crate) fn valid(text: &str) -> bool {
     let mut sections = 0;
     let mut body = false;
@@ -50,6 +54,7 @@ mod tests {
         let valid_text = (0..8)
             .map(|i| format!("## 節 {i}\n(none)\n"))
             .collect::<String>();
+        assert!(valid(MIN_VALID_SUMMARY_FLOOR));
         assert!(valid(&valid_text));
         assert!(valid(&valid_text.replace('\n', "\r\n")));
         assert!(!valid(&valid_text.replace("## 節 3\n(none)", "## 節 3")));

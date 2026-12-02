@@ -9,7 +9,27 @@ pub(crate) struct CompactionPlan<'a> {
     nodes: &'a [CompactionNode],
 }
 impl<'a> CompactionPlan<'a> {
+    #[cfg(test)]
     pub fn new(nodes: &'a [CompactionNode], range: Range<usize>) -> Result<Self, String> {
+        Self::build(nodes, range, None, false)
+    }
+
+    /// 结合目标模型配置估算源区间体积（含按端点规则会回传的 `reasoning_content`）。
+    pub fn new_for_config(
+        nodes: &'a [CompactionNode],
+        range: Range<usize>,
+        config: &ModelConfig,
+        has_tools: bool,
+    ) -> Result<Self, String> {
+        Self::build(nodes, range, Some(config), has_tools)
+    }
+
+    fn build(
+        nodes: &'a [CompactionNode],
+        range: Range<usize>,
+        config: Option<&ModelConfig>,
+        has_tools: bool,
+    ) -> Result<Self, String> {
         let selected = nodes
             .get(range.clone())
             .filter(|nodes| !nodes.is_empty())
@@ -22,12 +42,19 @@ impl<'a> CompactionPlan<'a> {
         {
             return Err("compaction range splits a node or tool exchange".into());
         }
-        Ok(Self {
-            range,
-            tokens: selected
+        let tokens = match config {
+            Some(config) => {
+                let items: Vec<_> = selected.iter().map(|node| node.item.clone()).collect();
+                crate::model::estimate_items_tokens_for_config(config, &items, has_tools, None)
+            }
+            None => selected
                 .iter()
                 .map(|node| estimate_item(&node.item) as u64)
                 .sum(),
+        };
+        Ok(Self {
+            range,
+            tokens,
             nodes,
         })
     }

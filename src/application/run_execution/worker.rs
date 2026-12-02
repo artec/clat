@@ -19,6 +19,8 @@ pub(super) struct RunWorker {
     pub(super) ui_sink: Arc<Mutex<Box<dyn EventSink + Send>>>,
     /// INV-CP2：连续自动摘要失败计数（阈值见 compaction::SUMMARY_FAILURE_LIMIT）。
     pub(super) automatic_summary_failures: Arc<std::sync::atomic::AtomicU32>,
+    /// 切换模型后首个请求按目标硬容量放行，避免紧接着被活动高水位重复压透。
+    pub(super) switched_first_request: bool,
 }
 pub(super) struct RoundAccounting {
     usage: Usage,
@@ -81,6 +83,7 @@ impl RunWorker {
             captured_text,
             ui_sink,
             automatic_summary_failures: Arc::default(),
+            switched_first_request: false,
         }
     }
     fn clear_run_slots(&self) {
@@ -138,7 +141,7 @@ impl RunWorker {
         if let Some(service) = &self.deps.subagent_service {
             service.update_turn(self.input.turn);
         }
-        self.prepare_capacity()?;
+        self.switched_first_request = self.prepare_capacity()?;
         self.deps
             .slots
             .plugin_host

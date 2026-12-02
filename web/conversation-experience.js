@@ -92,6 +92,7 @@ async function loadRoundFollowups(run, action = 'generate') {
   } catch (_) { if (current() && action !== 'read') renderRoundFollowups({status:'failed',run,owner}); }
 }
 let usageEpoch = 0, usageValue = null, usageCompactionRequest = false, usageScope = null;
+let usageInFlight = false, usageLastAttemptMs = 0, usageModelScope = null;
 function contextUsageTone(percent, used = null, compactionThreshold = null) {
   // 优先锚定后端 ContextBudget 计算出的真实自动压缩门槛：达门槛 80% 预警，触及/越过门槛转红。
   if (Number.isFinite(used) && Number.isFinite(compactionThreshold) && compactionThreshold > 0) {
@@ -214,23 +215,44 @@ function installUsagePopover(actions) {
   const popup = el('section','usage-popover context-usage-popover hidden'); popup.setAttribute('role','dialog');
   CLATI18n.attribute(popup,'aria-label',() => experienceText('usage'));
   seat.append(trigger,popup); actions.prepend(seat);
-  const popover = attachComposerPopup(seat,trigger,popup,()=>renderUsage(popup,ring),'center',{hover:true});
+  const popover = attachComposerPopup(seat,trigger,popup,()=>{
+    renderUsage(popup,ring);
+    const shouldRetry = !usageValue || usageValue.unavailable || usageValue.allowance?.status === 'loading';
+    if (shouldRetry && !usageInFlight && state.connected && !state.switching && Date.now() - usageLastAttemptMs >= 1500) {
+      void refreshUsage();
+    }
+  },'center',{hover:true});
   trigger.onclick = popover.toggle;
   CLATI18n.onChange(()=>{ renderUsage(popup,ring); syncUsageTrigger(); });
   syncUsageTrigger();
 }
 async function refreshUsage() {
   const epoch=++usageEpoch;
-  // workbench.info is the authority for the selected model and session.
-  // Its session may have updated just before the consumer state is copied.
-  const session=state.workbench?.session ? state.workbench.session.id || null : state.sessionId;
+  usageInFlight = true;
+  usageLastAttemptMs = Date.now();
   const generation=state.selectionGeneration;
-  const owner = JSON.stringify([session,generation,state.workbench?.model]);
-  if (owner !== usageScope) {
-    usageScope = owner;
+  // 若 workbench 快照停留在旧选区代数（如重连/切换后 onSubscribed 先于 workbench.info 到达），
+  // 以实时权威 state.sessionId 为准，避免使用过期快照导致响应被误丢弃。
+  const staleWorkbench = Boolean(
+    state.workbench && Number.isSafeInteger(state.workbench.selection_generation)
+      && state.workbench.selection_generation !== generation
+  );
+  const effectiveWorkbench = staleWorkbench ? null : state.workbench;
+  const session=effectiveWorkbench?.session ? effectiveWorkbench.session.id || null : state.sessionId;
+  const sessionScope = JSON.stringify([session, generation]);
+  const modelKey = effectiveWorkbench?.model ? JSON.stringify(effectiveWorkbench.model) : null;
+  const sessionChanged = sessionScope !== usageScope;
+  // 冷启动首次从 null 填充 model 快照时，若已有当前会话的有效统计，不擦白重绘成 loading；
+  // 真正的会话切换或从旧模型切换到新模型时才清空旧值并重绘圆环。
+  const modelSwitched = modelKey !== null && usageModelScope !== null && modelKey !== usageModelScope;
+  if (sessionChanged || modelSwitched) {
+    usageScope = sessionScope;
+    usageModelScope = modelKey;
     const ring=document.querySelector('.context-ring');
     if(ring){if(ring._frame)cancelAnimationFrame(ring._frame);ring.removeAttribute('data-percent');ring._targetPercent=undefined;}
     usageValue=null;workbenchShell?.allowance?.update(null);
+  } else if (modelKey !== null && usageModelScope === null) {
+    usageModelScope = modelKey;
   }
   const pendingPopup=document.querySelector('.context-usage-popover'), pendingRing=document.querySelector('.context-ring');
   if(pendingPopup&&pendingRing)renderUsage(pendingPopup,pendingRing);
@@ -239,7 +261,11 @@ async function refreshUsage() {
     if(epoch!==usageEpoch || session!==state.sessionId || generation!==state.selectionGeneration)return;
     usageValue=value;
     outputSpeed?.hydrate(session, value?.output_speed);
-  } catch (_) { if(epoch===usageEpoch)usageValue={unavailable:true}; }
+  } catch (_) {
+    if(epoch===usageEpoch)usageValue={unavailable:true};
+  } finally {
+    if(epoch===usageEpoch)usageInFlight=false;
+  }
   workbenchShell?.allowance?.update(usageValue);
   const popup=document.querySelector('.context-usage-popover'),ring=document.querySelector('.context-ring');
   if(popup&&ring)renderUsage(popup,ring);
@@ -268,9 +294,21 @@ function renderUsage(popup,ring) {
     compact.onclick = requestUsageCompaction;
     popup.append(el('p','usage-compaction-hint',()=>experienceText('compact_recommended')), compact);
   }
-  for(const [scope,key] of [['last_request','last_request'],['route','route']]) {
+  const currentModel = state.workbench?.model?.model || '';
+  const showSessionTotal = Boolean(value?.session) && (
+    !value?.route
+    || value.session.input_tokens !== value.route.input_tokens
+    || value.session.output_tokens !== value.route.output_tokens
+  );
+  const usageSections = [['last_request','last_request'],['route','route']];
+  if (showSessionTotal) usageSections.push(['session','session']);
+  for(const [scope,key] of usageSections) {
     const usage=value?.[scope];if(!usage)continue;
     popup.append(el('h3','',()=>experienceText(key)));
+    // 切换模型后若最近一次请求来自原模型，显式标出模型名，既保留信息又杜绝串台误解。
+    if (scope === 'last_request' && usage.model && currentModel && usage.model !== currentModel) {
+      row('source_model', usage.model);
+    }
     for(const [field,label] of [['input_tokens','input'],['output_tokens','output'],['cached_input_tokens','cached']]) {
       if(usage[field]!=null)row(label,Number(usage[field]).toLocaleString(CLATI18n.locale));
     }

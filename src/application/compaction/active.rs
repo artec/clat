@@ -28,6 +28,8 @@ pub(in crate::application) struct ActiveContext {
     /// 本 run 的自动压缩；任一次成功清零（新用户轮由 per-run 计数器
     /// 结构性复位，不存在"一次失败永久停摆"）。
     pub(in crate::application) automatic_summary_failures: Arc<std::sync::atomic::AtomicU32>,
+    /// 切换模型后首个请求按目标硬容量门控，消费一次后恢复常规高水位与低水位排空。
+    pub(in crate::application) switched_first_request: bool,
     /// One-shot signal to the Run's evidence tracker: durable history was
     /// rewritten, so reading the same tool result again may be productive.
     pub(in crate::application) history_changed: bool,
@@ -60,8 +62,14 @@ impl RequestContextManager for ActiveContext {
         usage: &Usage,
         tail_tokens: u64,
     ) {
-        let estimated_input = crate::model::estimate_request_tokens(instructions, items, tools)
-            .saturating_add(tail_tokens);
+        let estimated_input = crate::model::estimate_request_tokens_for_config(
+            &self.config,
+            instructions,
+            items,
+            tools,
+            None,
+        )
+        .saturating_add(tail_tokens);
         if let Some(calibration) = crate::model::RequestCalibration::observe(
             self.session_id.as_str(),
             &self.config,
@@ -107,10 +115,13 @@ impl RequestContextManager for ActiveContext {
         options: &ModelOptions,
     ) -> Result<(), String> {
         self.history_changed = false;
+        let switched_initial = std::mem::take(&mut self.switched_first_request);
         // New runs always start from the explicitly selected target model window.
+        // 切换模型后的首个请求与启动容量检查保持同一口径：仅超硬容量才压缩且压到硬容量即停。
         let budget = crate::model::ContextBudget::resolve(&self.config)?;
-        let trigger = budget.map_or(u64::MAX, |b| b.threshold);
-        let drain_target = budget.map_or(u64::MAX, |b| b.drain_target);
+        let (trigger, target) = budget.map_or((u64::MAX, u64::MAX), |b| {
+            if switched_initial { (b.capacity, b.capacity) } else { (b.threshold, b.drain_target) }
+        });
         let sessions = self.sessions.clone();
         let config = self.config.clone();
         let cost = |items: &[ModelItem]| {
@@ -147,8 +158,17 @@ impl RequestContextManager for ActiveContext {
             &self.subscribers,
             ApplicationEvent::CompactionUpdated(CompactionStatus::Started),
         );
-        // INV-DC3：跨过高水位后一旦决定破前缀缓存付摘要费，即以低水位 `drain_target` 一次压透。
-        let result = self.reduce(items, usage, instructions, definitions, &cost, drain_target);
+        // INV-DC3：跨过高水位后一旦决定破前缀缓存付摘要费，即以低水位 `drain_target` 一次压透；
+        // 切换模型首个请求超硬容量时按 Forced 压至目标硬容量即停手。
+        let result = self.reduce(
+            items,
+            usage,
+            instructions,
+            definitions,
+            &cost,
+            target,
+            switched_initial,
+        );
         self.report_summary(&result);
         if result.as_ref().is_ok_and(|(count, _)| *count > 0) {
             self.history_changed = true;
@@ -212,6 +232,7 @@ impl ActiveContext {
             .map_err(|error| format!("session journal failed: {error}"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn reduce(
         &mut self,
         items: &mut Vec<ModelItem>,
@@ -220,6 +241,7 @@ impl ActiveContext {
         definitions: &[ToolDefinition],
         cost: &dyn Fn(&[ModelItem]) -> u64,
         target: u64,
+        forced: bool,
     ) -> Result<(usize, Option<PresentedText>), String> {
         let mut count = 0;
         let mut reason = None;
@@ -237,6 +259,7 @@ impl ActiveContext {
                 instructions,
                 definitions,
                 target,
+                forced,
             )?;
             usage.add_assign(&outcome.usage);
             if self.cancel.is_cancelled() {
@@ -254,7 +277,7 @@ impl ActiveContext {
                 )?;
                 break;
             };
-            if !self.apply(items, &nodes, summary, &outcome, cost)? {
+            if !self.apply(items, &nodes, summary, &outcome, !definitions.is_empty(), cost)? {
                 self.count_summary_failure();
                 break;
             }
@@ -267,6 +290,7 @@ impl ActiveContext {
         Ok((count, reason))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn summarize_drain_step(
         &self,
         nodes: &[CompactionNode],
@@ -275,8 +299,9 @@ impl ActiveContext {
         instructions: Option<&str>,
         definitions: &[ToolDefinition],
         target: u64,
+        forced: bool,
     ) -> Result<CompactionOutcome, String> {
-        let intent = if target == 0 {
+        let intent = if target == 0 || forced {
             CompactionIntent::Forced
         } else {
             CompactionIntent::Drain
@@ -313,6 +338,7 @@ impl ActiveContext {
     }
 
     /// 构造本次压缩的替换候选，并校验活体对齐与降载收益。
+    #[allow(clippy::too_many_arguments)]
     fn prepare_replacement<'a>(
         &mut self,
         items: &[ModelItem],
@@ -320,9 +346,15 @@ impl ActiveContext {
         range: std::ops::Range<usize>,
         summary: &str,
         outcome: &CompactionOutcome,
+        has_tools: bool,
         cost: &dyn Fn(&[ModelItem]) -> u64,
     ) -> Result<Option<(crate::plugins::CompactionCandidate<'a>, Vec<ModelItem>)>, String> {
-        let plan = crate::plugins::CompactionPlan::new(nodes, range.clone())?;
+        let plan = crate::plugins::CompactionPlan::new_for_config(
+            nodes,
+            range.clone(),
+            &self.config,
+            has_tools,
+        )?;
         let candidate = match source_candidate(&self.sessions, &plan, summary) {
             Ok(candidate) => candidate,
             Err(error) => {
@@ -357,6 +389,7 @@ impl ActiveContext {
         nodes: &[CompactionNode],
         summary: &str,
         outcome: &CompactionOutcome,
+        has_tools: bool,
         cost: &dyn Fn(&[ModelItem]) -> u64,
     ) -> Result<bool, String> {
         let range = outcome.shadowed_start
@@ -381,7 +414,7 @@ impl ActiveContext {
         }
         let session = self.sessions.active_id();
         let Some((candidate, updated)) =
-            self.prepare_replacement(items, nodes, range, summary, outcome, cost)?
+            self.prepare_replacement(items, nodes, range, summary, outcome, has_tools, cost)?
         else {
             return Ok(false);
         };

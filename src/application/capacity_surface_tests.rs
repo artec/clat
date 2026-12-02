@@ -160,15 +160,22 @@ fn conversation_stats_scopes_last_request_and_cache_rate_denominator_by_route() 
     );
     assert_eq!(stats["last_request"]["input_tokens"], 1_000);
     assert_eq!(stats["last_request"]["cached_input_tokens"], 750);
+    assert_eq!(stats["last_request"]["model"], "deterministic");
+    assert_eq!(stats["session"]["input_tokens"], 5_000);
+    assert_eq!(stats["session"]["cache_rate_input_tokens"], 1_000);
 
-    // 切换到另一模型路由后，last_request 与 route 均隔离为 null，绝不串台显示旧路由数据。
+    // 方案 A：切换到尚未跑过的新模型后，route 严格为 null，
+    // 但 last_request（附原模型名）与 session（全会话累计）仍保留可见，不出现大片空白。
     let (original_config, original_creds) = app.model_state().unwrap();
     let mut switched = original_config.clone();
     switched.model = "other-switched-model".into();
     app.save_model_state(&switched, &original_creds).unwrap();
     let switched_stats = app.conversation_stats().unwrap();
-    assert!(switched_stats["last_request"].is_null());
     assert!(switched_stats["route"].is_null());
+    assert_eq!(switched_stats["last_request"]["input_tokens"], 1_000);
+    assert_eq!(switched_stats["last_request"]["model"], "deterministic");
+    assert_eq!(switched_stats["session"]["input_tokens"], 5_000);
+    assert_eq!(switched_stats["session"]["cache_rate_input_tokens"], 1_000);
 
     // 切回原路由后统计完整恢复。
     app.save_model_state(&original_config, &original_creds)

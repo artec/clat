@@ -1,7 +1,7 @@
 //! Capacity acceptance precedes the recorder's target header and target provider request.
 use super::*;
 impl worker::RunWorker {
-    pub(super) fn prepare_capacity(&mut self) -> Result<(), String> {
+    pub(super) fn prepare_capacity(&mut self) -> Result<bool, String> {
         let snapshot = self
             .durable_request_header
             .dynamic_instructions
@@ -30,7 +30,7 @@ impl worker::RunWorker {
                     || header["config"]["provider"] != self.deps.config.protocol.to_string()
             });
         let target = crate::model::ContextBudget::resolve(&self.deps.config)?;
-        self.maintain_before_round(&instructions, &options)?;
+        self.maintain_before_round(&instructions, &options, switched)?;
         let over = target.is_some_and(|budget| {
             needs_compaction_before_request(
                 self.measured_input(&instructions, tail_tokens),
@@ -63,7 +63,7 @@ impl worker::RunWorker {
                 "conversation cannot fit the configured model capacity; model request was not dispatched".into()
             );
         }
-        Ok(())
+        Ok(switched)
     }
     fn measured_input(&self, instructions: &str, tail_tokens: u64) -> u64 {
         self.deps
@@ -93,6 +93,7 @@ impl worker::RunWorker {
         &mut self,
         instructions: &str,
         options: &crate::ModelOptions,
+        switched: bool,
     ) -> Result<(), String> {
         self.input.journal.flush()?;
         self.deps
@@ -110,8 +111,11 @@ impl worker::RunWorker {
         };
         let pressure =
             crate::model::ContextBudget::resolve(&self.deps.config)?.is_some_and(|budget| {
-                self.measured_input(instructions, options.request_overhead_tokens())
-                    > budget.threshold
+                needs_compaction_before_request(
+                    self.measured_input(instructions, options.request_overhead_tokens()),
+                    budget,
+                    switched,
+                )
             });
         let pruned = if pressure {
             // INV-CP5：trim 之后先无模型清组泄压，再考虑付钱摘要。
