@@ -543,3 +543,20 @@ disabled. CLI `clat upgrade` only selects CLI assets and retains its existing tr
 root. Desktop and CLI installation/update actions are independent; release versions
 and batches are shared. Private-key loss requires a manual recovery install; key
 rotation requires a transition release signed by the old trusted key.
+
+## Mirror a published release to Cloudflare R2
+
+**Mirror release to R2** runs after a stable GitHub release is published. To
+backfill a release or retry a failed transfer, open Actions → Mirror release
+to R2 → Run workflow on the default branch and enter its published tag
+(for example `v2.4.0`). This reuses the published files and requires no
+signing keys or rebuild.
+
+Configure repository secrets `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`
+for object read/write access to the destination bucket. Set repository
+variables `R2_BUCKET` (bucket name) and `R2_ENDPOINT` (Cloudflare S3 API
+endpoint). The workflow verifies both release index signatures and all file
+hashes, then uploads and reads back the files under `clat/<tag>/`. Only the
+current GitHub latest release updates the shared `clat/latest.json`, after
+all files match. Historical versions can be removed manually. This mirror
+alone does not change the update endpoint embedded in existing clients.
