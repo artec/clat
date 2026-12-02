@@ -48,8 +48,7 @@ impl TrustedProjectApplication {
         };
         let budget = crate::model::ContextBudget::resolve(&config).ok().flatten();
         let active_usage = self.sessions.active_usage().ok();
-        let route_key =
-            crate::model::model_route_key(&config.protocol.to_string(), &config.model);
+        let route_key = crate::model::model_route_key(&config.protocol.to_string(), &config.model);
         let output_speed = active_usage
             .as_ref()
             .map(|usage| usage.output_speed.to_json())
@@ -68,7 +67,10 @@ impl TrustedProjectApplication {
                     .copied()
                 && let Some(obj) = json.as_object_mut()
             {
-                obj.insert("cache_rate_input_tokens".into(), serde_json::json!(eligible));
+                obj.insert(
+                    "cache_rate_input_tokens".into(),
+                    serde_json::json!(eligible),
+                );
             }
             json
         });

@@ -1156,7 +1156,11 @@ fn todo_updates_keep_model_history_prefix_unchanged_and_project_into_request_tai
     run_request(&mut app, "second turn updates todo").unwrap();
 
     let requests = probe.requests.lock().unwrap();
-    assert_eq!(requests.len(), 4, "expected two tool steps across two turns");
+    assert_eq!(
+        requests.len(),
+        4,
+        "expected two tool steps across two turns"
+    );
     // 稳态前缀和 system/tools 在 Todo 更新前后逐字节保持稳定。
     for req in &requests[1..] {
         assert_eq!(requests[0].system, req.system);
@@ -1170,7 +1174,10 @@ fn todo_updates_keep_model_history_prefix_unchanged_and_project_into_request_tai
                 serde_json::Value::String(text) => text.clone(),
                 other => serde_json::to_string(other).unwrap(),
             };
-            format!("tool_result:{}:{}:{}", result.call_id, result.is_error, wire_output)
+            format!(
+                "tool_result:{}:{}:{}",
+                result.call_id, result.is_error, wire_output
+            )
         }
         other => format!("{other:?}"),
     };

@@ -120,7 +120,11 @@ impl RuntimeContext {
         if !self.memory.is_empty() {
             volatile_parts.push(self.memory.clone());
         }
-        if let Some(todo) = self.todo.as_ref().and_then(|service| service.model_context()) {
+        if let Some(todo) = self
+            .todo
+            .as_ref()
+            .and_then(|service| service.model_context())
+        {
             volatile_parts.push(todo);
         }
         let tail_text = (!volatile_parts.is_empty())
@@ -140,7 +144,10 @@ impl RuntimeSnapshot {
     }
 
     pub(crate) fn request_tail(&self, transient: Option<&str>) -> Option<String> {
-        match (self.tail_text.as_deref(), transient.filter(|t| !t.is_empty())) {
+        match (
+            self.tail_text.as_deref(),
+            transient.filter(|t| !t.is_empty()),
+        ) {
             (Some(current), Some(transient)) => Some(format!("{current}\n\n{transient}")),
             (left, right) => left.or(right).map(str::to_owned),
         }
@@ -369,7 +376,10 @@ mod tests {
             .unwrap();
         let durable = header["clatRuntimeContext"]["text"].as_str().unwrap();
         assert!(tail.contains("private temporary path"));
-        assert!(!tail.contains("read-only"), "stable permission stays in prefix, not drifting tail");
+        assert!(
+            !tail.contains("read-only"),
+            "stable permission stays in prefix, not drifting tail"
+        );
         assert!(!durable.contains("private temporary path"));
         assert!(validate_runtime_header(header.as_object().unwrap()).is_ok());
         header["clatRuntimeContext"]["text"] = json!(format!("{INTRO}\n\n{{}}"));
@@ -392,12 +402,7 @@ mod tests {
             id: "local-model".into(),
         });
         let custom = runtime.snapshot(None);
-        assert!(
-            custom
-                .request_prefix()
-                .unwrap()
-                .contains("\"vendor\":null")
-        );
+        assert!(custom.request_prefix().unwrap().contains("\"vendor\":null"));
         assert!(custom.apply(&mut header));
         assert!(validate_runtime_header(header.as_object().unwrap()).is_ok());
         header["clatRuntimeContext"]["text"] = json!(format!(

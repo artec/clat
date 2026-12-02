@@ -77,6 +77,18 @@ fn prior_history_range(
     if selected.len() == 1 && nodes[selected.start].checkpoint {
         return None;
     }
+    // Tiny prior spans may not even cover the checkpoint's required evidence
+    // framing. Try the current turn's older exchanges in that case.
+    let source = &nodes[selected.clone()];
+    if super::evidence::frame("", source, None, &|_| None).is_ok_and(|framed| {
+        estimate_item(&ModelItem::user_text(framed))
+            >= source
+                .iter()
+                .map(|node| estimate_item(&node.item))
+                .sum::<usize>()
+    }) {
+        return None;
+    }
     Some(selected)
 }
 

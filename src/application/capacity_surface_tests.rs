@@ -30,10 +30,11 @@ fn context_capacity_surfaces_follow_active_model_and_membership_immediately() {
             serde_json::to_value(expected).unwrap(),
             "composer popover must read the current Host model window"
         );
-        let expected_threshold = crate::model::ContextBudget::resolve(&application.model_state().unwrap().0)
-            .ok()
-            .flatten()
-            .map(|b| b.threshold);
+        let expected_threshold =
+            crate::model::ContextBudget::resolve(&application.model_state().unwrap().0)
+                .ok()
+                .flatten()
+                .map(|b| b.threshold);
         assert_eq!(
             stats["context"]["compaction_threshold"],
             serde_json::to_value(expected_threshold).unwrap(),
@@ -101,8 +102,7 @@ impl crate::test_support::TestModelScript for MixedCacheUsageScript {
             }
         };
         events.emit(crate::ModelEvent::Usage(usage.clone()));
-        let mut response =
-            crate::test_support::response("ok", crate::FinishReason::Completed);
+        let mut response = crate::test_support::response("ok", crate::FinishReason::Completed);
         response.usage = Some(usage);
         Ok(response)
     }
@@ -113,7 +113,9 @@ fn conversation_stats_scopes_last_request_and_cache_rate_denominator_by_route() 
     let (storage_root, project_root) = roots("stats-route-cache-denominator");
     std::fs::create_dir_all(&project_root).unwrap();
     let project = Project::new(&project_root);
-    let script = Arc::new(MixedCacheUsageScript(std::sync::atomic::AtomicUsize::new(0)));
+    let script = Arc::new(MixedCacheUsageScript(std::sync::atomic::AtomicUsize::new(
+        0,
+    )));
     let mut app = mount(&project, &storage_root, TestBehavior::Scripted(script));
     crate::test_support::configure_test_model(&app);
     app.edit_utility_settings(crate::application::UtilitySettingsEdit {
@@ -141,7 +143,9 @@ fn conversation_stats_scopes_last_request_and_cache_rate_denominator_by_route() 
             })
             .unwrap();
         handle.join().unwrap();
-        rx.recv().unwrap().unwrap();
+        rx.recv_timeout(crate::test_support::HANG)
+            .expect("run must publish a completion receipt")
+            .unwrap();
     };
 
     run_once(&mut app, "first turn without cache reporting");
@@ -167,7 +171,8 @@ fn conversation_stats_scopes_last_request_and_cache_rate_denominator_by_route() 
     assert!(switched_stats["route"].is_null());
 
     // 切回原路由后统计完整恢复。
-    app.save_model_state(&original_config, &original_creds).unwrap();
+    app.save_model_state(&original_config, &original_creds)
+        .unwrap();
     let restored_stats = app.conversation_stats().unwrap();
     assert_eq!(restored_stats["last_request"]["cached_input_tokens"], 750);
     assert_eq!(restored_stats["route"]["cache_rate_input_tokens"], 1_000);

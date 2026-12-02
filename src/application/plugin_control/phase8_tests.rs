@@ -142,10 +142,14 @@ fn phase8_model_switch_failure_keeps_the_last_request_header_and_saved_settings(
         let header = app.sessions.last_request_header().unwrap();
         let (mut config, credentials) = app.model_state().unwrap();
         config.model = "new-small-route".into();
-        config.max_context_tokens = Some(4096);
-        config.overrides.max_context_tokens = crate::Override::Set(4096);
+        let window = 1024;
+        config.max_context_tokens = Some(window);
+        config.overrides.max_context_tokens = crate::Override::Set(window);
         app.save_model_state(&config, &credentials).unwrap();
-        assert_eq!(app.model_state().unwrap().0.max_context_tokens, Some(4096));
+        assert_eq!(
+            app.model_state().unwrap().0.max_context_tokens,
+            Some(window)
+        );
         assert_eq!(
             app.sessions.last_request_header(),
             Some(header.clone()),
@@ -236,7 +240,6 @@ fn phase8_unsaved_source_too_small_fails_without_target_dispatch() {
         let mut app = attached.lock().unwrap();
         crate::test_support::configure_test_model_with_budget(&app, u32::MAX);
         let (large, credentials) = app.model_state().unwrap();
-        let fixed = app.context_snapshot().unwrap().input_estimate;
         let (mut request, receiver) = super::phase2_tests::request();
         request.message = crate::message::PendingMessage::text("证".repeat(20000));
         app.start_run(request).unwrap().join().unwrap();
@@ -244,7 +247,8 @@ fn phase8_unsaved_source_too_small_fails_without_target_dispatch() {
         let source_header = app.sessions.last_request_header();
         let mut small = large.clone();
         small.model = "unsaved-small-route".into();
-        let window = ((fixed + 4000) * 5 / 4) as u32;
+        // This window cannot hold the compaction reserves and a source chunk.
+        let window = 1024;
         small.max_context_tokens = Some(window);
         small.overrides.max_context_tokens = crate::Override::Set(window);
         app.save_model_state(&small, &credentials).unwrap();
@@ -253,8 +257,8 @@ fn phase8_unsaved_source_too_small_fails_without_target_dispatch() {
         handle.join().unwrap();
         let failure = receiver.try_recv().unwrap().unwrap_err();
         assert!(
-            failure.error.contains("capacity"),
-            "the configured target is too small even for summary guidance: {}",
+            failure.error.contains("too small for compaction reserves"),
+            "the configured target cannot support a summary request: {}",
             failure.error
         );
         assert_eq!(app.sessions.last_request_header(), source_header);

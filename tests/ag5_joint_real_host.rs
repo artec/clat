@@ -596,6 +596,7 @@ fn assert_once_in_order(needle: &str, hay: &[String], label: &str) {
 
 fn assert_request_history(requests: &[Value]) {
     let mut continuation_requests = 0;
+    let mut stable_prefix = None;
     let mut scratch_by_run = [
         std::collections::BTreeSet::new(),
         std::collections::BTreeSet::new(),
@@ -617,15 +618,24 @@ fn assert_request_history(requests: &[Value]) {
             users.iter().filter(|text| **text == "continue").count(),
             usize::from(continuing)
         );
-        // 6aea39f8 起 scratch 指令并入 attributed 尾巴：尾巴是最后一条
-        // user 消息，以 runtime_context::INTRO（"Current runtime context
-        // supplied by CLAT."）开头并内含 "Host run context:" scratch 段；
-        // 无运行时快照时也可独立以 "Host run context:" 开头。
+        let prefix = users[0];
+        assert!(prefix.starts_with("Current runtime context supplied by CLAT."));
+        assert_eq!(stable_prefix.get_or_insert(prefix), &prefix);
+        assert_eq!(
+            users
+                .iter()
+                .filter(|text| text.starts_with("Current runtime context supplied by CLAT."))
+                .count(),
+            1,
+            "the stable runtime prefix must not be replayed from history"
+        );
+
+        // Volatile todo and scratch context share the final user-role message.
         let tails: Vec<_> = users
             .iter()
             .filter(|text| {
                 text.starts_with("Host run context:")
-                    || text.starts_with("Current runtime context supplied by CLAT.")
+                    || text.starts_with("Current ephemeral turn context supplied by CLAT")
             })
             .collect();
         assert_eq!(tails.len(), 1, "one attributed tail per request: {users:?}");
@@ -634,15 +644,15 @@ fn assert_request_history(requests: &[Value]) {
             "the tail carries the current scratch instruction"
         );
         assert_eq!(messages.last().unwrap()["content"], *tails[0]);
-        scratch_by_run[usize::from(continuing)].insert((*tails[0]).to_owned());
-        let todos = users
-            .iter()
-            .filter(|text| text.starts_with("CLAT runtime context (not a new user command):"))
+        let scratch = tails[0].split_once("Host run context:").unwrap().1;
+        scratch_by_run[usize::from(continuing)].insert(scratch.to_owned());
+        let todos = tails[0]
+            .matches("CLAT runtime context (not a new user command):")
             .count();
         assert!(todos <= 1);
         assert_eq!(
             users.len(),
-            2 + usize::from(continuing) + todos,
+            3 + usize::from(continuing),
             "unexpected user-role content: {users:?}"
         );
     }

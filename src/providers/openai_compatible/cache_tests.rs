@@ -247,7 +247,10 @@ fn request_prefix_stays_stable_at_messages_one_and_sends_prompt_cache_key_only_f
         first["messages"][1],
         json!({"role":"user","content":prefix})
     );
-    assert_eq!(first["messages"][2], json!({"role":"user","content":"first"}));
+    assert_eq!(
+        first["messages"][2],
+        json!({"role":"user","content":"first"})
+    );
 
     items.extend([
         ModelItem::assistant_text("answer"),

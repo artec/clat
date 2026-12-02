@@ -462,6 +462,28 @@ fn summary_job_small_window_bounds_generation_and_recovery_together() {
 }
 
 #[test]
+fn summary_job_leaves_room_for_effective_guidance_and_source_on_small_windows() {
+    let window = 16_384;
+    let config = ModelConfig {
+        max_context_tokens: Some(window),
+        ..Default::default()
+    };
+    let policy = summary::Policy::new(&config).unwrap();
+    let factory = factory(Reply::Thinking);
+    let mut model = Attempt {
+        factory: factory.clone(),
+        config,
+    };
+    let cancel = CancelToken::new();
+    let system = "Use the source evidence to attribute each observation.\n".repeat(64);
+    let source = ModelItem::user_text("A durable observation from the previous turn. ".repeat(128));
+    let mut run = summary::SummaryRun::new(&mut model, &cancel, policy);
+    run.summarize_context(&[source], true, &system, &[])
+        .unwrap();
+    assert!(factory.calls.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
 fn summary_job_recovery_handles_all_chunks_and_accounts_every_attempt() {
     let (outcome, factory, _) = compact(Reply::AlternateEmpty, false);
     assert!(outcome.summary.is_some(), "{:?}", outcome.degraded);

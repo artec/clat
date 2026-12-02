@@ -110,7 +110,8 @@ impl worker::RunWorker {
         };
         let pressure =
             crate::model::ContextBudget::resolve(&self.deps.config)?.is_some_and(|budget| {
-                self.measured_input(instructions, options.request_overhead_tokens()) > budget.threshold
+                self.measured_input(instructions, options.request_overhead_tokens())
+                    > budget.threshold
             });
         let pruned = if pressure {
             // INV-CP5：trim 之后先无模型清组泄压，再考虑付钱摘要。
@@ -168,12 +169,18 @@ impl worker::RunWorker {
             let Some(budget) = budget else {
                 break;
             };
-            let below_drain = after <= budget.drain_target;
+            // A model switch only requires fitting the target's hard capacity.
+            // Another forced summary could reject an already admissible request.
+            let target = if switched {
+                budget.capacity
+            } else {
+                budget.drain_target
+            };
             let tripped = self
                 .automatic_summary_failures
                 .load(std::sync::atomic::Ordering::Relaxed)
                 >= super::super::compaction::SUMMARY_FAILURE_LIMIT;
-            if below_drain || after >= before || tripped {
+            if after <= target || after >= before || tripped {
                 break;
             }
             intent = if switched {

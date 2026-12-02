@@ -622,7 +622,10 @@ fn opencode_session_value<'a>(endpoint: &str, session_id: Option<&'a str>) -> Op
 fn is_official_openai_host(endpoint: &str) -> bool {
     url::Url::parse(endpoint)
         .ok()
-        .and_then(|url| url.host_str().map(|host| host.eq_ignore_ascii_case("api.openai.com")))
+        .and_then(|url| {
+            url.host_str()
+                .map(|host| host.eq_ignore_ascii_case("api.openai.com"))
+        })
         .unwrap_or(false)
 }
 
@@ -2185,14 +2188,20 @@ mod tests {
             &mut events,
         );
         assert_eq!(
-            accumulator.usage.as_ref().and_then(|u| u.cached_input_tokens),
+            accumulator
+                .usage
+                .as_ref()
+                .and_then(|u| u.cached_input_tokens),
             Some(4_096)
         );
 
         // 尾部 "usage": null 绝不能擦除已收到的统计。
         record_stream_usage(&json!({"usage": null}), &mut accumulator, &mut events);
         assert_eq!(
-            accumulator.usage.as_ref().and_then(|u| u.cached_input_tokens),
+            accumulator
+                .usage
+                .as_ref()
+                .and_then(|u| u.cached_input_tokens),
             Some(4_096)
         );
 

@@ -386,7 +386,7 @@ fn active_compaction_prioritizes_multi_turn_prior_history_before_floor_and_prote
         CompactionNode {
             checkpoint: false,
             seq: 1,
-            item: ModelItem::assistant_text("turn-1 reply"),
+            item: ModelItem::assistant_text("turn-1 retained observations\n".repeat(120)),
         },
         node(2, "turn-2 question"),
     ];
@@ -476,7 +476,9 @@ fn drain_intent_continues_above_drain_target_and_stops_at_low_watermark() {
     };
 
     // 落在 (drain_target, threshold) 区间：Automatic 不触发，Drain 会越过门槛进入后续摘要阶段（因未注册 provider 返回 Err）。
-    let auto_mid = compactor.candidate(&make_req(120_000, CompactionIntent::Automatic)).unwrap();
+    let auto_mid = compactor
+        .candidate(&make_req(120_000, CompactionIntent::Automatic))
+        .unwrap();
     assert!(auto_mid.summary.is_none() && auto_mid.degraded.is_none());
 
     let drain_mid = compactor.candidate(&make_req(120_000, CompactionIntent::Drain));

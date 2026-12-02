@@ -1012,10 +1012,7 @@ mod tests {
             })
             .expect("first body");
         assert_eq!(first["prompt_cache_key"], "sess-cache-1");
-        assert_eq!(
-            first["input"][0],
-            json!({"role":"user","content":prefix})
-        );
+        assert_eq!(first["input"][0], json!({"role":"user","content":prefix}));
         assert_eq!(first["input"][1]["content"], "turn 1");
 
         items.extend([

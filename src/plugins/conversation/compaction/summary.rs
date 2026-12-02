@@ -328,12 +328,20 @@ impl SummaryRun<'_> {
         self.tools = tools.to_vec();
         let cost =
             crate::model::estimate_request_tokens(self.system.as_deref(), &[], tools) as usize;
-        self.policy.input = self
-            .policy
-            .input
-            .checked_sub(cost)
-            .filter(|n| *n >= 256)
-            .ok_or("summary guidance exceeds capacity")?;
+        if let Some(input) = self.policy.input.checked_sub(cost).filter(|n| *n >= 256) {
+            self.policy.input = input;
+        } else {
+            // The initial generation reserve precedes the effective system
+            // prompt. On a small window, share the remaining space between
+            // source text and generation once the prompt cost is known.
+            let available = (self.policy.input + self.policy.output as usize)
+                .checked_sub(cost)
+                .filter(|n| *n >= 512)
+                .ok_or("summary guidance exceeds capacity")?;
+            self.policy.output = self.policy.output.min((available / 2) as u32);
+            self.policy.input = available - self.policy.output as usize;
+            self.max_output = self.policy.output;
+        }
         // INV-CP4：`输入/3` 公式已移除；仅保留小窗口安全夹逼（接受上限
         // 不得超过请求容量）。
         self.policy.summary_limit = self.policy.summary_limit.min(self.policy.input);

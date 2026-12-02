@@ -90,7 +90,7 @@ impl OmittedTracker {
         }
     }
 
-    fn into_evidence(&self, fallback_session: Option<&str>) -> Option<Evidence> {
+    fn omission_record(&self, fallback_session: Option<&str>) -> Option<Evidence> {
         let total = self.user_count.saturating_add(self.tool_count);
         let (min_seq, max_seq) = (self.min_seq?, self.max_seq?);
         (total > 0).then(|| Evidence::Omitted {
@@ -339,10 +339,14 @@ fn enforce_total_budget(
 ) -> Result<Vec<Evidence>, String> {
     loop {
         let mut combined = Vec::with_capacity(users.len() + tools.len() + 1);
-        if let Some(summary) = omitted.into_evidence(session_id) {
+        if let Some(summary) = omitted.omission_record(session_id) {
             combined.push(summary);
         }
-        let mut ordered = users.iter().chain(tools.iter()).cloned().collect::<Vec<_>>();
+        let mut ordered = users
+            .iter()
+            .chain(tools.iter())
+            .cloned()
+            .collect::<Vec<_>>();
         ordered.sort_by_key(record_seq);
         combined.extend(ordered);
         let size = serde_json::to_string(&combined)
@@ -553,17 +557,29 @@ mod tests {
             line.len(),
             MAX_TOTAL_EVIDENCE_BYTES
         );
-        assert!(cp3.contains("ROOT_GOAL_ALPHA"), "root user request survives");
-        assert!(cp3.contains("LATEST_USER_REQUEST_OMEGA"), "latest user request survives");
+        assert!(
+            cp3.contains("ROOT_GOAL_ALPHA"),
+            "root user request survives"
+        );
+        assert!(
+            cp3.contains("LATEST_USER_REQUEST_OMEGA"),
+            "latest user request survives"
+        );
         assert!(
             cp3.contains("\"exit_code\":7") && cp3.contains("verify-fail"),
             "high-value failed verification survives 200 routine reads"
         );
-        assert!(cp3.contains("session_event_read"), "retrieval hint stays present");
+        assert!(
+            cp3.contains("session_event_read"),
+            "retrieval hint stays present"
+        );
 
         let records: Value = serde_json::from_str(line).unwrap();
         let arr = records.as_array().unwrap();
-        assert_eq!(arr[0]["source"], "omitted", "evicted records fold into one Omitted pointer");
+        assert_eq!(
+            arr[0]["source"], "omitted",
+            "evicted records fold into one Omitted pointer"
+        );
         assert!(arr[0]["tool_count"].as_u64().unwrap() > 150);
         assert!(arr[0]["user_count"].as_u64().unwrap() > 10);
         assert_eq!(arr[0]["session_id"], "sess-cap");

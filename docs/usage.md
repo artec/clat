@@ -993,21 +993,24 @@ windows up to 94–95% on 1M-class windows), recent-text retention is capped at
 `K = min(16384, floor(B * 0.16))`, and once paid summarization fires the
 hysteresis drain target is `D = min(T, max(K, min(49152, floor(T * 0.40))))`
 so a single compaction wave drains deep instead of thrashing near the
-threshold. Output is reserved once. Invalid capacity fails explicitly; the
+threshold. When switching models, startup compaction stops as soon as the
+conversation fits the target model's hard input capacity. Output is reserved
+once. Invalid capacity fails explicitly; the
 maintenance trigger is separate from the hard request capacity. A single user
 turn can therefore continue through many model/tool exchanges without waiting
 for a new user message to reclaim context. Without a configured or preset
 context window, CLAT does not invent an automatic compaction threshold.
 
-In-run compaction first drains completed prior-turn history strictly before the
+In-run compaction first drains reducible completed history strictly before the
 current turn's admitted prompt as one contiguous balanced prefix (with strict
 item-by-item alignment against the live prefix), and only summarizes older
 complete exchanges inside the active turn when pressure still exceeds the drain
 target. The active turn's genuine user prompt, mid-run steering inputs, and the
 newest complete tool exchange stay verbatim, and a model response's
 tool-call/result pairs are never split. Earlier checkpoints can be summarized
-again. Summary input is split into bounded, lossless text chunks rather than
-taking just the first 2,000 characters of each item. The checkpoint uses eight
+again. Summary input is split into bounded, lossless text chunks. On a small
+window, CLAT lowers the summary output reserve if the effective instructions
+would leave too little room for source text. The checkpoint uses eight
 sections: Primary Request and Intent, Key Technical Concepts, Files and Code,
 Errors and Fixes, Pending Jobs, Current Work, Next Step, and Critical Context.
 Its body follows the conversation language and preserves exact paths, commands,

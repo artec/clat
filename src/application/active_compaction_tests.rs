@@ -558,10 +558,7 @@ fn startup_pressure_is_relieved_model_free_and_no_summary_is_charged() {
     let output_limit = app.model_state().unwrap().0.output_limit;
     configure_test_model_with_budget(
         &app,
-        crate::model::ContextBudget::window_for_threshold(
-            input.saturating_sub(256),
-            output_limit,
-        ),
+        crate::model::ContextBudget::window_for_threshold(input.saturating_sub(256), output_limit),
     );
 
     run(&mut app, "KEEP_USER_INTENT").expect("sweep relieved the startup pressure model-free");
@@ -627,12 +624,11 @@ fn two_images_cross_automatic_compaction_threshold_and_survive_either_outcome() 
             })
             .sum::<u64>();
         let input = app.context_snapshot().unwrap().input_estimate;
-        config.overrides.max_context_tokens = crate::Override::Set(
-            crate::model::ContextBudget::window_for_threshold(
+        config.overrides.max_context_tokens =
+            crate::Override::Set(crate::model::ContextBudget::window_for_threshold(
                 input + image_tokens / 2,
                 config.output_limit,
-            ),
-        );
+            ));
         app.save_model_state(&config, &credentials).unwrap();
         let effective = app.model_state().unwrap().0;
         assert!(effective.capabilities.accepts_image_input());
@@ -1006,7 +1002,6 @@ fn active_compaction_automatic_target_never_switches_or_writes_foreground() {
         false,
     );
     let events = backend.load(&key, false).unwrap().events;
-    crate::test_support::cleanup_tree(storage.parent().unwrap());
     assert!(result.is_ok(), "{result:?}");
     assert!(
         events
@@ -1016,6 +1011,7 @@ fn active_compaction_automatic_target_never_switches_or_writes_foreground() {
             >= 2
     );
     assert_eq!(script.main.load(Ordering::SeqCst), 8);
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
 }
 
 // ── CP-1 判别测试（2026-11-20 立项，docs/todo/cp1-compaction-stability）──
@@ -1156,10 +1152,7 @@ fn cp4_micro_sweep_clears_old_groups_before_any_paid_summary() {
     let output_limit = app.model_state().unwrap().0.output_limit;
     configure_test_model_with_budget(
         &app,
-        crate::model::ContextBudget::window_for_threshold(
-            input.saturating_sub(256),
-            output_limit,
-        ),
+        crate::model::ContextBudget::window_for_threshold(input.saturating_sub(256), output_limit),
     );
     run(&mut app, "KEEP_USER_INTENT").expect("the sweep absorbs the pressure model-free");
     assert_eq!(
@@ -1417,7 +1410,12 @@ impl TestModelScript for PriorPrefixDrainScript {
         }
         let Some(first_user_text) = request.items.iter().rev().find_map(|item| match item {
             ModelItem::User { content } => content.first().and_then(|part| match part {
-                crate::model::ContentPart::Text(text) => Some(text.as_str()),
+                crate::model::ContentPart::Text(text)
+                    if text.starts_with("SEED_PRIOR_")
+                        || text.starts_with("KEEP_CURRENT_TURN_PROMPT") =>
+                {
+                    Some(text.as_str())
+                }
                 _ => None,
             }),
             _ => None,
@@ -1427,7 +1425,13 @@ impl TestModelScript for PriorPrefixDrainScript {
         if let Some(tag) = first_user_text.strip_prefix("SEED_PRIOR_") {
             // 每轮前置历史返回约 3000 tokens 的长回答，模拟多轮已结束对话。
             let body = format!("PRIOR_REPLY_{tag}_").repeat(650);
-            return Ok(crate::test_support::response(&body, FinishReason::Completed));
+            events.emit(ModelEvent::TextDelta {
+                delta: body.clone(),
+            });
+            return Ok(crate::test_support::response(
+                &body,
+                FinishReason::Completed,
+            ));
         }
         assert!(first_user_text.contains("KEEP_CURRENT_TURN_PROMPT"));
         self.turn4_snapshots
@@ -1484,13 +1488,6 @@ fn active_compaction_collapses_prior_completed_turns_in_one_prefix_while_preserv
         worker.shutdown().unwrap();
     }
     configure_test_model_with_budget(&app, u32::MAX);
-    let fixed = app.context_snapshot().unwrap().input_estimate;
-    let output_limit = app.model_state().unwrap().0.output_limit;
-    // 窗口留出 14_000 历史余量：前 3 轮总计 ~10K 不触发，第 4 轮读入工具结果后一举越过阈值。
-    configure_test_model_with_budget(
-        &app,
-        crate::model::ContextBudget::window_for_threshold(fixed + 14_000, output_limit),
-    );
 
     run(&mut app, "SEED_PRIOR_1").unwrap();
     run(&mut app, "SEED_PRIOR_2").unwrap();
@@ -1499,6 +1496,13 @@ fn active_compaction_collapses_prior_completed_turns_in_one_prefix_while_preserv
         script.summaries.load(Ordering::SeqCst),
         0,
         "three prior turns must stay below threshold until turn 4 triggers active compaction"
+    );
+    let seeded_input = app.context_snapshot().unwrap().input_estimate;
+    let output_limit = app.model_state().unwrap().0.output_limit;
+    // The next prompt fits on its own. The first tool batch crosses the limit.
+    configure_test_model_with_budget(
+        &app,
+        crate::model::ContextBudget::window_for_threshold(seeded_input + 1_500, output_limit),
     );
 
     run(&mut app, "KEEP_CURRENT_TURN_PROMPT").unwrap();
@@ -1511,7 +1515,7 @@ fn active_compaction_collapses_prior_completed_turns_in_one_prefix_while_preserv
     let after = snapshots.last().expect("post-compaction turn 4 request");
     let rendered = format!("{after:?}");
     assert!(
-        rendered.contains("Condensed checkpoint #1"),
+        rendered.contains("Condensed checkpoint #"),
         "prior turns should be collapsed into a checkpoint"
     );
     assert!(
@@ -1539,7 +1543,7 @@ fn active_compaction_collapses_prior_completed_turns_in_one_prefix_while_preserv
     assert_eq!(reopened.current_session_id(), Some(session));
     let cold_history = reopened.current_model_history().unwrap();
     let cold_rendered = format!("{cold_history:?}");
-    assert!(cold_rendered.contains("Condensed checkpoint #1"));
+    assert!(cold_rendered.contains("Condensed checkpoint #"));
     assert!(cold_rendered.contains("KEEP_CURRENT_TURN_PROMPT"));
     assert!(!cold_rendered.contains("PRIOR_REPLY_1_"));
     reopened.close().unwrap();
@@ -1590,17 +1594,28 @@ fn active_compaction_hysteresis_drains_past_threshold_down_to_drain_target() {
     run(&mut app, "SEED_PRIOR_2").unwrap();
     run(&mut app, "KEEP_CURRENT_TURN_PROMPT").unwrap();
 
-    // 至少发生 2 次摘要（前置历史 1 次 + 当前轮旧批次排空 1 次），且最终上下文显著低于 threshold。
+    // Drain all eligible exchanges even when the newest protected batch alone
+    // keeps the final context above the low watermark.
     assert!(
         script.summaries.load(Ordering::SeqCst) >= 2,
         "hysteresis drain should continue beyond the first segment when still above drain_target (got {})",
         script.summaries.load(Ordering::SeqCst)
     );
+    let snapshots = script.turn4_snapshots.lock().unwrap();
+    let retained = snapshots.last().unwrap();
+    let retains_result = |call_id| {
+        retained
+            .iter()
+            .any(|item| matches!(item, ModelItem::ToolResult(result) if result.call_id == call_id))
+    };
+    assert!(retains_result("turn4-read-2-1"));
+    assert!(!retains_result("turn4-read-0-1"));
+    assert!(!retains_result("turn4-read-1-1"));
+    drop(snapshots);
     let final_used = app.context_snapshot().unwrap().input_estimate;
     assert!(
-        final_used <= budget.drain_target + 4_000,
-        "final active context ({final_used}) should be drained near/below drain_target ({}), well under threshold ({})",
-        budget.drain_target,
+        final_used < budget.threshold,
+        "final active context ({final_used}) should fall below threshold ({})",
         budget.threshold
     );
 
