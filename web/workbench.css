@@ -109,6 +109,7 @@ html[data-native-frame="windows"] .application-toolbar { padding-right: 150px; }
    the head is hovered or focused. Touch (hover:none) keeps the always-on
    project-organizable / base display rules. */
 @media (hover: hover) {
+  #project-directory .project-group-head:hover .project-running { display: none; }
   #project-directory .project-group-head:not(:hover, :focus-within) > :is(.project-more, .project-new-session) { display: none; }
 }
 .project-group-toggle, .project-new-session { display: grid; place-items: center; padding: 4px; width: var(--project-icon-slot); height: 30px; flex: none; color: var(--text-muted); border-radius: 6px; }
@@ -971,6 +972,9 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
 .usage-popover > .usage-row:first-child > span:first-child { color: var(--accent); }
 .usage-popover h3 { color: var(--accent); font-size: var(--text-size-ui); font-weight: 400; margin: 16px 0 6px; padding-top: 12px; border-top: 1px solid var(--line); }
 .usage-popover small { color: var(--text-muted); font-size: var(--text-size-secondary); }
+.context-usage-popover .usage-row { padding-block: 3px; }
+.context-usage-popover > .usage-row:first-child { padding-bottom: 4px; }
+.context-usage-popover h3 { margin: 10px 0 4px; padding-top: 9px; }
 @media (max-width: 700px) { .round-suggestions { margin-left: 0; } }
 .shell-button[hidden] { display: none !important; }
 

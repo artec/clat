@@ -64,8 +64,11 @@
       group.dataset.projectOwner = row.route_id || '';
       const header = node('div', 'project-group-head');
       const toggle = button('project-group-toggle', () => text(this.state(row).expanded ? 'collapse_project' : 'expand_project', { name: row.title }), () => {
-        this.state(row).expanded = !this.state(row).expanded; this.host.render();
-        if (this.state(row).expanded && row.route_id && !this.views.get(row.route_id)) void this.load(row, true);
+        const branch = this.state(row);
+        branch.expanded = !branch.expanded;
+        if (!branch.expanded) branch.extraSessions = 0;
+        this.host.render();
+        if (branch.expanded && row.route_id && !this.views.get(row.route_id)) void this.load(row, true);
       });
       toggle.dataset.action = 'toggle-project'; toggle.append(glyph('m9 5 7 7-7 7'));
       const title = button('project-directory-row', () => row.title || row.root, () => {
@@ -147,6 +150,7 @@
       group.unpin.hidden = !row.pinned;
       CLATI18n.bind(group.title.querySelector('.project-directory-name'),'textContent',()=>row.title||row.root);
       if (label) group.title.append(group.badge); else group.badge.remove();
+      group.badge.classList.toggle('project-running', label === 'project_running');
       CLATI18n.bind(group.badge, 'textContent', () => label ? text(label) : '');
       if (active && group.list !== snapshot.list) {
         group.list.remove(); group.list = snapshot.list; group.body.prepend(snapshot.list, snapshot.empty);

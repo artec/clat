@@ -84,12 +84,14 @@ after two confirmations (the second names its title); only archived
 conversations can be deleted.
 Select **Show more** under a project to reveal six more conversations at a time.
 The button disappears when all conversations in that list are visible.
+Collapse and reopen the project to return to its initial list.
 A new conversation appears with a running indicator when its first turn starts.
 It shows an untitled label until the automatic title arrives during the run.
 Automatic titles omit Markdown heading markers, so they read as plain text.
 Double-clicking a project row opens the project files work area — the same
 entry as the work area's Project files. Hovering or focusing a project row
-highlights the full row and reveals its actions on the right. On touch-only
+highlights the full row and reveals its actions on the right. The project’s
+running label hides while the pointer is over the row and reappears when it leaves. On touch-only
 devices, these actions stay visible. For pinned projects, hovering also swaps
 the folder icon for an unpin control.
 Hover or focus a conversation row to reveal its pin control on the left, aligned
@@ -691,8 +693,13 @@ launched in the current login session. It stays visible when you quit Desktop
 and disappears after the Host stops. Left-click it to open CLAT. Right-click
 to see whether the Host is idle or has work pending, its running version,
 and the configured providers’ allowances above recent conversations.
-Opening the menu refreshes provider allowances in the background. Vendor names
-and order follow the Models settings page. The tray shows the five-hour window
+Opening the menu refreshes provider allowances in the background. A provider
+that answered within the last ten seconds is not queried again for the same
+account, so reopening the menu within that time shows the earlier answer. A
+provider that could not be read, a replaced key or another console account is
+queried again at once. CLAT’s own checks, such as the refresh after a run, are
+not affected and always query immediately. Vendor names and order follow the
+Models settings page. The tray shows the five-hour window
 when available, with that window’s reported reset countdown. Otherwise it shows
 the lowest remaining percentage with its associated countdown. Providers with a
 wallet, such as DeepSeek, show their balance and currency. Query timestamps are

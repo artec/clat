@@ -306,7 +306,23 @@ test('refreshUsage ignores stale workbench generation on reconnect and popover o
     'switched model popover must label source_model for last_request'
   );
 
-  // 3. 若一次拉取因重启瞬断失败，超过节流窗口后悬停打开弹框必须自动触发补拉并恢复数据。
+  // 3. 当当前路由已有统计且与全会话累计不同时，只展示 route 不再叠第二份 session 表，防止撑高出滚动条。
+  const origRpc = scope.rpc;
+  scope.rpc = async () => ({
+    context: { used: 8000, capacity: 200000, compaction_threshold: 172600, calibrated: true },
+    last_request: { input_tokens: 8000, output_tokens: 200, cached_input_tokens: 6000, model: 'model-b' },
+    route: { input_tokens: 12000, output_tokens: 300, cached_input_tokens: 6000, cache_rate_input_tokens: 8000 },
+    session: { input_tokens: 20000, output_tokens: 500, cached_input_tokens: 10000, cache_rate_input_tokens: 16000 },
+    compaction_recommended: false,
+  });
+  await vm.runInContext('refreshUsage()', scope);
+  assert.deepEqual(
+    popup.children.filter(c => c.tag === 'h3').map(c => c.text),
+    ['last_request', 'route', 'allowance']
+  );
+  scope.rpc = origRpc;
+
+  // 4. 若一次拉取因重启瞬断失败，超过节流窗口后悬停打开弹框必须自动触发补拉并恢复数据。
   shouldFail = true;
   await vm.runInContext('refreshUsage()', scope);
   assert.equal(popup.children[0].children[1].text, 'unavailable');

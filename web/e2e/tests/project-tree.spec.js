@@ -4,6 +4,23 @@ const { openWorkbench, hostInfo, addWorkbenchProject, fetchBrowserRequest, LIVE,
 const group = (page, route) => page.locator(`[data-project-owner="${route}"]`);
 const entry = (page, id) => page.locator(`[data-session-id="${id}"] .session-item`);
 
+test('collapsing a project restores its initial conversation list', async ({ page }) => {
+  await openWorkbench(page, hostInfo('project-tree'));
+  const project = group(page, 'default');
+  const visible = project.locator('.session-item:visible');
+  const more = project.locator('[data-action="more-project-sessions"]');
+  const toggle = project.locator('[data-action="toggle-project"]');
+  await expect(more).toBeVisible(LIVE);
+  const initialCount = await visible.count();
+  await more.click();
+  await expect.poll(() => visible.count()).toBeGreaterThan(initialCount);
+  await toggle.click();
+  await expect(visible).toHaveCount(0);
+  await toggle.click();
+  await expect(visible).toHaveCount(initialCount, { timeout: 3000 });
+  await expect(more).toBeVisible();
+});
+
 test('project conversations open their own session and retain each project draft; expanding remains read-only', async ({ page }) => {
   const fixture = hostInfo('project-tree');
   const root = fixture.secondaryProject.root;

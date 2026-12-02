@@ -295,13 +295,12 @@ function renderUsage(popup,ring) {
     popup.append(el('p','usage-compaction-hint',()=>experienceText('compact_recommended')), compact);
   }
   const currentModel = state.workbench?.model?.model || '';
-  const showSessionTotal = Boolean(value?.session) && (
-    !value?.route
-    || value.session.input_tokens !== value.route.input_tokens
-    || value.session.output_tokens !== value.route.output_tokens
-  );
-  const usageSections = [['last_request','last_request'],['route','route']];
-  if (showSessionTotal) usageSections.push(['session','session']);
+  // 累计区块二选一：当前模型已有路由累计时只展示 route，仅在切到尚无请求的新模型时由 session 接管，
+  // 避免同时竖排两份相似的 4 行累计表把弹框撑出滚动条。
+  const usageSections = [
+    ['last_request', 'last_request'],
+    value?.route ? ['route', 'route'] : ['session', 'session'],
+  ];
   for(const [scope,key] of usageSections) {
     const usage=value?.[scope];if(!usage)continue;
     popup.append(el('h3','',()=>experienceText(key)));

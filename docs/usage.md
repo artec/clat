@@ -2382,7 +2382,8 @@ Updates and about under Application. Notification preferences are in General. Th
 control opens the session permission selector; Manage model profiles opens Models.
 Conversations are grouped beneath their project names. Each project can be
 collapsed independently and has a new-conversation action. Recent sessions appear
-first; Show more reveals the rest, and searching shows all matching session
+first. Show more reveals six more at a time. Collapsing a project resets its
+list to the initial view. Searching shows all matching session
 entries in expanded projects. Active and Archived tabs filter every project's rows
 strictly by archive state, including each project's selected conversation. Archiving
 or restoring a session moves its list entry to the matching tab while retaining the
