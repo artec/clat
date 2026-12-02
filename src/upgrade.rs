@@ -1,6 +1,6 @@
-//! `clat upgrade` — 从 GitHub Releases 自更新。
+//! `clat upgrade` — 从官方 CDN 自更新。
 //!
-//! 流程：查询 `repos/{repo}/releases/latest` → 比较版本 → 下载匹配
+//! 流程：验证 CDN 更新清单 → 比较版本 → 下载匹配
 //! 当前平台的资产 → 写入同目录临时文件 → 原子 rename 覆盖自身。
 //! Unix 上覆盖正在运行的二进制是安全的（inode 替换，旧进程继续
 //! 使用旧映像）；Windows 先把旧文件改名 `.old` 再放入新文件。
@@ -73,84 +73,46 @@ pub struct ReleaseAsset {
     pub url: String,
 }
 
-/// GitHub 最新 release 的元数据。
+/// 已签名发布清单解析出的版本与下载项。
 #[derive(Debug)]
 pub struct Release {
     pub tag: String,
     pub assets: Vec<ReleaseAsset>,
 }
 
-/// 查询 GitHub 最新 release。`token`（通常取 `GITHUB_TOKEN` 环境变量）
-/// 用于提升 API 限流，公开仓库匿名查询亦可（60 次/小时）。
-pub fn fetch_latest_release(token: Option<&str>) -> Result<Release, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let mut request = agent()
-        .get(url)
-        // GitHub API 强制要求 User-Agent。
-        .header("User-Agent", format!("clat/{}", env!("CARGO_PKG_VERSION")))
-        .header("Accept", "application/vnd.github+json");
-    if let Some(token) = token {
-        request = request.header("Authorization", format!("Bearer {token}"));
-    }
-    let mut response = request
-        .call()
-        .map_err(|error| format!("GitHub API: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!("GitHub API returned {}", response.status()));
-    }
-    // FP-07：release metadata 有界读取（1MiB）——签名管不到这条路径，
-    // 异常 CDN/代理不能先灌满内存。
-    const MAX_RELEASE_JSON_BYTES: usize = 1024 * 1024;
-    let mut body = String::new();
-    response
-        .body_mut()
-        .as_reader()
-        .take(MAX_RELEASE_JSON_BYTES as u64 + 1)
-        .read_to_string(&mut body)
-        .map_err(|error| format!("read release metadata: {error}"))?;
-    if body.len() > MAX_RELEASE_JSON_BYTES {
-        return Err(format!(
-            "release metadata exceeds {MAX_RELEASE_JSON_BYTES} bytes"
-        ));
-    }
-    parse_release(&body)
+/// Discover releases from the signed mirror index. Legacy callers may still pass a GitHub token.
+pub fn fetch_latest_release(_token: Option<&str>) -> Result<Release, String> {
+    let value = discovery::fetch_release_metadata().map_err(|message| message.english())?;
+    mirror_release(&value)
 }
 
-/// 解析 release 元数据：tag 与资产清单。
-fn parse_release(body: &str) -> Result<Release, String> {
-    let value: Value =
-        serde_json::from_str(body).map_err(|error| format!("parse release: {error}"))?;
-    if value
-        .get("message")
-        .and_then(Value::as_str)
-        .is_some_and(|m| !m.is_empty())
-    {
-        // 仓库尚无 release 时 API 返回 404 + {"message": "Not Found"}。
-        return Err(format!(
-            "GitHub: {}",
-            value["message"].as_str().unwrap_or_default()
-        ));
+fn mirror_release(value: &Value) -> Result<Release, String> {
+    let version = value["version"].as_str().ok_or("missing release version")?;
+    let parsed = semver::Version::parse(version).map_err(|error| error.to_string())?;
+    if !parsed.pre.is_empty() || !parsed.build.is_empty() {
+        return Err("expected a stable release".into());
     }
-    let tag = value
-        .get("tag_name")
-        .and_then(Value::as_str)
-        .ok_or("release metadata missing tag_name")?
-        .to_owned();
+    let tag = format!("v{version}");
+    let inventory = value["artifacts"]
+        .as_object()
+        .ok_or("missing release inventory")?;
     let mut assets = Vec::new();
-    if let Some(list) = value.get("assets").and_then(Value::as_array) {
-        for asset in list {
-            let (Some(name), Some(url)) = (
-                asset.get("name").and_then(Value::as_str),
-                asset.get("browser_download_url").and_then(Value::as_str),
-            ) else {
-                continue;
-            };
-            assets.push(ReleaseAsset {
-                name: name.to_owned(),
-                url: url.to_owned(),
-            });
+    for name in inventory.keys() {
+        // The floating index is addressed separately. A copy listed in the
+        // inventory must not shadow that stable CDN URL.
+        if name == "latest.json" {
+            continue;
         }
+        validate_asset_name(name)?;
+        assets.push(ReleaseAsset {
+            name: name.clone(),
+            url: discovery::asset_url(&tag, name),
+        });
     }
+    assets.push(ReleaseAsset {
+        name: "latest.json".into(),
+        url: discovery::ENDPOINT.into(),
+    });
     Ok(Release { tag, assets })
 }
 
@@ -304,23 +266,22 @@ fn compare_semver(
     }
 }
 
-/// 下载 URL 的主机白名单：GitHub release 资产只经这些域分发。
-/// release 元数据被篡改（账户/流水线失陷）时，阻止把任意站点的
-/// 二进制下载回来执行。
 fn is_allowed_download_host(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
     };
-    if parsed.scheme() != "https" {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    host == "github.com"
-        || host == "objects.githubusercontent.com"
-        || host.ends_with(".githubusercontent.com")
-        || host.ends_with(".github.net")
+    parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.host_str() == Some("cdn.artec.net")
+        && parsed.port().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && parsed.path().starts_with("/clat/")
+        && !parsed
+            .path()
+            .split('/')
+            .any(|segment| segment == "." || segment == "..")
 }
 
 /// 计算字节的 SHA-256 摘要（十六进制）。
@@ -567,10 +528,7 @@ fn verify_release_assets(
 
 fn download_small_asset(asset: &ReleaseAsset, kind: &str, cap: usize) -> Result<Vec<u8>, String> {
     if !is_allowed_download_host(&asset.url) {
-        return Err(format!(
-            "{kind} {}: host not in the GitHub allowlist",
-            asset.name
-        ));
+        return Err(format!("{kind} {}: unexpected release host", asset.name));
     }
     let response = agent()
         .get(&asset.url)
@@ -1001,29 +959,22 @@ mod tests {
         assert!(is_newer("v0.2.0-rc1", "0.1.0"));
     }
 
-    /// A-10：下载主机白名单——只有 GitHub 系域名 + HTTPS 放行。
+    /// 下载使用官方 CDN 的 HTTPS 地址。
     #[test]
-    fn download_hosts_are_restricted_to_github() {
-        assert!(is_allowed_download_host(
-            "https://github.com/artec/clat/releases/download/v0.2.0/clat.tar.gz"
-        ));
-        assert!(is_allowed_download_host(
-            "https://objects.githubusercontent.com/some-blob"
-        ));
-        assert!(is_allowed_download_host(
-            "https://release-assets.githubusercontent.com/x"
-        ));
-        // 明文 HTTP、任意站点、以 GitHub 域名结尾的仿冒站全部拒绝。
-        assert!(!is_allowed_download_host(
-            "http://github.com/artec/clat/releases/download/v0.2.0/clat.tar.gz"
-        ));
-        assert!(!is_allowed_download_host(
-            "https://evil.example.com/clat.tar.gz"
-        ));
-        assert!(!is_allowed_download_host(
-            "https://evil.github.com.attacker.io/clat"
-        ));
-        assert!(!is_allowed_download_host("not a url"));
+    fn download_hosts_are_restricted_to_the_release_mirror() {
+        assert!(is_allowed_download_host(discovery::ENDPOINT));
+        for url in [
+            "http://cdn.artec.net/clat/test",
+            "https://cdn.artec.net.evil/clat/test",
+            "https://cdn.artec.net@evil/clat/test",
+            "https://user:pass@cdn.artec.net/clat/test",
+            "https://cdn.artec.net/clat/../secret",
+            "https://cdn.artec.net/clat/test?next=https://evil",
+            "https://github.com/artec/clat",
+            "not a url",
+        ] {
+            assert!(!is_allowed_download_host(url), "{url}");
+        }
     }
 
     #[test]
@@ -1270,23 +1221,30 @@ mod tests {
     }
 
     #[test]
-    fn parses_release_metadata_and_reports_missing_releases() {
-        let body = serde_json::json!({
-            "tag_name": "v0.2.0",
-            "assets": [
-                {"name": "clat-aarch64-apple-darwin", "browser_download_url": "https://example/clat"},
-                {"name": "notes.txt", "browser_download_url": "https://example/notes"}
-            ]
-        })
-        .to_string();
-        let release = parse_release(&body).expect("release");
-        assert_eq!(release.tag, "v0.2.0");
+    fn signed_inventory_resolves_to_the_version_directory_and_stable_index() {
+        let metadata = serde_json::json!({"version":"2.4.0","artifacts":{"clat-test":"hash"}});
+        let release = mirror_release(&metadata).unwrap();
+        assert_eq!(release.tag, "v2.4.0");
+        assert_eq!(
+            release.assets[0].url,
+            "https://cdn.artec.net/clat/v2.4.0/clat-test"
+        );
+        assert_eq!(release.assets[1].url, discovery::ENDPOINT);
+        let shadowed = serde_json::json!({
+            "version": "2.4.0",
+            "artifacts": {"clat-test": "hash", "latest.json": "index-hash"}
+        });
+        let release = mirror_release(&shadowed).unwrap();
         assert_eq!(release.assets.len(), 2);
-        assert_eq!(release.assets[0].url, "https://example/clat");
-
-        // 仓库无 release：GitHub 返回 message。
-        let missing = parse_release(r#"{"message":"Not Found"}"#).unwrap_err();
-        assert!(missing.contains("Not Found"));
+        assert_eq!(
+            release
+                .assets
+                .iter()
+                .find(|asset| asset.name == "latest.json")
+                .map(|asset| asset.url.as_str()),
+            Some(discovery::ENDPOINT)
+        );
+        assert!(mirror_release(&serde_json::json!({"version":"2.4.0"})).is_err());
     }
     #[test]
     fn desktop_assets_never_shadow_cli_archives() {

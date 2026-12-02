@@ -28,7 +28,7 @@ pub fn upgrade_with_progress(
     check_and_upgrade(
         check_only,
         &mut report,
-        || fetch_latest_release(std::env::var("GITHUB_TOKEN").ok().as_deref()),
+        || fetch_latest_release(None),
         install_release,
     )
 }
@@ -88,10 +88,11 @@ fn required_assets(
         find(&checksum_name, "checksum")?,
         find("latest.json", "release index")?,
     ] {
-        let expected = format!(
-            "https://github.com/{REPO}/releases/download/{}/{}",
-            release.tag, candidate.name
-        );
+        let expected = if candidate.name == "latest.json" {
+            discovery::ENDPOINT.to_owned()
+        } else {
+            discovery::asset_url(&release.tag, &candidate.name)
+        };
         if candidate.url != expected {
             return Err("release asset URL does not match repository, tag and filename".into());
         }

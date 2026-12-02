@@ -71,7 +71,9 @@ async fn checked_update(app: &tauri::AppHandle) -> Result<Option<Update>, UiMess
         .restore_update(metadata)
         .map_err(|e| UiMessage::new("update.check_failed").arg("detail", e.to_string()))?;
     if let Some(update) = &mut pending {
-        crate::policy::validate_update(&update.raw_json, env!("CARGO_PKG_VERSION"), &target())?;
+        let (_, url) =
+            crate::policy::validate_update(&update.raw_json, env!("CARGO_PKG_VERSION"), &target())?;
+        update.download_url = url;
         // restore_update does not propagate builder timeout to the package request.
         update.timeout = Some(Duration::from_secs(10 * 60));
     }

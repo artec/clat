@@ -143,8 +143,9 @@ fn replayed_reasoning_is_counted_only_when_endpoint_or_tool_step_replays_it() {
         endpoint: "https://api.deepseek.com".into(),
         ..Default::default()
     };
-    let ds_delta = estimate_request_tokens_for_config(&deepseek, None, &reasoned_items, &tools, None)
-        - estimate_request_tokens_for_config(&deepseek, None, &plain_items, &tools, None);
+    let ds_delta =
+        estimate_request_tokens_for_config(&deepseek, None, &reasoned_items, &tools, None)
+            - estimate_request_tokens_for_config(&deepseek, None, &plain_items, &tools, None);
     assert!(
         ds_delta >= 30_000,
         "DeepSeek with tools replays reasoning_content; expected >=30000 token delta, got {ds_delta}"
@@ -163,7 +164,10 @@ fn replayed_reasoning_is_counted_only_when_endpoint_or_tool_step_replays_it() {
     };
     let glm_delta = estimate_request_tokens_for_config(&glm, None, &reasoned_items, &[], None)
         - estimate_request_tokens_for_config(&glm, None, &plain_items, &[], None);
-    assert!(glm_delta >= 30_000, "GLM coding endpoint replays plain reasoning");
+    assert!(
+        glm_delta >= 30_000,
+        "GLM coding endpoint replays plain reasoning"
+    );
     glm.extra_body = json!({"thinking": {"type": "disabled"}});
     assert_eq!(
         estimate_request_tokens_for_config(&glm, None, &reasoned_items, &[], None),

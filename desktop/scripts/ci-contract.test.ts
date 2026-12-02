@@ -33,7 +33,7 @@ test('CI and Docker share the pinned Bun runtime before desktop tooling', () => 
   pinnedBefore(release.jobs.build!.steps!, 'bun install');
   pinnedBefore(workflow('.github/workflows/ci.yml').jobs.check!.steps!, 'scripts/gates.sh');
   expect(source('scripts/ci-box/Dockerfile')).toContain('npm install --global bun@1.3.14');
-  const gates = source('scripts/gates.sh'); expect(gates).toContain('bun test desktop/scripts --timeout 60000'); expect(gates).toContain('typescript/bin/tsc');
+  const gates = source('scripts/gates.sh'); expect(gates).toContain('bun test ./desktop/scripts --timeout 60000'); expect(gates).toContain('typescript/bin/tsc');
 });
 test('desktop entry points and CI no longer invoke Python desktop scripts', () => {
   for (const path of ['.github/workflows/desktop.yml', '.github/workflows/release.yml', 'publish', 'scripts/gates.sh']) expect(source(path)).not.toMatch(/python3[^\n]*(desktop\/scripts|release\.py|workflow\.py)/);
@@ -176,7 +176,7 @@ test('path planning guards native checks and retains cross-platform tooling with
   }
   const native = ci.jobs['plugin-performance']!.steps!;
   pinnedBefore(native, 'bun install');
-  const scripts = native.find(s => s.run === 'bun test desktop/scripts --timeout 60000')!;
+  const scripts = native.find(s => s.run === 'bun test ./desktop/scripts --timeout 60000')!;
   expect(scripts.if).toContain("needs.desktop-plan.outputs.tooling == 'true'");
   expect(scripts.if).toContain("contains(matrix.target, 'apple-darwin') || contains(matrix.target, 'windows')");
   expect(desktop.jobs['web-shell']).toBeUndefined();

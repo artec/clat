@@ -2665,19 +2665,31 @@ fn session_share_prompt_cannot_cross_a_concurrent_selection_change() {
         .unwrap();
     run.join().unwrap();
     rx.recv_timeout(crate::test_support::HANG).unwrap().unwrap();
-    let mut reference = application
-        .history_reader()
-        .search(
+    // 完成通知先于 journal 最后一次落盘。这段窗口里流式读会拒绝
+    // “读到一半文件变了”；下一次读即成功。见 ag8_wait_idle。
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut reference = loop {
+        match application.history_reader().search(
             crate::application::HistorySearch {
                 query: "source".into(),
                 ..Default::default()
             },
             &crate::CancelToken::new(),
-        )
-        .unwrap()
-        .hits[0]
-        .reference
-        .clone();
+        ) {
+            Ok(page) => {
+                if let Some(hit) = page.hits.into_iter().next() {
+                    break hit.reference;
+                }
+            }
+            Err(error) if error.to_string().contains("changed while streaming") => {}
+            Err(error) => panic!("history search failed: {error}"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "committed history stayed unreadable after the run"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
     reference.seq = None;
     application.new_session().unwrap();
     let preview = application

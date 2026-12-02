@@ -265,7 +265,7 @@ installation; that channel must use Store-managed updates when implemented.
 
 The currently available GitHub edition is intended for developers and advanced
 users who can verify the release source and handle their device's security
-prompts and policies. It uses the built-in GitHub desktop updater or manual
+prompts and policies. It uses the built-in desktop updater or manual
 installation. Its Windows installers do not currently have an Authenticode
 publisher signature. SmartScreen may warn, and endpoint security or managed-device
 policies may block installation entirely. CLAT update signatures verify update
@@ -498,7 +498,7 @@ retains all existing draft, signature and Host readiness safeguards. The shortcu
 is Desktop-only and does not appear in Web/PWA.
 
 On macOS, choose **CLAT → Check for updates** to open updates and check
-GitHub. In the redesigned workbench, use **Settings → Updates & about** on both
+the official CDN. In the redesigned workbench, use **Settings → Updates & about** on both
 platforms; native menu actions navigate to that same settings page. The welcome
 page retains **Settings and about**. When connected to an older Host without the
 integrated settings surface, Desktop retains its compatible standalone panel.

@@ -158,10 +158,7 @@ impl UsageStats {
             return None;
         }
         let suffix = format!("/{model}");
-        let mut matches = self
-            .routes
-            .iter()
-            .filter(|(key, _)| key.ends_with(&suffix));
+        let mut matches = self.routes.iter().filter(|(key, _)| key.ends_with(&suffix));
         let first = matches.next()?;
         if matches.next().is_some() {
             return None;
@@ -219,7 +216,10 @@ fn route_key_and_model_of_event(event: &SessionEvent) -> Option<(String, String)
     }
     let provider = source.get("provider")?.as_str()?;
     let model = source.get("model")?.as_str()?;
-    Some((crate::model::model_route_key(provider, model), model.to_owned()))
+    Some((
+        crate::model::model_route_key(provider, model),
+        model.to_owned(),
+    ))
 }
 
 /// Extract a usage report from an `assistant/message` event's DSH-shaped

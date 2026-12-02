@@ -1655,13 +1655,16 @@ impl TestModelScript for SwitchBriefScript {
         events.emit(ModelEvent::TextDelta {
             delta: reply.clone(),
         });
-        Ok(crate::test_support::response(&reply, FinishReason::Completed))
+        Ok(crate::test_support::response(
+            &reply,
+            FinishReason::Completed,
+        ))
     }
 }
 
 #[test]
 fn model_switch_within_hard_capacity_skips_active_threshold_summaries_and_over_capacity_stops_at_capacity()
-{
+ {
     let (storage, root) = roots("audit-switch-hard-capacity");
     std::fs::create_dir_all(&root).unwrap();
     let script = Arc::new(SwitchBriefScript {
@@ -1805,7 +1808,10 @@ impl TestModelScript for TinyPriorToolScript {
             reply.tool_calls.push(call);
             return Ok(reply);
         }
-        Ok(crate::test_support::response("all done", FinishReason::Completed))
+        Ok(crate::test_support::response(
+            "all done",
+            FinishReason::Completed,
+        ))
     }
 }
 
@@ -1853,7 +1859,10 @@ fn active_compaction_skips_unshrinkable_tiny_prior_prefix_and_compacts_older_too
     );
     let snapshots = script.snapshots.lock().unwrap();
     let final_req = format!("{:?}", snapshots.last().expect("final model request"));
-    assert!(final_req.contains("current"), "current user prompt must survive");
+    assert!(
+        final_req.contains("current"),
+        "current user prompt must survive"
+    );
     assert!(
         final_req.contains("tiny-prior-tool-2"),
         "newest tool exchange must survive"

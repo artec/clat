@@ -30,7 +30,11 @@ pub fn browser_destination(value: &str) -> Option<url::Url> {
     .then_some(url)
 }
 
-pub fn validate_update(value: &Value, current: &str, target: &str) -> Result<String, UiMessage> {
+pub fn validate_update(
+    value: &Value,
+    current: &str,
+    target: &str,
+) -> Result<(String, url::Url), UiMessage> {
     let version = newer_formal_version(value, current)?
         .ok_or(UiMessage::new("update.newer_formal_required"))?;
     let (os, arch, suffix) = match target {
@@ -40,12 +44,16 @@ pub fn validate_update(value: &Value, current: &str, target: &str) -> Result<Str
         "windows-x86_64" => ("windows", "x64", "-setup.exe"),
         _ => return Err(UiMessage::new("update.target_unsupported")),
     };
-    let expected =
-        format!("{REPO}/releases/download/v{version}/clat-desktop-v{version}-{os}-{arch}{suffix}");
+    let tag = format!("v{version}");
+    let name = format!("clat-desktop-{tag}-{os}-{arch}{suffix}");
+    let expected = format!("{REPO}/releases/download/{tag}/{name}");
     if value["platforms"][target]["url"] != expected {
         return Err(UiMessage::new("update.asset_mismatch"));
     }
-    Ok(version.to_owned())
+    let url = clat_core::client_ports::upgrade::discovery::asset_url(&tag, &name)
+        .parse()
+        .map_err(|_| UiMessage::new("update.asset_mismatch"))?;
+    Ok((version.to_owned(), url))
 }
 
 #[cfg(test)]
@@ -136,7 +144,13 @@ mod tests {
     #[test]
     fn updater_binds_repository_target_and_newer_version() {
         let mut value = serde_json::json!({"version":"2.2.0", "platforms":{"darwin-aarch64":{"url":format!("{REPO}/releases/download/v2.2.0/clat-desktop-v2.2.0-macos-arm64.app.tar.gz")}}});
-        assert!(validate_update(&value, "2.1.0", "darwin-aarch64").is_ok());
+        assert_eq!(
+            validate_update(&value, "2.1.0", "darwin-aarch64")
+                .unwrap()
+                .1
+                .as_str(),
+            "https://cdn.artec.net/clat/v2.2.0/clat-desktop-v2.2.0-macos-arm64.app.tar.gz"
+        );
         assert!(validate_update(&value, "2.2.0", "darwin-aarch64").is_err());
         assert!(validate_update(&value, "2.1.0", "windows-x86_64").is_err());
         value["version"] = serde_json::json!("99.0.0");

@@ -207,7 +207,8 @@ open `clat` once or run `clat exec --trust` first.
 
 ## Upgrade
 
-An installed binary can check or install the newest GitHub release:
+Starting with 2.4.1, installed binaries discover and download signed updates from
+`https://cdn.artec.net/clat/`. Older clients continue using GitHub.
 
 ```bash
 clat upgrade --check   # report availability without changing the binary

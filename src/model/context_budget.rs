@@ -102,7 +102,13 @@ impl RequestMeasurement {
         tools: &[ToolDefinition],
     ) -> Self {
         Self {
-            input: super::estimate_request_tokens_for_config(config, instructions, items, tools, None),
+            input: super::estimate_request_tokens_for_config(
+                config,
+                instructions,
+                items,
+                tools,
+                None,
+            ),
             output: u64::from(config.output_limit.unwrap_or(4096)),
             calibrated: false,
         }

@@ -96,7 +96,9 @@ impl View {
 }
 
 fn available_update(release: Option<&Value>, installed: &str, target: &str) -> Option<String> {
-    crate::policy::validate_update(release?, installed, target).ok()
+    crate::policy::validate_update(release?, installed, target)
+        .ok()
+        .map(|(version, _)| version)
 }
 
 fn build(

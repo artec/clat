@@ -5,7 +5,11 @@ use serde_json::Value;
 use std::{io::Read, path::Path, time::Duration};
 
 pub const REPO: &str = "https://github.com/artec/clat";
-pub const ENDPOINT: &str = "https://github.com/artec/clat/releases/latest/download/latest.json";
+pub const ENDPOINT: &str = "https://cdn.artec.net/clat/latest.json";
+
+pub fn asset_url(tag: &str, name: &str) -> String {
+    format!("https://cdn.artec.net/clat/{tag}/{name}")
+}
 pub const PUBLIC_KEY: &str = include_str!("../../desktop/updater.pub");
 pub const INITIAL_DELAY: Duration = Duration::from_secs(5);
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);

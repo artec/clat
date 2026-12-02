@@ -16,7 +16,7 @@ pub(super) fn download_asset(
     }
     if !is_allowed_download_host(&asset.url) {
         return Err(format!(
-            "download {}: host not in the GitHub allowlist ({})",
+            "download {}: unexpected release host ({})",
             asset.name, asset.url
         ));
     }

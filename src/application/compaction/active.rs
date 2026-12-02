@@ -116,11 +116,14 @@ impl RequestContextManager for ActiveContext {
     ) -> Result<(), String> {
         self.history_changed = false;
         let switched_initial = std::mem::take(&mut self.switched_first_request);
-        // New runs always start from the explicitly selected target model window.
         // 切换模型后的首个请求与启动容量检查保持同一口径：仅超硬容量才压缩且压到硬容量即停。
         let budget = crate::model::ContextBudget::resolve(&self.config)?;
         let (trigger, target) = budget.map_or((u64::MAX, u64::MAX), |b| {
-            if switched_initial { (b.capacity, b.capacity) } else { (b.threshold, b.drain_target) }
+            if switched_initial {
+                (b.capacity, b.capacity)
+            } else {
+                (b.threshold, b.drain_target)
+            }
         });
         let sessions = self.sessions.clone();
         let config = self.config.clone();
@@ -277,7 +280,14 @@ impl ActiveContext {
                 )?;
                 break;
             };
-            if !self.apply(items, &nodes, summary, &outcome, !definitions.is_empty(), cost)? {
+            if !self.apply(
+                items,
+                &nodes,
+                summary,
+                &outcome,
+                !definitions.is_empty(),
+                cost,
+            )? {
                 self.count_summary_failure();
                 break;
             }

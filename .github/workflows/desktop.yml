@@ -61,8 +61,8 @@ jobs:
           bun-version: 1.3.14
       - run: bun install --cwd desktop --frozen-lockfile --ignore-scripts
       - run: bun scripts/i18n-installers.ts --check
-      - run: bun test scripts/i18n-check.test.ts scripts/i18n-installers.test.ts
-      - run: bun test desktop/scripts --timeout 60000
+      - run: bun test ./scripts/i18n-check.test.ts ./scripts/i18n-installers.test.ts
+      - run: bun test ./desktop/scripts --timeout 60000
       - run: bun desktop/node_modules/typescript/bin/tsc --project desktop/tsconfig.json
   native:
     # Automatic native validation lives in CI's existing platform jobs. This
@@ -106,8 +106,8 @@ jobs:
         env:
           CARGO_BUILD_JOBS: 2
       - run: bun scripts/i18n-check.ts && bun scripts/i18n-installers.ts --check
-      - run: bun test scripts/i18n-check.test.ts scripts/i18n-installers.test.ts
-      - run: bun test desktop/scripts --timeout 60000
+      - run: bun test ./scripts/i18n-check.test.ts ./scripts/i18n-installers.test.ts
+      - run: bun test ./desktop/scripts --timeout 60000
       - run: bun desktop/node_modules/typescript/bin/tsc --project desktop/tsconfig.json
       # Manual Windows installers are test artifacts, never release inputs.
       - name: Optional Windows test installer

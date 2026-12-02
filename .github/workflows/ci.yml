@@ -213,7 +213,7 @@ jobs:
         run: bun install --cwd desktop --frozen-lockfile --ignore-scripts
       - name: Test desktop tooling on native platforms
         if: needs.desktop-plan.outputs.tooling == 'true' && (contains(matrix.target, 'apple-darwin') || contains(matrix.target, 'windows'))
-        run: bun test desktop/scripts --timeout 60000
+        run: bun test ./desktop/scripts --timeout 60000
       - name: Test authenticated compiler cache
         if: matrix.measure
         run: cargo test --locked --target ${{ matrix.target }} -p clat-wasm-net --lib compiled_cache

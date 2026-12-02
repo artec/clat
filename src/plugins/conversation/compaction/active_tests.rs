@@ -529,7 +529,11 @@ fn tiny_unshrinkable_prior_history_yields_to_active_tool_exchange() {
     };
     let range = selection::choose_range(&request, None, "", &[])
         .expect("should fall back to compactable active tool exchange");
-    assert_ne!(range, 0..2, "unshrinkable tiny prior prefix must be skipped");
+    assert_ne!(
+        range,
+        0..2,
+        "unshrinkable tiny prior prefix must be skipped"
+    );
     let call_ids: Vec<_> = nodes[range]
         .iter()
         .filter_map(|n| match &n.item {

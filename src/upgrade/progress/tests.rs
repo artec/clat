@@ -151,7 +151,11 @@ fn compact_assets_require_one_index_and_exact_repository_tag_paths() {
         assets: [name.clone(), format!("{name}.sha256"), "latest.json".into()]
             .into_iter()
             .map(|name| ReleaseAsset {
-                url: format!("https://github.com/{REPO}/releases/download/v9999.0.0/{name}"),
+                url: if name == "latest.json" {
+                    discovery::ENDPOINT.into()
+                } else {
+                    discovery::asset_url("v9999.0.0", &name)
+                },
                 name,
             })
             .collect(),
@@ -160,7 +164,7 @@ fn compact_assets_require_one_index_and_exact_repository_tag_paths() {
     assert_eq!(index.name, "latest.json");
     for position in 0..3 {
         let original = release.assets[position].url.clone();
-        release.assets[position].url = original.replace("artec/clat", "other/clat");
+        release.assets[position].url = original.replace("/clat/", "/other/");
         assert!(required_assets(&release).is_err());
         release.assets[position].url = original;
     }

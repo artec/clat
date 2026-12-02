@@ -40,7 +40,10 @@ checksum-file hash, and validates the one-entry checksum file before extracting.
 Before extraction the archive listing is also checked for link entries (symbolic
 and hard links) on every platform and archive format; an archive containing one
 is rejected before anything is written to the work directory.
-All three download URLs must match this repository and the exact release tag.
+Starting with 2.4.1, CLI and Desktop check https://cdn.artec.net/clat/latest.json.
+Packages and checksum files use the exact signed release tag and asset name under
+the same CDN prefix. Desktop checks the signed GitHub platform URL before
+resolving its R2 mirror. Identical signed manifests continue to serve older clients.
 Desktop verifies the same payload with its independent embedded desktop public
 key, then passes the authenticated platform metadata to the official updater.
 The updater still requires a version-bound package signature and rejects
@@ -558,5 +561,4 @@ variables `R2_BUCKET` (bucket name) and `R2_ENDPOINT` (Cloudflare S3 API
 endpoint). The workflow verifies both release index signatures and all file
 hashes, then uploads and reads back the files under `clat/<tag>/`. Only the
 current GitHub latest release updates the shared `clat/latest.json`, after
-all files match. Historical versions can be removed manually. This mirror
-alone does not change the update endpoint embedded in existing clients.
+all files match. Historical versions can be removed manually. Clients through 2.4.0 continue to discover and download releases on GitHub.

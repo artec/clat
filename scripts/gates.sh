@@ -107,8 +107,8 @@ bun install --cwd desktop --frozen-lockfile --ignore-scripts
 bun desktop/node_modules/typescript/bin/tsc --project desktop/tsconfig.json
 bun scripts/i18n-check.ts
 bun scripts/i18n-installers.ts --check
-bun test scripts/i18n-check.test.ts scripts/i18n-installers.test.ts
-bun test desktop/scripts --timeout 60000
+bun test ./scripts/i18n-check.test.ts ./scripts/i18n-installers.test.ts
+bun test ./desktop/scripts --timeout 60000
 
 step "Format (cargo fmt --all -- --check)"
 cargo fmt --all -- --check
