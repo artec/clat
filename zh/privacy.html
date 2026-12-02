@@ -279,7 +279,7 @@
       <p>浏览、搜索或安装 pi.at.cn 插件市场里的插件时，搜索词与安装请求会到达本项目运营的市场服务，我们只保留维持服务所需的技术日志。安装包在激活前会先在你的设备上完成签名校验。</p>
 
       <h3>更新检查</h3>
-      <p><code>clat upgrade --check</code> 与桌面版更新只会向 GitHub Releases 请求签名的版本清单（<code>latest.json</code>）。</p>
+      <p><code>clat upgrade --check</code> 与桌面版更新只会向本项目运营的 CDN（cdn.artec.net）请求签名的版本清单（<code>latest.json</code>）；v2.4.1 之前的旧客户端仍使用 GitHub Releases。</p>
 
       <h3>网页搜索与抓取</h3>
       <p>内置 <code>web_search</code> / <code>web_fetch</code> 会把搜索词或目标 URL 发给你配置的搜索后端：配置了密钥走 DeepSeek 搜索 API，无密钥配置则走本项目运营的共享搜索服务。直接 HTTP 抓取在你的机器上完成。</p>
@@ -312,7 +312,7 @@
 
     <section class="policy" id="parties">
       <h2>第三方服务</h2>
-      <p>模型内容由你选择的服务处理——DeepSeek、GLM（智谱）、Qwen（阿里）、Kimi（月之暗面）、腾讯混元等直连厂商，或 OpenCode Go（opencode.ai）这类聚合多家厂商模型的网关渠道（其工作区另有数据驻留区域设置）——并适用该服务的隐私政策。版本下载与更新清单来自 GitHub；微信、飞书与 Telegram 消息经各自的基础设施传输。插件市场（pi.at.cn）与无密钥共享搜索服务由本项目运营，只保留维持服务所需的技术日志。</p>
+      <p>模型内容由你选择的服务处理——DeepSeek、GLM（智谱）、Qwen（阿里）、Kimi（月之暗面）、腾讯混元等直连厂商，或 OpenCode Go（opencode.ai）这类聚合多家厂商模型的网关渠道（其工作区另有数据驻留区域设置）——并适用该服务的隐私政策。版本下载与更新清单来自本项目运营的 CDN（cdn.artec.net）与 GitHub；微信、飞书与 Telegram 消息经各自的基础设施传输。插件市场（pi.at.cn）与无密钥共享搜索服务由本项目运营，只保留维持服务所需的技术日志。</p>
     </section>
 
     <section class="policy" id="about">

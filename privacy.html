@@ -287,7 +287,7 @@
       <p>Browsing, searching, or installing from the plugin market (pi.at.cn) sends your search terms and package requests to the market service, which this project operates; we keep only the technical logs needed to serve it. Packages are signature-verified on your device before activation.</p>
 
       <h3>Update checks</h3>
-      <p><code>clat upgrade --check</code> and the desktop updater request a signed version manifest (<code>latest.json</code>) from GitHub Releases.</p>
+      <p><code>clat upgrade --check</code> and the desktop updater request a signed version manifest (<code>latest.json</code>) from the project-operated CDN (cdn.artec.net); clients older than v2.4.1 keep using GitHub Releases.</p>
 
       <h3>Web search and fetch</h3>
       <p>The built-in <code>web_search</code> / <code>web_fetch</code> tools send your query or target URL to the search backend you configured: DeepSeek's search API when a key is set, or a shared keyless fallback service operated by this project. Direct HTTP fetches are performed from your machine.</p>
@@ -320,7 +320,7 @@
 
     <section class="policy" id="parties">
       <h2>Third-party services</h2>
-      <p>Model content is processed by the service you choose — a direct vendor such as DeepSeek, GLM (Zhipu), Qwen (Alibaba), Kimi (Moonshot), or Tencent Hunyuan, or a gateway channel such as OpenCode Go (opencode.ai), which serves many vendors' models and carries its own workspace data-residency setting — under that service's privacy policy. Release downloads and update manifests come from GitHub; WeChat, Feishu, and Telegram messages traverse their respective infrastructures. The plugin market (pi.at.cn) and the shared keyless search fallback are operated by this project and keep only the technical logs needed to serve them.</p>
+      <p>Model content is processed by the service you choose — a direct vendor such as DeepSeek, GLM (Zhipu), Qwen (Alibaba), Kimi (Moonshot), or Tencent Hunyuan, or a gateway channel such as OpenCode Go (opencode.ai), which serves many vendors' models and carries its own workspace data-residency setting — under that service's privacy policy. Release downloads and update manifests come from the project-operated CDN (cdn.artec.net) and GitHub; WeChat, Feishu, and Telegram messages traverse their respective infrastructures. The plugin market (pi.at.cn) and the shared keyless search fallback are operated by this project and keep only the technical logs needed to serve them.</p>
     </section>
 
     <section class="policy" id="about">
