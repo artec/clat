@@ -6599,6 +6599,24 @@ fn core_network_application_publication_tracks_aba_session_and_failed_commit() {
 #[path = "export_tests.rs"]
 mod export;
 
+/// 自动标题与 run 并发。`session/title` 落盘后 journal 水位才稳定。
+fn wait_for_autotitle(storage: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if load_events(storage)
+            .iter()
+            .any(|event| event.event_type == "session/title")
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "autotitle did not commit session/title"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn followups_are_ephemeral_deduplicated_and_invalidated_by_new_input() {
     use crate::ProviderCredentials;
@@ -6634,6 +6652,9 @@ fn followups_are_ephemeral_deduplicated_and_invalidated_by_new_input() {
     let count = Arc::new(AtomicUsize::new(0));
     app.set_utility_for_test(Arc::new(Utility(count.clone())));
     app.register_followup_run("completed-1", true);
+    // 自动标题在 run 返回后另线程落 `session/title`。先等它落盘再采样，
+    // 否则低核满载会把这一笔算进 followup 的副作用（committed_seq +1）。
+    wait_for_autotitle(&storage);
     let before = app.committed_seq();
     app.transient_inputs
         .next_turn
