@@ -879,6 +879,125 @@ fn opencode_model_ladders_match_the_gateway_arrays() {
     );
 }
 
+/// VA Coding Plan（2026-12-03 接入）：端点识别、key 记忆槽、逐模型
+/// 思考阶梯与官方深度思考文档的 `reasoning_effort` 归并表一致——
+/// doubao-seed 2.1 系官方行"传入 xhigh/max：将映射为 high"（Max 档
+/// 无差别效果，不留谎话档）；glm/deepseek/kimi-k3.1-pro 三档原生
+/// 直通；kimi-k2.8-preview 与未知模型 fail-closed。判别：删
+/// Volcengine 分支或改阶梯，此测试红。
+#[test]
+fn volcengine_coding_plan_ladders_follow_the_official_effort_table() {
+    let vendor = ModelVendor::Volcengine;
+    // coding 腿与按量腿同域同厂商：key 槽与思考显示不因路径漂移。
+    assert_eq!(
+        endpoint_vendor("https://ark.cn-beijing.volces.com/api/coding/v3"),
+        vendor
+    );
+    assert_eq!(
+        endpoint_vendor("https://ark.cn-beijing.volces.com/api/v3"),
+        vendor
+    );
+    assert_eq!(vendor.storage_key(), Some("Volcengine"));
+    // 厂商级默认 fail-closed：volces.com 上的自定义按量模型不给无
+    // 证据的档位（Tencent 同款口径）。
+    assert_eq!(thinking_levels(vendor), &[]);
+    // doubao 2.1：官方行 max→high 归并，Max 无差别 → [Low, High]。
+    assert_eq!(
+        model_thinking_levels(vendor, "doubao-seed-2.1-pro"),
+        &[ThinkingLevel::Low, ThinkingLevel::High]
+    );
+    assert_eq!(
+        model_thinking_levels(vendor, "doubao-seed-2.1-lite"),
+        &[ThinkingLevel::Low, ThinkingLevel::High]
+    );
+    // glm-5.3（原厂口径）/glm-5.3-flash/deepseek 两条（2026-12-03 二次
+    // 令裁掉 economy/v4-flash 后仅剩 v4.1-flash 与 v4-pro）/kimi-k3.1-pro：
+    // low/high/max 原生直通。
+    for model in [
+        "glm-5.3",
+        "glm-5.3-flash",
+        "deepseek-v4.1-flash",
+        "deepseek-v4-pro",
+        "kimi-k3.1-pro",
+    ] {
+        assert_eq!(
+            model_thinking_levels(vendor, model),
+            &[ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max],
+            "{model}"
+        );
+    }
+    // kimi-k2.8-preview 无思考；未收录模型（含同日裁掉的两条）fail-closed。
+    assert_eq!(model_thinking_levels(vendor, "kimi-k2.8-preview"), &[]);
+    assert_eq!(model_thinking_levels(vendor, "doubao-seed-2.0-mini"), &[]);
+    assert_eq!(model_thinking_levels(vendor, "deepseek-v4-flash"), &[]);
+    assert_eq!(
+        model_thinking_levels(vendor, "deepseek-v4.1-flash-economy"),
+        &[]
+    );
+    // wire 拼写：默认 low/high/max 直通（网关按归并表自行映射）。
+    assert_eq!(ThinkingLevel::Max.wire_effort_for(vendor, "glm-5.3"), "max");
+    assert_eq!(
+        ThinkingLevel::High.wire_effort_for(vendor, "kimi-k3.1-pro"),
+        "high"
+    );
+    // thinking 对象不注入（未定义参数不发给网关）。
+    let mut body = serde_json::json!({});
+    apply_thinking_level(&mut body, vendor, "glm-5.3", ThinkingLevel::High);
+    assert_eq!(body["reasoning_effort"], "high");
+    assert!(body.get("thinking").is_none());
+}
+
+/// MiniMax M Plan（2026-12-03 接入）：双入口端点识别、key 记忆槽、
+/// 三档直通阶梯（官方枚举 low/medium/high/xhigh/max 中 CLAT 三档全是
+/// 原生取值，无需 Qwen 式重映射）与 thinking 对象不注入。判别：删
+/// MiniMax 分支、改阶梯、或错发 thinking 对象，此测试红。
+#[test]
+fn minimax_m_plan_maps_three_levels_directly() {
+    let vendor = ModelVendor::MiniMax;
+    // 双入口同厂商：国内/国际腿 key 记忆槽与思考显示一致；官方文档
+    // 平台域名（minimaxi.com）不是 API 入口 → Other。
+    assert_eq!(endpoint_vendor("https://api.minimax.cn/v1"), vendor);
+    assert_eq!(endpoint_vendor("https://api.minimax.io/v1"), vendor);
+    assert_eq!(
+        endpoint_vendor("https://platform.minimaxi.com/v1"),
+        ModelVendor::Other
+    );
+    assert_eq!(vendor.storage_key(), Some("MiniMax"));
+    // 官方枚举 low/medium/high/xhigh/max：CLAT 三档原生直通。
+    assert_eq!(
+        thinking_levels(vendor),
+        &[ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max]
+    );
+    // 两款语言模型档位表相同 → 厂商级阶梯（无逐模型分支）。
+    assert_eq!(
+        model_thinking_levels(vendor, "MiniMax-M4"),
+        &[ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max]
+    );
+    assert_eq!(
+        model_thinking_levels(vendor, "MiniMax-M3.1-Flash"),
+        &[ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max]
+    );
+    assert_eq!(ThinkingLevel::Low.wire_effort(vendor), "low");
+    assert_eq!(ThinkingLevel::High.wire_effort(vendor), "high");
+    assert_eq!(ThinkingLevel::Max.wire_effort(vendor), "max");
+    // 顶层 reasoning_effort，无 thinking 对象（思考不可关闭——官方
+    // none/disabled 均 400；reasoning_split 是输出格式开关不发）。
+    let mut body = serde_json::json!({});
+    apply_thinking_level(&mut body, vendor, "MiniMax-M4", ThinkingLevel::High);
+    assert_eq!(body["reasoning_effort"], "high");
+    assert!(body.get("thinking").is_none());
+    // 逆映射：官方 medium/xhigh 不在 CLAT 三档内，解析回落 High
+    //（非 Qwen 厂商的默认归并；raw Extra Body 手写值仍可发出）。
+    assert_eq!(
+        ThinkingLevel::from_wire_effort(vendor, "medium"),
+        ThinkingLevel::High
+    );
+    assert_eq!(
+        ThinkingLevel::from_wire_effort(vendor, "xhigh"),
+        ThinkingLevel::High
+    );
+}
+
 /// OC-17：陈旧/跨模型携带的一等 thinking_level 不显示、不发送——
 /// effective 回落预设 pin 解析（显示 == 实际发送），override merge
 /// 不把阶梯外的档位写进 extra_body。

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::json_file::{self, Loaded, UnitTag};
-use crate::presets::GlmCodingEntry;
+use crate::presets::{GlmCodingEntry, MiniMaxPlanEntry};
 
 pub(crate) const SETTINGS_NAME: &str = "settings.json";
 pub(crate) const SETTINGS_UNIT: (&str, u64) = ("settings", 1);
@@ -53,6 +53,10 @@ pub(crate) struct SettingsFile {
     pub hy_tier: HyTier,
     #[serde(default, rename = "glmEntry")]
     pub glm_entry: GlmCodingEntry,
+    /// MiniMax M Plan 入口（2026-12-03）：国内 cn（缺省，存量视图
+    /// 不变）或国际 io（GLM 同款持久化厂商偏好）。
+    #[serde(default, rename = "minimaxEntry")]
+    pub minimax_entry: MiniMaxPlanEntry,
 }
 
 impl SettingsFile {
@@ -67,6 +71,7 @@ impl SettingsFile {
             kimi_tier: KimiTier::default(),
             hy_tier: HyTier::default(),
             glm_entry: GlmCodingEntry::default(),
+            minimax_entry: MiniMaxPlanEntry::default(),
         }
     }
 }

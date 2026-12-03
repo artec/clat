@@ -1061,3 +1061,48 @@ mod tests {
         }
     }
 }
+
+impl ConversationModel {
+    pub(crate) fn has_multiple_turns(&self) -> bool {
+        self.items
+            .iter()
+            .filter(|(item, _)| matches!(item, ConversationItem::User { .. }))
+            .take(2)
+            .count()
+            == 2
+    }
+    pub(crate) fn turn_anchors(&self, visibility: ToolCardVisibility) -> Vec<(usize, String)> {
+        let prefix = grouping::item_prefix_rows(
+            &self.items,
+            visibility,
+            &self.expanded_groups,
+            &self.expanded_cards,
+        );
+        let mut starts = std::collections::BTreeSet::new();
+        for round in self.replay_round_projections(self.round_history_more.unwrap_or(false)) {
+            starts.insert(self.items[round.start].1.identity);
+        }
+        starts.extend(self.live_rounds.iter().map(|r| r.start));
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (item, cache))| {
+                let ConversationItem::User { text } = item else {
+                    return None;
+                };
+                if !starts.contains(&cache.identity) {
+                    return None;
+                }
+                Some((
+                    prefix[index],
+                    text.lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(256)
+                        .collect(),
+                ))
+            })
+            .collect()
+    }
+}

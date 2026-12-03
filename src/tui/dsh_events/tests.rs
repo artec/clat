@@ -312,7 +312,19 @@ fn dsh_history_pages_load_on_scroll_with_single_flight_and_stable_anchor() {
     app.conversation_rows = app.conversation.total_lines(app.card_visibility);
     app.conversation_scroll_from_bottom = 3;
     assert!(app.conversation.toggle_reasoning());
-    let anchor = app.conversation.row_anchor(0, app.card_visibility).unwrap();
+    let width = conversation_wrap_width(app.conversation_area);
+    let row = (0..app.conversation_rows)
+        .find(|row| {
+            app.conversation
+                .row_plain_text(*row, width, app.card_visibility)
+                .contains("newest page")
+        })
+        .unwrap();
+    app.conversation_start = row;
+    let anchor = app
+        .conversation
+        .row_anchor(row, app.card_visibility)
+        .unwrap();
 
     app.maybe_load_older_conversation();
     app.maybe_load_older_conversation();
@@ -369,7 +381,7 @@ fn dsh_history_pages_load_on_scroll_with_single_flight_and_stable_anchor() {
     );
     assert!(
         app.conversation
-            .row_plain_text(anchor_row, 77, app.card_visibility)
+            .row_plain_text(anchor_row, width, app.card_visibility)
             .contains("newest page")
     );
     assert!(!app.conversation_has_more);

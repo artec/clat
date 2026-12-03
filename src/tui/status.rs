@@ -184,8 +184,8 @@ pub(super) fn phase_line_localized(
         spans.push(Span::styled(
             ch.to_string(),
             Style::default().fg(theme::blend(
-                theme::BRAND_SHIMMER_LOW,
-                theme::BRAND_SHIMMER_HIGH,
+                theme::current().accent_brand,
+                theme::current().accent_brand_high,
                 intensity,
             )),
         ));

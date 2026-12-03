@@ -574,6 +574,7 @@ impl App {
             footer,
             theme::style(theme::Role::Faint),
         )));
+        self.layout.modal(dialog);
         clear_popup_with_guards(frame, dialog);
         frame.render_widget(
             Paragraph::new(lines).block(popup_block(&format!(

@@ -20,7 +20,10 @@ mod nat64;
 mod origin;
 mod resolver;
 mod scope;
-pub use addresses::{address_is_public, validate_addresses, validate_addresses_with_consent};
+pub use addresses::{
+    address_is_public, special_range_covers, validate_addresses, validate_addresses_with_consent,
+    widest_special_range,
+};
 pub(crate) use budget::{HttpPermit, Tool};
 pub use credential::{ConnectionPins, Resolution};
 pub use origin::{Fence, Origin};

@@ -235,6 +235,7 @@ impl App {
         }
         let width = self.input_area.width.min(72);
         let rect = Rect::new(self.input_area.x, self.input_area.y - height, width, height);
+        self.layout.modal(rect);
         clear_popup_with_guards(frame, rect);
         let block = popup_block(self.locale.text("tui.file_picker_title"));
         let inner = block.inner(rect);
@@ -256,12 +257,11 @@ impl App {
                 .skip(scroll)
                 .take(visible)
             {
-                let style = if idx == picker.selected {
-                    theme::style(theme::Role::Selected)
-                } else {
-                    Style::default()
-                };
-                lines.push(Line::from(Span::styled(format!("@{path}"), style)));
+                lines.push(crate::tui::popup::selectable_row(
+                    &format!("@{path}"),
+                    &picker.query,
+                    idx == picker.selected,
+                ));
             }
         }
         lines.push(Line::from(""));

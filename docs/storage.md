@@ -15,7 +15,7 @@ Files appear lazily, so a fresh installation may contain only a subset.
 ├── settings.json                # active model state and named profiles
 ├── credentials.json             # remembered per-vendor API keys (0600)
 ├── web.json                     # secret-free native Web provider/key-reference selection
-├── web-consents.json            # web_search/web_fetch "always allow" private-address hosts
+├── web-consents.json            # web_search/web_fetch "always allow" private-address ranges (v1 hosts still honored)
 ├── schedules.json               # authorized rules, budgets and delivery control state
 ├── history-index/               # rebuildable SQLite FTS5 cache; never session authority
 ├── history-archives/<bucket>/   # imported DSH timeline archives (read-only history)

@@ -11,6 +11,7 @@ use std::time::Duration;
 /// TUI-local event multiplexing. It carries core facts and terminal input;
 /// it does not assemble or execute business runtime components.
 pub(crate) enum UiEvent {
+    Appearance(super::theme::ThemeMode),
     RewindCheck {
         request: String,
         session: crate::SessionId,

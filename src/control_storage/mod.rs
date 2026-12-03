@@ -699,6 +699,7 @@ impl ControlStorage {
         runtime: &ProviderCredentials,
     ) -> Result<(), ControlError> {
         let glm_entry = crate::presets::GlmCodingEntry::from_preset_config(config);
+        let minimax_entry = crate::presets::MiniMaxPlanEntry::from_preset_config(config);
         let (config_value, runtime_value) = encode_config_pair(config, runtime)?;
         self.commit(
             self.lock(),
@@ -706,6 +707,9 @@ impl ControlStorage {
             |state| {
                 if let Some(entry) = glm_entry {
                     state.settings.glm_entry = entry;
+                }
+                if let Some(entry) = minimax_entry {
+                    state.settings.minimax_entry = entry;
                 }
                 state.settings.model_state = Some(settings::ModelStateRow {
                     config: config_value,
@@ -719,6 +723,10 @@ impl ControlStorage {
 
     pub(crate) fn glm_entry(&self) -> crate::presets::GlmCodingEntry {
         self.lock().settings.glm_entry
+    }
+
+    pub(crate) fn minimax_entry(&self) -> crate::presets::MiniMaxPlanEntry {
+        self.lock().settings.minimax_entry
     }
 
     pub(crate) fn save_profile(

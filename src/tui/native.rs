@@ -1284,6 +1284,8 @@ impl App {
             Some("Qwen") => crate::ModelVendor::Qwen,
             Some("Tencent") => crate::ModelVendor::Tencent,
             Some("OpenCode") => crate::ModelVendor::OpenCode,
+            Some("Volcengine") => crate::ModelVendor::Volcengine,
+            Some("MiniMax") => crate::ModelVendor::MiniMax,
             _ => crate::ModelVendor::Other,
         };
         // Host's effective model configuration is authoritative, including
@@ -1303,6 +1305,9 @@ impl App {
         self.last_turn_usage = telemetry_usage(&value["telemetry"]["last_request_usage"]);
     }
 
+    pub(super) fn native_window(&self) -> Option<u64> {
+        self.native.as_ref()?.context_window
+    }
     pub(super) fn native_status_segments(&self) -> Vec<String> {
         let Some(native) = self.native.as_ref() else {
             return Vec::new();

@@ -3,7 +3,7 @@ use super::*;
 use crate::control_storage::ControlStorage;
 use crate::goal::HandoffSettings;
 use crate::plugins::services::ConfigStore;
-use crate::presets::{GlmCodingEntry, MODEL_PRESETS, ModelPreset};
+use crate::presets::{GlmCodingEntry, MODEL_PRESETS, MiniMaxPlanEntry, ModelPreset};
 
 pub(super) fn load_route(
     store: &dyn ConfigStore,
@@ -46,6 +46,8 @@ fn preset_sources(preset: &ModelPreset) -> Vec<String> {
     let base = format!("preset:{}", preset.id);
     let entries: &[&str] = if GlmCodingEntry::from_endpoint(preset.endpoint).is_some() {
         &["bigmodel", "zai"]
+    } else if MiniMaxPlanEntry::from_endpoint(preset.endpoint).is_some() {
+        &["cn", "io"]
     } else if crate::presets::qwen_token_plan_entry(preset.endpoint).is_some() {
         &["aliyun", "qianwen"]
     } else {
@@ -115,7 +117,11 @@ impl TrustedProjectApplication {
             .filter_map(|(id, config, credentials)| {
                 let provider = allowance_provider(&config, &credentials, &self.control)?;
                 let name = id.strip_prefix("profile:").unwrap_or(&config.model);
-                let entry = GlmCodingEntry::from_gateway(&config.endpoint).map(|entry| entry.as_str());
+                let entry = GlmCodingEntry::from_gateway(&config.endpoint)
+                    .map(|entry| entry.as_str())
+                    .or_else(|| {
+                        MiniMaxPlanEntry::from_gateway(&config.endpoint).map(|entry| entry.as_str())
+                    });
             Some(json!({"id":id, "name":name, "provider":provider, "entry":entry, "model":config.model}))
             })
             .collect::<Vec<_>>();

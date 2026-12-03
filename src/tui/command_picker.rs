@@ -417,6 +417,7 @@ impl App {
             self.input_area.width,
             height,
         );
+        self.layout.modal(area);
         clear_popup_with_guards(frame, area);
         frame.render_widget(
             Paragraph::new(lines).block(popup_block(self.locale.text("tui.commands_title"))),
@@ -547,11 +548,20 @@ fn local_choices() -> Vec<Choice> {
         skill: false,
     });
     choices.push(Choice {
-        text: "/theme ".into(),
+        text: "/theme".into(),
         label: "/theme".into(),
         description: UiMessage::new("tui.command_theme").into(),
         hint: UiMessage::new("tui.theme_usage").into(),
-        aliases: "dark light auto".into(),
+        aliases: "auto dark light clat-night clat-day tokyo-night rose-pine oscura terminal".into(),
+        unavailable: false,
+        skill: false,
+    });
+    choices.push(Choice {
+        text: "/compact-ui".into(),
+        label: "/compact-ui".into(),
+        description: UiMessage::new("tui.palette_action_compact_toggle").into(),
+        hint: "/ui compact".into(),
+        aliases: "ui compact".into(),
         unavailable: false,
         skill: false,
     });

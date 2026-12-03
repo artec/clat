@@ -1,18 +1,19 @@
 //! 私有/保留地址同意通道:只读和项目可写档遇到非公网目标
 //! (环回、RFC1918、link-local、TUN fake-IP 等)弹出权限框；
 //! 完全访问档已由用户授权,免逐站询问,但仍通过目标 DNS 固定的
-//! 单次重试访问,绝不持久化全局网段白名单。
+//! 单次重试访问,不把这次放行写成持久网段。
 //!
 //! 机制复用 `ask_user` 验证过的管线(`interaction::UserAsker`,前端
-//! Some / headless None 自动降级);记忆存控制面 `web-consents.json`
-//! (按主机,先入先出,上限 256)。guest/WASM 路径不经此通道,围栏
-//! 语义不变(见 wasm-net 侧注释)。
+//! Some / headless None 自动降级)。“始终允许”记住的是解析地址所在的
+//! IANA 特殊段(如 `198.18.0.0/15`),不是域名；旧的按主机记忆仍然有效。
+//! 记忆存控制面 `web-consents.json`(先入先出,上限 256)。guest/WASM
+//! 路径不经此通道,围栏语义不变(见 wasm-net 侧注释)。
 use super::*;
 use crate::interaction::{AskAnswer, AskOption, AskQuestion, AskQuestionPresentation};
 use std::net::{IpAddr, ToSocketAddrs};
 
 /// 弹框展示的地址数上限(解析结果可能多条,展示截断不影响放行集合;
-/// 记忆容量 256 由控制面 save_web_consent 统一执行)。
+/// 记忆容量 256 由控制面 save_web_consent_grant 统一执行)。
 const DISPLAY_ADDRESSES: usize = 3;
 
 impl WebService {
@@ -79,13 +80,7 @@ impl WebService {
         }) {
             return Ok(());
         }
-        if self
-            .control
-            .web_consents()
-            .unwrap_or_default()
-            .iter()
-            .any(|remembered| remembered == &host)
-        {
+        if consent_remembered(&self.control, &host, private) {
             return Ok(());
         }
         let Some(asker) = self.asker.asker() else {
@@ -98,15 +93,52 @@ impl WebService {
         let answer = asker.ask(consent_question(host.as_str(), private), run_cancel);
         match answer {
             AskAnswer::Selected(label) if label == "always" => {
-                self.control
-                    .save_web_consent(&host)
-                    .map_err(|_| WebError::new("settings_failed"))?;
-                Ok(())
+                remember_always(&self.control, &host, private)
             }
             AskAnswer::Selected(label) if label == "allow" => Ok(()),
             _ => Err(private_denied(&host, private, "denied")),
         }
     }
+}
+
+fn consent_remembered(
+    control: &crate::control_storage::ControlStorage,
+    host: &str,
+    private: &[IpAddr],
+) -> bool {
+    let Ok(memory) = control.web_consent_memory() else {
+        return false;
+    };
+    if memory.hosts.iter().any(|remembered| remembered == host) {
+        return true;
+    }
+    !private.is_empty()
+        && private.iter().all(|ip| {
+            memory
+                .ranges
+                .iter()
+                .any(|range| clat_wasm_net::dns_authority::special_range_covers(range, *ip))
+        })
+}
+
+fn remember_always(
+    control: &crate::control_storage::ControlStorage,
+    host: &str,
+    private: &[IpAddr],
+) -> Result<(), WebError> {
+    let mut ranges = Vec::new();
+    let mut uncovered = false;
+    for ip in private {
+        match clat_wasm_net::dns_authority::widest_special_range(*ip) {
+            Some(range) => ranges.push(range),
+            None => uncovered = true,
+        }
+    }
+    ranges.sort();
+    ranges.dedup();
+    control
+        .save_web_consent_grant(&ranges, uncovered.then_some(host))
+        .map_err(|_| WebError::new("settings_failed"))
 }
 
 fn private_denied(host: &str, private: &[IpAddr], why: &str) -> WebError {

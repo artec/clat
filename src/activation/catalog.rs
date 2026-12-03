@@ -4,8 +4,9 @@ use crate::control_storage::ControlStorage;
 use crate::model::{ModelConfig, ProviderCredentials, internal_text_config};
 use crate::plugins::services::ConfigStore;
 use crate::presets::{
-    GlmCodingEntry, ModelPreset, cheapest_vendor_preset, preset_vendors, qwen_entry_endpoint,
-    qwen_entry_for_key, qwen_token_plan_entry, vendor_credential_slot, vendor_has_five_hour_limit,
+    GlmCodingEntry, MiniMaxPlanEntry, ModelPreset, cheapest_vendor_preset, preset_vendors,
+    qwen_entry_endpoint, qwen_entry_for_key, qwen_token_plan_entry, vendor_credential_slot,
+    vendor_has_five_hour_limit,
 };
 use std::collections::HashSet;
 
@@ -37,8 +38,8 @@ pub(crate) fn discover_targets(
         let Some(preset) = cheapest_vendor_preset(vendor) else {
             continue;
         };
-        if GlmCodingEntry::from_endpoint(preset.endpoint).is_some() {
-            append_glm_targets(store, control, preset, &selected_set, &mut targets);
+        if let Some(pair) = dual_entry_pair(preset) {
+            append_dual_entry_targets(store, control, preset, &selected_set, &mut targets, pair);
         } else {
             targets.push(build_single_target(store, control, preset));
         }
@@ -56,9 +57,9 @@ pub(crate) fn known_target_ids() -> HashSet<String> {
         let Some(preset) = cheapest_vendor_preset(vendor) else {
             continue;
         };
-        if GlmCodingEntry::from_endpoint(preset.endpoint).is_some() {
-            ids.insert("glm:bigmodel".to_owned());
-            ids.insert("glm:zai".to_owned());
+        if let Some(pair) = dual_entry_pair(preset) {
+            ids.insert(pair[0].0.clone());
+            ids.insert(pair[1].0.clone());
         } else {
             ids.insert(vendor_target_id(vendor));
         }
@@ -66,42 +67,82 @@ pub(crate) fn known_target_ids() -> HashSet<String> {
     ids
 }
 
-fn append_glm_targets(
+/// 双入口厂商（GLM bigmodel/zai、MiniMax cn/io）：每入口一个激活目标
+/// （入口各自发 Key、各自记额度），返回 `(目标 ID, 入口词, 端点)` 对。
+fn dual_entry_pair(preset: &ModelPreset) -> Option<[(String, Option<String>, &'static str); 2]> {
+    if GlmCodingEntry::from_endpoint(preset.endpoint).is_some() {
+        Some([
+            (
+                "glm:bigmodel".to_owned(),
+                Some("bigmodel".to_owned()),
+                GlmCodingEntry::BigModel.endpoint(),
+            ),
+            (
+                "glm:zai".to_owned(),
+                Some("zai".to_owned()),
+                GlmCodingEntry::Zai.endpoint(),
+            ),
+        ])
+    } else if MiniMaxPlanEntry::from_endpoint(preset.endpoint).is_some() {
+        Some([
+            (
+                "minimax:cn".to_owned(),
+                Some("cn".to_owned()),
+                MiniMaxPlanEntry::Cn.endpoint(),
+            ),
+            (
+                "minimax:io".to_owned(),
+                Some("io".to_owned()),
+                MiniMaxPlanEntry::Io.endpoint(),
+            ),
+        ])
+    } else {
+        None
+    }
+}
+
+/// 双入口厂商的两个目标出列语义：都未配置时只出首选入口（用户显式
+/// 选中第二入口才出）；任一已配置后，各入口按「已配置或被选中」出列。
+fn append_dual_entry_targets(
     store: &dyn ConfigStore,
     control: &ControlStorage,
     preset: &'static ModelPreset,
     selected: &HashSet<&str>,
     out: &mut Vec<ActivationTarget>,
+    pair: [(String, Option<String>, &'static str); 2],
 ) {
-    let bigmodel = build_entry_target(
+    let [
+        (first_id, first_entry, first_endpoint),
+        (second_id, second_entry, second_endpoint),
+    ] = pair;
+    let first = build_entry_target(
         store,
         control,
         preset,
-        "glm:bigmodel".to_owned(),
-        Some("bigmodel".to_owned()),
-        GlmCodingEntry::BigModel.endpoint(),
+        first_id.clone(),
+        first_entry,
+        first_endpoint,
     );
-    let zai = build_entry_target(
+    let second = build_entry_target(
         store,
         control,
         preset,
-        "glm:zai".to_owned(),
-        Some("zai".to_owned()),
-        GlmCodingEntry::Zai.endpoint(),
+        second_id.clone(),
+        second_entry,
+        second_endpoint,
     );
-    let any_configured = bigmodel.configured || zai.configured;
-    if !any_configured {
-        out.push(bigmodel);
-        if selected.contains("glm:zai") {
-            out.push(zai);
+    if !(first.configured || second.configured) {
+        out.push(first);
+        if selected.contains(second_id.as_str()) {
+            out.push(second);
         }
         return;
     }
-    if bigmodel.configured || selected.contains("glm:bigmodel") {
-        out.push(bigmodel);
+    if first.configured || selected.contains(first_id.as_str()) {
+        out.push(first);
     }
-    if zai.configured || selected.contains("glm:zai") {
-        out.push(zai);
+    if second.configured || selected.contains(second_id.as_str()) {
+        out.push(second);
     }
 }
 

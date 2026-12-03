@@ -63,47 +63,22 @@ impl App {
             }
             return true;
         }
+        if matches!(trimmed, "/compact-ui" | "/ui compact") {
+            self.toggle_compact();
+            return true;
+        }
         if trimmed == "/theme" || trimmed.starts_with("/theme ") {
             let arg = trimmed.strip_prefix("/theme").unwrap_or("").trim();
             if arg.is_empty() {
-                let mode = theme::current_mode();
-                self.flash_message(
-                    UiMessage::new("tui.theme_current")
-                        .arg_message("mode", UiMessage::new(mode.label_key())),
-                );
-                return true;
-            }
-            match theme::parse_theme_preference(arg) {
-                Some(theme::ThemePreference::Auto) => {
-                    let mode = theme::detected_mode();
-                    self.apply_theme_mode(mode);
-                }
-                Some(theme::ThemePreference::Dark) => self.apply_theme_mode(theme::ThemeMode::Dark),
-                Some(theme::ThemePreference::Light) => {
-                    self.apply_theme_mode(theme::ThemeMode::Light);
-                }
-                None => self.flash_message(UiMessage::new("tui.theme_usage")),
+                self.open_theme_picker()
+            } else if let Some(pref) = theme::parse_theme_preference(arg) {
+                self.apply_theme_preference(pref)
+            } else {
+                self.flash_message(UiMessage::new("tui.theme_usage"))
             }
             return true;
         }
         false
-    }
-
-    pub(super) fn apply_theme_preference(&mut self, pref: theme::ThemePreference) {
-        match pref {
-            theme::ThemePreference::Auto => self.apply_theme_mode(theme::detected_mode()),
-            theme::ThemePreference::Dark => self.apply_theme_mode(theme::ThemeMode::Dark),
-            theme::ThemePreference::Light => self.apply_theme_mode(theme::ThemeMode::Light),
-        }
-    }
-
-    pub(super) fn apply_theme_mode(&mut self, mode: theme::ThemeMode) {
-        theme::set_mode(mode);
-        self.conversation.invalidate_theme_cache();
-        self.flash_message(
-            UiMessage::new("tui.theme_changed")
-                .arg_message("mode", UiMessage::new(mode.label_key())),
-        );
     }
 
     pub(super) fn copy_latest_assistant(&mut self) {
@@ -220,6 +195,7 @@ impl App {
             })
             .collect::<Vec<_>>();
         let rect = centered_rect(65, 8.min(popup_height_cap(area)), area);
+        self.layout.modal(rect);
         frame.render_widget(Clear, rect);
         frame.render_widget(
             Paragraph::new(lines).block(popup_block(self.locale.text("common.language"))),

@@ -3,6 +3,7 @@ use super::*;
 mod git;
 mod operations;
 pub(in crate::tui) mod rewind;
+mod tabs;
 mod workflow;
 
 #[derive(Default)]
@@ -149,7 +150,6 @@ mod tests {
 #[derive(Clone, Copy, Default)]
 enum View {
     #[default]
-    Menu,
     Rounds,
     Queue,
     QueueDetail,
@@ -333,7 +333,10 @@ impl App {
             if key.code != KeyCode::F(6) {
                 return false;
             }
-            self.workbench = Some(Workbench::default());
+            self.select_workbench_tab(0);
+            return true;
+        }
+        if self.workbench_tab_key(key) {
             return true;
         }
         if self
@@ -361,16 +364,15 @@ impl App {
             return true;
         }
         let visible_rows = self.conversation_visible_rows();
-        let is_dsh = self.dsh.is_some();
+
         let Some(view) = self.workbench.as_mut() else {
             return false;
         };
         match (view.view, key.code) {
-            (View::Menu, KeyCode::Esc | KeyCode::F(6)) => self.workbench = None,
-            (View::Rounds | View::Queue | View::Allowance | View::Workflow, KeyCode::Esc) => {
-                view.view = View::Menu;
-                view.selection = 0;
-            }
+            (
+                View::Rounds | View::Queue | View::Allowance | View::Workflow,
+                KeyCode::Esc | KeyCode::F(6),
+            ) => self.workbench = None,
             (View::WorkflowDetail, KeyCode::Esc) => {
                 view.view = View::Workflow;
                 view.offset = 0;
@@ -379,38 +381,6 @@ impl App {
                 view.view = View::Queue;
                 view.offset = 0;
             }
-            (View::Menu, KeyCode::Up) => view.selection = view.selection.saturating_sub(1),
-            (View::Menu, KeyCode::Down) => {
-                view.selection = (view.selection + 1).min(if is_dsh { 0 } else { 6 });
-            }
-            (View::Menu, KeyCode::Enter) if view.selection == 0 => {
-                let width = conversation_wrap_width(self.conversation_area);
-                view.rounds = self
-                    .conversation
-                    .round_summaries(width, self.card_visibility);
-                view.view = View::Rounds;
-                view.selection = 0;
-            }
-            (View::Menu, KeyCode::Enter) if !is_dsh && view.selection == 1 => {
-                let queue = self.workbench_queue();
-                let view = self.workbench.as_mut().expect("open workbench");
-                view.queue = queue;
-                view.view = View::Queue;
-                view.selection = 0;
-            }
-            (View::Menu, KeyCode::Enter) if !is_dsh && view.selection == 2 => {
-                self.open_workbench_allowance()
-            }
-            (View::Menu, KeyCode::Enter) if !is_dsh && view.selection == 3 => {
-                self.open_workbench_workflow()
-            }
-            (View::Menu, KeyCode::Enter) if !is_dsh && view.selection == 4 => {
-                self.open_workbench_git()
-            }
-            (View::Menu, KeyCode::Enter) if !is_dsh && view.selection == 5 => {
-                self.open_workbench_operations()
-            }
-            (View::Menu, KeyCode::Enter) if !is_dsh => self.open_rewind(),
             (View::Rounds | View::Queue, KeyCode::Up) => {
                 view.selection = view.selection.saturating_sub(1);
             }
@@ -489,32 +459,10 @@ impl App {
         true
     }
 
-    pub(super) fn draw_workbench(&self, frame: &mut Frame, area: Rect) {
+    pub(super) fn draw_workbench(&mut self, frame: &mut Frame, area: Rect) {
         let Some(view) = &self.workbench else { return };
-        let visible = usize::from(popup_height_cap(area).saturating_sub(2)).max(1);
-        let (title, rows) = match view.view {
-            View::Menu => {
-                let mut labels = vec![self.locale.text("tui.workbench_rounds")];
-                if self.dsh.is_none() {
-                    labels.push(self.locale.text("tui.workbench_queue"));
-                    labels.push(self.locale.text("tui.workbench_allowance"));
-                    labels.push(self.locale.text("tui.workbench_workflow"));
-                    labels.push(self.locale.text("tui.workbench_git"));
-                    labels.push(self.locale.text("tui.workbench_operations"));
-                    labels.push(self.locale.text("tui.rewind_title"));
-                }
-                let rows = labels
-                    .iter()
-                    .enumerate()
-                    .map(|(index, label)| {
-                        Line::from(format!(
-                            "{} {label}",
-                            if index == view.selection { "›" } else { " " }
-                        ))
-                    })
-                    .collect();
-                (self.locale.text("tui.workbench"), rows)
-            }
+        let visible = usize::from(popup_height_cap(area).saturating_sub(5)).max(1);
+        let (title, mut rows) = match view.view {
             View::Rounds => {
                 let first = view.selection.saturating_add(1).saturating_sub(visible);
                 let rows = view
@@ -582,8 +530,20 @@ impl App {
                 self.rewind_lines(view, area, visible),
             ),
         };
-        let height = (rows.len() as u16 + 2).clamp(3, popup_height_cap(area).max(3));
+        let height = (rows.len() as u16 + 5).clamp(3, popup_height_cap(area).max(3));
         let popup = centered_rect(84, height, area);
+        let inner = popup_block(title).inner(popup);
+        rows.insert(0, self.workbench_tab_bar(inner));
+        rows.insert(
+            1,
+            Line::from("─".repeat(inner.width as usize)).style(theme::style(theme::Role::Faint)),
+        );
+        rows.push(
+            Line::from(self.locale.text("tui.workbench_tab_footer"))
+                .centered()
+                .style(theme::style(theme::Role::Dim)),
+        );
+        self.layout.modal(popup);
         clear_popup_with_guards(frame, popup);
         frame.render_widget(Paragraph::new(rows).block(popup_block(title)), popup);
     }

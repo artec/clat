@@ -56,12 +56,14 @@ fn content_rect(area: Rect) -> Rect {
 /// 选区复制必须共用本函数——复制旁路宽度会让拷出的行与显示的折行
 /// 错位（2026-08-19 审计发现的回归）。
 pub(super) fn conversation_wrap_width(area: Rect) -> usize {
-    area.width.saturating_sub(3).max(1) as usize
+    area.width.saturating_sub(1).max(1) as usize
 }
 
 /// 屏幕坐标 → 内容坐标。指针必须落在内容区内，否则返回 None。
 pub(super) fn content_pos(area: Rect, x: u16, y: u16) -> Option<SelectionPos> {
-    let inner = content_rect(area);
+    rect_pos(content_rect(area), x, y)
+}
+pub(super) fn rect_pos(inner: Rect, x: u16, y: u16) -> Option<SelectionPos> {
     if x < inner.x || x >= inner.x + inner.width || y < inner.y || y >= inner.y + inner.height {
         return None;
     }

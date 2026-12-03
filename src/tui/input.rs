@@ -775,6 +775,42 @@ impl InputBuffer {
 
     /// 每个视觉行的文本，按宽度硬换行，与 `cursor_position` 使用同一
     /// 换行算法。渲染、光标定位与鼠标选区映射共用这一份布局。
+    pub(super) fn styled_row(
+        &self,
+        width: usize,
+        row: usize,
+        text: &str,
+    ) -> Vec<ratatui::text::Span<'static>> {
+        use ratatui::{
+            style::{Modifier, Style},
+            text::Span,
+        };
+        if self.pasted_blocks.is_empty() {
+            return vec![Span::raw(text.to_owned())];
+        }
+        let from = self.char_index_at(width, row, 0);
+        let mut pos = 0;
+        let mut spans = Vec::new();
+        let p = super::theme::current();
+        let style = if p.bg_light == p.bg_base {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            Style::default().fg(p.accent_user).bg(p.bg_dark)
+        };
+        for block in &self.pasted_blocks {
+            let start = block.start.saturating_sub(from).min(text.len());
+            let end = block.end.saturating_sub(from).min(text.len());
+            if start >= end {
+                continue;
+            }
+            spans.push(Span::raw(text[pos..start].to_owned()));
+            spans.push(Span::styled(text[start..end].to_owned(), style));
+            pos = end;
+        }
+        spans.push(Span::raw(text[pos..].to_owned()));
+        spans
+    }
+
     pub fn visual_rows(&self, width: usize) -> Vec<String> {
         let width = width.max(1);
         let mut rows = vec![String::new()];

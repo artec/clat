@@ -144,36 +144,81 @@ impl RenameDialog {
 
 /// 空会话欢迎页：LOGO + 版本行 + 起步提示，双向居中于会话区内框。
 /// 窄到放不下 LOGO 的终端退化为单行提示（ASCII 字形无法有意义地缩放）。
-pub(super) fn draw_welcome(frame: &mut Frame, inner: Rect, version: &str, locale: LocaleContext) {
-    if inner.width == 0 || inner.height == 0 {
+pub(super) fn draw_welcome(
+    frame: &mut Frame,
+    area: Rect,
+    version: &str,
+    locale: LocaleContext,
+    time: f64,
+) {
+    let p = theme::current();
+    if area.is_empty() {
         return;
     }
-    let welcome = crate::tui::logo::welcome_lines_localized(version, locale);
-    let content_width = welcome.iter().map(Line::width).max().unwrap_or(0) as u16;
-    if inner.width < content_width {
-        let hint = Line::from(Span::styled(
-            locale.render(&UiMessage::new("tui.welcome").arg("version", version)),
-            theme::style(theme::Role::Dim),
-        ));
-        let x = inner.x + inner.width.saturating_sub(hint.width() as u16) / 2;
-        let y = inner.y + inner.height / 2;
+    if area.height < 14 || area.width < 38 {
+        let y = area.y + area.height / 2;
         frame.render_widget(
-            Paragraph::new(hint).alignment(Alignment::Center),
-            Rect::new(x, y, inner.width.saturating_sub(x - inner.x), 1),
+            Line::from(format!("CLAT v{version}")).centered(),
+            Rect::new(area.x, y, area.width, 1),
         );
+        if y + 1 < area.bottom() {
+            frame.render_widget(
+                Line::from(locale.text("tui.welcome_hint")).centered(),
+                Rect::new(area.x, y + 1, area.width, 1),
+            )
+        }
         return;
     }
-    let content_height = welcome.len() as u16;
-    let x = inner.x + (inner.width - content_width) / 2;
-    let y = inner.y + inner.height.saturating_sub(content_height) / 2;
+    let logo = logo::animated(time);
+    if area.width < 90 || area.height < 16 {
+        let rect = Rect::new(area.x, area.y + (area.height - 9) / 2, area.width, 9);
+        let mut lines = logo;
+        lines.push(Line::from(format!(
+            "CLAT v{version} · {}",
+            locale.text("tui.runtime_tagline")
+        )));
+        lines.push(Line::from(locale.text("tui.welcome_hint")));
+        frame.render_widget(Paragraph::new(lines).centered(), rect);
+        return;
+    }
+    let width = (area.width - 6).min(104);
+    let card = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - 12) / 2,
+        width,
+        12,
+    );
     frame.render_widget(
-        Paragraph::new(Text::from(welcome)).alignment(Alignment::Center),
-        Rect::new(
-            x,
-            y,
-            content_width,
-            content_height.min(inner.height.saturating_sub(y - inner.y)),
-        ),
+        Block::bordered()
+            .border_type(glyphs::border_type())
+            .style(Style::default().bg(p.bg_dark))
+            .border_style(Style::default().fg(p.prompt_border)),
+        card,
+    );
+    frame.render_widget(
+        Paragraph::new(logo),
+        Rect::new(card.x + 4, card.y + 3, 32, 6),
+    );
+    let mut lines = vec![
+        Line::from(format!("CLAT v{version}")).style(theme::style(theme::Role::Bold)),
+        Line::from(locale.text("tui.runtime_tagline")),
+        Line::default(),
+    ];
+    for (key, label) in [
+        ("Ctrl+P", "tui.welcome_shortcut_palette"),
+        ("/resume", "tui.welcome_shortcut_resume"),
+        ("/model", "tui.welcome_shortcut_model"),
+        ("/theme", "tui.welcome_shortcut_theme"),
+        ("/help", "tui.welcome_shortcut_help"),
+    ] {
+        lines.push(Line::from(vec![
+            Span::styled(format!("{key:<9}"), Style::default().fg(p.accent_user)),
+            Span::raw(locale.text(label)),
+        ]));
+    }
+    frame.render_widget(
+        Paragraph::new(lines),
+        Rect::new(card.x + 40, card.y + 2, width - 42, 9),
     );
 }
 

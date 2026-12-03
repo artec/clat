@@ -128,7 +128,7 @@ impl App {
             state.loading = false;
             state.failed = false;
             match state.page {
-                GitPage::Repositories => self.workbench.as_mut().unwrap().view = View::Menu,
+                GitPage::Repositories => self.workbench = None,
                 GitPage::Categories => {
                     state.page = GitPage::Repositories;
                     state.selection = 0;
@@ -231,7 +231,7 @@ impl App {
         }
         if state.page == GitPage::Detail {
             let width = (area.width as usize * 84 / 100).saturating_sub(4).max(1);
-            let lines = crate::tui::diff::render_unified_diff(&state.detail, width);
+            let lines = crate::tui::diff::render_unified_diff(&state.detail, width, self.locale);
             let start = state.offset.min(lines.len().saturating_sub(1));
             return lines.into_iter().skip(start).take(visible).collect();
         }
@@ -459,5 +459,11 @@ mod tests {
             rendered[1].spans[1].style,
             crate::tui::theme::style(crate::tui::theme::Role::DiffAdded)
         );
+    }
+}
+
+impl GitState {
+    pub(super) fn detail(&self) -> bool {
+        self.page == GitPage::Detail
     }
 }

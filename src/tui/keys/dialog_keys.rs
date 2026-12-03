@@ -22,6 +22,9 @@ impl App {
             return true;
         }
 
+        if self.theme_key(key) {
+            return true;
+        }
         if self.plugin_key(key) {
             return true;
         }

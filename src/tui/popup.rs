@@ -179,11 +179,26 @@ pub(crate) const POPUP_TEXT_PADDING: u16 = 1;
 /// 一致）。标题前后空一格由本构造器统一加（D-2 闪光点 a：全库 title
 /// 一致风格），调用方传裸标题。
 pub(crate) fn popup_block(title: &str) -> Block<'static> {
-    let warning = theme::style(theme::Role::Warning);
+    modal_block(title, false)
+}
+pub(crate) fn modal_block(title: &str, risk: bool) -> Block<'static> {
+    let p = theme::current();
+    let warning = Style::default().fg(if risk {
+        p.accent_warning
+    } else {
+        p.modal_border
+    });
     Block::default()
         .borders(Borders::ALL)
+        .border_type(glyphs::border_type())
+        .style(Style::default().bg(p.bg_base).fg(p.text_primary))
         .title(format!(" {title} "))
-        .title_style(warning.add_modifier(Modifier::BOLD))
+        .title_style(
+            Style::default()
+                .fg(p.text_primary)
+                .bg(p.bg_highlight)
+                .add_modifier(Modifier::BOLD),
+        )
         .border_style(warning)
         .padding(Padding::horizontal(POPUP_TEXT_PADDING))
 }
@@ -493,5 +508,56 @@ mod tests {
             "short content is not padded to full height"
         );
         assert!(short.outer.height < popup_height_cap(area));
+    }
+}
+
+pub(crate) fn selectable_row(text: &str, query: &str, selected: bool) -> Line<'static> {
+    let p = theme::current();
+    let mut query = query.trim().chars().flat_map(char::to_lowercase).peekable();
+    let mut spans = vec![Span::styled(
+        if selected {
+            glyphs::selection_bar()
+        } else {
+            " "
+        },
+        Style::default().fg(p.accent_brand),
+    )];
+    let mut plain = String::new();
+    let mut matches = Vec::new();
+    for (i, ch) in text.char_indices() {
+        if query
+            .peek()
+            .is_some_and(|expected| ch.to_lowercase().any(|c| c == *expected))
+        {
+            matches.push(i);
+            query.next();
+        }
+    }
+    if query.peek().is_some() {
+        matches.clear()
+    }
+    let mut hits = matches.into_iter().peekable();
+    for (i, ch) in text.char_indices() {
+        if hits.peek() == Some(&i) {
+            if !plain.is_empty() {
+                spans.push(Span::raw(std::mem::take(&mut plain)))
+            }
+            spans.push(Span::styled(
+                ch.to_string(),
+                Style::default()
+                    .fg(p.accent_user)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            hits.next();
+        } else {
+            plain.push(ch)
+        }
+    }
+    spans.push(Span::raw(plain));
+    let line = Line::from(spans);
+    if selected {
+        line.style(p.selection())
+    } else {
+        line
     }
 }

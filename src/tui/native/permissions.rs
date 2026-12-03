@@ -127,3 +127,11 @@ impl App {
         self.refresh_native();
     }
 }
+
+impl App {
+    pub(in crate::tui) fn native_plan_active(&self) -> bool {
+        self.native
+            .as_ref()
+            .is_some_and(|native| native.permissions.plan)
+    }
+}

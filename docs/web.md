@@ -80,8 +80,10 @@ directly. Targets that resolve to **non-public addresses** — loopback,
 RFC1918, link-local, IP literals such as `http://192.168.1.1/`, `localhost`,
 or the fake-IP range a TUN proxy's DNS returns for every name — require
 an interactive consent prompt in Read Only / Project Write (Allow once /
-Always allow this host / Deny). In interactive Full Access they are authorized
-without another prompt or saved host grant; headless runs still fail closed.
+Always allow this address range / Deny). "Always allow" stores the special-use
+block, so the next name in the same block (a TUN fake-IP range is one block)
+does not ask again. In interactive Full Access they are authorized
+without another prompt or a saved grant; headless runs still fail closed.
 Credentials in URLs, fragments and other malformed shapes are still rejected
 outright, and the single retry is pinned to the resolved addresses. See
 [Permissions](permissions.md).

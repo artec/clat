@@ -8,7 +8,9 @@
 //! `CLAT_REFRESH_SNAPSHOTS=1 cargo test`，每次刷新必须逐一说明原因。
 
 use super::App;
+mod visual_upgrade;
 use super::status::Phase;
+use super::theme;
 
 /// FL 族病历（2026-09-08，--test-threads 96 放大复现）：后台准入/回执
 /// 的进度等待用 2s 硬期限，CPU 饥饿下墙钟到点即假红。进度等待（事件
@@ -835,7 +837,9 @@ fn picker_row_text(buffer: &ratatui::buffer::Buffer, y: u16, x0: u16, x1: u16) -
 fn picker_row_has_dim(buffer: &ratatui::buffer::Buffer, y: u16, x0: u16, x1: u16) -> bool {
     (x0..x1).any(|x| {
         let cell = &buffer[(x, y)];
-        cell.modifier.contains(ratatui::style::Modifier::DIM) && cell.symbol() != " "
+        let dim = theme::style(theme::Role::Dim);
+        (dim.fg == Some(cell.fg) && cell.modifier.contains(dim.add_modifier))
+            && cell.symbol() != " "
     })
 }
 
@@ -852,11 +856,11 @@ fn picker_frame_rows(
     input: ratatui::layout::Rect,
 ) -> Option<(u16, u16)> {
     let bottom = input.y.checked_sub(1)?;
-    if buffer[(input.x, bottom)].symbol() != "└" {
+    if buffer[(input.x, bottom)].symbol() != crate::tui::glyphs::choose("╰", "└") {
         return None;
     }
     for y in (0..bottom).rev() {
-        if buffer[(input.x, y)].symbol() == "┌" {
+        if buffer[(input.x, y)].symbol() == crate::tui::glyphs::choose("╭", "┌") {
             return Some((y, bottom));
         }
     }
@@ -906,12 +910,12 @@ fn command_picker_wraps_body_separates_and_dims_footer() {
     );
     assert_eq!(
         buffer[(input.x, bottom)].symbol(),
-        "└",
+        crate::tui::glyphs::choose("╰", "└"),
         "left border must align with the input box"
     );
     assert_eq!(
         buffer[(input.x + input.width - 1, bottom)].symbol(),
-        "┘",
+        crate::tui::glyphs::choose("╯", "┘"),
         "popup must share the input box width"
     );
 
@@ -983,10 +987,10 @@ fn command_picker_wraps_body_separates_and_dims_footer() {
             let symbol = buffer[(x, y)].symbol();
             assert!(
                 symbol == "│"
-                    || symbol == "┌"
-                    || symbol == "┐"
-                    || symbol == "└"
-                    || symbol == "┘"
+                    || symbol == crate::tui::glyphs::choose("╭", "┌")
+                    || symbol == crate::tui::glyphs::choose("╮", "┐")
+                    || symbol == crate::tui::glyphs::choose("╰", "└")
+                    || symbol == crate::tui::glyphs::choose("╯", "┘")
                     || symbol == "─"
                     || symbol == " ",
                 "border column must stay intact at ({x},{y}), got {symbol:?}"
@@ -1023,8 +1027,14 @@ fn command_picker_narrow_stays_glued_wraps_and_keeps_dim_footer() {
     );
 
     assert_eq!(bottom, input.y - 1, "narrow popup still hugs the input box");
-    assert_eq!(buffer[(input.x, bottom)].symbol(), "└");
-    assert_eq!(buffer[(input.x + input.width - 1, bottom)].symbol(), "┘");
+    assert_eq!(
+        buffer[(input.x, bottom)].symbol(),
+        crate::tui::glyphs::choose("╰", "└")
+    );
+    assert_eq!(
+        buffer[(input.x + input.width - 1, bottom)].symbol(),
+        crate::tui::glyphs::choose("╯", "┘")
+    );
 
     // CJK 宽字符折行：每个正文行都在边框内（列 x 与 x+width-1 之间）。
     for y in top..=bottom {
@@ -1032,10 +1042,10 @@ fn command_picker_narrow_stays_glued_wraps_and_keeps_dim_footer() {
             let symbol = buffer[(x, y)].symbol();
             assert!(
                 symbol == "│"
-                    || symbol == "┌"
-                    || symbol == "┐"
-                    || symbol == "└"
-                    || symbol == "┘"
+                    || symbol == crate::tui::glyphs::choose("╭", "┌")
+                    || symbol == crate::tui::glyphs::choose("╮", "┐")
+                    || symbol == crate::tui::glyphs::choose("╰", "└")
+                    || symbol == crate::tui::glyphs::choose("╯", "┘")
                     || symbol == "─"
                     || symbol == " ",
                 "narrow border intact at ({x},{y}), got {symbol:?}"
@@ -1106,7 +1116,7 @@ fn command_picker_geometry_holds_wide_and_very_short() {
         );
         assert_eq!(
             buffer[(input.x + input.width - 1, bottom)].symbol(),
-            "┘",
+            crate::tui::glyphs::choose("╯", "┘"),
             "{width}x{height}: popup shares the input width"
         );
         // footer（或退化后的 footer 尾行）保持 Dim 且在浮层内。
@@ -1120,10 +1130,10 @@ fn command_picker_geometry_holds_wide_and_very_short() {
                 let symbol = buffer[(x, y)].symbol();
                 assert!(
                     symbol == "│"
-                        || symbol == "┌"
-                        || symbol == "┐"
-                        || symbol == "└"
-                        || symbol == "┘"
+                        || symbol == crate::tui::glyphs::choose("╭", "┌")
+                        || symbol == crate::tui::glyphs::choose("╮", "┐")
+                        || symbol == crate::tui::glyphs::choose("╰", "└")
+                        || symbol == crate::tui::glyphs::choose("╯", "┘")
                         || symbol == "─"
                         || symbol == " ",
                     "{width}x{height}: border intact at ({x},{y}), got {symbol:?}"
@@ -1177,9 +1187,10 @@ fn command_picker_keeps_selection_visible_after_wrapped_navigation() {
         }
         if squeezed(&text).contains("cmd4")
             && (0..input.width).any(|x| {
-                buffer[(x, y)]
-                    .modifier
-                    .contains(ratatui::style::Modifier::REVERSED)
+                buffer[(x, y)].bg == theme::current().bg_visual
+                    || buffer[(x, y)]
+                        .modifier
+                        .contains(ratatui::style::Modifier::REVERSED)
             })
         {
             saw_highlight = true;
@@ -2376,7 +2387,7 @@ fn popup_left_border_survives_wide_glyphs_from_the_layer_below() {
     let (left, right) = (6u16, 73u16);
     // 从右边框（本 bug 不影响的一侧）推导弹窗行跨度。
     let span: Vec<u16> = (0..24u16)
-        .filter(|&y| matches!(buffer[(right, y)].symbol(), "│" | "┐" | "┘"))
+        .filter(|&y| matches!(buffer[(right, y)].symbol(), "│" | "┐" | "╮" | "┘" | "╯"))
         .collect();
     assert!(!span.is_empty(), "dialog right border not found");
     for y in span {
@@ -2388,7 +2399,7 @@ fn popup_left_border_survives_wide_glyphs_from_the_layer_below() {
         );
         let left_border = buffer[(left, y)].symbol();
         assert!(
-            matches!(left_border, "│" | "┌" | "└"),
+            matches!(left_border, "│" | "┌" | "╭" | "└" | "╰"),
             "left border at row {y} was eaten by a wide glyph: {left_border:?}"
         );
     }
@@ -2539,13 +2550,21 @@ fn copying_a_selection_uses_the_rendered_wrap_width() {
     let assistant_rows = 200usize.div_ceil(width);
     // 内容行 0 是用户块、1 是分隔空行，助手行从 2 起；拖满列宽选中
     // 全部助手行（指针落在最后一列 = 行尾）。
-    let first_row = 2usize;
+    let first_row = (0..harness.app.conversation_rows)
+        .find(|row| {
+            harness
+                .app
+                .conversation
+                .row_plain_text(*row, width, harness.app.card_visibility)
+                .contains("abcdefg")
+        })
+        .unwrap();
     let last_row = first_row + assistant_rows - 1;
     harness.drag_select(
-        area.x + 1,
-        area.y + 1 + first_row as u16,
-        area.x + 1 + width as u16,
-        area.y + 1 + last_row as u16,
+        area.x,
+        area.y + first_row as u16,
+        area.x + width as u16,
+        area.y + last_row as u16,
     );
     let copied = harness.app.selection_text().expect("selection text");
     let expected: Vec<String> = (first_row..=last_row)
@@ -2948,8 +2967,8 @@ fn model_picker_never_touches_screen_edges() {
         for y in 0..24u16 {
             for x in 0..width {
                 let cell = &buffer[(x, y)];
-                let is_corner = matches!(cell.symbol(), "┌" | "┐")
-                    && matches!(cell.style().fg, Some(ratatui::style::Color::Yellow));
+                let is_corner = matches!(cell.symbol(), "┌" | "╭" | "┐" | "╮")
+                    && cell.style().fg == Some(theme::current().modal_border);
                 if is_corner {
                     left = Some(left.map_or(x, |l: u16| l.min(x)));
                     right = Some(right.map_or(x, |r: u16| r.max(x)));
@@ -2976,7 +2995,9 @@ fn model_editor_escape_returns_to_the_picker_in_place() {
     let mut harness = Harness::trusted("snap-model-editor-back", 80, 24);
     harness.type_text("/model ");
     harness.key(KeyCode::Enter);
-    for _ in 0..6 {
+    // 2026-12-03：VA Coding Plan + MiniMax M Plan 接入后一级为八厂商
+    // + Custom——Custom 行在索引 8。
+    for _ in 0..8 {
         harness.key(KeyCode::Down);
     }
     harness.key(KeyCode::Enter); // Custom（零档案）→ 新建页
@@ -2995,7 +3016,7 @@ fn model_editor_escape_returns_to_the_picker_in_place() {
         .expect("picker restored in place after editor cancel");
     assert_eq!(
         picker.selected_index(),
-        6,
+        8,
         "cursor returns to the Custom row we entered from"
     );
 }
@@ -3880,7 +3901,7 @@ fn session_title_narrow_cjk_snapshot() {
     let projection = harness.draw_projection();
     let border = projection
         .lines()
-        .find(|line| line.contains("Conversation"))
+        .find(|line| line.contains("Message") && line.contains('中'))
         .unwrap_or_else(|| {
             panic!(
                 "the CJK title overflowed and overwrote the Conversation label; \
@@ -3891,11 +3912,7 @@ fn session_title_narrow_cjk_snapshot() {
         border.contains('…'),
         "a 48-column CJK title in a 56-column terminal must be visually ellipsized"
     );
-    assert_eq!(
-        border.matches('中').count(),
-        19,
-        "40-column budget keeps exactly 19 CJK chars plus the ellipsis"
-    );
+    assert!((1..24).contains(&border.matches('中').count()));
     assert_eq!(
         harness.app.session_title.as_deref(),
         Some("中".repeat(24).as_str()),

@@ -48,7 +48,9 @@ fn edit_preview(
         locale.render(&UiMessage::new("tui.preview_edit").arg("path", path)),
         width,
     );
-    lines.extend(crate::tui::diff::render_edit_diff(old, new, width, locale));
+    lines.extend(crate::tui::diff::render_edit_diff(
+        path, old, new, width, locale,
+    ));
     Some(lines)
 }
 fn write_preview(

@@ -21,6 +21,7 @@ mod conversation_find;
 mod diff;
 mod dsh_events;
 mod followups;
+mod glyphs;
 mod input;
 mod logo;
 mod markdown;
@@ -33,7 +34,10 @@ mod plan_review;
 mod plugins;
 mod session_picker;
 mod session_share;
+mod syntax;
 mod theme;
+mod theme_picker;
+mod timeline;
 mod workbench;
 mod worker;
 
@@ -53,7 +57,7 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Margin, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
@@ -245,13 +249,15 @@ fn run_frontend(mut app: App) -> io::Result<TuiExit> {
     // 在输入读取线程启动前完成限时 OSC 11 背景探测，避免与 event::read 争抢字节；
     // 探测窗口内已到达的用户输入字节随 startup_input 按原顺序重放到事件队列。
     let (_, startup_input) = theme::detect_and_apply_terminal_theme();
-    app.conversation.invalidate_theme_cache();
+    app.appearance = theme::appearance::Appearance::load();
+    app.preview_mode(app.appearance.resolve(app.appearance.preference));
     let (result, close_error) = {
         let run_result = app.run(&mut terminal, startup_input);
         app.finish_plugin_jobs();
         app.close_application();
         (run_result, app.take_close_error())
     };
+    theme::appearance::reset_cursor();
     let _ = execute!(stdout(), EndSynchronizedUpdate);
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     let paste_result = execute!(stdout(), DisableBracketedPaste);
@@ -415,6 +421,9 @@ impl Default for P1UiState {
 struct App {
     locale: LocaleContext,
     acp: acp::UiState,
+    appearance: theme::appearance::Appearance,
+    theme_picker: Option<theme_picker::ThemePicker>,
+    layout: render::chrome::LayoutRects,
     language_picker: Option<usize>,
     native: Option<native::NativeState>,
     project: Project,
@@ -703,9 +712,13 @@ impl App {
     /// 最小构造（两阶段构造 A-02 的第一阶段）：打开全局存储、查询信
     /// 任表；不挂载项目、不读会话、不启动 MCP。
     fn open_minimal(project: Project, storage_root: Option<PathBuf>) -> Result<Self, String> {
+        let preference_path = storage_root
+            .as_ref()
+            .map(|root| root.join("ui/terminal.json"));
         let (bootstrap, trusted) = minimal_bootstrap(&project, storage_root)?;
         let status = abbreviate_home(project.root());
         let mut app = Self::new_shell(project, status);
+        app.appearance.path = preference_path;
         app.bootstrap = Some(bootstrap);
         app.trust_prompt = !trusted;
         Ok(app)
@@ -728,6 +741,9 @@ impl App {
         Self {
             locale: LocaleContext::default(),
             acp: Default::default(),
+            appearance: Default::default(),
+            theme_picker: None,
+            layout: Default::default(),
             language_picker: None,
             native: None,
             project,
@@ -1073,12 +1089,14 @@ impl App {
         }
         let initial = self.input.expanded_text();
         reader.suspend();
+        theme::appearance::reset_cursor();
         let suspend_res = external_editor::suspend_terminal_modes();
         let edit_result = match suspend_res {
             Ok(()) => (self.p1.external_editor_runner)(&initial),
             Err(error) => Err(error.to_string()),
         };
         let _ = external_editor::resume_terminal_modes(terminal);
+        theme::appearance::emit_cursor();
         reader.resume(event_sender.clone());
         self.apply_external_editor_result(edit_result);
     }
@@ -1121,6 +1139,7 @@ impl App {
     fn run(&mut self, terminal: &mut DefaultTerminal, startup_input: Vec<u8>) -> io::Result<()> {
         // 统一事件通道：主循环从此只与消息打交道。
         let (event_sender, events) = ui_event_channel();
+        self.appearance.watch(Some(event_sender.clone()));
         let _update_checks = update_notice::start(event_sender.clone());
         self.event_sender = Some(event_sender.clone());
         self.events = Some(events);
@@ -1208,6 +1227,14 @@ impl App {
     /// 重绘拿到同一帧号，重绘慢时帧号按真实时间推进——旋转/呼吸速度
     /// 与"画了多少次、每次画多重"彻底解耦。快照测试钩
     /// （`test_freeze_tick`）冻结为 0，保证同一输入序列永远同一画面。
+    fn welcome_time(&self) -> f64 {
+        #[cfg(test)]
+        if self.test_freeze_tick {
+            return 0.0;
+        }
+        (self.animation_epoch.elapsed().as_secs_f64() * 12.0).floor() / 12.0
+    }
+
     fn animation_tick(&self) -> u64 {
         #[cfg(test)]
         if self.test_freeze_tick {
@@ -1752,7 +1779,7 @@ mod tests {
             let mut corner = None;
             for y in 0..height {
                 for x in 0..width {
-                    if buffer[(x, y)].symbol() == "┌" {
+                    if buffer[(x, y)].symbol() == glyphs::choose("╭", "┌") {
                         corner = Some((x, y));
                         break;
                     }
@@ -1768,12 +1795,13 @@ mod tests {
             // 左右边框：顶行之下、底行之上的每一行都是竖线。
             // 沿顶行走到 ┐ 定位右列，沿左列走到 └ 定位底行。
             let mut right = left + 1;
-            while right < width && buffer[(right, top)].symbol() != "┐" {
+            while right < width && buffer[(right, top)].symbol() != glyphs::choose("╮", "┐") {
                 right += 1;
             }
             assert!(right < width, "right corner not found at {width}x{height}");
             let mut bottom = top + 1;
-            while bottom < height && buffer[(left, bottom)].symbol() != "└" {
+            while bottom < height && buffer[(left, bottom)].symbol() != glyphs::choose("╰", "└")
+            {
                 bottom += 1;
             }
             assert!(
@@ -1824,7 +1852,7 @@ mod tests {
             let mut corner = None;
             for y in 0..height {
                 for x in 0..width {
-                    if buffer[(x, y)].symbol() == "┌" {
+                    if buffer[(x, y)].symbol() == glyphs::choose("╭", "┌") {
                         corner = Some((x, y));
                         break;
                     }
@@ -1837,11 +1865,12 @@ mod tests {
                 panic!("top-left border corner not found at {width}x{height}");
             };
             let mut right = left + 1;
-            while right < width && buffer[(right, top)].symbol() != "┐" {
+            while right < width && buffer[(right, top)].symbol() != glyphs::choose("╮", "┐") {
                 right += 1;
             }
             let mut bottom = top + 1;
-            while bottom < height && buffer[(left, bottom)].symbol() != "└" {
+            while bottom < height && buffer[(left, bottom)].symbol() != glyphs::choose("╰", "└")
+            {
                 bottom += 1;
             }
             assert!(right < width && bottom < height, "borders not found");
@@ -1932,7 +1961,10 @@ mod tests {
         let at_start = phase_line(0, Phase::WaitingFirstToken, None, None, 0, false);
         // The spinner frame itself rotates and keeps the brand blue.
         assert_eq!(at_start.spans[0].content, SPINNER_FRAMES[0]);
-        assert_eq!(at_start.spans[0].style.fg, Some(theme::BRAND_SHIMMER_LOW));
+        assert_eq!(
+            at_start.spans[0].style.fg,
+            Some(theme::current().accent_brand)
+        );
         // 标签是逐字 span（探照灯按字符打亮），拼接还原原文。
         let joined: String = at_start.spans[2..2 + "Waiting first token".chars().count()]
             .iter()
@@ -2016,7 +2048,7 @@ mod tests {
     /// 兜底，无 RGB 残影）。整词呼吸版（霓虹）上"只有首字符亮"断言必红。
     #[test]
     fn phase_line_searchlight_char_lights_then_returns_to_base() {
-        let base = Some(theme::BRAND_SHIMMER_LOW);
+        let base = Some(theme::current().accent_brand);
         let char_fg = |tick: u64, index: usize| {
             phase_line(tick, Phase::Thinking, None, None, 0, false).spans[2 + index]
                 .style

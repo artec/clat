@@ -822,7 +822,11 @@ fn native_web_private_target_always_persists_and_next_call_skips_the_dialog() {
     f.reply(200, r#"{"items":[]}"#, "application/json", None);
     invoke(&f.tool(Operation::Search), json!({"query":"a"})).unwrap();
     let consents = std::fs::read_to_string(f.root.join("web-consents.json")).unwrap();
-    assert!(consents.contains("search.dengcb.net"), "{consents}");
+    assert!(consents.contains("198.18.0.0/15"), "{consents}");
+    assert!(
+        !consents.contains("search.dengcb.net"),
+        "always allow remembers the range, not the name: {consents}"
+    );
     // 第二轮:记忆命中 → 不再弹框(token 已缓存,search 直接拦+重试)
     f.fail("blocked");
     f.reply(200, r#"{"items":[]}"#, "application/json", None);
@@ -860,7 +864,65 @@ fn native_web_fetch_literal_private_target_consents_then_fetches() {
     assert_eq!(requests[1].consented, vec![literal]);
     drop(requests);
     let consents = std::fs::read_to_string(f.root.join("web-consents.json")).unwrap();
-    assert!(consents.contains("192.168.1.1"));
+    assert!(consents.contains("192.168.0.0/16"), "{consents}");
+    assert!(!consents.contains("192.168.1.1"), "{consents}");
+}
+
+#[test]
+fn native_web_always_allow_covers_other_names_in_the_same_special_range() {
+    let f = Fixture::new();
+    *f.service.resolve_hook.lock().unwrap() = Some(std::sync::Arc::new(|host| {
+        let address = match host {
+            "one.example" => [198, 18, 14, 196],
+            "two.example" => [198, 18, 3, 254],
+            "ten.example" => [10, 1, 2, 3],
+            _ => [1, 1, 1, 1],
+        };
+        Some(vec![std::net::IpAddr::from(address)])
+    }));
+    f.asker(Some(vec!["always"]));
+    f.fail("blocked");
+    f.reply(200, "one", "text/plain", None);
+    let first = invoke(
+        &f.tool(Operation::Fetch),
+        json!({"url":"https://one.example/"}),
+    )
+    .unwrap();
+    assert_eq!(first["body"], "one");
+    // 同一 198.18.0.0/15 里的另一个名字不再弹框。应答只准备了一次 always，
+    // 若再问会被当成拒绝。
+    f.fail("blocked");
+    f.reply(200, "two", "text/plain", None);
+    let second = invoke(
+        &f.tool(Operation::Fetch),
+        json!({"url":"https://two.example/"}),
+    )
+    .unwrap();
+    assert_eq!(second["body"], "two");
+    f.fail("blocked");
+    let denied = invoke(
+        &f.tool(Operation::Fetch),
+        json!({"url":"https://ten.example/"}),
+    )
+    .unwrap_err();
+    assert_eq!(denied.recovery().unwrap()["code"], "private_denied");
+}
+
+#[test]
+fn native_web_legacy_host_consent_still_skips_the_dialog() {
+    let f = Fixture::new();
+    std::fs::write(
+        f.root.join("web-consents.json"),
+        r#"{"unit":{"name":"web-consents","version":1},"hosts":["search.dengcb.net"]}"#,
+    )
+    .unwrap();
+    f.hook(&[std::net::IpAddr::from([198, 18, 14, 196])]);
+    f.asker(Some(vec!["deny"]));
+    f.fail("blocked");
+    f.reply(200, &ceramic::test_blob("tok"), "text/plain", None);
+    f.reply(200, r#"{"items":[]}"#, "application/json", None);
+    let result = invoke(&f.tool(Operation::Search), json!({"query":"q"})).unwrap();
+    assert_eq!(result["provider"], "ceramic");
 }
 
 #[test]

@@ -1621,6 +1621,10 @@ impl App {
     /// dsh 状态栏右侧段（§2.4：Wallet 隐藏——余额是本地 MonitorService
     /// 对本地 key 的监视，与宿主模型无关；Cache/Context 按 DSH 口径；
     /// 数据缺席整段隐藏，INV-U7 不编数字）。
+    pub(super) fn dsh_context(&self) -> Option<(u64, u64)> {
+        let dsh = self.dsh.as_ref()?;
+        Some((dsh.usage.context_current(), dsh.context_window?))
+    }
     pub(crate) fn dsh_status_segments(&self) -> Vec<String> {
         let Some(dsh) = self.dsh.as_ref() else {
             return Vec::new();

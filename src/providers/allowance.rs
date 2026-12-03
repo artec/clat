@@ -59,6 +59,9 @@ pub(crate) fn direct_allowance_provider_for_endpoint(endpoint: &str) -> Option<&
         "api.deepseek.com" => Some("deepseek"),
         "open.bigmodel.cn" | "api.z.ai" => Some("glm"),
         "api.kimi.com" if path == "/coding/v1" => Some("kimi"),
+        "api.minimax.cn" | "api.minimax.io" | "api.minimaxi.com" if path == "/v1" => {
+            Some("minimax")
+        }
         "opencode.ai" if path.starts_with("/inference/go/") => Some("opencode"),
         _ => None,
     }
@@ -96,6 +99,8 @@ pub(crate) fn fetch_provider_allowance(config: &ModelConfig, key: &str) -> Provi
             (format!("{domain}/api/monitor/usage/quota/limit"), false)
         }
         "kimi" => (format!("{endpoint}/usages"), true),
+        // M Plan FAQ 方式三（Bearer 订阅 Key；www 与 api 主机同路径同答）。
+        "minimax" => (format!("{endpoint}/token_plan/remains"), true),
         "opencode" => (
             format!("{}/usage", endpoint.trim_end_matches("/chat/completions")),
             true,
@@ -135,7 +140,7 @@ fn parse_allowance_sample(
     started_at: Option<u64>,
     observed_at: Option<u64>,
 ) -> Option<AllowanceSample> {
-    let mut value = parse_allowance(kind, body)?;
+    let mut value = parse_allowance(kind, body, observed_at)?;
     value.updated_at = observed_at;
     let provisional_reset = (kind == "opencode")
         .then(|| opencode_provisional_reset(&body["usage"]["rolling"], started_at, observed_at))
@@ -402,6 +407,106 @@ fn kimi_legacy_allowance_items(body: &Value) -> Option<Vec<AllowanceItem>> {
     (!items.is_empty()).then_some(items)
 }
 
+/// MiniMax（M Plan / Token Plan）`GET /v1/token_plan/remains`（M Plan FAQ
+/// 方式三，Bearer 订阅 Key）：顶层 `model_remains[]` 每类目一行
+/// （M Plan 为 `general` 等类目，旧 Token Plan 为模型族名），每行两窗：
+/// `current_interval_*`（5 小时）与 `current_weekly_*`（周，168h）。
+/// 读取口径随官方 CLI（MiniMax-AI/cli `resolveQuotaCounts`/quota-table）：
+/// `*_remaining_percent` 是剩余百分比（在场即权威直读）；缺失时
+/// `*_usage_count` 按旧语义=剩余次数（官方 CLI 无百分比时的默认读法，
+/// 新响应的已用语义由百分比场消歧，在场时本就不走此分支）。
+/// `*_status`：3=无限量（该类目不受此窗限制，跳过）、2=耗尽（剩余 0）。
+/// 周窗 `weekly_boost_permille` 为加成系数（1500=1.5×，官方展示口径
+/// base×permille/1000），保守封顶 100。重置时刻优先绝对 `end_time`/
+/// `weekly_end_time`（epoch 毫秒，官方类型必填），缺失时观测时刻 +
+/// `remains_time`（距窗末毫秒）。类目间同窗取更紧（`general` 与
+/// `video` 的周窗合并，keep_tightest_per_window）。
+fn minimax_allowance_items(body: &Value, observed_at: Option<u64>) -> Option<Vec<AllowanceItem>> {
+    let rows = body["model_remains"].as_array()?;
+    let mut items = Vec::new();
+    for row in rows {
+        for fields in [MINIMAX_INTERVAL_WINDOW, MINIMAX_WEEKLY_WINDOW] {
+            if let Some(item) = minimax_window_item(row, &fields, observed_at) {
+                items.push(item);
+            }
+        }
+    }
+    keep_tightest_per_window(&mut items);
+    (!items.is_empty()).then_some(items)
+}
+
+/// 一窗的字段名（5 小时 `current_interval_*` 与周 `current_weekly_*`）。
+struct MinimaxWindowFields {
+    hours: u64,
+    total: &'static str,
+    reported: &'static str,
+    percent: &'static str,
+    status: &'static str,
+    ends: &'static str,
+    remains: &'static str,
+}
+
+const MINIMAX_INTERVAL_WINDOW: MinimaxWindowFields = MinimaxWindowFields {
+    hours: 5,
+    total: "current_interval_total_count",
+    reported: "current_interval_usage_count",
+    percent: "current_interval_remaining_percent",
+    status: "current_interval_status",
+    ends: "end_time",
+    remains: "remains_time",
+};
+const MINIMAX_WEEKLY_WINDOW: MinimaxWindowFields = MinimaxWindowFields {
+    hours: 168,
+    total: "current_weekly_total_count",
+    reported: "current_weekly_usage_count",
+    percent: "current_weekly_remaining_percent",
+    status: "current_weekly_status",
+    ends: "weekly_end_time",
+    remains: "weekly_remains_time",
+};
+
+fn minimax_window_item(
+    row: &Value,
+    fields: &MinimaxWindowFields,
+    observed_at: Option<u64>,
+) -> Option<AllowanceItem> {
+    // 无限窗（status 3）：该类目不受此窗限制，无剩余百分比可言。
+    if row.get(fields.status).and_then(Value::as_i64) == Some(3) {
+        return None;
+    }
+    let exhausted = row.get(fields.status).and_then(Value::as_i64) == Some(2);
+    let mut remaining = if exhausted {
+        Some(0.0)
+    } else {
+        row.get(fields.percent).and_then(numeric).or_else(|| {
+            let total = numeric(row.get(fields.total)?)?;
+            let reported = numeric(row.get(fields.reported)?)?;
+            (total > 0.0 && (0.0..=total).contains(&reported)).then(|| reported / total * 100.0)
+        })
+    }?;
+    if fields.hours == 168
+        && let Some(permille) = row
+            .get("weekly_boost_permille")
+            .and_then(numeric)
+            .filter(|p| *p > 0.0)
+    {
+        remaining *= permille / 1000.0;
+    }
+    let reset_at = allowance_reset_millis(row.get(fields.ends)).or_else(|| {
+        let remains_ms = row.get(fields.remains)?.as_u64().filter(|ms| *ms > 0)?;
+        observed_at
+            .and_then(|observed| observed.checked_add(remains_ms))
+            .filter(|reset| (0..=8_640_000_000_000_000).contains(reset))
+    });
+    Some(AllowanceItem {
+        kind: "quota".into(),
+        value: remaining.clamp(0.0, 100.0).to_string(),
+        unit: Some("%".into()),
+        reset_at,
+        window_hours: Some(fields.hours),
+    })
+}
+
 /// `resetsAt`/`reset_time` 的两种钉值形状：数字（epoch 毫秒）或字符串
 /// （ISO 时间或 epoch 毫秒文本）。与 glm 相同的合理上界过滤；
 /// opencode/kimi 共用。
@@ -419,7 +524,11 @@ fn allowance_reset_millis(value: Option<&Value>) -> Option<u64> {
     }
 }
 
-fn parse_allowance(kind: &str, body: &Value) -> Option<ProviderAllowance> {
+fn parse_allowance(
+    kind: &str,
+    body: &Value,
+    observed_at: Option<u64>,
+) -> Option<ProviderAllowance> {
     let mut items = Vec::new();
     match kind {
         "deepseek" => {
@@ -437,6 +546,7 @@ fn parse_allowance(kind: &str, body: &Value) -> Option<ProviderAllowance> {
         "glm" => items.extend(glm_allowance_items(body)?),
         "opencode" => items.extend(opencode_allowance_items(body)?),
         "kimi" => items.extend(kimi_allowance_items(body)?),
+        "minimax" => items.extend(minimax_allowance_items(body, observed_at)?),
         _ => return None,
     }
     if items.is_empty() {
@@ -515,7 +625,7 @@ mod tests {
             "weekly":{"status":"ok","percent":50,"resetsAt":1793600000000u64},
             "monthly":{"status":"ok","percent":99.9,"resetsAt":"1793600100000"}
         }});
-        let value = parse_allowance("opencode", &body).unwrap();
+        let value = parse_allowance("opencode", &body, None).unwrap();
         assert_eq!(value.status, "available");
         assert_eq!(value.items.len(), 3);
         assert_eq!(value.items[0].kind, "quota");
@@ -540,7 +650,7 @@ mod tests {
             "rolling":{"status":"ok","percent":100.0},
             "weekly":{"status":"ok","percent":100}
         }});
-        let value = parse_allowance("opencode", &body).unwrap();
+        let value = parse_allowance("opencode", &body, None).unwrap();
         assert_eq!(value.items.len(), 2);
         assert_eq!(value.items[0].value, "0");
         assert!(
@@ -554,14 +664,15 @@ mod tests {
         assert!(
             parse_allowance(
                 "opencode",
-                &serde_json::json!({"usage":{"monthly":{"percent":10}}})
+                &serde_json::json!({"usage":{"monthly":{"percent":10}}}),
+                None
             )
             .unwrap()
             .items
             .len()
                 == 1
         );
-        assert!(parse_allowance("opencode", &serde_json::json!({"code":200})).is_none());
+        assert!(parse_allowance("opencode", &serde_json::json!({"code":200}), None).is_none());
     }
 
     #[test]
@@ -571,7 +682,7 @@ mod tests {
             {"type":"TOKENS_LIMIT","percentage":"90","unit":6,"number":1},
             {"type":"TIME_LIMIT","percentage":99,"nextResetTime":1793601000000u64}
         ]}});
-        let value = parse_allowance("glm", &body).unwrap();
+        let value = parse_allowance("glm", &body, None).unwrap();
         assert_eq!(value.items.len(), 2);
         assert_eq!(value.items[0].value, "60");
         assert_eq!(value.items[0].reset_at, Some(1793600000000));
@@ -580,7 +691,7 @@ mod tests {
         let wire = serde_json::to_value(&value).unwrap();
         assert!(wire["items"][1].get("reset_at").is_none());
         assert!(value.updated_at.is_none());
-        let legacy = parse_allowance("glm", &serde_json::json!({"data":{"limits":[{"type":"TOKENS_LIMIT","percentage":100,"nextResetTime":-1}]}})).unwrap();
+        let legacy = parse_allowance("glm", &serde_json::json!({"data":{"limits":[{"type":"TOKENS_LIMIT","percentage":100,"nextResetTime":-1}]}}), None).unwrap();
         assert_eq!(legacy.items[0].value, "0");
         assert!(legacy.items[0].reset_at.is_none());
         assert!(legacy.items[0].window_hours.is_none());
@@ -588,11 +699,13 @@ mod tests {
     #[test]
     fn kimi_reset_is_optional_and_does_not_change_remaining_percentage() {
         let data = |time| serde_json::json!({"limits":[{"detail":{"limit":200,"remaining":130,"resetTime":time}}]});
-        let value = parse_allowance("kimi", &data("2026-08-20T00:00:00Z")).unwrap();
+        let value = parse_allowance("kimi", &data("2026-08-20T00:00:00Z"), None).unwrap();
         assert_eq!(value.items[0].value, "65");
         assert_eq!(value.items[0].reset_at, Some(1787184000000));
         assert!(
-            parse_allowance("kimi", &data("invalid")).unwrap().items[0]
+            parse_allowance("kimi", &data("invalid"), None)
+                .unwrap()
+                .items[0]
                 .reset_at
                 .is_none()
         );
@@ -615,7 +728,7 @@ mod tests {
                 "limit_mystery": {"used_ratio": 0.5}
             }
         });
-        let value = parse_allowance("kimi", &body).unwrap();
+        let value = parse_allowance("kimi", &body, None).unwrap();
         // 有多少种窗口显示多少条：5h + 月 = 2 条；月窗只读 total
         // （剩 75），code（剩 50，更紧）被忽略不参与。
         assert_eq!(value.items.len(), 2);
@@ -645,7 +758,7 @@ mod tests {
                         "detail": {"limit": 200, "remaining": 130}}],
             "usage": {"limit": 5000, "remaining": 4200}
         });
-        let value = parse_allowance("kimi", &body).unwrap();
+        let value = parse_allowance("kimi", &body, None).unwrap();
         assert_eq!(value.items.len(), 2);
         assert_eq!(value.items[0].value, "65");
         assert_eq!(value.items[0].window_hours, Some(5));
@@ -655,7 +768,7 @@ mod tests {
             "usages": {},
             "limits": [{"detail": {"limit": 10, "remaining": 5}}]
         });
-        let fallback = parse_allowance("kimi", &empty_usages).unwrap();
+        let fallback = parse_allowance("kimi", &empty_usages, None).unwrap();
         assert_eq!(fallback.items.len(), 1);
         assert_eq!(fallback.items[0].value, "50");
     }
@@ -665,18 +778,165 @@ mod tests {
         let value = parse_allowance(
             "deepseek",
             &serde_json::json!({"balance_infos":[{"total_balance":"0.00","currency":"CNY"}]}),
+            None,
         )
         .unwrap();
         assert_eq!(value.status, "available");
         assert_eq!(value.items[0].value, "0.00");
         assert_eq!(value.items[0].unit.as_deref(), Some("CNY"));
-        assert!(parse_allowance("deepseek", &serde_json::json!({"balance_infos":[]})).is_none());
+        assert!(
+            parse_allowance("deepseek", &serde_json::json!({"balance_infos":[]}), None).is_none()
+        );
         let quota = parse_allowance(
             "glm",
             &serde_json::json!({"data":{"limits":[{"type":"TOKENS_LIMIT","percentage":100}]}}),
+            None,
         )
         .unwrap();
         assert_eq!(quota.items[0].value, "0");
         assert_eq!(quota.items[0].unit.as_deref(), Some("%"));
+    }
+
+    /// 官方 CLI fixture（MiniMax-AI/cli test/fixtures/quota-response.json）
+    /// 的旧 Token Plan 形状：无 `*_remaining_percent` 时 `*_usage_count`
+    /// 按官方 CLI 无百分比默认读法=剩余次数；total=0 且无百分比即无桶
+    /// （跳过）；同类目多行同窗取更紧。
+    #[test]
+    fn minimax_allowance_reads_official_fixture_counts_as_remaining() {
+        let body = serde_json::json!({"base_resp":{"status_code":0},"model_remains":[
+            {"model_name":"MiniMax-M*","start_time":1776355200000u64,"end_time":1776373200000u64,
+             "remains_time":7151954,
+             "current_interval_total_count":1500,"current_interval_usage_count":228,
+             "current_weekly_total_count":0,"current_weekly_usage_count":0,
+             "weekly_start_time":1776009600000u64,"weekly_end_time":1776614400000u64,
+             "weekly_remains_time":248351954},
+            {"model_name":"speech-hd","start_time":1776355200000u64,"end_time":1776441600000u64,
+             "remains_time":75551954,
+             "current_interval_total_count":9000,"current_interval_usage_count":0,
+             "current_weekly_total_count":63000,"current_weekly_usage_count":0,
+             "weekly_start_time":1776009600000u64,"weekly_end_time":1776614400000u64,
+             "weekly_remains_time":248351954}
+        ]});
+        let value = parse_allowance("minimax", &body, None).unwrap();
+        // 5h 窗两行取更紧：speech-hd 0/9000 → 0%；周窗仅 speech-hd 有桶
+        // （0/63000 → 0%）——官方 CLI 无百分比读法如实保留字段歧义。
+        assert_eq!(value.items.len(), 2);
+        let interval = value
+            .items
+            .iter()
+            .find(|i| i.window_hours == Some(5))
+            .unwrap();
+        assert_eq!(interval.value, "0");
+        assert_eq!(interval.reset_at, Some(1776441600000));
+        let weekly = value
+            .items
+            .iter()
+            .find(|i| i.window_hours == Some(168))
+            .unwrap();
+        assert_eq!(weekly.value, "0");
+        assert_eq!(weekly.reset_at, Some(1776614400000));
+    }
+
+    /// M Plan 形状：`*_remaining_percent` 在场即权威直读（计数歧义不参
+    /// 与）；status 3 的类目窗跳过（video 仅周窗）；周窗 boost_permille
+    /// 按官方展示口径 base×permille/1000；status 2 → 剩余 0 且保留重置。
+    #[test]
+    fn minimax_allowance_prefers_remaining_percent_and_applies_weekly_boost() {
+        let body = serde_json::json!({"base_resp":{"status_code":0},"model_remains":[
+            {"model_name":"general",
+             "current_interval_total_count":1500,"current_interval_usage_count":1425,
+             "current_interval_remaining_percent":5,"current_interval_status":1,
+             "end_time":1776373200000u64,"remains_time":7151954,
+             "current_weekly_total_count":30000,"current_weekly_usage_count":7500,
+             "current_weekly_remaining_percent":75,"current_weekly_status":1,
+             "weekly_end_time":1776614400000u64,"weekly_remains_time":248351954,
+             "weekly_boost_permille":1200},
+            {"model_name":"video",
+             "current_interval_total_count":0,"current_interval_usage_count":0,
+             "current_interval_status":3,
+             "current_weekly_total_count":500,"current_weekly_usage_count":200,
+             "current_weekly_remaining_percent":60,"current_weekly_status":1,
+             "weekly_end_time":1776614400000u64,"weekly_remains_time":248351954}
+        ]});
+        let value = parse_allowance("minimax", &body, None).unwrap();
+        assert_eq!(value.items.len(), 2);
+        let interval = value
+            .items
+            .iter()
+            .find(|i| i.window_hours == Some(5))
+            .unwrap();
+        // percent 权威：5% 剩余（计数 1425/1500 若当剩余会算出 95%）。
+        assert_eq!(interval.value, "5");
+        assert_eq!(interval.reset_at, Some(1776373200000));
+        let weekly = value
+            .items
+            .iter()
+            .find(|i| i.window_hours == Some(168))
+            .unwrap();
+        // general 75×1.2=90 与 video 60 取更紧 → 60。
+        assert_eq!(weekly.value, "60");
+        assert_eq!(weekly.reset_at, Some(1776614400000));
+    }
+
+    /// status 2（耗尽）→ 剩余 0 且保留重置时刻；`base_resp` 登录失败
+    /// 封套（HTTP 200 包 status_code 1004，实测 2026-12-04）没有
+    /// `model_remains` → None（failed，fail closed）。
+    #[test]
+    fn minimax_allowance_reports_exhaustion_and_fails_closed_on_error_envelope() {
+        let body = serde_json::json!({"model_remains":[
+            {"model_name":"general",
+             "current_interval_total_count":1500,"current_interval_usage_count":0,
+             "current_interval_remaining_percent":0,"current_interval_status":2,
+             "end_time":1776373200000u64,"remains_time":7151954,
+             "current_weekly_total_count":30000,"current_weekly_usage_count":0,
+             "current_weekly_remaining_percent":80,"current_weekly_status":1,
+             "weekly_end_time":1776614400000u64,"weekly_remains_time":248351954}
+        ]});
+        let value = parse_allowance("minimax", &body, None).unwrap();
+        let interval = value
+            .items
+            .iter()
+            .find(|i| i.window_hours == Some(5))
+            .unwrap();
+        assert_eq!(interval.value, "0");
+        assert_eq!(interval.reset_at, Some(1776373200000));
+        let weekly = value
+            .items
+            .iter()
+            .find(|i| i.window_hours == Some(168))
+            .unwrap();
+        assert_eq!(weekly.value, "80");
+        let login_fail = serde_json::json!({"base_resp":{"status_code":1004,
+            "status_msg":"login fail: Please carry the API secret key in the 'Authorization' field of the request header"}});
+        assert!(parse_allowance("minimax", &login_fail, None).is_none());
+    }
+
+    /// `end_time` 缺失时用观测时刻 + `remains_time`（距窗末毫秒）推导
+    /// 重置；`remains_time` 为 0（越界）时省略。
+    #[test]
+    fn minimax_allowance_derives_reset_from_remains_time_when_end_absent() {
+        let observed = 1_776_366_000_000u64;
+        let body = serde_json::json!({"model_remains":[
+            {"model_name":"general",
+             "current_interval_total_count":100,"current_interval_usage_count":100,
+             "current_interval_remaining_percent":100,"current_interval_status":1,
+             "remains_time":7151954,
+             "current_weekly_total_count":700,"current_weekly_usage_count":0,
+             "current_weekly_remaining_percent":100,"current_weekly_status":1,
+             "weekly_remains_time":0}
+        ]});
+        let value = parse_allowance("minimax", &body, Some(observed)).unwrap();
+        let interval = value
+            .items
+            .iter()
+            .find(|i| i.window_hours == Some(5))
+            .unwrap();
+        assert_eq!(interval.reset_at, Some(observed + 7151954));
+        let weekly = value
+            .items
+            .iter()
+            .find(|i| i.window_hours == Some(168))
+            .unwrap();
+        assert!(weekly.reset_at.is_none(), "zero remains_time stays absent");
     }
 }

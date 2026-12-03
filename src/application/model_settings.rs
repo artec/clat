@@ -1,7 +1,7 @@
 //! Transport-neutral, secret-write-only model editing contract.
 use super::*;
 use crate::presets::{
-    GlmCodingEntry, ModelPreset, preset_accepts_endpoint, preset_entry_endpoint,
+    GlmCodingEntry, MiniMaxPlanEntry, ModelPreset, preset_accepts_endpoint, preset_entry_endpoint,
     qwen_entry_endpoint, qwen_entry_for_key, qwen_token_plan_entry,
 };
 use crate::{ModelConfig, ModelProtocol, ProviderCredentials};
@@ -28,6 +28,9 @@ pub struct ModelSettingsView {
     pub qwen_entry: String,
     #[serde(default)]
     pub glm_entry: String,
+    /// MiniMax M Plan 入口（"cn"/"io"，2026-12-03；GLM 同款单选回显）。
+    #[serde(default)]
+    pub minimax_entry: String,
     #[serde(default)]
     pub kimi_tier: String,
     /// Hy Token Plan 套餐（2026-11-28，"hy"/"common"；旧 Host 缺省 hy）。
@@ -266,6 +269,10 @@ impl TrustedProjectApplication {
                 .unwrap_or_else(|| self.control.glm_entry())
                 .as_str()
                 .to_owned(),
+            minimax_entry: MiniMaxPlanEntry::from_preset_config(&config)
+                .unwrap_or_else(|| self.control.minimax_entry())
+                .as_str()
+                .to_owned(),
             kimi_tier: self.control.kimi_tier().as_str().to_owned(),
             hy_tier: self.control.hy_tier().as_str().to_owned(),
             utility: self.utility_settings_view_locked()?,
@@ -361,14 +368,13 @@ impl TrustedProjectApplication {
             .lock()
             .expect("model updates");
         // Without an explicit choice, keep the active built-in entry or restore
-        // the vendor's remembered entry when switching back.
+        // the vendor's remembered entry when switching back. 双入口厂商
+        //（GLM/MiniMax，2026-12-03 泛化）只在当前配置本身就是同族预设
+        // 配置时携带其端点——换厂商不携带，回退记忆入口。
         let carried_endpoint = self
             .model_state()
             .ok()
-            .filter(|(config, _)| {
-                GlmCodingEntry::from_endpoint(preset.endpoint).is_none()
-                    || GlmCodingEntry::from_preset_config(config).is_some()
-            })
+            .filter(|(config, _)| carries_active_entry(config, preset))
             .map(|(config, _)| config.endpoint)
             .filter(|endpoint| preset_accepts_endpoint(preset, endpoint));
         let mut config = ModelConfig::default();
@@ -393,8 +399,18 @@ impl TrustedProjectApplication {
         Some(self.control.glm_entry().endpoint())
     }
 
+    /// The MiniMax M Plan choice applies to all its built-in presets
+    /// （2026-12-03，GLM 同款）。
+    pub fn minimax_preset_endpoint(&self, preset: &ModelPreset) -> Option<&'static str> {
+        MiniMaxPlanEntry::from_endpoint(preset.endpoint)?;
+        Some(self.control.minimax_entry().endpoint())
+    }
+
     fn remembered_preset_endpoint(&self, preset: &ModelPreset) -> &'static str {
         if let Some(endpoint) = self.glm_preset_endpoint(preset) {
+            return endpoint;
+        }
+        if let Some(endpoint) = self.minimax_preset_endpoint(preset) {
             return endpoint;
         }
         if qwen_token_plan_entry(preset.endpoint).is_some() {
@@ -424,7 +440,11 @@ impl TrustedProjectApplication {
         let preset = super::dto::matching_preset(&config)
             .ok_or_else(|| ApplicationError::new("the active model is not a built-in preset"))?;
         let endpoint = resolve_preset_entry(preset, entry)?;
-        if GlmCodingEntry::from_endpoint(endpoint).is_some() && config.endpoint != endpoint {
+        // 双入口厂商（GLM/MiniMax）各自入口独立 Key 槽：切到另一入口时
+        // 重载目标槽的既有 Key（无则空凭据，待用户填写）。
+        let dual_slot_entry = GlmCodingEntry::from_endpoint(endpoint).is_some()
+            || MiniMaxPlanEntry::from_endpoint(endpoint).is_some();
+        if dual_slot_entry && config.endpoint != endpoint {
             credentials = self
                 .vendor_key(config.protocol, endpoint)
                 .unwrap_or_else(|| ProviderCredentials::for_protocol(config.protocol));
@@ -658,6 +678,19 @@ pub(super) fn resolve_preset_entry(
 ) -> Result<&'static str, ApplicationError> {
     preset_entry_endpoint(preset, entry)
         .ok_or_else(|| ApplicationError::new("entry is not supported by this model preset"))
+}
+
+/// 双入口厂商（GLM/MiniMax）的携带判据：只有当前配置本身就是同族
+/// 预设配置时才携带其端点（同族内换模型保入口；跨厂商换模型回退
+/// 记忆入口）。非双入口预设恒真（原 GLM 单族判据的泛化，语义不变）。
+fn carries_active_entry(config: &ModelConfig, preset: &ModelPreset) -> bool {
+    if GlmCodingEntry::from_endpoint(preset.endpoint).is_some() {
+        return GlmCodingEntry::from_preset_config(config).is_some();
+    }
+    if MiniMaxPlanEntry::from_endpoint(preset.endpoint).is_some() {
+        return MiniMaxPlanEntry::from_preset_config(config).is_some();
+    }
+    true
 }
 
 fn validate_key(key: Option<&str>) -> Result<(), ApplicationError> {

@@ -29,8 +29,15 @@ impl App {
         } else if matches!(dialog.view, View::Installed | View::Builtins | View::Market) {
             lines = browse_viewport(dialog, width, visible);
         }
+        self.layout.modal(layout.outer);
         clear_popup_with_guards(frame, layout.outer);
-        frame.render_widget(popup_block(title(dialog.view, self.locale)), layout.outer);
+        frame.render_widget(
+            crate::tui::popup::modal_block(
+                title(dialog.view, self.locale),
+                dialog.view == View::Remove,
+            ),
+            layout.outer,
+        );
         frame.render_widget(Paragraph::new(lines), layout.body);
         // Rebuild after advancing the visible review count. Counter columns
         // have fixed width, so this cannot change the pagination geometry.

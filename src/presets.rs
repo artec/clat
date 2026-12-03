@@ -17,15 +17,23 @@ use hy_plan::{
 };
 mod entry;
 pub(crate) use entry::{
-    GlmCodingEntry, preset_entry_endpoint, qwen_entry_endpoint, vendor_credential_slot,
+    GlmCodingEntry, MiniMaxPlanEntry, preset_entry_endpoint, qwen_entry_endpoint,
+    vendor_credential_slot,
 };
 pub use entry::{QWEN_TOKEN_PLAN_ALIYUN_ENDPOINT, QWEN_TOKEN_PLAN_QIANWEN_ENDPOINT};
 pub use entry::{preset_accepts_endpoint, qwen_entry_for_key, qwen_token_plan_entry};
+mod m_plan;
+use m_plan::{MINIMAX_M3_1_FLASH, MINIMAX_M4};
 mod opencode;
 use opencode::{
     OC_CLAUDE_HAIKU_5_5, OC_DEEPSEEK_V4_PRO, OC_DEEPSEEK_V41_FLASH, OC_GEMINI_4_ARGON, OC_GLM_53,
     OC_GLM_53_FLASH, OC_GPT_6_LUNA, OC_GROK_4_7, OC_KIMI_K3, OC_KIMI_K31_PRO, OC_MINIMAX_M3,
     OC_QWEN4_MAX,
+};
+mod va_plan;
+use va_plan::{
+    VA_DEEPSEEK_V4_PRO, VA_DEEPSEEK_V41_FLASH, VA_DOUBAO_SEED_21_LITE, VA_DOUBAO_SEED_21_PRO,
+    VA_GLM_53, VA_GLM_53_FLASH, VA_KIMI_K28_PREVIEW, VA_KIMI_K31_PRO,
 };
 
 /// INV-MM2-1 预设侧能力矩阵（const 友好的静态切片；`apply` 时转入
@@ -518,6 +526,13 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
         min_plan_tier: None,
     },
     KIMI_FOR_CODING,
+    // MiniMax M Plan（2026-12-03 负责人令；同日排位令：紧随 Kimi
+    // Coding Plan）：官方订阅双入口（国内 api.minimax.cn/v1 / 国际
+    // api.minimax.io/v1，GLM bigmodel/zai 同款二选一）。两款语言模型
+    // 全档可用（档位核验见 m_plan.rs）→ 无档位门槛。钉值与接入纪律
+    // 见 presets/m_plan.rs。
+    MINIMAX_M4,
+    MINIMAX_M3_1_FLASH,
     // 2026-11-28 负责人令：厂商顺序调整——Kimi Coding Plan 紧随
     // GLM Coding Plan，Qwen Token Plan 居后（preset_vendors 按
     // 表内首次出现顺序去重，搬移本块即改序）。
@@ -740,6 +755,20 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
     OC_GPT_6_LUNA,
     OC_GEMINI_4_ARGON,
     OC_GROK_4_7,
+    // VA Coding Plan（2026-12-03 负责人令；同日二次令裁掉 economy 与
+    // v4-flash，十收窄为八）：火山方舟订阅网关八预设——Doubao 主力+
+    // 辅助两条、GLM 两条、DeepSeek 两条（v4.1-flash 多模态 + v4-pro
+    // 旗舰）、Kimi 两条。glm-5.4 不收（负责人令）；kimi-k3 即将下线
+    // 不收；MiniMax 已下线无在列条目（其官方订阅 M Plan 见上方 Kimi
+    // 块后的独立条目）。钉值与接入纪律见 presets/va_plan.rs。
+    VA_DOUBAO_SEED_21_PRO,
+    VA_DOUBAO_SEED_21_LITE,
+    VA_GLM_53,
+    VA_GLM_53_FLASH,
+    VA_DEEPSEEK_V41_FLASH,
+    VA_DEEPSEEK_V4_PRO,
+    VA_KIMI_K31_PRO,
+    VA_KIMI_K28_PREVIEW,
 ];
 
 pub fn preset_by_id(id: &str) -> Option<&'static ModelPreset> {
@@ -766,14 +795,20 @@ pub fn presets_by_vendor(vendor: &str) -> Vec<&'static ModelPreset> {
 }
 
 /// 具备五小时限额窗口的内置厂商清单（唯一元数据源）。
-/// 当前六大厂商中，GLM Coding Plan、Kimi Coding Plan、OpenCode Go 具备五小时窗口；
-/// DeepSeek 为余额制，Qwen Token Plan 与 Hy Token Plan 为月额度，不在此列。
-/// 未来新增支持五小时限额的厂商时，只需在此登记即可自动纳入「模型激活」候选，
-/// 并通过 [`cheapest_vendor_preset`] 自动解析该厂商最轻量的伴生/flash 激活模型。
+/// GLM Coding Plan、Kimi Coding Plan、OpenCode Go、MiniMax M Plan
+/// （2026-12-04 起经 `GET /v1/token_plan/remains` 接入可读额度来源，
+/// M Plan FAQ 方式三）具备五小时窗口且可读额度；DeepSeek 为余额制，
+/// Qwen/Hy 为月额度，不在此列。VA Coding Plan 虽有五小时/周窗口，但
+/// 其额度查询属火山引擎管控面 API，要求火山引擎账号 AK/SK V4 签名
+/// 鉴权——Coding Plan 专属 API Key 读不了（官方 Base URL 及鉴权文档
+/// 口径），与腾讯 Hy 同属「仅账号级凭据可读」一类；是否收 AK/SK 进
+/// 授权中心待负责人裁定，登记前先不在此列（避免永久
+/// quota_ready=false 的死激活目标）。登记后通过
+/// [`cheapest_vendor_preset`] 自动解析该厂商最轻量的伴生/flash 激活模型。
 pub fn vendor_has_five_hour_limit(vendor: &str) -> bool {
     matches!(
         vendor,
-        "GLM Coding Plan" | "Kimi Coding Plan" | "OpenCode Go"
+        "GLM Coding Plan" | "Kimi Coding Plan" | "OpenCode Go" | "MiniMax M Plan"
     )
 }
 
@@ -1314,6 +1349,208 @@ mod tests {
         assert_eq!(caps.tool_result_modalities, vec![Modality::Text]);
     }
 
+    /// VA Coding Plan 金测（2026-12-03 负责人令接入，以 va-doubao-
+    /// seed-2.1-pro / kimi-k3.1-pro / kimi-k2.8-preview 为代表）：
+    /// 端点（coding 腿而非按量 /api/v3）、厂商简写名、逐模型钉值、
+    /// 负责人令名单裁定逐字段钉死。判别：删任一钉值、端点写错成
+    /// 按量腿、或错发 thinking 对象，此测试红。
+    #[test]
+    fn applies_official_va_coding_plan_parameters() {
+        // 主力 Doubao：官方套餐表 1024K 窗 / 256K 输出、文本图片视频
+        // 输入、effort 官方默认 high；伴生 = 官方轻档 lite。
+        let pro = preset_by_id("va-doubao-seed-2.1-pro").expect("preset exists");
+        assert_eq!(pro.model, "doubao-seed-2.1-pro");
+        assert_eq!(pro.vendor, "VA Coding Plan");
+        // Coding Plan 专用 OpenAI 兼容端点——官方明示按量 /api/v3 不
+        // 消耗套餐额度而产生额外费用。
+        assert_eq!(
+            pro.endpoint,
+            "https://ark.cn-beijing.volces.com/api/coding/v3"
+        );
+        assert_eq!(pro.request_path, "/chat/completions");
+        assert_eq!(pro.context_window, 1_048_576);
+        assert_eq!(pro.output_limit, 262_144);
+        assert_eq!(pro.reasoning_effort, Some("high"));
+        assert_eq!(pro.utility_model, Some("va-doubao-seed-2.1-lite"));
+        assert!(pro.min_plan_tier.is_none());
+        // 自家身份 UA（负责人令 2026-12-04，与 MiniMax 同令）：apply 种入
+        // extra_headers，控制台用量「来源」可识别 CLAT。
+        assert_eq!(pro.user_agent, Some(CLAT_UA));
+        let mut ua_config = ModelConfig::default();
+        pro.apply(&mut ua_config);
+        assert_eq!(
+            ua_config.extra_headers["User-Agent"].as_str(),
+            Some(CLAT_UA)
+        );
+
+        let mut config = ModelConfig::default();
+        pro.apply(&mut config);
+        assert_eq!(config.vendor(), crate::model::ModelVendor::Volcengine);
+        assert_eq!(config.max_context_tokens, Some(1_048_576));
+        // 顶层 effort + 流式 usage（官方 Chat API 文档）；无 thinking
+        // 对象（未定义参数不发给网关）。
+        assert_eq!(config.extra_body["reasoning_effort"], "high");
+        assert_eq!(config.extra_body["stream_options"]["include_usage"], true);
+        assert!(config.extra_body.get("thinking").is_none());
+        let caps = &config.capabilities;
+        assert!(caps.accepts_image_input());
+        assert!(caps.image_input_verified);
+
+        // 辅助档自身即轻档：无伴生。
+        assert_eq!(
+            preset_by_id("va-doubao-seed-2.1-lite")
+                .expect("preset exists")
+                .utility_model,
+            None
+        );
+
+        // Kimi K3.1 Pro：官方表"最大输出 1024K"是与窗口共用的理论上限
+        //（OC-13 纪律不可钉），钉 Kimi 原厂默认 131,072（家族钉值）。
+        let kimi = preset_by_id("va-kimi-k3.1-pro").expect("preset exists");
+        assert_eq!(kimi.output_limit, 131_072);
+        assert_eq!(kimi.reasoning_effort, Some("high"));
+
+        // Kimi K2.8 Preview：官方思考参数表无行（无思考版）→ 零思考
+        // 参数；流式 usage 开关照常。
+        let k28 = preset_by_id("va-kimi-k2.8-preview").expect("preset exists");
+        assert_eq!(k28.reasoning_effort, None);
+        let mut k28_config = ModelConfig::default();
+        k28.apply(&mut k28_config);
+        assert!(k28_config.extra_body.get("reasoning_effort").is_none());
+        assert!(k28_config.extra_body.get("thinking").is_none());
+        assert_eq!(
+            k28_config.extra_body["stream_options"]["include_usage"],
+            true
+        );
+
+        // 视觉分工（官方输入模态列）：glm-5.3 与 deepseek v4-pro 纯文本，
+        // glm-5.3-flash / deepseek v4.1-flash 开图（2026-12-03 二次令裁掉
+        // economy 与 v4-flash 后的八条名单）。
+        let text_only = ["va-glm-5.3", "va-deepseek-v4-pro"];
+        let vision = ["va-glm-5.3-flash", "va-deepseek-v4.1-flash"];
+        for id in text_only {
+            assert!(
+                !preset_by_id(id)
+                    .unwrap()
+                    .owned_capabilities()
+                    .accepts_image_input(),
+                "{id}"
+            );
+        }
+        for id in vision {
+            assert!(
+                preset_by_id(id)
+                    .unwrap()
+                    .owned_capabilities()
+                    .accepts_image_input(),
+                "{id}"
+            );
+        }
+
+        // DeepSeek 两条共用 1024K/384K 家族钉值与 high effort。
+        for id in ["va-deepseek-v4.1-flash", "va-deepseek-v4-pro"] {
+            let preset = preset_by_id(id).expect("preset exists");
+            assert_eq!(preset.output_limit, 393_216, "{id}");
+            assert_eq!(preset.context_window, 1_048_576, "{id}");
+            assert_eq!(preset.reasoning_effort, Some("high"), "{id}");
+            assert_eq!(
+                preset.endpoint,
+                "https://ark.cn-beijing.volces.com/api/coding/v3"
+            );
+        }
+
+        // 负责人令名单裁定（2026-12-03；同日二次令裁掉 economy 与
+        // v4-flash）：glm-5.4 不收；MiniMax 已于 2026-10-19 启动下线、
+        // 无在列条目；kimi-k3 即将下线不收。整份八条名单逐条钉死
+        //——增删任一模型此断言红。
+        let va_models: Vec<&str> = presets_by_vendor("VA Coding Plan")
+            .iter()
+            .map(|preset| preset.model)
+            .collect();
+        assert_eq!(
+            va_models,
+            vec![
+                "doubao-seed-2.1-pro",
+                "doubao-seed-2.1-lite",
+                "glm-5.3",
+                "glm-5.3-flash",
+                "deepseek-v4.1-flash",
+                "deepseek-v4-pro",
+                "kimi-k3.1-pro",
+                "kimi-k2.8-preview",
+            ]
+        );
+        // 二次令裁掉的两条不复活（零回退纪律）。
+        assert!(preset_by_id("va-deepseek-v4.1-flash-economy").is_none());
+        assert!(preset_by_id("va-deepseek-v4-flash").is_none());
+    }
+
+    /// MiniMax M Plan 金测（2026-12-03 负责人令接入）：双入口钉国内
+    /// 缺省腿（GLM bigmodel/zai 同款，入口切换走 MiniMaxPlanEntry）、
+    /// 逐模型钉值、档位核验结论（四档全含两款语言模型 → 无门槛）。
+    /// 判别：删任一钉值、端点写错、或误加档位门槛，此测试红。
+    #[test]
+    fn applies_official_minimax_m_plan_parameters() {
+        let m4 = preset_by_id("minimax-m4").expect("preset exists");
+        assert_eq!(m4.model, "MiniMax-M4");
+        assert_eq!(m4.vendor, "MiniMax M Plan");
+        // 双入口缺省国内腿；国际腿 api.minimax.io/v1 经入口选择切换。
+        assert_eq!(m4.endpoint, "https://api.minimax.cn/v1");
+        assert_eq!(MiniMaxPlanEntry::Io.endpoint(), "https://api.minimax.io/v1");
+        assert_eq!(m4.request_path, "/chat/completions");
+        // 官方模型概览表 1M 窗（十进制原值）；输出钉 API 参考上限
+        // 262,144（推荐值 131,072 是使用建议非上限）。
+        assert_eq!(m4.context_window, 1_000_000);
+        assert_eq!(m4.output_limit, 262_144);
+        // 官方枚举 low/medium/high/xhigh/max 默认 max → pin 中档 high。
+        assert_eq!(m4.reasoning_effort, Some("high"));
+        assert_eq!(m4.utility_model, Some("minimax-m3.1-flash"));
+        // 档位核验（FAQ 2026-12-03）：四档全含两款语言模型 → 无门槛。
+        assert!(m4.min_plan_tier.is_none());
+        assert!(!m4.hidden_by_plan_tier("go"));
+        assert!(!m4.hidden_by_plan_tier("scale"));
+        // 自家身份 UA（负责人令 2026-12-04）：控制台订阅用量「来源」列
+        // 读 User-Agent（官方 CLI 发 mmx-cli/<version>），CLAT 同样亮明。
+        assert_eq!(m4.user_agent, Some(CLAT_UA));
+        let mut ua_config = ModelConfig::default();
+        m4.apply(&mut ua_config);
+        assert_eq!(
+            ua_config.extra_headers["User-Agent"].as_str(),
+            Some(CLAT_UA)
+        );
+
+        let mut config = ModelConfig::default();
+        m4.apply(&mut config);
+        assert_eq!(config.vendor(), crate::model::ModelVendor::MiniMax);
+        assert_eq!(config.max_context_tokens, Some(1_000_000));
+        // 顶层 effort + 流式 usage；无 thinking 对象（思考不可关闭，
+        // 官方 none/disabled 均 400；reasoning_split 是输出格式开关，
+        // 不发）。
+        assert_eq!(config.extra_body["reasoning_effort"], "high");
+        assert_eq!(config.extra_body["stream_options"]["include_usage"], true);
+        assert!(config.extra_body.get("thinking").is_none());
+        let caps = &config.capabilities;
+        assert!(caps.accepts_image_input());
+        assert!(caps.image_input_verified);
+        assert_eq!(caps.input_modalities, vec![Modality::Text, Modality::Image]);
+        assert_eq!(caps.tool_result_modalities, vec![Modality::Text]);
+
+        // M3.1 Flash：自身即轻档（伴生 None）；输出上限 524,288（API
+        // 参考 M3.1-Flash 行）。
+        let flash = preset_by_id("minimax-m3.1-flash").expect("preset exists");
+        assert_eq!(flash.model, "MiniMax-M3.1-Flash");
+        assert_eq!(flash.utility_model, None);
+        assert_eq!(flash.context_window, 1_000_000);
+        assert_eq!(flash.output_limit, 524_288);
+        assert_eq!(flash.reasoning_effort, Some("high"));
+        assert!(flash.min_plan_tier.is_none());
+
+        // 双入口互认：预设接受两个官方入口（切换不落 Custom）。
+        assert!(preset_accepts_endpoint(m4, "https://api.minimax.cn/v1"));
+        assert!(preset_accepts_endpoint(m4, "https://api.minimax.io/v1"));
+        assert!(!preset_accepts_endpoint(m4, "https://api.minimax.chat/v1"));
+    }
+
     /// UA 合并不清空用户的其它自定义头；非 object 的 headers 字段被
     /// 规整为 object 后写入（apply 不因存量脏数据 panic）。
     ///
@@ -1751,16 +1988,19 @@ mod tests {
     fn vendors_group_presets_for_the_picker() {
         let vendors = preset_vendors();
         // 2026-11-28 负责人令：Kimi Coding Plan 紧随 GLM Coding Plan，
-        // Qwen Token Plan 居后（表内首次出现顺序）。
+        // Qwen Token Plan 居后（表内首次出现顺序）；2026-12-03 负责人
+        // 令：MiniMax M Plan 紧随 Kimi Coding Plan，VA Coding Plan 居末。
         assert_eq!(
             vendors,
             vec![
                 "DeepSeek",
                 "GLM Coding Plan",
                 "Kimi Coding Plan",
+                "MiniMax M Plan",
                 "Qwen Token Plan",
                 "Hy Token Plan",
                 "OpenCode Go",
+                "VA Coding Plan",
             ]
         );
         assert_eq!(presets_by_vendor("DeepSeek").len(), 2);
@@ -1829,6 +2069,19 @@ mod tests {
             "opencode-claude-haiku-5-5"
         );
         assert_eq!(presets_by_vendor("OpenCode Go")[11].id, "opencode-grok-4.7");
+        // 2026-12-03：VA Coding Plan 八预设（二次令裁掉 economy 与
+        // v4-flash 后），MiniMax M Plan 两预设（双入口 cn/io）。
+        assert_eq!(presets_by_vendor("VA Coding Plan").len(), 8);
+        assert_eq!(
+            presets_by_vendor("VA Coding Plan")[0].id,
+            "va-doubao-seed-2.1-pro"
+        );
+        assert_eq!(presets_by_vendor("MiniMax M Plan").len(), 2);
+        assert_eq!(presets_by_vendor("MiniMax M Plan")[0].id, "minimax-m4");
+        assert_eq!(
+            presets_by_vendor("MiniMax M Plan")[1].id,
+            "minimax-m3.1-flash"
+        );
         assert_eq!(presets_by_vendor("Hy Token Plan")[0].id, "hy4");
         // 2026-11-07 GA 原地升级：旧 hy4-preview id 不复现（SF-1 同款
         // 零回退；官方清单虽保留旧 id，预设目录只挂 canonical 正式版）。
@@ -1987,6 +2240,21 @@ mod tests {
                     | "opencode-gpt-6-luna"
                     | "opencode-gemini-4-argon"
                     | "opencode-grok-4.7"
+                    // VA Coding Plan（2026-12-03；同日二次令裁掉
+                    // economy）：官方套餐表输入模态列声明图片的六条
+                    //（doubao 双条、glm-5.3-flash、deepseek-v4.1-flash、
+                    // kimi 双条）；glm-5.3 与 deepseek-v4-pro 官方列仅
+                    // 文本 → 不在列。
+                    | "va-doubao-seed-2.1-pro"
+                    | "va-doubao-seed-2.1-lite"
+                    | "va-glm-5.3-flash"
+                    | "va-deepseek-v4.1-flash"
+                    | "va-kimi-k3.1-pro"
+                    | "va-kimi-k2.8-preview"
+                    // MiniMax M Plan（2026-12-03）：双模型官方声明
+                    // "原生多模态"（模型概览表 + API 图片理解示例）。
+                    | "minimax-m4"
+                    | "minimax-m3.1-flash"
             );
             assert_eq!(
                 caps.accepts_image_input(),
@@ -2039,6 +2307,8 @@ mod tests {
             "hy-glm-5.3",
             "opencode-deepseek-v4-pro",
             "opencode-glm-5.3",
+            "va-glm-5.3",
+            "va-deepseek-v4-pro",
         ] {
             let caps = preset_by_id(id).unwrap().owned_capabilities();
             assert_eq!(caps.input_modalities, vec![Modality::Text], "{id}");

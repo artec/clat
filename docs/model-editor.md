@@ -29,8 +29,9 @@ vision icon only when the active route accepts images. Its settings icon opens
 
 Choose **Built-in presets** or **Custom models** first. Built-in presets are
 grouped by **connection channel** (DeepSeek, GLM Coding Plan, Qwen Token Plan,
-Kimi Coding Plan, Hy Token Plan and OpenCode Go); choosing a channel reveals
-only its models. The channel is not the maker: OpenCode Go can serve models from
+Kimi Coding Plan, Hy Token Plan, OpenCode Go, VA Coding Plan and MiniMax M
+Plan); choosing a channel reveals only its models. The channel is not the
+maker: OpenCode Go, VA Coding Plan and MiniMax M Plan can serve models from
 several makers. Saved custom profiles are displayed directly as a separate list.
 The picker does not ask for an API key; configure or change credentials under
 **Settings → Models**. Existing saved keys and all preset routing semantics
@@ -58,6 +59,8 @@ The shipped catalog is the source used by both the picker and runtime:
 | Kimi K3.1 Pro Highspeed | `k3.1-pro-highspeed` | `https://api.kimi.com/coding/v1` | 1M (Pro+) | 128K |
 | Kimi K3 | `k3` | `https://api.kimi.com/coding/v1` | 256K (Plus) / 1M (Pro+) | 128K |
 | Kimi for Coding | `kimi-for-coding` | `https://api.kimi.com/coding/v1` | 1M (any tier) | 128K |
+| MiniMax M4 | `minimax-m4` | `https://api.minimax.cn/v1` | 1M | 256K |
+| MiniMax M3.1 Flash | `minimax-m3.1-flash` | `https://api.minimax.cn/v1` | 1M | 512K |
 | Qwen4 Max | `qwen4-max` | `https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` | 1M | 128K |
 | Qwen3.8 Max | `qwen3.8-max` | `https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` | 1M | 128K |
 | Qwen3.8 Flash | `qwen3.8-flash` | `https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` | 1M | 128K |
@@ -86,6 +89,14 @@ The shipped catalog is the source used by both the picker and runtime:
 | GPT-6 Luna · OpenCode Go | `opencode-gpt-6-luna` | `https://opencode.ai/inference/go/v1` | 1.05M | 128K |
 | Gemini 4 Argon · OpenCode Go | `opencode-gemini-4-argon` | `https://opencode.ai/inference/go/v1` | 1M | 64K |
 | Grok 4.7 · OpenCode Go | `opencode-grok-4.7` | `https://opencode.ai/inference/go/v1` | 500K | 256K |
+| Doubao Seed 2.1 Pro · VA Coding Plan | `va-doubao-seed-2.1-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 256K |
+| Doubao Seed 2.1 Lite · VA Coding Plan | `va-doubao-seed-2.1-lite` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 256K |
+| GLM 5.3 · VA Coding Plan | `va-glm-5.3` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
+| GLM 5.3 Flash · VA Coding Plan | `va-glm-5.3-flash` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
+| DeepSeek V4.1 Flash · VA Coding Plan | `va-deepseek-v4.1-flash` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 384K |
+| DeepSeek V4.0 Pro · VA Coding Plan | `va-deepseek-v4-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 384K |
+| Kimi K3.1 Pro · VA Coding Plan | `va-kimi-k3.1-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
+| Kimi K2.8 Preview · VA Coding Plan | `va-kimi-k2.8-preview` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
 
 In **Settings → Models**, the GLM Coding Plan heading lets you choose
 **bigmodel.cn** (China, the default) or **z.ai** (international). With a GLM
@@ -94,6 +105,9 @@ select the entry and click **Apply** on that card. CLAT remembers the entry
 across model changes and restarts and saves an API key for each entry. Use the
 key from the platform you choose. The international entry uses
 `https://api.z.ai/api/coding/paas/v4` for the GLM Coding Plan presets above.
+The MiniMax M Plan heading has the same kind of **cn/io** entry choice
+(`https://api.minimax.cn/v1` China default, `https://api.minimax.io/v1`
+international; separate keys, official M Plan subscription keys only).
 
 The same page has three more vendor-level controls. The Qwen Token Plan heading
 offers **Aliyun Bailian** (the default) or **Qianwen AI Platform**; the choice
@@ -116,9 +130,12 @@ Quota credentials for Qianwen, Aliyun Bailian and Tencent are managed under
 All use the OpenAI-compatible protocol. The catalog also owns request paths,
 reasoning parameters, usage streaming, context-window seeds, and vendor-specific
 headers. For example, GLM preserves thinking, Qwen uses its
-`low`/`medium`/`xhigh` ladder, the Kimi Coding and OpenCode Go presets send
+`low`/`medium`/`xhigh` ladder, the Kimi Coding, OpenCode Go, MiniMax M Plan and
+VA Coding Plan presets send
 CLAT's own `clat/<version>` User-Agent (Kimi's coding-agent allowlist gate was
-verified withdrawn on 2026-11-21), the OpenCode Go presets additionally carry a
+verified withdrawn on 2026-11-21; MiniMax/VA adopted the identity UA on
+2026-12-04 so the consoles' usage-source columns can name CLAT), the OpenCode
+Go presets additionally carry a
 stable `x-opencode-session` routing header, and the Hy presets always think
 server-side (no ladder). See [Providers](providers.md#built-in-presets)
 before overriding those fields.
@@ -137,7 +154,12 @@ presets (`opencode-deepseek-v4.1-flash`, `opencode-kimi-k3.1-pro`,
 `opencode-kimi-k3`, `opencode-glm-5.3-flash`, `opencode-qwen4-max`,
 `opencode-minimax-m3`, `opencode-claude-haiku-5-5`, `opencode-gpt-6-luna`,
 `opencode-gemini-4-argon`, `opencode-grok-4.7`; gateway `/v1/models`
-metadata). All other presets
+metadata), as do the seven VA Coding Plan vision routes
+(`va-doubao-seed-2.1-pro`, `va-doubao-seed-2.1-lite`, `va-glm-5.3-flash`,
+`va-deepseek-v4.1-flash`, `va-kimi-k3.1-pro`, `va-kimi-k2.8-preview`; the
+plan's official supported-models table), as do `minimax-m4` and
+`minimax-m3.1-flash` (official multimodal declarations plus documented
+`image_url` examples). All other presets
 remain text-only
 in CLAT. This does not restrict images handled wholly inside configured MCP
 tools. DeepSeek note (2026-09-10): the official V4.1 Flash release retired

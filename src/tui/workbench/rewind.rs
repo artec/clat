@@ -664,3 +664,9 @@ mod tests {
         crate::test_support::cleanup_tree(storage.parent().unwrap());
     }
 }
+
+impl RewindState {
+    pub(super) fn busy(&self) -> bool {
+        self.submitting || self.confirming
+    }
+}

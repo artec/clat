@@ -1,5 +1,6 @@
 use super::*;
 mod ask;
+pub(super) mod chrome;
 
 /// 计算输入框视口顶部滚动行，确保光标行始终可见且不越界。
 pub(super) fn composer_viewport_scroll(
@@ -105,8 +106,7 @@ impl App {
     }
 
     pub(super) fn conversation_visible_rows(&self) -> usize {
-        (self.conversation_area.height.saturating_sub(2) as usize)
-            .saturating_sub(self.conversation_indicator_rows())
+        (self.conversation_area.height as usize).saturating_sub(self.conversation_indicator_rows())
     }
 
     /// Trigger a single older-page load once the reading position is within
@@ -330,20 +330,10 @@ impl App {
 
     pub(super) fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        if let Some(picker) = self.session_picker.as_mut() {
-            picker.locale = self.locale;
-        }
-        if let Some(picker) = self.picker.as_mut() {
-            picker.locale = self.locale;
-        }
-        if let Some(picker) = self.permission_picker.as_mut() {
-            picker.locale = self.locale;
-        }
-        if let Some(editor) = self.editor.as_mut() {
-            editor.locale = self.locale;
-        }
+        self.prepare_frame(frame);
         if self.language_picker.is_some() {
             self.draw_language(frame, area);
+            self.layout.draw_close(frame);
             return;
         }
         // 未确权：不渲染主界面（会话/输入框/状态栏全部不可见），
@@ -367,41 +357,72 @@ impl App {
         let bottom_rows = if dock_active {
             self.inline_dock_rows(area)
         } else {
-            self.composer_rows(area)
+            self.composer_rows(area.inner(Margin::new(u16::from(!self.appearance.compact), 0)))
         };
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3),
-                Constraint::Min(6),
+                Constraint::Length(if self.appearance.compact { 1 } else { 2 }),
+                Constraint::Min(1),
+                Constraint::Length(u16::from(self.running)),
                 Constraint::Length(bottom_rows as u16),
                 Constraint::Length(1),
             ])
             .split(area);
-        self.conversation_area = chunks[1];
+        self.conversation_area =
+            chunks[1].inner(Margin::new(if self.appearance.compact { 1 } else { 2 }, 0));
+        self.prepare_transcript_layout(area.width);
         if dock_active {
-            self.p1.dock_area = chunks[2];
+            self.p1.dock_area = chunks[3];
             self.input_area = Rect::default();
         } else {
             self.p1.dock_area = Rect::default();
-            self.input_area = chunks[2];
+            self.input_area = chunks[3].inner(Margin::new(u16::from(!self.appearance.compact), 0));
         }
         self.sync_find_anchor();
 
         self.draw_header(frame, chunks[0]);
-        self.draw_conversation(frame, chunks[1]);
+        self.draw_conversation(frame, self.conversation_area);
+        self.draw_turn_status(frame, chunks[2], tick);
         if !dock_active {
-            self.sync_input_scroll(chunks[2]);
-            self.draw_input(frame, chunks[2]);
+            self.sync_input_scroll(self.input_area);
+            self.draw_input(frame, self.input_area);
             self.draw_command_picker(frame);
             self.draw_file_picker(frame);
         }
         self.draw_conversation_find(frame);
-        self.draw_status_bar(frame, chunks[3], tick);
+        self.draw_status_bar(frame, chunks[4], tick);
 
         self.draw_modal_layer(frame, area);
+        self.layout.draw_close(frame);
     }
 
+    fn prepare_frame(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        let palette = theme::current();
+        frame.render_widget(
+            Block::default().style(
+                Style::default()
+                    .fg(palette.text_primary)
+                    .bg(palette.bg_base),
+            ),
+            area,
+        );
+        self.layout.close.set(Rect::default());
+        self.layout.tabs.clear();
+        if let Some(picker) = self.session_picker.as_mut() {
+            picker.locale = self.locale;
+        }
+        if let Some(picker) = self.picker.as_mut() {
+            picker.locale = self.locale;
+        }
+        if let Some(picker) = self.permission_picker.as_mut() {
+            picker.locale = self.locale;
+        }
+        if let Some(editor) = self.editor.as_mut() {
+            editor.locale = self.locale;
+        }
+    }
     pub(super) fn inline_permission_dock(&self) -> bool {
         self.pending_permission
             .as_ref()
@@ -490,35 +511,12 @@ impl App {
         // 同亮度被当成背景忽略。不支持 faint 的终端优雅退化为仅剩
         // 边框色对比。压暗必须先于下方弹窗链绘制。
         // 仅居中模态弹窗铺全屏压暗层；底部 Inline Dock 保持上方对话清晰可读可滚动（TUI-OC-07）。
-        let has_centered_ask = self
-            .pending_ask_user
-            .as_ref()
-            .is_some_and(|pending| pending.plan_review.is_some() || pending.fullscreen);
-        let has_centered_perm = self
-            .pending_permission
-            .as_ref()
-            .is_some_and(|pending| pending.fullscreen);
-        if has_centered_ask
-            || has_centered_perm
-            || self.session_picker.is_some()
-            || self.picker.is_some()
-            || self.editor.is_some()
-            || self.info_dialog.is_some()
-            || self.permission_picker.is_some()
-            || self.rename_dialog.is_some()
-            || self.plugins.dialog.is_some()
-            || self.workbench.is_some()
-            || self.command_palette_active()
-        {
-            frame.render_widget(
-                Block::default().style(Style::default().add_modifier(Modifier::DIM)),
-                frame.area(),
-            );
-        }
+        self.dim_modal_background(frame);
 
         if let Some(picker) = &self.session_picker {
             let height = (picker.display_row_count() as u16 + 4).min(popup_height_cap(area));
             let picker_area = centered_rect(84, height.max(6), area);
+            self.layout.modal(picker_area);
             self.editor_area = Some(picker_area);
             picker.draw(frame, picker_area);
         } else if let Some(picker) = &self.picker {
@@ -531,6 +529,7 @@ impl App {
             // 84%：与其余弹窗统一（弹窗规范 2026-08-19）。94% 在宽终端
             // 上每边仅留 3%，视觉上与贴墙无异（用户实测报告撞墙）。
             let picker_area = centered_rect(84, height, area);
+            self.layout.modal(picker_area);
             self.editor_area = Some(picker_area);
             picker.draw(frame, picker_area);
         } else if let Some(editor) = &self.editor {
@@ -539,6 +538,7 @@ impl App {
             // 84%：同上——选择器与编辑器是仅有的两个 94% 弹窗，统一后
             // 全部弹窗同宽族、同最小边距（POPUP_H_MARGIN 钳制兜底）。
             let editor_area = centered_rect(84, height, area);
+            self.layout.modal(editor_area);
             self.editor_area = Some(editor_area);
             editor.draw(frame, editor_area);
         } else {
@@ -563,15 +563,44 @@ impl App {
         self.draw_runtime_dialogs(frame, area);
     }
 
+    fn dim_modal_background(&self, frame: &mut Frame) {
+        let has_centered_ask = self
+            .pending_ask_user
+            .as_ref()
+            .is_some_and(|pending| pending.plan_review.is_some() || pending.fullscreen);
+        let has_centered_perm = self
+            .pending_permission
+            .as_ref()
+            .is_some_and(|pending| pending.fullscreen);
+        if has_centered_ask
+            || has_centered_perm
+            || self.session_picker.is_some()
+            || self.picker.is_some()
+            || self.editor.is_some()
+            || self.info_dialog.is_some()
+            || self.permission_picker.is_some()
+            || self.rename_dialog.is_some()
+            || self.plugins.dialog.is_some()
+            || self.workbench.is_some()
+            || self.theme_picker.is_some()
+            || self.command_palette_active()
+        {
+            frame.render_widget(
+                Block::default().style(Style::default().add_modifier(Modifier::DIM)),
+                frame.area(),
+            );
+        }
+    }
     fn draw_runtime_dialogs(&mut self, frame: &mut Frame, area: Rect) {
         self.draw_info_dialog(frame);
+        self.draw_theme_picker(frame, area);
         self.draw_plugin_dialog(frame);
         if self.command_palette_active() {
             self.draw_command_palette(frame, area);
         }
         if let Some(picker) = &self.permission_picker {
             let current = self.current_permission_mode();
-            picker.draw(frame, area, current);
+            self.layout.modal(picker.draw(frame, area, current));
         }
         if self.rename_dialog.is_some() {
             self.draw_rename_dialog(frame);
@@ -589,7 +618,8 @@ impl App {
     }
 
     pub(super) fn discovery_modal_open(&self) -> bool {
-        self.pending_permission.is_some()
+        self.theme_picker.is_some()
+            || self.pending_permission.is_some()
             || self.pending_ask_user.is_some()
             || self.session_picker.is_some()
             || self.picker.is_some()
@@ -664,6 +694,7 @@ impl App {
             footer.trim(),
             theme::style(theme::Role::Faint),
         )));
+        self.layout.modal(dialog);
         clear_popup_with_guards(frame, dialog);
         frame.render_widget(Paragraph::new(body).block(popup_block("/help")), dialog);
     }
@@ -707,6 +738,7 @@ impl App {
             footer.trim(),
             theme::style(theme::Role::Faint),
         )));
+        self.layout.modal(dialog);
         clear_popup_with_guards(frame, dialog);
         frame.render_widget(Paragraph::new(body).block(popup_block("/mcp")), dialog);
     }
@@ -745,6 +777,7 @@ impl App {
             footer.trim(),
             theme::style(theme::Role::Faint),
         )));
+        self.layout.modal(dialog);
         clear_popup_with_guards(frame, dialog);
         frame.render_widget(Paragraph::new(body).block(popup_block("/context")), dialog);
     }
@@ -805,6 +838,7 @@ impl App {
             footer.trim().to_owned(),
             theme::style(theme::Role::Faint),
         )));
+        self.layout.modal(dialog);
         clear_popup_with_guards(frame, dialog);
         frame.render_widget(Paragraph::new(body).block(popup_block("/licenses")), dialog);
     }
@@ -864,6 +898,7 @@ impl App {
             footer,
             theme::style(theme::Role::Faint),
         )));
+        self.layout.modal(dialog);
         clear_popup_with_guards(frame, dialog);
         frame.render_widget(Paragraph::new(body).block(popup_block(title)), dialog);
     }
@@ -925,8 +960,10 @@ impl App {
             )));
         }
         if docked {
+            self.layout.modal(dialog);
             frame.render_widget(Clear, dialog);
         } else {
+            self.layout.modal(dialog);
             clear_popup_with_guards(frame, dialog);
         }
         frame.render_widget(
@@ -963,14 +1000,8 @@ impl App {
         } else {
             permission_headers(&pending.request, locale)
         };
-        let argument_lines = permission_argument_lines(&pending.request, argument_width, locale);
-        let escalation_hint = permission_escalation_hint(&pending.escalations, locale);
-        let escalation_rows = if escalation_hint.is_empty() {
-            0
-        } else {
-            escalation_hint.lines().count()
-        };
-        let reject_rows = usize::from(pending.reject_input.is_some()) * 2;
+        let (argument_lines, escalation_hint, escalation_rows, reject_rows) =
+            permission_review_content(pending, argument_width, locale);
         let reserved = lines.len() + 5 + escalation_rows + reject_rows;
         let available = (max_dialog_height as usize).saturating_sub(reserved);
         if available == 0 || argument_width < 8 {
@@ -979,6 +1010,7 @@ impl App {
             pending.reviewed_through = 0;
             pending.reviewed_to_end = false;
             pending.review_width = None;
+            self.layout.close.set(Rect::default());
             render_compact_permission_warning(frame, area, dock_area, docked, &title, locale);
             return;
         }
@@ -1018,11 +1050,18 @@ impl App {
             centered_rect(84, height.max(10), area)
         };
         if !docked {
+            self.layout.modal(dialog);
             clear_popup_with_guards(frame, dialog);
         } else {
+            self.layout.modal(dialog);
             frame.render_widget(Clear, dialog);
         }
-        frame.render_widget(Paragraph::new(lines).block(popup_block(&title)), dialog);
+        let warning = matches!(pending.request.effect, crate::ToolEffect::Destructive)
+            || !pending.escalations.is_empty();
+        frame.render_widget(
+            Paragraph::new(lines).block(popup::modal_block(&title, warning)),
+            dialog,
+        );
     }
 
     /// /rename 弹框：预填的 InputBuffer + 真实光标（与主输入框同一套
@@ -1052,6 +1091,7 @@ impl App {
         // `.max(6)` 最小高在单行输入时多出一行空行（2026-08-23 负责人
         // 报 bug）；多行输入随行数自然长高。
         let dialog_area = centered_rect(72, height, area);
+        self.layout.modal(dialog_area);
         clear_popup_with_guards(frame, dialog_area);
         frame.render_widget(
             Paragraph::new(lines).block(popup_block("/rename")),
@@ -1158,107 +1198,17 @@ impl App {
                 && !connecting
                 && self.config.capabilities.accepts_image_input(),
         };
-        self.draw_header_lines(frame, area, prefix, second_line, &header);
-    }
-
-    fn draw_header_lines(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        prefix: Vec<Span<'static>>,
-        second_line: String,
-        header: &HeaderModel<'_>,
-    ) {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .padding(Padding::horizontal(1));
-        let inner = block.inner(area);
-        let prefix_width = prefix.iter().map(Span::width).sum::<usize>();
-        let rest_budget = usize::from(inner.width).saturating_sub(prefix_width);
-        let notice = self.update_version.as_ref().map(|version| {
-            self.locale
-                .render(&UiMessage::new("tui.update_available").arg("version", version.as_str()))
-        });
-        let reserved = notice
-            .as_ref()
-            .map_or(0, |text| UnicodeWidthStr::width(text.as_str()) + 2);
-        let budget = rest_budget.saturating_sub(reserved);
-        let mut rest = compose_header_rest_localized(header, budget, self.locale);
-        let notice = notice.filter(|_| rest.iter().map(Span::width).sum::<usize>() <= budget);
-        if notice.is_none() && reserved != 0 {
-            rest = compose_header_rest_localized(header, rest_budget, self.locale);
-        }
-        let mut first_line = prefix;
-        first_line.extend(rest);
-        frame.render_widget(
-            Paragraph::new(vec![Line::from(first_line), Line::from(second_line)]).block(block),
-            area,
-        );
-        if let Some(text) = notice {
-            frame.render_widget(
-                Line::from(Span::styled(text, theme::style(theme::Role::Success)))
-                    .alignment(Alignment::Right),
-                Rect {
-                    height: inner.height.min(1),
-                    ..inner
-                },
-            );
-        }
+        self.draw_top_line(frame, area, prefix, second_line, &header);
     }
 
     pub(super) fn draw_conversation(&mut self, frame: &mut Frame, area: Rect) {
         self.conversation
             .set_rounds_context(self.conversation_has_more);
-        let block = self.conversation_block(area);
-        self.draw_conversation_body(frame, area, block);
+        self.draw_conversation_body(frame, area);
     }
 
-    fn conversation_block(&self, area: Rect) -> Block<'static> {
-        // 会话右标题（用户指定布局）：左上角 Conversation、右上角对称
-        // 放当前会话名（effective：LLM/用户标题，否则首条消息派生）。
-        // 超宽截断保头（标题语义在头部），留出左标题与边框的余量。
-        let left_title = if self.dsh.is_none()
-            && self
-                .application
-                .as_ref()
-                .is_some_and(|app| app.session_is_legacy_read_only())
-        {
-            self.locale.text("tui.conversation_read_only_legacy_update")
-        } else if self.dsh.is_none()
-            && self
-                .application
-                .as_ref()
-                .is_some_and(|app| app.session_is_read_only())
-        {
-            self.locale.text("tui.conversation_read_only_v4_new")
-        } else {
-            self.locale.text("tui.conversation")
-        };
-        let mut block = Block::default().title(left_title).borders(Borders::ALL);
-        if let Some(title) = self
-            .session_title
-            .as_deref()
-            .filter(|title| !title.is_empty())
-        {
-            // TITLE-CUT-1（2026-10-18）：纯视觉省略必须按显示宽度（列）计
-            // ——汉字占 2 列/字，旧码按 chars 计数会放行超宽标题、覆盖左侧
-            // "Conversation" 标签。视觉省略不回写 Session/journal。
-            let budget = (area.width as usize)
-                .saturating_sub(unicode_width::UnicodeWidthStr::width(left_title) + 2);
-            let shown = truncate_display_width(title, budget);
-            block = block.title(
-                Line::from(Span::styled(
-                    format!(" {shown} "),
-                    theme::style(theme::Role::Faint),
-                ))
-                .right_aligned(),
-            );
-        }
-        block
-    }
-
-    fn draw_conversation_body(&mut self, frame: &mut Frame, area: Rect, block: Block<'static>) {
-        let inner = block.inner(area);
+    fn draw_conversation_body(&mut self, frame: &mut Frame, area: Rect) {
+        let inner = area;
         let indicator_rows = self.conversation_indicator_rows() as u16;
         let content_area = Rect {
             x: inner.x,
@@ -1271,9 +1221,15 @@ impl App {
         if self.conversation.is_empty() {
             self.conversation_start = 0;
             self.conversation_rows = 0;
-            frame.render_widget(&block, area);
+            self.layout.body = content_area;
             self.draw_history_indicator(frame, inner);
-            draw_welcome(frame, content_area, self.render_version(), self.locale);
+            draw_welcome(
+                frame,
+                content_area,
+                self.render_version(),
+                self.locale,
+                self.welcome_time(),
+            );
             self.draw_dsh_banner(frame, area);
             return;
         }
@@ -1288,10 +1244,68 @@ impl App {
         self.conversation_start = start;
         self.conversation_rows = total;
         // 每帧只克隆视口行（G3：O(viewport) 取代 O(历史) 全量 clone）。
+        let pinned = self.draw_navigation(frame, content_area, start);
+        let content_area = Rect::new(
+            content_area.x,
+            content_area.y + pinned,
+            content_area.width,
+            content_area.height.saturating_sub(pinned),
+        );
+        let visible = content_area.height as usize;
         let mut visible_lines =
             self.conversation
                 .visible_lines(start, visible, inner_width, self.card_visibility);
-        self.highlight_find_match(&mut visible_lines, start);
+        self.decorate_transcript(frame, content_area, start, &mut visible_lines);
+        self.layout.body = content_area;
+        self.draw_history_indicator(frame, inner);
+        frame.render_widget(Paragraph::new(Text::from(visible_lines)), content_area);
+
+        let mut scrollbar_state = ScrollbarState::new(total)
+            .position(scrollbar_position(start, max_start, total))
+            .viewport_content_length(visible);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .thumb_symbol(glyphs::accent_bar())
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(None)
+                .style(theme::style(theme::Role::ScrollTrack))
+                .thumb_style(if start == max_start {
+                    theme::style(theme::Role::ScrollThumb)
+                } else {
+                    Style::default().fg(theme::current().gray_bright)
+                }),
+            inner,
+            &mut scrollbar_state,
+        );
+        self.draw_dsh_banner(frame, area);
+    }
+
+    fn decorate_transcript(
+        &mut self,
+        frame: &mut Frame,
+        content_area: Rect,
+        start: usize,
+        visible_lines: &mut [Line<'static>],
+    ) {
+        let visible = content_area.height as usize;
+        for (dy, span) in self.conversation.accent_rails(
+            start,
+            visible,
+            self.card_visibility,
+            self.animation_tick(),
+        ) {
+            frame.render_widget(
+                span,
+                Rect::new(
+                    content_area.x.saturating_sub(2),
+                    content_area.y + dy as u16,
+                    1,
+                    1,
+                ),
+            );
+        }
+        self.highlight_find_match(visible_lines, start);
         // 会话选区按内容行号高亮，滚动后依然正确。
         if let Some((from, to)) = self
             .selection
@@ -1310,27 +1324,7 @@ impl App {
                 *line = highlight_line(line, highlight_from, highlight_to);
             }
         }
-        frame.render_widget(&block, area);
-        self.draw_history_indicator(frame, inner);
-        frame.render_widget(Paragraph::new(Text::from(visible_lines)), content_area);
-
-        let mut scrollbar_state = ScrollbarState::new(total)
-            .position(scrollbar_position(start, max_start, total))
-            .viewport_content_length(visible);
-        frame.render_stateful_widget(
-            Scrollbar::new(ScrollbarOrientation::VerticalRight)
-                .thumb_symbol("┃")
-                .begin_symbol(Some("▲"))
-                .end_symbol(Some("▼"))
-                .track_symbol(Some("│"))
-                .style(theme::style(theme::Role::ScrollTrack))
-                .thumb_style(theme::style(theme::Role::ScrollThumb)),
-            inner,
-            &mut scrollbar_state,
-        );
-        self.draw_dsh_banner(frame, area);
     }
-
     fn draw_history_indicator(&self, frame: &mut Frame, inner: Rect) {
         if self.conversation_indicator_rows() == 0 || inner.height == 0 {
             return;
@@ -1380,7 +1374,12 @@ impl App {
         // 标题——头部状态与底部状态栏已在报 loading，第三处是画蛇添足
         // （2026-08-19 用户反馈；输入禁用本身由 loading 门保证）。dsh 态
         // 的运行提示无 "recalls queued" 段（INV-U3 例外②：无栈式召回）。
-        let title = if self.running {
+        let local = self.application.as_ref().filter(|_| self.dsh.is_none());
+        let title = if local.is_some_and(|app| app.session_is_legacy_read_only()) {
+            self.locale.text("tui.conversation_read_only_legacy_update")
+        } else if local.is_some_and(|app| app.session_is_read_only()) {
+            self.locale.text("tui.conversation_read_only_v4_new")
+        } else if self.running {
             if self.dsh.is_some() {
                 self.locale.text("tui.running_enter_steers_esc_cancels")
             } else {
@@ -1398,8 +1397,19 @@ impl App {
         let mut block = Block::default()
             .title(self.append_upgrade_title_hint(self.suggestion_input_title(title)))
             .borders(Borders::ALL);
+        let model = self
+            .dsh
+            .as_ref()
+            .map(|d| d.model_label.as_str())
+            .unwrap_or(&self.config.model);
+        block = block.title_bottom(
+            Line::from(format!(" {model} ")).style(theme::style(theme::Role::ModelAccent)),
+        );
+        self.composer_chrome(self.add_permission_badge(block))
+    }
+    fn add_permission_badge(&self, mut block: Block<'static>) -> Block<'static> {
         if let Some(badge) = self.native_permission_badge() {
-            block = block.title(badge.right_aligned());
+            block = block.title_bottom(badge);
         } else if let Some(dsh) = &self.dsh {
             if let Some(preset) = &dsh.preset {
                 let style = if preset == "danger-full-access" {
@@ -1408,11 +1418,7 @@ impl App {
                     theme::style(theme::Role::Faint)
                 };
                 let label = dsh_preset_label_localized(preset, self.locale);
-                block = block.title(
-                    Line::from(format!(" {label} "))
-                        .style(style)
-                        .right_aligned(),
-                );
+                block = block.title_bottom(Line::from(format!(" {label} ")).style(style));
             }
         } else if let Some(application) = self.application.as_ref() {
             let mode = application.permission_mode();
@@ -1447,7 +1453,7 @@ impl App {
                 spans.push(Span::styled(" · ", theme::style(theme::Role::Faint)));
             }
             spans.push(Span::styled(format!("{mode} "), style));
-            block = block.title(Line::from(spans).right_aligned());
+            block = block.title_bottom(Line::from(spans));
         }
         block
     }
@@ -1488,8 +1494,19 @@ impl App {
             .skip(self.input_scroll)
             .take(body_rows)
             .map(|(global_row, row)| {
-                let prefix = if global_row == 0 { "❯ " } else { "  " };
-                let line = Line::from(vec![Span::raw(prefix), Span::raw(row)]);
+                let prefix = if global_row == 0 {
+                    glyphs::prompt_arrow()
+                } else {
+                    "  "
+                };
+                let mut spans = vec![Span::styled(
+                    prefix,
+                    Style::default()
+                        .fg(theme::current().accent_user)
+                        .add_modifier(Modifier::BOLD),
+                )];
+                spans.extend(self.input.styled_row(width, global_row, &row));
+                let line = Line::from(spans);
                 match selection {
                     Some((from, to)) if global_row >= from.row && global_row <= to.row => {
                         let highlight_from = if global_row == from.row {
@@ -1544,7 +1561,7 @@ impl App {
         rail
     }
 
-    fn draw_status_bar(&self, frame: &mut Frame, area: Rect, tick: u64) {
+    fn draw_status_bar(&self, frame: &mut Frame, area: Rect, _tick: u64) {
         let bar = area.inner(Margin::new(1, 0));
         let segments = if self.dsh.is_some() {
             self.dsh_status_segments()
@@ -1560,27 +1577,15 @@ impl App {
             )
         };
         let budget = bar.width.saturating_sub(MIN_STATUS_LEFT + 2) as usize;
-        let suffix = fit_status_suffix(&segments, budget);
-        let mut status_line = if let Some(phase) = self.phases.phase {
-            phase_line_localized(
-                tick,
-                phase,
-                self.phase_elapsed(),
-                self.run_elapsed(),
-                self.conversation.pending_steering_count(),
-                self.cancel_requested,
-                self.locale,
-            )
-        } else {
-            Line::from(self.status.as_str())
-        };
+        let suffix = self.context_suffix(&segments, budget);
+        let mut status_line = Line::from(self.status.as_str());
         if let Some(summary) = self.next_turn_summary() {
             status_line.spans.push(Span::raw(format!(" · {summary}")));
         }
-        if suffix.is_empty() {
+        if suffix.spans.is_empty() {
             frame.render_widget(Paragraph::new(status_line), bar);
         } else {
-            let suffix_width = UnicodeWidthStr::width(suffix.as_str()) as u16;
+            let suffix_width = suffix.width() as u16;
             let status_width = bar.width.saturating_sub(suffix_width + 2);
             let columns = Layout::default()
                 .direction(Direction::Horizontal)
@@ -1605,6 +1610,27 @@ pub(super) fn scrollbar_position(start: usize, max_start: usize, content_length:
     }
     let domain = content_length.saturating_sub(1);
     (start.saturating_mul(domain) / max_start).min(domain)
+}
+
+fn permission_review_content(
+    pending: &PendingPermission,
+    argument_width: usize,
+    locale: LocaleContext,
+) -> (Vec<Line<'static>>, String, usize, usize) {
+    let argument_lines = permission_argument_lines(&pending.request, argument_width, locale);
+    let escalation_hint = permission_escalation_hint(&pending.escalations, locale);
+    let escalation_rows = if escalation_hint.is_empty() {
+        0
+    } else {
+        escalation_hint.lines().count()
+    };
+    let reject_rows = usize::from(pending.reject_input.is_some()) * 2;
+    (
+        argument_lines,
+        escalation_hint,
+        escalation_rows,
+        reject_rows,
+    )
 }
 
 fn permission_headers(request: &PermissionRequest, locale: LocaleContext) -> Vec<Line<'static>> {

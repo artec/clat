@@ -467,8 +467,18 @@ fn cycling_preset_applies_official_deepseek_parameters() {
         editor.preset.map(|preset| preset.id),
         Some("kimi-for-coding")
     );
+    // Kimi 之后是 MiniMax M Plan（2026-12-03 排位令：紧随 Kimi；双
+    // 入口缺省国内腿、effort pin high、无 thinking 对象）。
+    for expected in ["minimax-m4", "minimax-m3.1-flash"] {
+        editor.handle_key(key(KeyCode::Right));
+        assert_eq!(editor.preset.map(|preset| preset.id), Some(expected));
+    }
+    let (config, _) = editor.build().unwrap();
+    assert_eq!(config.endpoint, "https://api.minimax.cn/v1");
+    assert_eq!(config.extra_body["reasoning_effort"], "high");
+    assert!(config.extra_body.get("thinking").is_none());
     editor.handle_key(key(KeyCode::Right));
-    // Kimi 之后是 Qwen Token Plan（六模型，2026-11-28 扩容）。
+    // MiniMax 之后是 Qwen Token Plan（六模型，2026-11-28 扩容）。
     assert_eq!(editor.preset.map(|preset| preset.id), Some("qwen4-max"));
     editor.handle_key(key(KeyCode::Right));
     // 前旗舰回柜：参数与 qwen4-max 同形（升级注记钉值）。
@@ -538,7 +548,8 @@ fn cycling_preset_applies_official_deepseek_parameters() {
     assert_eq!(config.extra_body, serde_json::json!({}));
     // OC-Go（2026-11-18）：腾讯预设之后接连排布 OpenCode Go 网关预设
     // （presets/opencode.rs 钉值；2026-11-19 追加四海外闭源模型殿后），
-    // 然后才回落 Custom（None）。
+    // 然后是 VA Coding Plan 八预设（2026-12-03），最后回落 Custom
+    //（None；MiniMax M Plan 已随排位令前移至 Kimi 块之后）。
     for expected in [
         "opencode-deepseek-v4-pro",
         "opencode-deepseek-v4.1-flash",
@@ -556,6 +567,32 @@ fn cycling_preset_applies_official_deepseek_parameters() {
         editor.handle_key(key(KeyCode::Right));
         assert_eq!(editor.preset.map(|preset| preset.id), Some(expected));
     }
+    // VA Coding Plan（2026-12-03，presets/va_plan.rs；同日二次令裁掉
+    // economy 与 v4-flash 后八条）：OC-Go 之后接连排布；再后是
+    // MiniMax M Plan 两条，最后回落 Custom（None）。
+    for expected in [
+        "va-doubao-seed-2.1-pro",
+        "va-doubao-seed-2.1-lite",
+        "va-glm-5.3",
+        "va-glm-5.3-flash",
+        "va-deepseek-v4.1-flash",
+        "va-deepseek-v4-pro",
+        "va-kimi-k3.1-pro",
+        "va-kimi-k2.8-preview",
+    ] {
+        editor.handle_key(key(KeyCode::Right));
+        assert_eq!(editor.preset.map(|preset| preset.id), Some(expected));
+    }
+    let (config, _) = editor.build().unwrap();
+    // 循环经过 va-kimi-k2.8-preview（零思考参数）：端点钉 coding 腿、
+    // extra_body 只有流式 usage 开关、无 thinking 对象。
+    assert_eq!(
+        config.endpoint,
+        "https://ark.cn-beijing.volces.com/api/coding/v3"
+    );
+    assert!(config.extra_body.get("reasoning_effort").is_none());
+    assert_eq!(config.extra_body["stream_options"]["include_usage"], true);
+    // VA 之后回落 Custom（None）——MiniMax 已随排位令前移至 Kimi 块后。
     editor.handle_key(key(KeyCode::Right));
     assert_eq!(editor.preset, None);
 }
@@ -621,8 +658,9 @@ fn picker_key(code: KeyCode) -> KeyEvent {
 #[test]
 fn picker_lists_vendors_then_models_in_two_levels() {
     let mut picker = new_picker();
-    // 一级：六个厂商 + Custom（OC-Go 2026-11-18 增设 OpenCode Go 网关）。
-    assert_eq!(picker.row_count(), 7);
+    // 一级：八个厂商 + Custom（2026-12-03 VA Coding Plan 与 MiniMax
+    // M Plan 相继接入）= 9 行。
+    assert_eq!(picker.row_count(), 9);
 
     // Enter 进入 DeepSeek 二级（V4.1 Flash / Pro；SF-1 后两模型）。
     assert!(matches!(
@@ -652,7 +690,9 @@ fn picker_esc_backtracks_one_level_then_cancels() {
         picker.handle_key(picker_key(KeyCode::Esc)),
         PickerAction::Continue
     ));
-    assert_eq!(picker.row_count(), 7);
+    // 2026-12-03：VA Coding Plan + MiniMax M Plan 接入后一级 = 八厂商
+    // + Custom = 9 行。
+    assert_eq!(picker.row_count(), 9);
     // 一级 Esc 关闭。
     assert!(matches!(
         picker.handle_key(picker_key(KeyCode::Esc)),
@@ -666,12 +706,12 @@ fn picker_esc_backtracks_one_level_then_cancels() {
 #[test]
 fn vendor_escape_restores_the_entered_row() {
     let mut picker = new_picker();
-    for _ in 0..3 {
+    for _ in 0..4 {
         picker.handle_key(picker_key(KeyCode::Down));
     }
-    // 2026-11-28 厂商顺序调整：第 4 行 = Qwen Token Plan（Kimi 提到
-    // GLM 之后）。
-    picker.handle_key(picker_key(KeyCode::Enter)); // 进入第 4 行 Qwen
+    // 2026-12-03 排位令：第 5 行 = Qwen Token Plan（MiniMax 插到 Kimi
+    // 之后，Qwen 顺延）。
+    picker.handle_key(picker_key(KeyCode::Enter)); // 进入第 5 行 Qwen
     // VP-2B：Qwen Token Plan 两模型（max + flash）；2026-11-28 扩容
     // 后为六模型（3.8-max 回柜 + 托管 DeepSeek 双快照 + GLM-5.3）。
     assert_eq!(picker.row_count(), 6);
@@ -679,10 +719,11 @@ fn vendor_escape_restores_the_entered_row() {
         picker.handle_key(picker_key(KeyCode::Esc)),
         PickerAction::Continue
     ));
-    assert_eq!(picker.row_count(), 7, "Esc backtracks to level 1");
+    // 2026-12-03：八厂商 + Custom = 9 行。
+    assert_eq!(picker.row_count(), 9, "Esc backtracks to level 1");
     assert_eq!(
         picker.selected_index(),
-        3,
+        4,
         "Esc restores the row we entered from"
     );
 }
@@ -703,7 +744,7 @@ fn plus_tier_hides_the_pro_gated_preset_and_pro_restores_it() {
         picker
     };
     let kimi = |tiers: &[(&'static str, String)]| open_vendor(tiers, '3');
-    let hy = |tiers: &[(&'static str, String)]| open_vendor(tiers, '5');
+    let hy = |tiers: &[(&'static str, String)]| open_vendor(tiers, '6');
 
     let plus = kimi(&[("Kimi Coding Plan", "plus".into())]);
     assert_eq!(plus.row_count(), 3, "Plus hides k3.1-pro-highspeed");
@@ -790,7 +831,8 @@ fn preset_cycle_skips_plan_gated_presets_on_plus() {
 fn custom_list_escape_restores_the_custom_row() {
     let profiles = vec![profile_summary("work"), profile_summary("personal")];
     let mut picker = ModelPicker::new(&ModelConfig::default(), profiles, &[]);
-    for _ in 0..6 {
+    // 2026-12-03：VA + MiniMax 接入后 Custom 行在索引 8（八厂商之后）。
+    for _ in 0..8 {
         picker.handle_key(picker_key(KeyCode::Down));
     }
     picker.handle_key(picker_key(KeyCode::Enter)); // Custom 行 → 档案列表
@@ -799,8 +841,8 @@ fn custom_list_escape_restores_the_custom_row() {
         picker.handle_key(picker_key(KeyCode::Esc)),
         PickerAction::Continue
     ));
-    assert_eq!(picker.row_count(), 7, "Esc backtracks to level 1");
-    assert_eq!(picker.selected_index(), 6, "Esc restores the Custom row");
+    assert_eq!(picker.row_count(), 9, "Esc backtracks to level 1");
+    assert_eq!(picker.selected_index(), 8, "Esc restores the Custom row");
 }
 
 /// U1（INV-U1 原位返回）：快照往返——从 Custom 档案列表进入编辑器
@@ -810,7 +852,8 @@ fn custom_list_escape_restores_the_custom_row() {
 fn snapshot_restore_roundtrips_level_and_cursor() {
     let profiles = vec![profile_summary("work"), profile_summary("personal")];
     let mut picker = ModelPicker::new(&ModelConfig::default(), profiles, &[]);
-    for _ in 0..6 {
+    // 2026-12-03：Custom 行在索引 8（八厂商 + Custom = 9 行）。
+    for _ in 0..8 {
         picker.handle_key(picker_key(KeyCode::Down));
     }
     picker.handle_key(picker_key(KeyCode::Enter)); // Custom → 档案列表
@@ -880,7 +923,8 @@ fn picker_digits_quick_select_models_and_custom() {
     assert_eq!(preset.id, "glm-5.4");
 
     // 一级数字 3 进入 Kimi Coding Plan（2026-11-28 厂商顺序调整后
-    // 紧随 GLM；四模型），数字 4 进入 Qwen Token Plan（六模型）。
+    // 紧随 GLM；四模型）；2026-12-03 排位令后数字 4 进入 MiniMax M
+    // Plan（两模型）、数字 5 进入 Qwen Token Plan（六模型）。
     let mut picker = new_picker();
     assert!(matches!(
         picker.handle_key(picker_key(KeyCode::Char('3'))),
@@ -898,6 +942,18 @@ fn picker_digits_quick_select_models_and_custom() {
         picker.handle_key(picker_key(KeyCode::Char('4'))),
         PickerAction::Continue
     ));
+    assert_eq!(picker.row_count(), 2);
+    let PickerAction::SelectPreset(preset) = picker.handle_key(picker_key(KeyCode::Char('1')))
+    else {
+        panic!("expected SelectPreset");
+    };
+    assert_eq!(preset.id, "minimax-m4");
+
+    let mut picker = new_picker();
+    assert!(matches!(
+        picker.handle_key(picker_key(KeyCode::Char('5'))),
+        PickerAction::Continue
+    ));
     assert_eq!(picker.row_count(), 6);
     let PickerAction::SelectPreset(preset) = picker.handle_key(picker_key(KeyCode::Char('1')))
     else {
@@ -905,11 +961,11 @@ fn picker_digits_quick_select_models_and_custom() {
     };
     assert_eq!(preset.id, "qwen4-max");
 
-    // B9：零档案时数字 7（Custom）直进新建页（OC-Go 后一级为
-    // 六厂商 + Custom）。
+    // B9：零档案时数字 9（第 9 行 Custom）直进新建页（2026-12-03
+    // VA + MiniMax 接入后一级为八厂商 + Custom = 9 行）。
     let mut picker = new_picker();
     assert!(matches!(
-        picker.handle_key(picker_key(KeyCode::Char('7'))),
+        picker.handle_key(picker_key(KeyCode::Char('9'))),
         PickerAction::OpenProfileEditor { edit: None }
     ));
 }
@@ -1078,9 +1134,10 @@ fn profile_extra_body_edit_clears_thinking_but_endpoint_edit_keeps_it() {
 /// 列表（档案行 + New… 底行）。
 #[test]
 fn custom_entry_three_states() {
-    // 零档案：Enter 直进新建页。
+    // 零档案：Enter 直进新建页（2026-12-03：Custom 行在索引 8——
+    // VA + MiniMax 接入后一级为八厂商 + Custom = 9 行）。
     let mut picker = ModelPicker::new(&ModelConfig::default(), Vec::new(), &[]);
-    for _ in 0..6 {
+    for _ in 0..8 {
         picker.handle_key(picker_key(KeyCode::Down));
     }
     assert!(matches!(
@@ -1091,7 +1148,7 @@ fn custom_entry_three_states() {
     // 一个档案：Custom 行 Enter → 列表（1 档案行 + New… = 2 行）。
     let profiles = vec![profile_summary("work")];
     let mut picker = ModelPicker::new(&ModelConfig::default(), profiles, &[]);
-    for _ in 0..6 {
+    for _ in 0..8 {
         picker.handle_key(picker_key(KeyCode::Down));
     }
     assert!(matches!(
@@ -1106,7 +1163,7 @@ fn custom_entry_three_states() {
         PickerAction::SwitchProfile(name) if name == "work"
     ));
     let mut picker = ModelPicker::new(&ModelConfig::default(), vec![profile_summary("work")], &[]);
-    for _ in 0..6 {
+    for _ in 0..8 {
         picker.handle_key(picker_key(KeyCode::Down));
     }
     picker.handle_key(picker_key(KeyCode::Enter));
@@ -1118,7 +1175,7 @@ fn custom_entry_three_states() {
 
     // `e` = 编辑既有档案。
     let mut picker = ModelPicker::new(&ModelConfig::default(), vec![profile_summary("work")], &[]);
-    for _ in 0..6 {
+    for _ in 0..8 {
         picker.handle_key(picker_key(KeyCode::Down));
     }
     picker.handle_key(picker_key(KeyCode::Enter));
@@ -1134,7 +1191,7 @@ fn custom_entry_three_states() {
 fn profile_delete_requires_double_confirmation() {
     let profiles = vec![profile_summary("work"), profile_summary("personal")];
     let mut picker = ModelPicker::new(&ModelConfig::default(), profiles, &[]);
-    for _ in 0..6 {
+    for _ in 0..8 {
         picker.handle_key(picker_key(KeyCode::Down));
     }
     picker.handle_key(picker_key(KeyCode::Enter));
@@ -1158,7 +1215,7 @@ fn profile_delete_requires_double_confirmation() {
 
     // New… 行按 d 无操作。
     let mut picker = ModelPicker::new(&ModelConfig::default(), vec![profile_summary("work")], &[]);
-    for _ in 0..6 {
+    for _ in 0..8 {
         picker.handle_key(picker_key(KeyCode::Down));
     }
     picker.handle_key(picker_key(KeyCode::Enter));

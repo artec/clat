@@ -157,7 +157,7 @@ impl App {
                 state.detail = false;
                 state.offset = 0;
             } else {
-                self.workbench.as_mut().unwrap().view = View::Menu;
+                self.workbench = None;
             }
             return;
         }

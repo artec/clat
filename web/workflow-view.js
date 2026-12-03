@@ -117,7 +117,7 @@ function renderWorkflowGoalFeedback(view,goal){
 
 const goalAllowanceVendor = {
   deepseek:'DeepSeek', glm:'GLM Coding Plan', kimi:'Kimi Coding Plan',
-  opencode:'OpenCode Go', qianwen:'Qwen Token Plan', bailian:'Alibaba Cloud', tencent:'Tencent TokenHub',
+  minimax:'MiniMax M Plan', opencode:'OpenCode Go', qianwen:'Qwen Token Plan', bailian:'Alibaba Cloud', tencent:'Tencent TokenHub',
 };
 function handoffModelProvider(model) {
   return model.entry === 'zai' ? 'Z.ai' : model.entry === 'bigmodel' ? 'BigModel' : goalAllowanceVendor[model.provider];
@@ -269,6 +269,8 @@ const activationText = (key, args = {}) => CLATI18n.msg('activation.' + key, arg
 function activationVendorLabel(vendor) {
   if (vendor.entry === 'bigmodel') return `${vendor.vendor} · BigModel`;
   if (vendor.entry === 'zai') return `${vendor.vendor} · Z.ai`;
+  if (vendor.entry === 'cn') return `${vendor.vendor} · api.minimax.cn`;
+  if (vendor.entry === 'io') return `${vendor.vendor} · api.minimax.io`;
   return vendor.vendor;
 }
 function activationVendorStatusText(vendor, mode) {

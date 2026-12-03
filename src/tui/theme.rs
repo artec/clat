@@ -1,19 +1,10 @@
-//! 样式角色表（phase-1 P0-2 + TUI-OC-05 明暗自适应）：前端全部视觉样式的单一事实来源。
-//!
-//! 组件不直接构造 `Color`/`Style`——除本文件外，前端生产代码不出现
-//! `Color::`（`tests/architecture_boundaries.rs` 的门禁强制）。一义一
-//! 角色；运行期支持 Dark / Light 两套配色（默认 Dark，真 TTY 启动时经
-//! OSC 11 / `COLORFGBG` 自动探测，并支持 `CLAT_TUI_THEME` 与 `/theme` 覆盖）。
-//!
-//! 真彩白名单（16 色 + 前景纪律的显式例外，新增必须在此登记并说明）：
-//! - 品牌思考动画 shimmer 的两个端点（运行时在两端之间插值）；
-//! - 静态 ASCII LOGO 复用 shimmer 低端色值（见 `Role::Logo`，不新增色）；
-//! - 用户消息块、代码块、Diff 行与工作流徽标在暗/亮背景下的可读性底色与前景色。
-
 use ratatui::style::{Color, Modifier, Style};
 use std::io::IsTerminal;
-#[cfg(not(test))]
-use std::sync::atomic::{AtomicU8, Ordering};
+pub(crate) mod appearance;
+mod color_support;
+mod palette;
+pub(crate) use color_support::{ColorLevel, level, quantize};
+pub(crate) use palette::Palette;
 
 /// 终端主题明暗模式。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -21,128 +12,73 @@ pub(crate) enum ThemeMode {
     #[default]
     Dark,
     Light,
+    TokyoNight,
+    RosePine,
+    Oscura,
+    Terminal,
 }
 
 /// 用户的主题偏好（环境变量或 `/theme` 参数）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ThemePreference {
     Auto,
-    Dark,
-    Light,
+    Fixed(ThemeMode),
 }
-
 impl ThemeMode {
-    #[cfg(not(test))]
-    fn as_u8(self) -> u8 {
-        match self {
-            Self::Dark => 0,
-            Self::Light => 1,
-        }
+    pub const ALL: [Self; 6] = [
+        Self::Dark,
+        Self::Light,
+        Self::TokyoNight,
+        Self::RosePine,
+        Self::Oscura,
+        Self::Terminal,
+    ];
+    pub fn id(self) -> &'static str {
+        [
+            "clat-night",
+            "clat-day",
+            "tokyo-night",
+            "rose-pine",
+            "oscura",
+            "terminal",
+        ][self as usize]
     }
-
-    #[cfg(not(test))]
-    fn from_u8(value: u8) -> Self {
-        if value == 1 { Self::Light } else { Self::Dark }
+    pub fn label_key(self) -> &'static str {
+        [
+            "tui.theme_clat_night",
+            "tui.theme_clat_day",
+            "tui.theme_tokyo_night",
+            "tui.theme_rose_pine",
+            "tui.theme_oscura",
+            "tui.theme_terminal",
+        ][self as usize]
     }
-
-    pub(crate) fn label_key(self) -> &'static str {
-        match self {
-            Self::Dark => "tui.theme_dark",
-            Self::Light => "tui.theme_light",
-        }
+    pub fn supported(self) -> bool {
+        !matches!(self, Self::TokyoNight | Self::RosePine | Self::Oscura)
+            || level() == ColorLevel::TrueColor
     }
 }
-
-#[cfg(not(test))]
-static ACTIVE_MODE: AtomicU8 = AtomicU8::new(0);
-#[cfg(not(test))]
-static DETECTED_MODE: AtomicU8 = AtomicU8::new(0);
-
-#[cfg(test)]
 thread_local! {
-    static TEST_ACTIVE_MODE: std::cell::Cell<ThemeMode> = const { std::cell::Cell::new(ThemeMode::Dark) };
-    static TEST_DETECTED_MODE: std::cell::Cell<ThemeMode> = const { std::cell::Cell::new(ThemeMode::Dark) };
+    static ACTIVE: std::cell::Cell<ThemeMode> = const {std::cell::Cell::new(ThemeMode::Dark)};
+    static PALETTE: std::cell::Cell<Palette> = std::cell::Cell::new(Palette::new(ThemeMode::Dark,level()));
+    static DETECTED: std::cell::Cell<ThemeMode> = const {std::cell::Cell::new(ThemeMode::Dark)};
 }
-
 pub(crate) fn current_mode() -> ThemeMode {
-    #[cfg(test)]
-    {
-        TEST_ACTIVE_MODE.with(std::cell::Cell::get)
-    }
-    #[cfg(not(test))]
-    {
-        ThemeMode::from_u8(ACTIVE_MODE.load(Ordering::Relaxed))
-    }
+    ACTIVE.get()
 }
-
+pub(crate) fn current() -> Palette {
+    PALETTE.get()
+}
 pub(crate) fn set_mode(mode: ThemeMode) {
-    #[cfg(test)]
-    {
-        TEST_ACTIVE_MODE.with(|cell| cell.set(mode));
-    }
-    #[cfg(not(test))]
-    {
-        ACTIVE_MODE.store(mode.as_u8(), Ordering::Relaxed);
-    }
+    ACTIVE.set(mode);
+    PALETTE.set(Palette::new(mode, level()));
 }
-
 pub(crate) fn detected_mode() -> ThemeMode {
-    #[cfg(test)]
-    {
-        TEST_DETECTED_MODE.with(std::cell::Cell::get)
-    }
-    #[cfg(not(test))]
-    {
-        ThemeMode::from_u8(DETECTED_MODE.load(Ordering::Relaxed))
-    }
+    DETECTED.get()
 }
-
 pub(crate) fn set_detected_mode(mode: ThemeMode) {
-    #[cfg(test)]
-    {
-        TEST_DETECTED_MODE.with(|cell| cell.set(mode));
-    }
-    #[cfg(not(test))]
-    {
-        DETECTED_MODE.store(mode.as_u8(), Ordering::Relaxed);
-    }
+    DETECTED.set(mode);
 }
-
-/// 品牌 shimmer 低端（白名单成员）。
-pub(crate) const BRAND_SHIMMER_LOW: Color = Color::Rgb(65, 118, 230);
-/// 品牌 shimmer 高端（白名单成员）。
-pub(crate) const BRAND_SHIMMER_HIGH: Color = Color::Rgb(211, 226, 255);
-
-// 暗色模式真彩白名单
-const DARK_USER_BG: Color = Color::Rgb(48, 50, 60);
-const DARK_USER_FG: Color = Color::Rgb(233, 234, 239);
-const DARK_CODE_BG: Color = Color::Rgb(36, 39, 46);
-const DARK_CODE_FG: Color = Color::Rgb(185, 214, 232);
-const DARK_DIFF_ADD_BG: Color = Color::Rgb(24, 52, 34);
-const DARK_DIFF_ADD_FG: Color = Color::Rgb(140, 228, 165);
-const DARK_DIFF_DEL_BG: Color = Color::Rgb(62, 26, 30);
-const DARK_DIFF_DEL_FG: Color = Color::Rgb(245, 152, 160);
-const DARK_GOAL_FG: Color = Color::Rgb(92, 240, 125);
-const DARK_PLAN_FG: Color = Color::Rgb(240, 189, 90);
-
-// 浅色模式真彩白名单
-const LIGHT_USER_BG: Color = Color::Rgb(232, 236, 244);
-const LIGHT_USER_FG: Color = Color::Rgb(28, 33, 43);
-const LIGHT_USER_MARKER_FG: Color = Color::Rgb(176, 102, 0);
-const LIGHT_CODE_BG: Color = Color::Rgb(238, 241, 246);
-const LIGHT_CODE_FG: Color = Color::Rgb(30, 58, 95);
-const LIGHT_CODE_HEADER_FG: Color = Color::Rgb(95, 107, 122);
-const LIGHT_HEADING_PRIMARY_FG: Color = Color::Rgb(15, 92, 138);
-const LIGHT_HEADING_TERTIARY_FG: Color = Color::Rgb(32, 38, 48);
-const LIGHT_MUTED_FG: Color = Color::Rgb(92, 102, 116);
-const LIGHT_LINK_FG: Color = Color::Rgb(22, 92, 184);
-const LIGHT_DIFF_ADD_BG: Color = Color::Rgb(224, 246, 230);
-const LIGHT_DIFF_ADD_FG: Color = Color::Rgb(20, 108, 46);
-const LIGHT_DIFF_DEL_BG: Color = Color::Rgb(253, 232, 234);
-const LIGHT_DIFF_DEL_FG: Color = Color::Rgb(168, 30, 42);
-const LIGHT_GOAL_FG: Color = Color::Rgb(20, 122, 54);
-const LIGHT_PLAN_FG: Color = Color::Rgb(168, 104, 0);
-
 pub(crate) enum Role {
     /// 纯粗体强调（对话框标题、头部标记、markdown 行内 bold）。
     Bold,
@@ -197,6 +133,7 @@ pub(crate) enum Role {
     /// 标题栏模型名段。
     ModelAccent,
     /// 静态 ASCII LOGO（欢迎页 + 退出告别）。
+    #[cfg(test)]
     Logo,
     /// 成功态（工具卡 ✓、settled 卡头）。
     Success,
@@ -221,162 +158,104 @@ pub(crate) enum Role {
 }
 
 pub(crate) fn style(role: Role) -> Style {
-    style_for(role, current_mode())
+    role_style(role, current())
 }
 
-pub(crate) fn style_for(role: Role, mode: ThemeMode) -> Style {
-    match mode {
-        ThemeMode::Dark => dark_style(role),
-        ThemeMode::Light => light_style(role),
-    }
+#[cfg(test)]
+fn style_for(role: Role, mode: ThemeMode) -> Style {
+    role_style(role, Palette::new(mode, level()))
 }
 
-fn dark_style(role: Role) -> Style {
+fn role_style(role: Role, p: Palette) -> Style {
+    use Role::*;
+    let s = Style::default();
+    let bold = Modifier::BOLD;
     match role {
-        Role::UserBlock => Style::default().fg(DARK_USER_FG).bg(DARK_USER_BG),
-        Role::UserMarker => Style::default()
-            .fg(Color::Yellow)
-            .bg(DARK_USER_BG)
-            .add_modifier(Modifier::BOLD),
-        Role::AssistantMarker => Style::default().fg(Color::Gray),
-        Role::HeadingPrimary => Style::default()
-            .fg(Color::LightCyan)
-            .add_modifier(Modifier::BOLD),
-        Role::HeadingTertiary => Style::default()
-            .fg(Color::White)
-            .add_modifier(Modifier::BOLD),
-        Role::HeadingSubtle => Style::default()
-            .fg(Color::Gray)
-            .add_modifier(Modifier::BOLD),
-        Role::QuoteText => Style::default()
-            .fg(Color::Gray)
-            .add_modifier(Modifier::ITALIC),
-        Role::Code => Style::default().fg(DARK_CODE_FG).bg(DARK_CODE_BG),
-        Role::CodeHeader => Style::default()
-            .fg(Color::DarkGray)
-            .bg(DARK_CODE_BG)
-            .add_modifier(Modifier::BOLD),
-        Role::Link => Style::default()
-            .fg(Color::LightBlue)
-            .add_modifier(Modifier::UNDERLINED),
-        Role::DiffAdded => Style::default().fg(DARK_DIFF_ADD_FG).bg(DARK_DIFF_ADD_BG),
-        Role::DiffRemoved => Style::default().fg(DARK_DIFF_DEL_FG).bg(DARK_DIFF_DEL_BG),
-        Role::DiffHunk => Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-        Role::DiffGutter => Style::default().fg(Color::DarkGray),
-        Role::DiffContext => Style::default(),
-        Role::GoalBadge => Style::default().fg(DARK_GOAL_FG),
-        Role::PlanBadge => Style::default().fg(DARK_PLAN_FG),
-        other => shared_style(other),
+        Bold => s.add_modifier(bold),
+        Italic => s.add_modifier(Modifier::ITALIC),
+        Dim | Faint | Frontmatter | TaskTodo | DiffGutter => {
+            s.fg(p.gray).add_modifier(if p.gray == Color::Reset {
+                Modifier::DIM
+            } else {
+                Modifier::empty()
+            })
+        }
+        Selected => p.selection(),
+        UserBlock => {
+            s.fg(p.text_primary)
+                .bg(p.bg_light)
+                .add_modifier(if p.bg_light == Color::Reset {
+                    bold
+                } else {
+                    Modifier::empty()
+                })
+        }
+        UserMarker => s.fg(p.accent_user).bg(p.bg_light).add_modifier(bold),
+        AssistantMarker | ListBullet | QuoteBar => s.fg(p.gray_bright),
+        ScrollTrack => s.fg(p.bg_base),
+        ScrollThumb => s.fg(p.gray_dim),
+        HeadingPrimary => s.fg(p.accent_model).add_modifier(bold),
+        Heading | AlertInfo => s.fg(p.accent_user).add_modifier(bold),
+        HeadingTertiary | AlertImportant => s.fg(p.accent_thinking).add_modifier(bold),
+        HeadingSubtle => s.fg(p.text_secondary).add_modifier(bold),
+        QuoteText => s.fg(p.gray_bright).add_modifier(Modifier::ITALIC),
+        Code => s.fg(p.text_secondary).bg(p.bg_dark),
+        CodeHeader => s.fg(p.gray_bright).bg(p.bg_dark).add_modifier(bold),
+        Strikethrough => s.fg(p.gray).add_modifier(Modifier::CROSSED_OUT),
+        Link => s.fg(p.accent_user).add_modifier(Modifier::UNDERLINED),
+        #[cfg(test)]
+        Logo => s.fg(p.accent_brand),
+        ThinkingGlyph => s.fg(p.accent_brand),
+        ModelAccent => s.fg(p.accent_model),
+        TaskDone | Success | AlertTip | GoalBadge => s.fg(p.accent_success),
+        Warning | AlertWarning => s.fg(p.accent_warning),
+        Error | AlertCaution => s.fg(p.accent_error),
+        PlanBadge => s.fg(p.accent_plan),
+        DiffAdded => s.fg(p.accent_success).bg(p.diff_insert_bg),
+        DiffRemoved => s.fg(p.accent_error).bg(p.diff_delete_bg),
+        DiffHunk => s.fg(p.accent_brand),
+        DiffContext => s,
     }
 }
-
-fn light_style(role: Role) -> Style {
-    match role {
-        Role::Faint | Role::ScrollTrack | Role::TaskTodo | Role::Frontmatter => {
-            Style::default().fg(LIGHT_MUTED_FG)
-        }
-        Role::UserBlock => Style::default().fg(LIGHT_USER_FG).bg(LIGHT_USER_BG),
-        Role::UserMarker => Style::default()
-            .fg(LIGHT_USER_MARKER_FG)
-            .bg(LIGHT_USER_BG)
-            .add_modifier(Modifier::BOLD),
-        Role::AssistantMarker => Style::default().fg(LIGHT_MUTED_FG),
-        Role::HeadingPrimary => Style::default()
-            .fg(LIGHT_HEADING_PRIMARY_FG)
-            .add_modifier(Modifier::BOLD),
-        Role::HeadingTertiary => Style::default()
-            .fg(LIGHT_HEADING_TERTIARY_FG)
-            .add_modifier(Modifier::BOLD),
-        Role::HeadingSubtle => Style::default()
-            .fg(LIGHT_MUTED_FG)
-            .add_modifier(Modifier::BOLD),
-        Role::QuoteText => Style::default()
-            .fg(LIGHT_MUTED_FG)
-            .add_modifier(Modifier::ITALIC),
-        Role::Code => Style::default().fg(LIGHT_CODE_FG).bg(LIGHT_CODE_BG),
-        Role::CodeHeader => Style::default()
-            .fg(LIGHT_CODE_HEADER_FG)
-            .bg(LIGHT_CODE_BG)
-            .add_modifier(Modifier::BOLD),
-        Role::Strikethrough => Style::default()
-            .fg(LIGHT_MUTED_FG)
-            .add_modifier(Modifier::CROSSED_OUT),
-        Role::Link => Style::default()
-            .fg(LIGHT_LINK_FG)
-            .add_modifier(Modifier::UNDERLINED),
-        Role::DiffAdded => Style::default().fg(LIGHT_DIFF_ADD_FG).bg(LIGHT_DIFF_ADD_BG),
-        Role::DiffRemoved => Style::default().fg(LIGHT_DIFF_DEL_FG).bg(LIGHT_DIFF_DEL_BG),
-        Role::DiffHunk => Style::default()
-            .fg(LIGHT_HEADING_PRIMARY_FG)
-            .add_modifier(Modifier::BOLD),
-        Role::DiffGutter => Style::default().fg(LIGHT_MUTED_FG),
-        Role::DiffContext => Style::default(),
-        Role::GoalBadge => Style::default().fg(LIGHT_GOAL_FG),
-        Role::PlanBadge => Style::default().fg(LIGHT_PLAN_FG),
-        other => shared_style(other),
-    }
-}
-
-fn shared_style(role: Role) -> Style {
-    match role {
-        Role::Bold => Style::default().add_modifier(Modifier::BOLD),
-        Role::Italic => Style::default().add_modifier(Modifier::ITALIC),
-        Role::Dim => Style::default().add_modifier(Modifier::DIM),
-        Role::Faint | Role::ScrollTrack | Role::TaskTodo | Role::Frontmatter => {
-            Style::default().fg(Color::DarkGray)
-        }
-        Role::Selected => Style::default().add_modifier(Modifier::REVERSED),
-        Role::ScrollThumb | Role::ListBullet | Role::QuoteBar | Role::ModelAccent => {
-            Style::default().fg(Color::Cyan)
-        }
-        Role::Heading | Role::AlertInfo => Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-        Role::Strikethrough => Style::default()
-            .fg(Color::DarkGray)
-            .add_modifier(Modifier::CROSSED_OUT),
-        Role::TaskDone | Role::Success => Style::default().fg(Color::Green),
-        Role::AlertTip => Style::default()
-            .fg(Color::Green)
-            .add_modifier(Modifier::BOLD),
-        Role::AlertImportant => Style::default()
-            .fg(Color::Magenta)
-            .add_modifier(Modifier::BOLD),
-        Role::AlertWarning => Style::default()
-            .fg(Color::Yellow)
-            .add_modifier(Modifier::BOLD),
-        Role::AlertCaution => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        Role::ThinkingGlyph | Role::Logo => Style::default().fg(BRAND_SHIMMER_LOW),
-        Role::Warning => Style::default().fg(Color::Yellow),
-        Role::Error => Style::default().fg(Color::Red),
-        _ => Style::default(),
-    }
-}
-
 /// 两个 RGB 颜色之间的线性插值（品牌 shimmer 专用，`amount` ∈ 0..=1，
 /// 不做钳制——与既有实现逐字节一致；非 RGB 输入返回低端色）。
 pub(crate) fn blend(low: Color, high: Color, amount: f64) -> Color {
     fn channel(a: u8, b: u8, amount: f64) -> u8 {
         (a as f64 + (b as f64 - a as f64) * amount).round() as u8
     }
-    match (low, high) {
-        (Color::Rgb(fr, fg, fb), Color::Rgb(tr, tg, tb)) => Color::Rgb(
-            channel(fr, tr, amount),
-            channel(fg, tg, amount),
-            channel(fb, tb, amount),
-        ),
-        _ => low,
-    }
+    quantize(
+        match (color_support::rgb(low), color_support::rgb(high)) {
+            (Some((fr, fg, fb)), Some((tr, tg, tb))) => Color::Rgb(
+                channel(fr, tr, amount),
+                channel(fg, tg, amount),
+                channel(fb, tb, amount),
+            ),
+            _ => low,
+        },
+        level(),
+    )
 }
 
 /// 解析 `/theme` 或 `CLAT_TUI_THEME` 偏好值。
 pub(crate) fn parse_theme_preference(raw: &str) -> Option<ThemePreference> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "auto" | "system" => Some(ThemePreference::Auto),
-        "dark" => Some(ThemePreference::Dark),
-        "light" => Some(ThemePreference::Light),
+        "clat-night" | "night" | "dark" | "grok-night" | "groknight" => {
+            Some(ThemePreference::Fixed(ThemeMode::Dark))
+        }
+        "clat-day" | "day" | "light" | "grok-day" | "grokday" => {
+            Some(ThemePreference::Fixed(ThemeMode::Light))
+        }
+        "tokyo-night" | "tokyo" | "tokyonight" => {
+            Some(ThemePreference::Fixed(ThemeMode::TokyoNight))
+        }
+        "rose-pine" | "rosepine" | "rose-pine-moon" => {
+            Some(ThemePreference::Fixed(ThemeMode::RosePine))
+        }
+        "oscura" | "oscura-midnight" => Some(ThemePreference::Fixed(ThemeMode::Oscura)),
+        "terminal" | "transparent" | "native" | "terminal-default" => {
+            Some(ThemePreference::Fixed(ThemeMode::Terminal))
+        }
         _ => None,
     }
 }
@@ -393,6 +272,8 @@ pub(crate) fn mode_from_rgb(r: u8, g: u8, b: u8) -> ThemeMode {
 
 /// 解析并剥离 OSC 11 响应字节（如 `\x1b]11;rgb:ffff/ffff/ffff\x1b\\` 或 `\x07` 结尾），
 /// 同时按原顺序完整保留夹在响应前后的全部非响应字节，避免启动探测吞掉用户输入。
+/// Windows 不探测 OSC 11，整组解析只在 Unix 探测路径编译。
+#[cfg(unix)]
 pub(crate) fn extract_osc11_response(bytes: &[u8]) -> (Option<(u8, u8, u8)>, Vec<u8>) {
     const PREFIX: &[u8] = b"\x1b]11;rgb:";
     let mut search_from = 0usize;
@@ -415,7 +296,7 @@ pub(crate) fn extract_osc11_response(bytes: &[u8]) -> (Option<(u8, u8, u8)>, Vec
 }
 
 /// 解析 OSC 11 响应字节（如 `\x1b]11;rgb:ffff/ffff/ffff\x1b\\` 或 `\x07` 结尾）。
-#[cfg(test)]
+#[cfg(all(unix, test))]
 pub(crate) fn parse_osc11_response(bytes: &[u8]) -> Option<(u8, u8, u8)> {
     extract_osc11_response(bytes).0
 }
@@ -424,6 +305,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+#[cfg(unix)]
 fn find_osc_terminator(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     let mut i = from;
     while i < bytes.len() {
@@ -438,6 +320,7 @@ fn find_osc_terminator(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     None
 }
 
+#[cfg(unix)]
 fn parse_rgb_payload(payload: &[u8]) -> Option<(u8, u8, u8)> {
     let text = std::str::from_utf8(payload).ok()?;
     let mut parts = text.split('/');
@@ -450,6 +333,7 @@ fn parse_rgb_payload(payload: &[u8]) -> Option<(u8, u8, u8)> {
     Some((r, g, b))
 }
 
+#[cfg(unix)]
 fn parse_hex_channel(hex: &str) -> Option<u8> {
     if hex.is_empty() || hex.len() > 4 {
         return None;
@@ -476,8 +360,7 @@ pub(crate) fn resolve_theme_mode(
     colorfgbg: Option<&str>,
 ) -> ThemeMode {
     match env_override.and_then(parse_theme_preference) {
-        Some(ThemePreference::Dark) => return ThemeMode::Dark,
-        Some(ThemePreference::Light) => return ThemeMode::Light,
+        Some(ThemePreference::Fixed(kind)) => return kind,
         Some(ThemePreference::Auto) | None => {}
     }
     if let Some((r, g, b)) = probed_rgb {
@@ -496,7 +379,7 @@ pub(crate) fn detect_and_apply_terminal_theme() -> (ThemeMode, Vec<u8>) {
     let colorfgbg = std::env::var("COLORFGBG").ok();
     let needs_probe = !matches!(
         env_override.as_deref().and_then(parse_theme_preference),
-        Some(ThemePreference::Dark | ThemePreference::Light)
+        Some(ThemePreference::Fixed(_))
     );
     let (probed, leftover) =
         if needs_probe && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
@@ -681,24 +564,26 @@ mod tests {
     #[test]
     fn blend_interpolates_between_the_brand_endpoints() {
         assert_eq!(
-            blend(BRAND_SHIMMER_LOW, BRAND_SHIMMER_HIGH, 0.0),
-            BRAND_SHIMMER_LOW
+            blend(current().accent_brand, current().accent_brand_high, 0.0),
+            current().accent_brand
         );
         assert_eq!(
-            blend(BRAND_SHIMMER_LOW, BRAND_SHIMMER_HIGH, 1.0),
-            BRAND_SHIMMER_HIGH
+            blend(current().accent_brand, current().accent_brand_high, 1.0),
+            current().accent_brand_high
         );
-        let Color::Rgb(r, g, b) = blend(BRAND_SHIMMER_LOW, BRAND_SHIMMER_HIGH, 0.5) else {
+        let Color::Rgb(r, g, b) = blend(current().accent_brand, current().accent_brand_high, 0.5)
+        else {
             panic!("blend must stay RGB");
         };
         assert!(
-            (65..=211).contains(&r) && (118..=226).contains(&g) && (230..=255).contains(&b),
+            (65..=211).contains(&r) && (118..=226).contains(&g) && (226..=255).contains(&b),
             "midpoint between the endpoints: {r},{g},{b}"
         );
         // 非 RGB 退化输入返回低端色。
-        assert_eq!(blend(Color::Cyan, Color::Red, 0.5), Color::Cyan);
+        assert_eq!(blend(Color::Reset, Color::Red, 0.5), Color::Reset);
     }
 
+    #[cfg(unix)]
     #[test]
     fn parses_osc11_responses_across_bit_depths_and_terminators() {
         assert_eq!(
@@ -879,3 +764,6 @@ mod tests {
         assert!(matches!(&events[3], Event::Paste(p) if p == "hi"));
     }
 }
+
+#[cfg(test)]
+mod upgrade_tests;

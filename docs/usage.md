@@ -463,13 +463,26 @@ still dispatch unchanged.
 Terminal-local commands are not part of this host catalog: `/language` (see
 [Interface languages](localization.md)), `/copy` (copy the latest assistant
 reply, or `/copy code` for its last fenced code block, via OSC 52 and the
-background system clipboard), `/theme [auto|dark|light]` (switch the terminal
-dark/light palette at runtime), `/editor` (open the current draft in `$VISUAL`
+background system clipboard), `/theme` (preview and save a terminal theme),
+`/compact-ui` (toggle compact layout), `/editor` (open the current draft in `$VISUAL`
 / `$EDITOR`), `/acp` (see [ACP](acp.md)) and `/suggest` act
-inside the TUI itself, like `/share-session` above. On startup, the TUI adapts
-to dark or light terminal backgrounds automatically using `CLAT_TUI_THEME`
-(`auto`, `dark`, or `light`), falling back to a bounded 80 ms OSC 11 background
-probe on TTYs and `COLORFGBG`.
+inside the TUI itself, like `/share-session` above.
+
+In `/theme`, use ↑ and ↓ to preview the whole screen, Enter to save or Esc to
+restore the original appearance. Choose Auto to follow system appearance,
+CLAT Night or CLAT Day for dark or light terminals, or Terminal to retain the
+terminal's own background. Tokyo Night, Rosé Pine and Oscura require truecolor.
+You can also select a theme directly, for example `/theme tokyo-night`. The
+terminal saves theme and compact-layout choices alongside your language in
+`~/.clat/ui/terminal.json`. `CLAT_TUI_THEME` overrides the saved startup choice.
+With `NO_COLOR` set, emphasis uses text attributes. Auto also uses a bounded
+OSC 11 background probe and the terminal's `COLORFGBG` when available.
+
+The composer shows the session title and model or mode badges in its border.
+During a turn, click the stop control above the composer to invoke Esc. Scroll
+up in a long conversation to pin its current question. Click the pinned
+question or a turn on the right-hand timeline to jump to its beginning.
+Ctrl+P includes actions for themes, compact layout and the timeline.
 
 Long drafts beyond 14 visible lines scroll inside the composer viewport while
 keeping the cursor and mouse selection aligned. `ask_user` custom answers use
@@ -1255,14 +1268,19 @@ The rail shows its filename, measured dimensions, source size, estimated visual
 tokens, and draft totals. `/image remove` and `/image move` operate on that
 stable id. Text-only model routes keep the draft visible but block sending;
 switch to a vision-capable route or remove the images. Vision capability is
-hardcoded per preset, never probed at runtime: 30 of the 37 built-in presets,
-spanning all six vendors, open image input — officially-declared for
+hardcoded per preset, never probed at runtime: 38 of the 47 built-in presets,
+spanning all eight vendors, open image input — officially-declared for
 `deepseek-flash`, `qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`, `deepseek-v4.1-flash-1017`,
 `k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `kimi-for-coding`,
 `hy4`, `hy4-flash`,
 `hy-deepseek-v4.1-flash-1017`, `hy-k3.1-pro`, `hy-k3`,
 `hy-minimax-m3`, `hy-minimax-m3.1-flash` and ten OpenCode Go presets (from the gateway's model
-metadata), probe-verified for `glm-5.3-flash` (with `glm-5.4` and the Hy
+metadata), plus the six VA Coding Plan routes following the plan's
+supported-models table (`va-doubao-seed-2.1-pro`, `va-doubao-seed-2.1-lite`,
+`va-glm-5.3-flash`, `va-deepseek-v4.1-flash`, `va-kimi-k3.1-pro`,
+`va-kimi-k2.8-preview`) and the two MiniMax M Plan routes (official
+multimodal declarations plus the documented `image_url` examples),
+probe-verified for `glm-5.3-flash` (with `glm-5.4` and the Hy
 Common twins `hy-glm-5.3-flash` / `hy-glm-5.4` reusing the Flash vision
 matrix) — and, for custom configurations, it is unlocked only by a
 passing `/vision-probe`. See [Model editor](model-editor.md#built-in-presets)
@@ -2059,8 +2077,14 @@ closure revokes final publication, including diagnostic writes from late replies
 Under **Settings → Companion** (alongside **Model handoff**), **Model activation** lets
 the shared Host keep 5-hour quota windows started for selected built-in vendors that
 carry a 5-hour rolling/periodic window (currently GLM Coding Plan, Kimi Coding Plan,
-and OpenCode Go; DeepSeek is balance-based, while Qwen Token Plan and Hy Token Plan
-are monthly plans; future 5-hour vendors appear automatically).
+OpenCode Go and MiniMax M Plan — MiniMax since 2026-12-04 through the official
+`GET /v1/token_plan/remains` quota endpoint, with one target per cn/io entry; DeepSeek
+is balance-based, while Qwen Token Plan and Hy Token Plan are monthly plans; VA Coding
+Plan also has 5-hour/weekly windows, but its quota query is a Volcengine control-plane
+API that requires account Access Key (AK/SK) signing — the Coding Plan API key cannot
+read it — so it stays out of activation until the owner decides whether to collect
+AK/SK credentials for it; future 5-hour vendors with a quota endpoint
+appear automatically).
 
 You configure two choices:
 
@@ -3128,9 +3152,12 @@ for the same turn, including after reopening. Each request uses at most 12 recen
 user/assistant messages, 1000 characters per message and 6000 characters total,
 without tools. An unreadable or damaged scheduling file pauses automatic naming,
 but does not disable manual suggestions.
-Built-in DeepSeek, GLM, Qwen, Kimi, Hy and OpenCode Go routes use the table-declared
+Built-in DeepSeek, GLM, Qwen, Kimi, Hy, OpenCode Go, VA Coding Plan and
+MiniMax M Plan routes use the table-declared
 companion for naming (for example, `k3.1-pro` uses `kimi-for-coding`,
-`hy4` uses `hy4-flash` and `opencode-glm-5.3` uses `opencode-glm-5.3-flash`); other models and customized routes use the primary
+`hy4` uses `hy4-flash`, `opencode-glm-5.3` uses `opencode-glm-5.3-flash`,
+the VA Coding Plan routes share `va-doubao-seed-2.1-lite`, and
+`minimax-m4` uses `minimax-m3.1-flash`); other models and customized routes use the primary
 model. Companion requests
 keep the same endpoint and credentials, use the companion's model settings,
 and record the actual model in the title's source. Like suggestions, they
@@ -3198,7 +3225,8 @@ During a live foreground turn, the transcript shows elapsed time and keeps the
 process visible. After the run has actually settled, F7 can expand or collapse
 that turn; steering messages, failure details and the final reply remain visible.
 A disconnected run is not treated as completed. F6 lists loaded replay turns
-and turns observed in the current terminal session.
+and turns observed in the current terminal session. Use Tab, Shift+Tab or
+click a tab to switch Workbench sections. The DSH connection exposes Rounds.
 Completed rounds retain permission-denial and question details; retry notices
 are included in the expandable process. Some older journals record the reason
 for asking permission rather than the user's rejection reason; the tool result

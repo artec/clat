@@ -105,9 +105,11 @@ fn five_hour_vendors_automatically_resolve_cheapest_flash_models() {
     assert!(!vendor_has_five_hour_limit("DeepSeek"));
     assert!(!vendor_has_five_hour_limit("Qwen Token Plan"));
     assert!(!vendor_has_five_hour_limit("Hy Token Plan"));
+    assert!(!vendor_has_five_hour_limit("VA Coding Plan"));
     assert!(vendor_has_five_hour_limit("GLM Coding Plan"));
     assert!(vendor_has_five_hour_limit("Kimi Coding Plan"));
     assert!(vendor_has_five_hour_limit("OpenCode Go"));
+    assert!(vendor_has_five_hour_limit("MiniMax M Plan"));
 
     assert_eq!(
         cheapest_vendor_preset("GLM Coding Plan").map(|p| p.model),
@@ -120,6 +122,10 @@ fn five_hour_vendors_automatically_resolve_cheapest_flash_models() {
     assert_eq!(
         cheapest_vendor_preset("OpenCode Go").map(|p| p.model),
         Some("deepseek-v4.1-flash")
+    );
+    assert_eq!(
+        cheapest_vendor_preset("MiniMax M Plan").map(|p| p.model),
+        Some("MiniMax-M3.1-Flash")
     );
 
     // 所有声明有五小时限额的内置厂商都必须能自动解析出轻量预设，不遗漏。
@@ -140,6 +146,8 @@ fn settings_validation_enforces_intervals_known_vendors_and_non_empty_active_tar
     assert!(known.contains("glm:zai"));
     assert!(known.contains("kimi"));
     assert!(known.contains("opencode"));
+    assert!(known.contains("minimax:cn"));
+    assert!(known.contains("minimax:io"));
     assert!(!known.contains("qwen"));
     assert!(!known.contains("deepseek"));
 

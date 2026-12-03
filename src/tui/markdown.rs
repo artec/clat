@@ -284,7 +284,7 @@ fn render_table(rows: &[String], width: usize) -> Option<Vec<Line<'static>>> {
 
     let row_line =
         |plain_cells: &[String], raw_cells: &[String], is_header: bool| -> Line<'static> {
-            let mut spans = vec![Span::raw("| ")];
+            let mut spans = vec![Span::raw("  ")];
             for column in 0..columns {
                 let w = widths[column];
                 let plain_width = UnicodeWidthStr::width(plain_cells[column].as_str());
@@ -332,22 +332,22 @@ fn render_table(rows: &[String], width: usize) -> Option<Vec<Line<'static>>> {
                     spans.push(Span::raw(" ".repeat(right_pad)));
                 }
                 if column + 1 < columns {
-                    spans.push(Span::raw(" | "));
+                    spans.push(Span::styled(" │ ", theme::style(theme::Role::Faint)));
                 }
             }
-            spans.push(Span::raw(" |"));
+            spans.push(Span::raw("  "));
             Line::from(spans)
         };
 
     let mut out = vec![row_line(&header_plain, &header, true)];
-    let separator: String = {
-        let mut s = String::from("|");
-        for w in &widths {
-            s.push_str(&"-".repeat(w + 2));
-            s.push('|');
-        }
-        s
-    };
+    let separator = format!(
+        " {} ",
+        widths
+            .iter()
+            .map(|w| "─".repeat(w + 2))
+            .collect::<Vec<_>>()
+            .join("┼")
+    );
     out.push(Line::from(Span::styled(
         separator,
         theme::style(theme::Role::Faint),
@@ -373,10 +373,18 @@ fn flush_code_block(lines: &mut Vec<Line<'static>>, code: &[String], lang: &str,
         )));
     }
     let style = theme::style(theme::Role::Code);
+    use super::syntax::{LexState, SyntaxHighlighter};
+    let mut lexer = LexState::new(if code.len() > 4096 { "" } else { lang });
     for line in code {
         let used = UnicodeWidthStr::width(line.as_str());
         let padding = " ".repeat(width.saturating_sub(used));
-        lines.push(Line::from(Span::styled(format!("{line}{padding}"), style)));
+        let mut spans = lexer
+            .highlight_line(line)
+            .into_iter()
+            .map(|(kind, r)| Span::styled(line[r].to_owned(), style.patch(kind.style())))
+            .collect::<Vec<_>>();
+        spans.push(Span::styled(padding, style));
+        lines.push(Line::from(spans));
     }
 }
 
@@ -491,7 +499,11 @@ fn push_heading(lines: &mut Vec<Line<'static>>, text: &str, width: usize, level:
         1 => theme::style(theme::Role::HeadingPrimary),
         2 => theme::style(theme::Role::Heading),
         3 => theme::style(theme::Role::HeadingTertiary),
-        _ => theme::style(theme::Role::HeadingSubtle),
+        4 => theme::style(theme::Role::HeadingSubtle),
+        5 => Style::default()
+            .fg(theme::current().gray_bright)
+            .add_modifier(ratatui::style::Modifier::BOLD),
+        _ => Style::default().fg(theme::current().gray),
     };
     let segments: Vec<(String, Style)> = parse_inline(text)
         .into_iter()
@@ -993,11 +1005,12 @@ mod tests {
     fn renders_fenced_code_block_with_full_width_background() {
         let lines = render_markdown("```\nfn main() {}\n```", 20);
         assert_eq!(lines.len(), 1);
-        let span = &lines[0].spans[0];
-        assert_eq!(span.content, "fn main() {}        ");
-        assert_eq!(
-            span.style.bg,
-            Some(theme::style(theme::Role::Code).bg.unwrap_or_default())
+        assert_eq!(lines[0].to_string(), "fn main() {}        ");
+        assert!(
+            lines[0]
+                .spans
+                .iter()
+                .all(|s| s.style.bg == theme::style(theme::Role::Code).bg)
         );
     }
 
@@ -1112,10 +1125,10 @@ mod tests {
         assert_eq!(
             plain,
             vec![
-                "| file | lines |",
-                "|------|-------|",
-                "| a.rs | 12    |",
-                "| b.rs | 345   |",
+                "  file │ lines  ",
+                " ──────┼─────── ",
+                "  a.rs │ 12     ",
+                "  b.rs │ 345    ",
             ]
         );
         assert!(
@@ -1128,7 +1141,7 @@ mod tests {
             lines[1]
                 .spans
                 .iter()
-                .any(|s| s.content == "|------|-------|")
+                .any(|s| s.content == " ──────┼─────── ")
         );
     }
 
@@ -1142,10 +1155,10 @@ mod tests {
             .map(|l| l.spans.iter().map(|s| s.content.clone()).collect())
             .collect();
         // 列宽 = max(name=4/alpha=5, status=6/retrying=8) = {5, 8}。
-        assert_eq!(plain[0], "| name  |  status  |");
+        assert_eq!(plain[0], "  name  │  status   ");
         // 居中：ok 两侧留白。
-        assert_eq!(plain[2], "| alpha |    ok    |");
-        assert_eq!(plain[3], "| beta  | retrying |");
+        assert_eq!(plain[2], "  alpha │    ok     ");
+        assert_eq!(plain[3], "  beta  │ retrying  ");
         // bold 分段仍在。
         assert!(
             lines[3]
@@ -1174,6 +1187,19 @@ mod tests {
         for line in &lines {
             let width: usize = line.spans.iter().map(UnicodeWidthStr::width).sum();
             assert!(width <= 20, "row must fit: {width}");
+        }
+    }
+
+    #[test]
+    fn markdown_table_renders_unicode_rules_and_keeps_cjk_alignment() {
+        let input = "| 名称 | model |\n| --- | --- |\n| 超长中文列 | 模型 |";
+        for width in [16, 26, 80] {
+            let rows = render_markdown(input, width);
+            let rule = rows[1].to_string();
+            assert!(rule.contains('┼') && rule.contains('─'));
+            let column = |row: String, sep| UnicodeWidthStr::width(row.split_once(sep).unwrap().0);
+            assert_eq!(column(rule, '┼'), column(rows[2].to_string(), '│'));
+            assert!(rows.iter().all(|r| r.width() <= width));
         }
     }
 

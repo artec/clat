@@ -7,7 +7,9 @@
 //! 默认口径（非 CJK）为窄体 1 列，与 ratatui 渲染一致，测试锁定每行
 //! 等宽。
 
-use crate::tui::theme::{self, Role};
+use crate::tui::theme;
+#[cfg(test)]
+use crate::tui::theme::Role;
 use ratatui::text::{Line, Span};
 use std::io::{self, IsTerminal, Write};
 
@@ -29,6 +31,7 @@ pub(crate) fn welcome_lines(version: &str) -> Vec<Line<'static>> {
         clat_core::client_ports::presentation::LocaleContext::default(),
     )
 }
+#[cfg(test)]
 pub(crate) fn welcome_lines_localized(
     version: &str,
     locale: clat_core::client_ports::presentation::LocaleContext,
@@ -47,6 +50,40 @@ pub(crate) fn welcome_lines_localized(
         theme::style(Role::Faint),
     )));
     lines
+}
+
+pub(crate) fn animated(time: f64) -> Vec<Line<'static>> {
+    let p = theme::current();
+    let phase = (time / 4.0).fract() / 0.32;
+    let breath = (time * std::f64::consts::TAU / 5.0).cos() * 0.06 + 0.06;
+    LOGO_LINES
+        .iter()
+        .enumerate()
+        .map(|(row, text)| {
+            Line::from(
+                text.chars()
+                    .enumerate()
+                    .map(|(col, ch)| {
+                        let diag = (col as f64 / 31.0 + (5 - row) as f64 / 5.0) * 0.5;
+                        let distance = (phase - diag).abs();
+                        let light = if phase <= 1.0 && distance < 0.18 {
+                            (distance / 0.18 * std::f64::consts::FRAC_PI_2).cos()
+                        } else {
+                            0.0
+                        };
+                        Span::styled(
+                            ch.to_string(),
+                            ratatui::style::Style::default().fg(theme::blend(
+                                p.accent_brand,
+                                p.accent_brand_high,
+                                (light + breath).min(1.0),
+                            )),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect()
 }
 
 /// 退出告别的 stdout 纯文本（ANSI 着色由 [`print_farewell`] 统一处理，

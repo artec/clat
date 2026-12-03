@@ -1,5 +1,5 @@
 use super::*;
-use ratatui::{Terminal, backend::TestBackend, style::Color};
+use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 
 struct Fixture {
@@ -73,16 +73,21 @@ impl Fixture {
         let (x, y) = (0..buffer.area.height)
             .find_map(|y| {
                 (0..buffer.area.width).find_map(|x| {
-                    (buffer[(x, y)].symbol() == "┌" && buffer[(x, y)].fg == Color::Yellow)
-                        .then_some((x, y))
+                    (matches!(buffer[(x, y)].symbol(), "┌" | "╭")
+                        && [
+                            crate::tui::theme::current().modal_border,
+                            crate::tui::theme::current().accent_warning,
+                        ]
+                        .contains(&buffer[(x, y)].fg))
+                    .then_some((x, y))
                 })
             })
             .expect("yellow popup border");
         let bottom = (y + 1..buffer.area.height)
-            .find(|row| buffer[(x, *row)].symbol() == "└")
+            .find(|row| matches!(buffer[(x, *row)].symbol(), "└" | "╰"))
             .unwrap();
         let right = (x + 1..buffer.area.width)
-            .find(|column| buffer[(*column, y)].symbol() == "┐")
+            .find(|column| matches!(buffer[(*column, y)].symbol(), "┐" | "╮"))
             .unwrap();
         Rect::new(x, y, right - x + 1, bottom - y + 1)
     }
@@ -118,7 +123,7 @@ fn visual_snapshot_plg7_installed_snapshot_uses_family_shell_and_short_height() 
         .expect("Tab navigation footnote");
     assert_eq!(
         buffer[navigation].fg,
-        Color::DarkGray,
+        crate::tui::theme::current().gray,
         "navigation footnote uses Faint"
     );
     fixture.snapshot("plugin-installed-short");

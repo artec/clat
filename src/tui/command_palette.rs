@@ -93,6 +93,9 @@ impl PaletteGroup {
 pub(super) enum PaletteAction {
     RunSlash(String),
     FillInput(String),
+    ThemePicker,
+    Compact,
+    ToggleTimeline,
     SetTheme(theme::ThemePreference),
     CycleToolCards,
     ToggleReasoning,
@@ -293,7 +296,7 @@ impl App {
                 "/theme",
                 "tui.command_theme",
                 "dark light auto color",
-                PaletteAction::FillInput("/theme ".into()),
+                PaletteAction::ThemePicker,
             ),
             (
                 "/editor",
@@ -315,16 +318,43 @@ impl App {
     }
 
     fn push_palette_actions(&self, entries: &mut Vec<PaletteEntry>) {
-        let items = [
+        for (label_key, keywords, action) in Self::appearance_and_navigation_actions() {
+            entries.push(PaletteEntry {
+                group: PaletteGroup::Actions,
+                label: self.locale.text(label_key).to_owned(),
+                detail: String::new(),
+                keywords: keywords.to_owned(),
+                action,
+            });
+        }
+    }
+
+    fn appearance_and_navigation_actions() -> [(&'static str, &'static str, PaletteAction); 15] {
+        [
+            (
+                "tui.palette_action_timeline_toggle",
+                "timeline",
+                PaletteAction::ToggleTimeline,
+            ),
+            (
+                "tui.palette_action_theme_picker",
+                "theme",
+                PaletteAction::ThemePicker,
+            ),
+            (
+                "tui.palette_action_compact_toggle",
+                "compact-ui",
+                PaletteAction::Compact,
+            ),
             (
                 "tui.palette_action_theme_dark",
                 "theme dark night",
-                PaletteAction::SetTheme(theme::ThemePreference::Dark),
+                PaletteAction::SetTheme(theme::ThemePreference::Fixed(theme::ThemeMode::Dark)),
             ),
             (
                 "tui.palette_action_theme_light",
                 "theme light day",
-                PaletteAction::SetTheme(theme::ThemePreference::Light),
+                PaletteAction::SetTheme(theme::ThemePreference::Fixed(theme::ThemeMode::Light)),
             ),
             (
                 "tui.palette_action_theme_auto",
@@ -376,16 +406,7 @@ impl App {
                 "reasoning effort thinking shift+tab",
                 PaletteAction::CycleReasoningEffort,
             ),
-        ];
-        for (label_key, keywords, action) in items {
-            entries.push(PaletteEntry {
-                group: PaletteGroup::Actions,
-                label: self.locale.text(label_key).to_owned(),
-                detail: String::new(),
-                keywords: keywords.to_owned(),
-                action,
-            });
-        }
+        ]
     }
 
     fn push_palette_sessions(&self, entries: &mut Vec<PaletteEntry>) {
@@ -538,6 +559,20 @@ impl App {
                 self.input.clear();
                 self.input.insert_str(&text);
             }
+            PaletteAction::ThemePicker => self.open_theme_picker(),
+            PaletteAction::Compact => self.toggle_compact(),
+            PaletteAction::ToggleTimeline => {
+                let enabled = !self.appearance.timeline;
+                match self
+                    .appearance
+                    .save(serde_json::json!({"tuiShowTimeline":enabled}))
+                {
+                    Ok(()) => self.appearance.timeline = enabled,
+                    Err(detail) => {
+                        self.flash_message(UiMessage::new("common.error").arg("detail", detail))
+                    }
+                }
+            }
             PaletteAction::SetTheme(pref) => self.apply_theme_preference(pref),
             PaletteAction::CycleToolCards => {
                 self.card_visibility = self.card_visibility.next();
@@ -552,7 +587,7 @@ impl App {
                 });
             }
             PaletteAction::OpenWorkbench => {
-                self.workbench = Some(workbench::Workbench::default());
+                self.select_workbench_tab(0);
             }
             PaletteAction::OpenFind => {
                 self.discovery.picker = None;
@@ -606,6 +641,7 @@ impl App {
             .max(4);
         let height = (rows_budget as u16 + 6).min(popup_height_cap(area)).max(8);
         let rect = centered_rect(76, height, area);
+        self.layout.modal(rect);
         clear_popup_with_guards(frame, rect);
         let title = self.locale.text("tui.palette_title");
         let block = popup_block(title);
@@ -686,12 +722,11 @@ fn build_palette_lines(
             } else {
                 format!("  {}  ·  {}", entry.label, entry.detail)
             };
-            let style = if is_selected {
-                theme::style(theme::Role::Selected)
-            } else {
-                Style::default()
-            };
-            lines.push(Line::from(Span::styled(row_text, style)));
+            lines.push(crate::tui::popup::selectable_row(
+                &row_text,
+                palette.query.text(),
+                is_selected,
+            ));
         }
     }
     while lines.len() < inner.height.saturating_sub(1) as usize {

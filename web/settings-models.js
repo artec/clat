@@ -3,6 +3,7 @@ const settingsPresetRows = new Map();
 const settingsPresetEntries = new Map([
   ['Qwen Token Plan', { field: 'qwen_entry', values: ['aliyun', 'qianwen'] }],
   ['GLM Coding Plan', { field: 'glm_entry', values: ['bigmodel', 'zai'] }],
+  ['MiniMax M Plan', { field: 'minimax_entry', values: ['cn', 'io'] }],
 ]);
 
 function renderSettingsPresets(view) {

@@ -38,6 +38,30 @@ fn empty_and_oversized_sets_do_not_create_pins() {
     );
 }
 #[test]
+fn widest_special_range_is_the_whole_block_not_a_single_address() {
+    assert_eq!(
+        widest_special_range(ip("198.18.3.254")).as_deref(),
+        Some("198.18.0.0/15")
+    );
+    assert_eq!(
+        widest_special_range(ip("198.19.255.255")).as_deref(),
+        Some("198.18.0.0/15")
+    );
+    assert_eq!(
+        widest_special_range(ip("192.168.1.1")).as_deref(),
+        Some("192.168.0.0/16")
+    );
+    assert_eq!(
+        widest_special_range(ip("192.0.0.8")).as_deref(),
+        Some("192.0.0.0/24")
+    );
+    assert_eq!(widest_special_range(ip("8.8.8.8")), None);
+    assert!(special_range_covers("198.18.0.0/15", ip("198.18.3.254")));
+    assert!(!special_range_covers("198.18.0.0/15", ip("10.0.0.1")));
+    assert!(!special_range_covers("0.0.0.0/0", ip("198.18.3.254")));
+}
+
+#[test]
 fn special_and_transition_addresses_cannot_be_pinned() {
     for address in [
         "127.0.0.1",

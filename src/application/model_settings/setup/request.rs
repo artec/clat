@@ -158,7 +158,10 @@ impl TrustedProjectApplication {
         let preset = crate::presets::preset_by_id(id).ok_or_else(|| setup_error("invalid"))?;
         let mut config = ModelConfig::default();
         preset.apply(&mut config);
-        if let Some(endpoint) = self.glm_preset_endpoint(preset) {
+        if let Some(endpoint) = self
+            .glm_preset_endpoint(preset)
+            .or_else(|| self.minimax_preset_endpoint(preset))
+        {
             config.endpoint = endpoint.into();
         }
         let mut credentials = self

@@ -37,7 +37,11 @@ and response limits remain enforced.
 In **Read Only** and **Project Write**, non-public destinations — loopback,
 RFC1918, link-local, fake-IP ranges, literal IPs and public-looking domains
 that resolve privately — still require interactive consent (Allow once /
-Always allow this host / Deny); "Always allow" is remembered per host.
+Always allow this address range / Deny). "Always allow" remembers the IANA
+special-use block that contains the resolved private address, such as
+`198.18.0.0/15` for a TUN fake-IP, not the hostname. A later name whose
+private answers all fall inside a remembered block does not prompt. Older
+per-host grants still apply to that host.
 Public targets do not prompt. **Headless** runs have no interactive session
 mode and fail closed without an existing consent. The native override does
 not apply to guest/WASM network capabilities.

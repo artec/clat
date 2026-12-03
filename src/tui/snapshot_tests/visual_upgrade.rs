@@ -1,0 +1,350 @@
+use super::*;
+use crate::tui::{glyphs, theme::appearance::Appearance};
+use ratatui::{layout::Rect, style::Modifier};
+
+fn prefs(h: &Harness) -> serde_json::Value {
+    let path = h
+        .app
+        .appearance
+        .path
+        .as_ref()
+        .expect("isolated preferences");
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn click(h: &mut Harness, rect: Rect) {
+    assert!(!rect.is_empty());
+    h.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    })));
+}
+
+#[test]
+fn theme_preferences_roundtrip_preserves_existing_language_key() {
+    let h = Harness::trusted("appearance-merge", 80, 24);
+    let appearance = &h.app.appearance;
+    appearance
+        .save(json!({"language":"zh-Hant","unrelated":17}))
+        .unwrap();
+    appearance.save(json!({"tuiTheme":"rose-pine"})).unwrap();
+    assert_eq!(
+        prefs(&h),
+        json!({"language":"zh-Hant","unrelated":17,"tuiTheme":"rose-pine"})
+    );
+    assert_eq!(
+        Appearance::read(appearance.path.clone()).preference,
+        theme::ThemePreference::Fixed(theme::ThemeMode::RosePine)
+    );
+}
+
+#[test]
+fn theme_picker_live_previews_reverts_on_escape_and_persists_on_enter() {
+    let mut h = Harness::trusted("appearance-preview", 80, 24);
+    assert!(h.app.handle_local_presentation_command("/theme dark"));
+    let saved = prefs(&h);
+    h.app.handle_local_presentation_command("/theme");
+    h.key(KeyCode::Down);
+    h.key(KeyCode::Down);
+    assert_eq!(theme::current_mode(), theme::ThemeMode::TokyoNight);
+    assert_eq!(prefs(&h), saved);
+    h.key(KeyCode::Esc);
+    assert_eq!(theme::current_mode(), theme::ThemeMode::Dark);
+    assert_eq!(prefs(&h), saved);
+    h.app.handle_local_presentation_command("/theme");
+    h.key(KeyCode::Down);
+    h.key(KeyCode::Enter);
+    assert_eq!(prefs(&h)["tuiTheme"], "clat-day");
+    assert!(h.app.theme_picker.is_none());
+}
+
+#[test]
+fn composer_rounded_border_embeds_session_title_and_status_badges() {
+    let mut h = Harness::trusted("appearance-composer", 80, 24);
+    h.app.session_title = Some("Geometry".into());
+    h.app.config.model = "fixture-model".into();
+    h.app
+        .application
+        .as_mut()
+        .unwrap()
+        .set_plan_mode(true)
+        .unwrap();
+    h.draw();
+    let r = h.app.input_area;
+    let b = h.terminal.backend().buffer();
+    for (x, y, s) in [
+        (r.x, r.y, glyphs::choose("╭", "┌")),
+        (r.right() - 1, r.y, glyphs::choose("╮", "┐")),
+        (r.x, r.bottom() - 1, glyphs::choose("╰", "└")),
+        (r.right() - 1, r.bottom() - 1, glyphs::choose("╯", "┘")),
+    ] {
+        assert_eq!(b[(x, y)].symbol(), s);
+        assert_eq!(b[(x, y)].fg, theme::current().accent_plan);
+    }
+    assert!(picker_row_text(b, r.y, r.x, r.right()).contains("Geometry"));
+    let bottom = picker_row_text(b, r.bottom() - 1, r.x, r.right());
+    assert!(
+        bottom.contains("fixture-model") && bottom.contains("Project Write"),
+        "{bottom}"
+    );
+}
+
+#[test]
+fn compact_mode_reclaims_vertical_rows_and_persists() {
+    let mut h = Harness::trusted("appearance-compact", 80, 24);
+    h.draw();
+    let before = h.app.conversation_area;
+    assert!(h.app.handle_local_presentation_command("/compact-ui"));
+    h.draw();
+    assert!(h.app.conversation_area.height > before.height);
+    assert!(Appearance::read(h.app.appearance.path.clone()).compact);
+    h.app.handle_local_presentation_command("/ui compact");
+    h.draw();
+    assert_eq!(h.app.conversation_area, before);
+}
+
+#[test]
+fn pasted_chip_renders_with_paste_badge_style_and_preserves_cursor_mapping() {
+    let mut h = Harness::trusted("appearance-paste", 80, 24);
+    let source = (0..10)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    h.app.input.insert_str("ab");
+    h.app.input.insert_paste_localized(&source, h.app.locale);
+    h.draw();
+    let r = h.app.input_area;
+    let y = r.y + 1;
+    let b = h.terminal.backend().buffer();
+    let first = (r.x..r.right())
+        .find(|&x| b[(x, y)].symbol() == "[")
+        .unwrap();
+    let last = (first..r.right())
+        .find(|&x| b[(x, y)].symbol() == "]")
+        .unwrap();
+    for x in first..=last {
+        assert_eq!(b[(x, y)].bg, theme::current().bg_dark);
+    }
+    assert_eq!(
+        h.terminal.backend_mut().get_cursor_position().unwrap().x,
+        last + 1
+    );
+    assert_eq!(h.app.input.expanded_text(), format!("ab{source}"));
+}
+
+#[test]
+fn welcome_hero_card_switches_between_split_stacked_and_minimal_by_viewport() {
+    for (w, h, logo, shortcuts) in [
+        (100, 30, true, true),
+        (76, 24, true, false),
+        (36, 10, false, false),
+    ] {
+        let mut ui = Harness::trusted("appearance-hero", w, h);
+        ui.draw();
+        let r = ui.app.layout.body;
+        let b = ui.terminal.backend().buffer();
+        let rows = (r.y..r.bottom())
+            .map(|y| picker_row_text(b, y, r.x, r.right()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rows.contains("CLAT v"), "{rows}");
+        assert_eq!(rows.contains("█"), logo, "{rows}");
+        assert_eq!(rows.contains("/theme"), shortcuts, "{rows}");
+        assert_eq!(rows.contains(glyphs::choose("╭", "┌")), shortcuts);
+    }
+}
+
+#[test]
+fn turn_status_row_is_zero_height_when_idle_and_clickable_when_running() {
+    let mut h = harness_native("appearance-turn-stop", true);
+    h.draw();
+    assert!(h.app.layout.stop.is_empty());
+    h.app.running = true;
+    h.draw();
+    let stop = h.app.layout.stop;
+    assert_eq!(stop.height, 1);
+    click(&mut h, stop);
+    assert!(h.app.cancel_requested);
+}
+
+#[test]
+fn modal_frame_uses_rounded_border_neutral_chrome_and_close_button_hit() {
+    let mut h = Harness::trusted("appearance-close", 80, 24);
+    h.key_with_modifiers(KeyCode::Char('p'), KeyModifiers::CONTROL);
+    h.draw();
+    let close = h.app.layout.close.get();
+    let b = h.terminal.backend().buffer();
+    assert_eq!(b[(close.x, close.y)].symbol(), "[");
+    let corner = (0..close.x)
+        .find(|&x| b[(x, close.y)].symbol() == glyphs::choose("╭", "┌"))
+        .unwrap();
+    assert_eq!(b[(corner, close.y)].fg, theme::current().modal_border);
+    click(&mut h, close);
+    assert!(h.app.p1.command_palette.is_none());
+    let r = Rect::new(0, 0, 20, 5);
+    let mut b = ratatui::buffer::Buffer::empty(r);
+    ratatui::widgets::Widget::render(crate::tui::popup::modal_block("risk", true), r, &mut b);
+    assert_eq!(b[(0, 0)].fg, theme::current().accent_warning);
+}
+
+fn matched(h: &Harness, query: &str) -> bool {
+    let b = h.terminal.backend().buffer();
+    (0..b.area.height).any(|y| {
+        let hits = (0..b.area.width)
+            .filter_map(|x| {
+                let c = &b[(x, y)];
+                (c.fg == theme::current().accent_user && c.modifier.contains(Modifier::BOLD))
+                    .then(|| c.symbol())
+            })
+            .collect::<String>()
+            .to_lowercase();
+        hits.contains(query)
+    })
+}
+
+fn rounds(tag: &str, count: usize, width: u16) -> Harness {
+    let mut h = Harness::trusted(tag, width, 26);
+    for i in 0..count {
+        h.app.conversation.push_user(format!("question {i}"));
+        h.app.conversation.begin_live_round();
+        h.app
+            .conversation
+            .push_assistant_for_test(&"body\n\n".repeat(24));
+        h.app.conversation.finish_live_round();
+    }
+    h.draw();
+    h
+}
+
+fn scroll_to(h: &mut Harness, row: usize) {
+    h.app.conversation_scroll_from_bottom = h
+        .app
+        .conversation_rows
+        .saturating_sub(h.app.conversation_visible_rows())
+        .saturating_sub(row);
+    h.draw();
+    assert_eq!(h.app.conversation_start, row);
+}
+
+#[test]
+fn sticky_header_pins_active_turn_and_yields_to_next_turn() {
+    let mut h = rounds("appearance-sticky", 2, 100);
+    let anchors = h.app.conversation.turn_anchors(h.app.card_visibility);
+    assert_eq!(anchors.len(), 2);
+    scroll_to(&mut h, anchors[0].0 + 5);
+    let pin = h.app.layout.sticky;
+    assert_eq!(pin.height, 2);
+    assert!(
+        picker_row_text(h.terminal.backend().buffer(), pin.y, pin.x, pin.right())
+            .contains("question 0")
+    );
+    click(&mut h, pin);
+    h.draw();
+    assert_eq!(h.app.conversation_start, anchors[0].0);
+    scroll_to(&mut h, anchors[1].0 - 1);
+    assert!(h.app.layout.sticky.is_empty());
+}
+
+#[test]
+fn timeline_rail_windows_turns_and_jumps_on_click() {
+    let narrow = rounds("appearance-narrow-rail", 5, 60);
+    assert!(narrow.app.layout.timeline.is_empty());
+    for count in [5, 30] {
+        let mut h = rounds("appearance-rail", count, 100);
+        let anchors = h.app.conversation.turn_anchors(h.app.card_visibility);
+        assert_eq!(anchors.len(), count);
+        scroll_to(&mut h, anchors[2].0 + 1);
+        let marks = h.app.layout.timeline.clone();
+        let tick = marks[1..marks.len() - 1]
+            .iter()
+            .find(|(_, row)| *row == anchors[2].0)
+            .unwrap()
+            .0;
+        click(&mut h, tick);
+        h.draw();
+        assert_eq!(h.app.conversation_start, anchors[2].0);
+        for (index, target) in [(0, 1), (marks.len() - 1, 2)] {
+            let button = h.app.layout.timeline[index].0;
+            click(&mut h, button);
+            h.draw();
+            assert_eq!(h.app.conversation_start, anchors[target].0);
+        }
+    }
+}
+
+#[test]
+fn conversation_accent_rail_and_copy_excludes_decorative_gutter() {
+    let mut h = Harness::trusted("appearance-copy", 100, 36);
+    h.app.conversation.push_user("/help @src/tui.rs".into());
+    h.app.conversation.open_stream_assistant("fixture", "model");
+    h.app.conversation.append_stream_reasoning("reason");
+    h.app.conversation.open_tool_card(
+        "call".into(),
+        "read_file".into(),
+        json!({"path":"src/tui.rs"}),
+    );
+    h.draw();
+    let body = h.app.layout.body;
+    let width = conversation_wrap_width(h.app.conversation_area);
+    let b = h.terminal.backend().buffer();
+    let mut runs = 0;
+    let mut previous = false;
+    for y in body.y..body.bottom() {
+        let rail = b[(body.x - 2, y)].symbol() == glyphs::accent_bar();
+        if rail && !previous {
+            runs += 1;
+        }
+        previous = rail;
+        let plain =
+            h.app
+                .conversation
+                .row_plain_text((y - body.y) as usize, width, h.app.card_visibility);
+        assert_eq!(plain.trim_end(), plain);
+        assert!(!plain.contains(['┃', '❙', '◆']));
+    }
+    assert!(runs >= 3, "user, reasoning and tool each own a rail");
+}
+
+#[test]
+fn fuzzy_match_highlights_matched_characters_in_palette_and_file_picker() {
+    let mut h = Harness::trusted("appearance-fuzzy", 100, 30);
+    h.key_with_modifiers(KeyCode::Char('p'), KeyModifiers::CONTROL);
+    h.type_text("thm");
+    h.draw();
+    assert!(matched(&h, "thm"));
+    h.key(KeyCode::Esc);
+    h.type_text("@mkd");
+    let picker = &mut h.app.p1.file_picker;
+    picker.apply_ranked_paths(vec!["markdown.rs".into()], "mkd");
+    h.draw();
+    assert!(matched(&h, "mkd"));
+}
+
+#[test]
+fn workbench_tabs_switch_by_tab_key_and_mouse_click_preserving_dsh_restriction() {
+    let mut local = Harness::trusted("appearance-tabs", 120, 36);
+    local.key(KeyCode::F(6));
+    local.draw();
+    assert_eq!(local.app.layout.tabs.len(), 7);
+    local.key(KeyCode::Tab);
+    local.draw();
+    let active = |h: &Harness, i: usize| {
+        let r = h.app.layout.tabs[i].0;
+        h.terminal.backend().buffer()[(r.x, r.y)]
+            .modifier
+            .contains(Modifier::UNDERLINED)
+    };
+    assert!(active(&local, 1));
+    let git = local.app.layout.tabs[4].0;
+    click(&mut local, git);
+    local.draw();
+    assert!(active(&local, 4));
+    let mut dsh = harness_dsh("appearance-dsh-tabs", 100, 30);
+    dsh.key(KeyCode::F(6));
+    dsh.key(KeyCode::Tab);
+    dsh.draw();
+    assert_eq!(dsh.app.layout.tabs.len(), 1);
+    assert!(active(&dsh, 0));
+}

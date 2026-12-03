@@ -25,6 +25,7 @@ use std::collections::VecDeque;
 use unicode_width::UnicodeWidthStr;
 mod find;
 mod grouping;
+mod rail;
 mod rounds;
 mod timestamp;
 pub(crate) use find::BodyMatch;
@@ -152,6 +153,7 @@ impl ToolCardVisibility {
 
 #[derive(Default)]
 pub(crate) struct ConversationModel {
+    compact: bool,
     locale: LocaleContext,
     items: Vec<(ConversationItem, ItemCache)>,
     /// Exclusive cursor for loading the page immediately before this model.
@@ -195,6 +197,12 @@ impl ConversationModel {
         Self::default()
     }
 
+    pub(crate) fn set_compact(&mut self, value: bool) {
+        if self.compact != value {
+            self.compact = value;
+            self.invalidate_theme_cache();
+        }
+    }
     pub(crate) fn set_locale(&mut self, locale: LocaleContext) {
         if self.locale.locale == locale.locale {
             return;
@@ -904,6 +912,14 @@ impl ConversationModel {
                         &now,
                         self.locale,
                     );
+                }
+                if matches!(self.items[index].0, ConversationItem::User { .. }) && !self.compact {
+                    let pad = Line::from(Span::styled(
+                        " ".repeat(width),
+                        theme::style(theme::Role::UserBlock),
+                    ));
+                    rendered.insert(0, pad.clone());
+                    rendered.push(pad);
                 }
                 if let Some(header) = &self.items[index].1.round_header {
                     rendered.push(header.line(self.locale));
@@ -1800,17 +1816,27 @@ fn render_user_block(text: &str, width: usize) -> Vec<Line<'static>> {
         .enumerate()
         .map(|(index, line)| {
             let (prefix, prefix_style) = if index == 0 {
-                ("❯ ", marker)
+                (crate::tui::glyphs::prompt_arrow(), marker)
             } else {
                 ("  ", style)
             };
             let used = UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(line.as_str());
             let padding = " ".repeat(width.saturating_sub(used));
-            Line::from(vec![
-                Span::styled(prefix.to_owned(), prefix_style),
-                Span::styled(line, style),
-                Span::styled(padding, style),
-            ])
+            let mut spans = vec![Span::styled(prefix.to_owned(), prefix_style)];
+            for word in line.split_inclusive(char::is_whitespace) {
+                let token = word.trim_end();
+                if token.len() > 1 && token.starts_with(['/', '@']) {
+                    spans.push(Span::styled(
+                        token.to_owned(),
+                        style.fg(theme::current().accent_thinking),
+                    ));
+                    spans.push(Span::styled(word[token.len()..].to_owned(), style));
+                } else {
+                    spans.push(Span::styled(word.to_owned(), style))
+                }
+            }
+            spans.push(Span::styled(padding, style));
+            Line::from(spans)
         })
         .collect()
 }
@@ -2236,14 +2262,20 @@ mod tests {
         model.push_user("hello".into());
         model.ensure_rendered(40);
         let first = model.visible_lines(0, 10, 40, ToolCardVisibility::Collapsed);
-        assert_eq!(first.len(), 2, "one text row plus the separator");
+        assert_eq!(
+            first
+                .iter()
+                .filter(|row| row.to_string().contains("hello"))
+                .count(),
+            1
+        );
         model.ensure_rendered(40);
         let second = model.visible_lines(0, 10, 40, ToolCardVisibility::Collapsed);
         assert_eq!(first, second);
         // 新内容置脏：重渲染后总行数增长（total_rows 随 ensure 刷新）。
         model.push_user("again".into());
         model.ensure_rendered(40);
-        assert!(model.total_lines(ToolCardVisibility::Collapsed) > 2);
+        assert!(model.total_lines(ToolCardVisibility::Collapsed) > first.len());
         // 宽度变化使缓存失效但不崩溃。
         let wide = model.visible_lines(0, 50, 80, ToolCardVisibility::Collapsed);
         assert!(!wide.is_empty());
@@ -2480,6 +2512,8 @@ mod tests {
     fn zero_row_items_do_not_contribute_separator_rows() {
         let mut model = ConversationModel::new();
         model.push_user("hi".into());
+        model.ensure_rendered(40);
+        let user_rows = model.total_lines(ToolCardVisibility::Hidden);
         model.open_tool_card("call-1".into(), "read_file".into(), Value::Null);
         model.settle_tool_card(
             "call-1",
@@ -2492,10 +2526,10 @@ mod tests {
         // B5 之前卡片不渲染：行数 = 用户块 1 行 + 分隔 1 行。
         assert_eq!(
             model.total_lines(ToolCardVisibility::Hidden),
-            2,
+            user_rows,
             "hidden cards contribute zero rows (G5)"
         );
-        assert!(model.total_lines(ToolCardVisibility::Collapsed) > 2);
+        assert!(model.total_lines(ToolCardVisibility::Collapsed) > user_rows);
         assert!(
             model.total_lines(ToolCardVisibility::Expanded)
                 >= model.total_lines(ToolCardVisibility::Collapsed)

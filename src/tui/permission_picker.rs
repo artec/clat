@@ -167,7 +167,7 @@ impl PermissionPicker {
         }
     }
 
-    pub(crate) fn draw(&self, frame: &mut Frame, area: Rect, current: PermissionMode) {
+    pub(crate) fn draw(&self, frame: &mut Frame, area: Rect, current: PermissionMode) -> Rect {
         // 行预算与弹框实际内宽一致（popup_inner_width 与 centered_rect
         // 的宽度钳制同源，见 popup_width_matches_centered_rect 锁）——
         // 预折行取代 Paragraph 的自动换行，行数即内容高度，页脚永不被
@@ -236,9 +236,13 @@ impl PermissionPicker {
         let dialog = crate::tui::centered_rect(84, height.max(7), area);
         crate::tui::clear_popup_with_guards(frame, dialog);
         frame.render_widget(
-            Paragraph::new(lines).block(crate::tui::popup_block("/perm")),
+            Paragraph::new(lines).block(crate::tui::popup::modal_block(
+                "/perm",
+                self.confirming_full_access,
+            )),
             dialog,
         );
+        dialog
     }
 }
 

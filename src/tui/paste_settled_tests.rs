@@ -240,7 +240,10 @@ fn attached_settled_error_is_bounded_and_sanitized() {
     let notice_line = projection
         .lines()
         .find(|line| line.contains("error:"))
-        .expect("a failure notice line");
+        .expect("a failure notice line")
+        .split("  ⟦")
+        .next()
+        .unwrap();
     assert!(
         !notice_line.contains('\x1b'),
         "ANSI escapes must not reach the terminal: {notice_line:?}"

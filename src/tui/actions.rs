@@ -467,11 +467,11 @@ impl App {
     fn select_local_preset(&mut self, preset: &'static crate::presets::ModelPreset) {
         let mut config = self.config.clone();
         preset.apply(&mut config);
-        if let Some(endpoint) = self
-            .application
-            .as_ref()
-            .and_then(|application| application.glm_preset_endpoint(preset))
-        {
+        if let Some(endpoint) = self.application.as_ref().and_then(|application| {
+            application
+                .glm_preset_endpoint(preset)
+                .or_else(|| application.minimax_preset_endpoint(preset))
+        }) {
             config.endpoint = endpoint.into();
         }
         config.thinking_level = None;

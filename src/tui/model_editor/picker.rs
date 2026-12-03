@@ -447,8 +447,14 @@ impl ModelPicker {
                 Some(PickerRow::Preset(preset)) => PickerAction::OpenPresetKey(preset),
                 _ => PickerAction::Continue,
             },
-            KeyCode::Char(ch) if ch.is_ascii_digit() && ch != '0' => {
-                let index = (ch as usize - '1' as usize).min(8);
+            KeyCode::Char(ch) if ch.is_ascii_digit() => {
+                // 1-9 → 第 1-9 行；0 → 第 10 行（2026-12-03：列表达
+                // 10 行时可用，如档案列表；厂商列表 9 行内不受影响）。
+                let index = if ch == '0' {
+                    9
+                } else {
+                    (ch as usize - '1' as usize).min(8)
+                };
                 if index < self.row_count() {
                     self.activate(index)
                 } else {
@@ -643,8 +649,14 @@ impl ModelPicker {
                 }
                 _ => PickerAction::Continue,
             },
-            KeyCode::Char(ch) if ch.is_ascii_digit() && ch != '0' => {
-                let index = (ch as usize - '1' as usize).min(8);
+            KeyCode::Char(ch) if ch.is_ascii_digit() => {
+                // 1-9 → 第 1-9 行；0 → 第 10 行（2026-12-03：列表达
+                // 10 行时可用，如档案列表；厂商列表 9 行内不受影响）。
+                let index = if ch == '0' {
+                    9
+                } else {
+                    (ch as usize - '1' as usize).min(8)
+                };
                 if index < self.row_count() {
                     self.activate(index)
                 } else {

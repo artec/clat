@@ -333,12 +333,26 @@ mod tests {
             .model_catalog_vendor()
             .unwrap()
         };
-        let mut rows = ["opencode", "tencent", "qianwen", "kimi", "glm", "deepseek"].map(vendor);
+        let mut rows = [
+            "opencode", "tencent", "qianwen", "kimi", "glm", "deepseek", "minimax",
+        ]
+        .map(vendor);
         rows.sort();
-        assert_eq!(
-            rows.map(|(_, name)| name).as_slice(),
-            crate::presets::preset_vendors()
-        );
+        // Only vendors wired to a quota endpoint can produce allowance rows;
+        // VA Coding Plan and MiniMax M Plan expose none, so the expected
+        // order is the quota-wired subsequence of the model catalog.
+        let mut expected: Vec<&'static str> = Vec::new();
+        for preset in crate::presets::MODEL_PRESETS {
+            let quota_wired = console_provider(preset.endpoint)
+                .or_else(|| {
+                    crate::providers::direct_allowance_provider_for_endpoint(preset.endpoint)
+                })
+                .is_some();
+            if quota_wired && !expected.contains(&preset.vendor) {
+                expected.push(preset.vendor);
+            }
+        }
+        assert_eq!(rows.map(|(_, name)| name).as_slice(), expected.as_slice());
         assert_eq!(vendor("qianwen"), vendor("bailian"));
     }
 

@@ -103,6 +103,14 @@ impl App {
                 project,
                 result,
             } => self.workbench_git_reply(&request, identity, session, &project, result),
+            UiEvent::Appearance(mode) => {
+                theme::set_detected_mode(mode);
+                if self.theme_picker.is_none()
+                    && self.appearance.preference == theme::ThemePreference::Auto
+                {
+                    self.preview_mode(self.appearance.resolve(self.appearance.preference));
+                }
+            }
             UiEvent::Terminal(event) => self.handle_terminal_event(event),
             UiEvent::Worker(message) => self.handle_worker_message(message),
             UiEvent::Dsh(event) => self.handle_dsh_event(event),
@@ -290,6 +298,8 @@ impl App {
         }
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
+            Event::Mouse(mouse) if self.chrome_mouse(mouse) => {}
+            Event::Paste(_) if self.theme_picker.is_some() => {}
             Event::Paste(text) => self.handle_paste(&text),
             // 帮助弹窗模态期间吞掉鼠标：后面无可选内容，避免选区高亮
             // 盖住对话框边框（同确权门的做法）。
@@ -315,6 +325,10 @@ impl App {
         }
         if let Some(at) = self.plugin_repaint_deadline() {
             deadline = Some(deadline.map_or(at, |current| current.min(at)));
+        }
+        if self.welcome_animating() {
+            let at = now + Duration::from_millis(84);
+            deadline = Some(deadline.map_or(at, |d| d.min(at)));
         }
         if self.phases.phase.is_some() {
             let frame = now + SPINNER_FRAME;
@@ -342,6 +356,10 @@ impl App {
             deadline = Some(deadline.map_or(at, |current| current.min(at)));
         }
         deadline
+    }
+
+    pub(super) fn handle_terminal_escape(&mut self) {
+        self.handle_key(KeyEvent::from(KeyCode::Esc));
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
@@ -1152,8 +1170,8 @@ impl App {
 
     /// 按下位置落在哪个组件的内容区内，返回对应的选区类型和内容坐标。
     fn selection_target(&self, x: u16, y: u16) -> Option<(SelectionKind, SelectionPos)> {
-        if let Some(pos) = content_pos(self.conversation_area, x, y) {
-            let indicator_rows = self.conversation_indicator_rows();
+        if let Some(pos) = selection::rect_pos(self.layout.body, x, y) {
+            let indicator_rows = 0;
             if pos.row < indicator_rows {
                 return None;
             }
@@ -1187,10 +1205,14 @@ impl App {
     fn clamped_selection_pos(&self, kind: SelectionKind, x: u16, y: u16) -> SelectionPos {
         match kind {
             SelectionKind::Conversation => {
-                let pos = clamped_pos(self.conversation_area, self.conversation_rows, x, y);
-                let row = (self.conversation_start
-                    + pos.row.saturating_sub(self.conversation_indicator_rows()))
-                .min(self.conversation_rows.saturating_sub(1));
+                let area = self.layout.body;
+                let pos = SelectionPos {
+                    row: usize::from(y.saturating_sub(area.y))
+                        .min(area.height.saturating_sub(1) as usize),
+                    col: usize::from(x.saturating_sub(area.x)).min(area.width as usize),
+                };
+                let row = (self.conversation_start + pos.row)
+                    .min(self.conversation_rows.saturating_sub(1));
                 SelectionPos { row, col: pos.col }
             }
             SelectionKind::Input => {
@@ -1251,8 +1273,8 @@ impl App {
         if self.conversation.is_empty() || self.conversation_rows == 0 {
             return None;
         }
-        let pos = content_pos(self.conversation_area, x, y)?;
-        let indicator_rows = self.conversation_indicator_rows();
+        let pos = selection::rect_pos(self.layout.body, x, y)?;
+        let indicator_rows = 0;
         if pos.row < indicator_rows {
             return None;
         }

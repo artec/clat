@@ -1,7 +1,8 @@
 //! 着色 Diff 渲染（TUI-OC-03）：为 `edit_file` 预览与 `F6 -> Git` 统一提供
 //! 对齐行号槽与语义着色，保留控制字符显化（`^X`）与严格宽屏/窄屏折行。
 
-use super::{theme, wrap_text};
+mod highlight;
+use super::{syntax::LexState, theme, wrap_text};
 use clat_core::client_ports::presentation::LocaleContext;
 use ratatui::text::{Line, Span};
 
@@ -21,6 +22,7 @@ pub(crate) fn visible_text(text: &str) -> String {
 
 /// 渲染 `edit_file` 的旧/新代码对比：跨两段统一行号槽宽度并按增删角色着色。
 pub(crate) fn render_edit_diff(
+    path: &str,
     old: &str,
     new: &str,
     width: usize,
@@ -30,6 +32,12 @@ pub(crate) fn render_edit_diff(
     let new_lines: Vec<String> = visible_text(new).split('\n').map(str::to_owned).collect();
     let max_line = old_lines.len().max(new_lines.len()).max(1);
     let gutter = digit_width(max_line).max(2);
+    let lang = extension(path);
+    let mut old_marks = vec![Vec::new(); old_lines.len()];
+    let mut new_marks = vec![Vec::new(); new_lines.len()];
+    for (i, (a, b)) in old_lines.iter().zip(&new_lines).enumerate() {
+        (old_marks[i], new_marks[i]) = highlight::changed(a, b, old_lines.len() != new_lines.len());
+    }
     let mut out = Vec::new();
     out.push(Line::from(Span::styled(
         locale.text("tui.preview_old").to_owned(),
@@ -38,6 +46,8 @@ pub(crate) fn render_edit_diff(
     push_numbered_block(
         &mut out,
         &old_lines,
+        &old_marks,
+        lang,
         '-',
         theme::Role::DiffRemoved,
         gutter,
@@ -50,6 +60,8 @@ pub(crate) fn render_edit_diff(
     push_numbered_block(
         &mut out,
         &new_lines,
+        &new_marks,
+        lang,
         '+',
         theme::Role::DiffAdded,
         gutter,
@@ -58,9 +70,18 @@ pub(crate) fn render_edit_diff(
     out
 }
 
+fn extension(path: &str) -> &str {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+}
+#[allow(clippy::too_many_arguments)]
 fn push_numbered_block(
     out: &mut Vec<Line<'static>>,
     logical_lines: &[String],
+    marks: &[Vec<std::ops::Range<usize>>],
+    lang: &str,
     sign: char,
     role: theme::Role,
     gutter: usize,
@@ -69,7 +90,9 @@ fn push_numbered_block(
     let body_width = width.saturating_sub(gutter + 4).max(1);
     let gutter_style = theme::style(theme::Role::DiffGutter);
     let body_style = theme::style(role);
+    let mut lexer = LexState::new(lang);
     for (idx, logical) in logical_lines.iter().enumerate() {
+        let first = out.len();
         let num = idx + 1;
         for (part, wrapped) in wrap_text(logical, body_width).into_iter().enumerate() {
             let gutter_text = if part == 0 {
@@ -87,12 +110,17 @@ fn push_numbered_block(
                 Span::styled(format!("{sign_text}{wrapped}"), body_style),
             ]));
         }
+        highlight::decorate(&mut out[first..], logical, 2, &mut lexer, &marks[idx], sign);
     }
 }
 
 /// 渲染 Git Unified Diff：自动识别标准 unified diff 与未跟踪新文件的全 `+` 补丁，
 /// 统一旧/新双列行号槽宽度并按语义角色着色；其余普通文本回落为纯折行。
-pub(crate) fn render_unified_diff(text: &str, width: usize) -> Vec<Line<'static>> {
+pub(crate) fn render_unified_diff(
+    text: &str,
+    width: usize,
+    locale: LocaleContext,
+) -> Vec<Line<'static>> {
     let normalized = visible_text(text);
     if looks_like_unified_diff(&normalized) {
         let raw_lines: Vec<&str> = normalized.split('\n').collect();
@@ -101,8 +129,55 @@ pub(crate) fn render_unified_diff(text: &str, width: usize) -> Vec<Line<'static>
         let mut out = Vec::new();
         let mut old_no: Option<usize> = None;
         let mut new_no: Option<usize> = None;
-        for raw in raw_lines {
+        let changes = highlight::unified_changes(&raw_lines);
+        let mut old = LexState::new("");
+        let mut new = LexState::new("");
+        let mut lang = "";
+        for (i, raw) in raw_lines.iter().copied().enumerate() {
+            if raw.starts_with("diff --git ") {
+                old_no = None;
+                new_no = None;
+                lang = extension(raw.split_whitespace().last().unwrap_or(""));
+            }
+            if let Some(path) = raw.strip_prefix("+++ ") {
+                lang = extension(path)
+            }
+            if let Some((start, _)) = parse_hunk_header(raw) {
+                if let Some(gap) = old_no
+                    .and_then(|end| start.checked_sub(end))
+                    .filter(|gap| *gap > 0)
+                {
+                    let msg = clat_core::client_ports::presentation::UiMessage::new(
+                        "tui.diff_unchanged_lines",
+                    )
+                    .arg("count", gap);
+                    out.push(Line::from(Span::styled(
+                        format!("  … {}", locale.render(&msg)),
+                        theme::style(theme::Role::Dim),
+                    )));
+                }
+                old = LexState::new(lang);
+                new = LexState::new(lang);
+            }
+            let numbered = old_no.is_some() && !is_file_header(raw);
+            let before = out.len();
             render_unified_line(&mut out, raw, &mut old_no, &mut new_no, col_w, width);
+            if numbered
+                && let Some(sign) = raw.chars().next().filter(|c| matches!(c, '+' | '-' | ' '))
+            {
+                use crate::tui::syntax::SyntaxHighlighter;
+                if sign == ' ' {
+                    old.highlight_line(&raw[1..]);
+                }
+                highlight::decorate(
+                    &mut out[before..],
+                    &raw[1..],
+                    1,
+                    if sign == '-' { &mut old } else { &mut new },
+                    &changes[i],
+                    sign,
+                );
+            }
         }
         return out;
     }
@@ -173,7 +248,7 @@ fn render_unified_line(
     if let Some(rest) = raw.strip_prefix('-')
         && let Some(old) = *old_no
     {
-        *old_no = Some(old + 1);
+        *old_no = Some(old.saturating_add(1));
         push_dual_gutter_line(
             out,
             Some(old),
@@ -187,7 +262,7 @@ fn render_unified_line(
     } else if let Some(rest) = raw.strip_prefix('+')
         && let Some(new) = *new_no
     {
-        *new_no = Some(new + 1);
+        *new_no = Some(new.saturating_add(1));
         push_dual_gutter_line(
             out,
             None,
@@ -201,8 +276,8 @@ fn render_unified_line(
     } else if let Some(rest) = raw.strip_prefix(' ')
         && let (Some(old), Some(new)) = (*old_no, *new_no)
     {
-        *old_no = Some(old + 1);
-        *new_no = Some(new + 1);
+        *old_no = Some(old.saturating_add(1));
+        *new_no = Some(new.saturating_add(1));
         push_dual_gutter_line(
             out,
             Some(old),
@@ -314,13 +389,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn diff_intraline_emphasis_marks_only_changed_tokens_without_dropping_text() {
+        let old = "let x = foo(1);";
+        let new = "let x = bar(1);";
+        let patch = format!("diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-{old}\n+{new}");
+        let p = theme::current();
+        for lines in [
+            render_edit_diff("a.rs", old, new, 80, LocaleContext::default()),
+            render_unified_diff(&patch, 80, LocaleContext::default()),
+        ] {
+            for (body, word, bg, emphasis) in [
+                (old, "foo", p.diff_delete_bg, p.diff_delete_emph),
+                (new, "bar", p.diff_insert_bg, p.diff_insert_emph),
+            ] {
+                let row = lines
+                    .iter()
+                    .find(|row| row.to_string().ends_with(body))
+                    .unwrap();
+                let marked = row
+                    .spans
+                    .iter()
+                    .filter(|s| s.style.bg == Some(emphasis))
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>();
+                assert_eq!(marked, word);
+                assert!(
+                    row.spans
+                        .iter()
+                        .filter(|s| s.content.contains("let") || s.content.contains("(1)"))
+                        .all(|s| s.style.bg == Some(bg))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diff_multi_hunk_renders_unchanged_line_gap_summary() {
+        let patch = "@@ -1 +1 @@\n-old\n+new\n@@ -17 +17 @@\n next";
+        let rows = render_unified_diff(patch, 80, LocaleContext::default());
+        let gap = rows
+            .iter()
+            .position(|r| r.to_string().contains("15 unchanged lines"))
+            .unwrap();
+        assert!(rows[gap - 1].to_string().ends_with("+new"));
+        assert!(rows[gap + 1].to_string().starts_with("@@ -17"));
+    }
+
+    #[test]
     fn edit_diff_aligns_gutters_colors_added_and_removed_and_exposes_controls() {
         let old = (1..=10)
             .map(|i| format!("old line {i}\x07"))
             .collect::<Vec<_>>()
             .join("\n");
         let new = "new line 1\nnew line 2";
-        let lines = render_edit_diff(&old, new, 80, LocaleContext::default());
+        let lines = render_edit_diff("file.rs", &old, new, 80, LocaleContext::default());
 
         let removed = lines
             .iter()
@@ -363,7 +485,7 @@ mod tests {
             "+added1\n",
             "+added2\n",
         );
-        let lines = render_unified_diff(patch, 80);
+        let lines = render_unified_diff(patch, 80, LocaleContext::default());
         // 第二个 hunk 达到三位数行号（100），首个 hunk 也应按 3 列对齐。
         let first_del = lines
             .iter()
@@ -396,7 +518,7 @@ mod tests {
 
     #[test]
     fn non_diff_detail_falls_back_to_plain_wrapping() {
-        let lines = render_unified_diff("commit abcdef\n\nFix bug", 40);
+        let lines = render_unified_diff("commit abcdef\n\nFix bug", 40, LocaleContext::default());
         assert_eq!(lines[0].to_string(), "commit abcdef");
         assert_eq!(lines[2].to_string(), "Fix bug");
     }
@@ -404,7 +526,7 @@ mod tests {
     #[test]
     fn untracked_plus_only_patch_renders_line_numbers_and_added_style() {
         let patch = "+fn alpha() {}\n+fn beta() {}\n++++literal pluses\n";
-        let lines = render_unified_diff(patch, 80);
+        let lines = render_unified_diff(patch, 80, LocaleContext::default());
         assert_eq!(lines.len(), 3);
         assert!(lines[0].to_string().starts_with("    1 +fn alpha() {}"));
         assert!(lines[1].to_string().starts_with("    2 +fn beta() {}"));

@@ -47,6 +47,8 @@ The preset catalog configures the OpenAI-compatible adapter:
 | Kimi K3.1 Pro Highspeed · Kimi Coding Plan | `k3.1-pro-highspeed` | 1M | 128K | `high` |
 | Kimi K3 Coding Plan | `k3` | 1M | 128K | `high` |
 | Kimi for Coding · Kimi Coding Plan | `kimi-for-coding` | 1M | 128K | `high` |
+| MiniMax M4 · MiniMax M Plan | `minimax-m4` | 1M | 256K | `high` |
+| MiniMax M3.1 Flash · MiniMax M Plan | `minimax-m3.1-flash` | 1M | 512K | `high` |
 | Qwen4 Max Token Plan | `qwen4-max` | 1M | 128K | `medium` |
 | Qwen3.8 Max Token Plan | `qwen3.8-max` | 1M | 128K | `medium` |
 | Qwen3.8 Flash Token Plan | `qwen3.8-flash` | 1M | 128K | `medium` |
@@ -75,6 +77,14 @@ The preset catalog configures the OpenAI-compatible adapter:
 | GPT-6 Luna · OpenCode Go | `opencode-gpt-6-luna` | 1.05M | 128K | `medium` |
 | Gemini 4 Argon · OpenCode Go | `opencode-gemini-4-argon` | 1M | 64K | `medium` |
 | Grok 4.7 · OpenCode Go | `opencode-grok-4.7` | 500K | 256K | `medium` |
+| Doubao Seed 2.1 Pro · VA Coding Plan | `va-doubao-seed-2.1-pro` | 1M | 256K | `high` |
+| Doubao Seed 2.1 Lite · VA Coding Plan | `va-doubao-seed-2.1-lite` | 1M | 256K | `high` |
+| GLM 5.3 · VA Coding Plan | `va-glm-5.3` | 1M | 128K | `high` |
+| GLM 5.3 Flash · VA Coding Plan | `va-glm-5.3-flash` | 1M | 128K | `high` |
+| DeepSeek V4.1 Flash · VA Coding Plan | `va-deepseek-v4.1-flash` | 1M | 384K | `high` |
+| DeepSeek V4.0 Pro · VA Coding Plan | `va-deepseek-v4-pro` | 1M | 384K | `high` |
+| Kimi K3.1 Pro · VA Coding Plan | `va-kimi-k3.1-pro` | 1M | 128K | `high` |
+| Kimi K2.8 Preview · VA Coding Plan | `va-kimi-k2.8-preview` | 1M | 128K | — (no thinking) |
 
 Vision capability is hardcoded per preset, never probed at runtime: the
 vendor-declared
@@ -92,7 +102,13 @@ OpenCode Go vision routes (`opencode-deepseek-v4.1-flash`,
 `opencode-kimi-k3.1-pro`, `opencode-kimi-k3`, `opencode-glm-5.3-flash`,
 `opencode-qwen4-max`, `opencode-minimax-m3`, `opencode-claude-haiku-5-5`,
 `opencode-gpt-6-luna`, `opencode-gemini-4-argon`, `opencode-grok-4.7`)
-follow the gateway's own `/v1/models` metadata snapshot. The vendor-declared
+follow the gateway's own `/v1/models` metadata snapshot — and the six
+VA Coding Plan vision routes (`va-doubao-seed-2.1-pro`,
+`va-doubao-seed-2.1-lite`, `va-glm-5.3-flash`, `va-deepseek-v4.1-flash`,
+`va-kimi-k3.1-pro`, `va-kimi-k2.8-preview`) follow the plan's official
+supported-models table (input-modality column, 2026-12-03), as do the two
+MiniMax M Plan routes (`minimax-m4`, `minimax-m3.1-flash`; official
+multimodal declarations plus the documented `image_url` examples). The vendor-declared
 visual presets
 use a conservative per-request policy of eight images, at most 4 MiB per image;
 custom profiles default to the same limits once image input has been enabled
@@ -586,15 +602,154 @@ quota item with its reset time when the gateway reports one
 (`resetsAt` as ISO text or epoch milliseconds); missing reset times stay
 absent rather than invented.
 
+### VA Coding Plan
+
+Eight presets ride the Volcengine Ark Coding Plan subscription gateway
+`https://ark.cn-beijing.volces.com/api/coding/v3` (owner mandate,
+2026-12-03). The vendor label is the owner-mandated short form
+**VA Coding Plan**; preset ids carry a `va-` prefix because gateway model
+ids collide with the direct, Bailian-hosted and Hy-gateway presets
+(`glm-5.3`, `deepseek-v4-pro`, …) — the `model` field still uses the raw
+plan model id. The official docs are explicit that the pay-as-you-go
+`/api/v3` base URL on the same domain does **not** consume the plan
+allowance and would bill separately, so the presets pin the coding leg;
+the Anthropic-protocol leg `/api/coding` is not used by CLAT.
+
+The roster follows the official supported-models table and owner rulings:
+Doubao contributes exactly the flagship/light pair (`doubao-seed-2.1-pro`
+/ `doubao-seed-2.1-lite`); `glm-5.4` is deliberately absent (owner
+ruling); the same owner order retired `deepseek-v4.1-flash-economy` and
+`deepseek-v4-flash` (2026-12-03), leaving the DeepSeek pair
+`deepseek-v4.1-flash` + `deepseek-v4-pro`; `kimi-k3` is marked
+"即将下线" (decommissioning) and stays out;
+**no MiniMax preset exists** because `minimax-m3` began decommissioning
+on 2026-10-19 and the current plan table lists no MiniMax model;
+`ark-code-latest` (the console-switched Auto alias) and the embedding
+model are not presetted. Context/output values come from the plan table's
+K notation read as binary KiB — cross-checked by the output limits that
+match each vendor's own documentation (384K = 393,216 for DeepSeek,
+128K = 131,072 for GLM/Kimi) — so 1024K windows pin 1,048,576 and the
+Doubao pair pins 262,144 output. Kimi K3.1 Pro's advertised 1024K maximum
+output equals the whole window and is therefore not pinnable (the same
+capacity-budget rule as the OpenCode 1M/1M gateways); it pins the Kimi
+family value 131,072.
+
+Reasoning effort is a top-level `reasoning_effort` following the
+platform's per-model effort tables (all values are accepted and normalized
+per an official mapping table): every preset pins `high` — the official
+default for the Doubao 2.1 and DeepSeek lines, and the middle tier for
+the max-default GLM/Kimi rows (the same pin-middle policy as the direct
+presets). No `thinking` object is sent: the plan serves thinking-on
+defaults per family and the Kimi rows officially "do not use the thinking
+parameter". `kimi-k2.8-preview` has no thinking at all (no row in the
+effort table; Kimi's own K2.8 Preview is the non-thinking tier), so it
+sends no effort parameter. The Shift+Tab ladder is per model: Doubao 2.1
+offers Low/High (its table maps `max` back to `high`, so Max would be a
+no-op lie and is withheld), GLM/DeepSeek/Kimi K3.1 Pro offer all three
+levels, and unknown `volces.com` models get no ladder. Streaming usage is
+requested with `stream_options.include_usage`; the two DeepSeek V4.1
+Flash snapshots ignore the switch and return usage on their
+`finish_reason` chunk instead (officially documented), and
+`usage.prompt_tokens_details.cached_tokens` feeds the status-bar cache
+percentage.
+
+The Lite and Pro plans share one model table (quota and TPM differ), so
+no preset carries a plan-tier gate. `ModelVendor::Volcengine` owns one
+API-key memory slot. All eight presets send CLAT's own identity User-Agent
+`clat/<version>` (owner ruling 2026-12-04, same ruling as MiniMax): the
+console's usage source attribution reads the request User-Agent, and CLAT
+identifies itself by its own name — no UA whitelist is enforced (verified
+2026-12-03: the official tool-config pages carry no UA item), and a custom
+User-Agent in Extra Headers still wins. The vendor is deliberately **not**
+registered in
+the five-hour-limit activation catalog: the plan does have 5-hour/weekly/
+monthly windows, but its quota query lives on Volcengine's control-plane
+API (`ark.cn-beijing.volcengineapi.com`), which only accepts account
+Access Key (AK/SK) HMAC-SHA256 request signing — the Coding Plan API key
+used for inference cannot read it (official [Base URL and
+authentication](https://docs.volcengine.com/docs/ark/base-url-and-authentication)
+policy; the quota path of the data plane does not exist). This is the same
+"only account-level credentials can read quota" family as Tencent Hy, so
+wiring it would mean collecting AK/SK through **Settings →
+Authorizations** plus a Volcengine V4 signer — pending an owner decision;
+registering a target without a quota provider would produce a dead
+activation entry.
+
+**Terms-of-use note**: the plan overview states the allowance is valid
+only inside supported AI coding tools and that using the plan Base URL and
+API Key elsewhere may be treated as abuse. CLAT is a local coding agent of
+the same class as the officially listed tools (Claude Code, OpenCode,
+Cline, …); the integration was explicitly confirmed by the owner on
+2026-12-03. See the
+[official Coding Plan overview](https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview).
+
+### MiniMax M Plan
+
+Two presets ride the MiniMax M Plan subscription gateway, mirroring the GLM
+Coding Plan **dual-entry** model: one preset table, two official
+OpenAI-compatible entries that each issue their own key —
+`https://api.minimax.cn/v1` (China, default) and `https://api.minimax.io/v1`
+(international). **Settings → Models** shows a cn/io entry radio exactly like
+the GLM bigmodel/zai one; the choice is remembered per vendor, survives model
+changes and restarts, and each entry keeps its own API-key memory slot
+(`MiniMax` / `MiniMaxIo`). The subscription key does not work on the
+pay-as-you-go API and vice versa.
+
+The language-model roster is `MiniMax-M4` (flagship) and
+`MiniMax-M3.1-Flash` (light tier, also M4's utility companion). The official
+FAQ (2026-12-03) states all four plan tiers — Go/Explore/Build/Scale —
+include both language models; tiers differ only in quota multiples, video
+model access (out of CLAT's scope) and window semantics, so no preset carries
+a plan gate and there is no tier selector. Both models declare native
+multimodal input with documented `image_url` examples, so the presets carry
+the officially-declared vision matrix. Context is the officially documented
+1,000,000 for both; output pins the API reference ceilings — 262,144 for M4
+and 524,288 for M3.1-Flash (their 131,072 recommendation is guidance, not a
+limit).
+
+Reasoning is a top-level `reasoning_effort` with the official enum
+low/medium/high/xhigh/max (default max); thinking cannot be disabled —
+`none` and `thinking: {"type":"disabled"}` both return 400 — and the
+`reasoning_split` output-format switch is not sent. CLAT's Low/High/Max
+levels are all native enum values, so Shift+Tab maps them directly with no
+per-model branches. Presets pin `high` (the pin-middle policy for a
+max-default vendor). Streaming usage is requested with
+`stream_options.include_usage` and `usage.prompt_tokens_details.cached_tokens`
+feeds the status-bar cache percentage. `temperature`/`top_p` are server-fixed
+and left unset.
+
+Quota (2026-12-04): the official FAQ's third method — `GET
+/v1/token_plan/remains` with the plan's own Bearer API key — is wired as the
+vendor's direct allowance source (cn and io entries each read their own
+entry host; `www.minimax.cn` / `www.minimax.io` in the FAQ answer the same
+path as the `api.` hosts). The response's `model_remains[]` rows carry a
+5-hour (`current_interval_*`) and a weekly (`current_weekly_*`) window;
+`*_remaining_percent` is read as authoritative when present, otherwise
+`*_usage_count` follows the official CLI's no-percent default
+(remaining-count reading), `*_status` 2 marks exhaustion and 3 an unlimited/
+absent bucket, and `weekly_boost_permille` scales the weekly percentage per
+the official display math. Windows reset times come from the absolute
+`end_time`/`weekly_end_time` (epoch ms). With a readable quota source the
+vendor is registered in the five-hour activation catalog with one target per
+entry (`minimax:cn` / `minimax:io`, GLM bigmodel/zai semantics), resolving
+`minimax-m3.1-flash` as the light activation model. Both presets send CLAT's
+own identity User-Agent `clat/<version>` (owner ruling 2026-12-04): the
+console's subscription-usage **Source** column derives from the request
+User-Agent — the official CLI sends `mmx-cli/<version>` — so CLAT traffic
+carries its own name instead of a blank source; a custom User-Agent in Extra
+Headers still wins. See the
+[official M Plan overview](https://platform.minimax.cn/docs/m-plan/intro)
+(China) and [minimax.io](https://www.minimax.io/m-plan) (international).
+
 ## Reasoning control
 
 `ThinkingLevel` is provider-aware:
 
-| CLAT level | DeepSeek / GLM / Kimi | Qwen | Tencent Hy | OpenCode Go |
-|---|---|---|---|---|
-| Low | `low` | `low` | — | `low` |
-| High | `high` | `medium` | — | `high` |
-| Max | `max` | `xhigh` | — | `max` |
+| CLAT level | DeepSeek / GLM / Kimi | Qwen | Tencent Hy | OpenCode Go | Volcengine (VA) | MiniMax M Plan |
+|---|---|---|---|---|---|---|
+| Low | `low` | `low` | — | `low` | `low` | `low` |
+| High | `high` | `medium` | — | `high` | `high` | `high` |
+| Max | `max` | `xhigh` | — | `max` | `max` | `max` |
 
 Tencent Hy exposes no effective reasoning control (see above); the ladder is
 empty, `Shift+Tab` has no effect on that vendor, and the title bar shows
@@ -605,6 +760,12 @@ ladder is narrowed per model from the gateway's effort arrays (see the
 OpenCode Go section): models without `max` never offer Max, Kimi K3 offers
 only Max, and a saved out-of-ladder level is not sent — the preset pin goes
 out instead.
+
+On VA Coding Plan the same applies with the platform's official per-model
+normalization table (see the VA Coding Plan section): the Doubao 2.1 pair
+stops at High because the gateway maps `max` back to `high`, Kimi K2.8
+Preview and unknown `volces.com` models have no ladder, and the gateway
+accepts all effort spellings and normalizes them per model.
 
 Known endpoint domains receive this mapping even for a custom profile. Unknown
 domains do not receive an inferred field. The raw Extra Body remains the
@@ -762,6 +923,8 @@ secondary sources are recorded rather than silently followed.
 | Kimi Coding Plan (`k3.1-pro`, `kimi-for-coding`) | Kimi Code docs [model configuration](https://www.kimi.com/code/docs/kimi-code/models.html), re-checked 2026-11-21 (the Coding model table now lives here; previously platform.kimi.com docs, first fetched 2026-11-03) |
 | Hy Token Plan (`hy4`, `hy4-flash`) | TokenHub plan/calling guides (2026-11-04/11-07 updates) behind the [TokenHub console](https://console.cloud.tencent.com/tokenhub/tokenplan), plus the TC-0 live probe (`docs/research/tc0-probe/`) |
 | OpenCode Go (12 presets) | The gateway's own public `GET https://opencode.ai/inference/go/v1/models` — snapshots 2026-11-18 and 2026-11-19 (zero drift between them); [console docs](https://opencode.ai/docs/console/go) for policy |
+| MiniMax M Plan (2 presets) | MiniMax [M Plan overview](https://platform.minimax.cn/docs/m-plan/intro) + FAQ (tier check; quota-query method three `GET /v1/token_plan/remains` with response semantics cross-checked against the official CLI's `resolveQuotaCounts`/quota fixtures, 2026-12-04), the [Chat Completions API reference](https://platform.minimaxi.com/docs/api-reference/text-chat-openai.md) (effort enum, output ceilings, stream usage, `image_url`) and the tool-config pages for both entries (api.minimax.cn / api.minimax.io) — checked 2026-12-03/04 |
+| VA Coding Plan (8 presets) | Volcengine Ark [Coding Plan overview](https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview) (supported-models table), [feature release](https://docs.volcengine.com/docs/ark/coding-plan-personal-feature-release) (roster rotation, checked through the 2026-11-25 entry), the [deep-thinking guide](https://docs.volcengine.com/docs/ark/deep-thinking) (per-model effort tables) and the tool-config pages for the OpenAI-compatible base URL — all checked 2026-12-03 |
 
 Two cross-check databases confirm or challenge the pins and are consulted
 when a value changes:
