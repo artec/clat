@@ -145,3 +145,47 @@ fn navigation_directory_listing_is_bounded_and_keeps_private_and_path_fences() {
     }
     crate::test_support::cleanup_tree(&root);
 }
+
+#[test]
+fn search_supports_fuzzy_subsequence_while_ranking_exact_substrings_first() {
+    let (root, browser) = fixture();
+    std::fs::create_dir_all(root.join("src/tui")).unwrap();
+    std::fs::write(root.join("src/tui/markdown.rs"), "// md").unwrap();
+    std::fs::write(root.join("src/tui/model_data.rs"), "// data").unwrap();
+    std::fs::write(root.join("src/tui/.env.local"), "SECRET=1").unwrap();
+
+    // 模糊子序列 "stmd" 命中 src/tui/markdown.rs，且不泄出敏感文件 .env.local。
+    let fuzzy = browser.search("stmd").unwrap();
+    let fuzzy_paths: Vec<&str> = fuzzy["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        fuzzy_paths.contains(&"src/tui/markdown.rs"),
+        "fuzzy subsequence must match src/tui/markdown.rs: {fuzzy_paths:?}"
+    );
+    assert!(!fuzzy_paths.iter().any(|p| p.contains(".env")));
+
+    // 精确子串 "mark" 排名必在首位。
+    let exact = browser.search("mark").unwrap();
+    assert_eq!(exact["paths"][0], "src/tui/markdown.rs");
+
+    // 长查询下完整子串命中必须始终高于模糊子序列（防止累积加分反超）。
+    std::fs::write(root.join("abcdefghijklmnopqrstuv.rs"), "// exact").unwrap();
+    std::fs::write(root.join("abcdefghijklmnopqrstu-v.rs"), "// fuzzy").unwrap();
+    let long = browser.search("abcdefghijklmnopqrstuv").unwrap();
+    let long_paths: Vec<&str> = long["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(
+        long_paths.first().copied(),
+        Some("abcdefghijklmnopqrstuv.rs"),
+        "exact substring must outrank fuzzy match even on long queries: {long_paths:?}"
+    );
+    crate::test_support::cleanup_tree(&root);
+}

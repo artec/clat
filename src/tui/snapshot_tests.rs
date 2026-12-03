@@ -2368,6 +2368,8 @@ fn popup_left_border_survives_wide_glyphs_from_the_layer_below() {
         },
         decision_tx,
     }));
+    // 切换至全屏居中审阅弹窗（84% 宽居中几何，TUI-OC-07），验证宽字符边框保护。
+    harness.key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
     harness.project(); // 第 2 帧：弹窗出现，边框更新必须穿透 diff
     let buffer = harness.terminal.backend().buffer();
     // 80 列终端、84% 弹窗（快照几何）：左边框 6，右边框 73。
@@ -2773,6 +2775,53 @@ fn permission_dialog_scrolling_reaches_the_last_argument_line() {
         screen.contains("Enter / y — allow"),
         "paging to the bottom must expose the actions footer inside the dialog"
     );
+}
+
+#[test]
+fn permission_dialog_revokes_review_when_resize_hides_arguments() {
+    use super::{PermissionDecision, PermissionMode};
+
+    let mut harness = Harness::trusted("perm-reviewed-then-shrunk", 80, 40);
+    let (decision_tx, decision_rx) = mpsc::channel();
+    harness.event(UiEvent::Worker(WorkerMessage::PermissionRequest {
+        request: PermissionRequest {
+            tool: "write_file".into(),
+            effect: ToolEffect::Write,
+            reason: "writes a file".into(),
+            arguments: json!({"path": "review.txt", "content": "review me\n"}),
+            call_id: "call-reviewed-then-shrunk".into(),
+        },
+        decision_tx,
+    }));
+    harness.draw();
+    let pending = harness.app.pending_permission.as_mut().expect("approval");
+    assert!(
+        pending.reviewed_to_end,
+        "wide viewport must unlock approval"
+    );
+    pending.escalations = vec![PermissionMode::ProjectWrite, PermissionMode::FullAccess];
+
+    harness.terminal = Terminal::new(TestBackend::new(10, 8)).expect("small terminal");
+    harness.draw();
+    let pending = harness.app.pending_permission.as_ref().expect("approval");
+    assert_eq!(pending.argument_page_size, 0);
+    assert_eq!(pending.reviewed_through, 0);
+    assert!(!pending.reviewed_to_end);
+    for key in [KeyCode::Enter, KeyCode::Char('w'), KeyCode::Char('f')] {
+        harness.key(key);
+        assert!(matches!(
+            decision_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    harness.terminal = Terminal::new(TestBackend::new(80, 40)).expect("wide terminal");
+    harness.draw();
+    harness.key(KeyCode::Enter);
+    assert!(matches!(
+        decision_rx.try_recv(),
+        Ok(PermissionDecision::Allow)
+    ));
 }
 
 #[test]
@@ -5642,17 +5691,19 @@ fn next_turn_tui_keys_render_recall_and_automatic_dispatch() {
     };
     assert!(harness.app.start_run("first task".into(), Vec::new()));
     gate.wait_entered();
-    harness.app.input.insert_str("second task");
+    let queued = "second task\n2\n3\n4\n5\n6\n7\n8";
+    harness.event(UiEvent::Terminal(Event::Paste(queued.into())));
+    assert_ne!(harness.app.input.text(), queued);
     harness.key_with_modifiers(KeyCode::Char('q'), KeyModifiers::CONTROL);
     assert_eq!(harness.app.input.text(), "");
     assert_eq!(
         harness.app.application.as_ref().unwrap().next_turn_queue()[0].text,
-        "second task"
+        queued
     );
     assert!(harness.draw_projection().contains("Next 1: second task"));
     harness.app.input.insert_str("still editing");
     harness.key_with_modifiers(KeyCode::Char('q'), KeyModifiers::ALT);
-    assert_eq!(harness.app.input.text(), "second task\nstill editing");
+    assert_eq!(harness.app.input.text(), format!("{queued}\nstill editing"));
     harness.app.input.take();
     harness.app.input.insert_str("second task");
     harness.key_with_modifiers(KeyCode::Char('q'), KeyModifiers::CONTROL);
@@ -5997,6 +6048,164 @@ fn p0_alt_c_copies_latest_assistant_reply_when_no_selection_exists() {
     let bytes = CLIPBOARD_BYTES.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
     let expected = crate::tui::selection::osc52_copy_bytes("copyable answer").unwrap();
     assert_eq!(bytes, expected);
+}
+
+#[test]
+fn p1_permission_inline_dock_queues_requests_allows_conversation_scroll_and_reject_feedback() {
+    let mut harness = Harness::trusted("p1-inline-dock", 80, 24);
+    for idx in 1..=12 {
+        harness
+            .app
+            .conversation
+            .push_user(format!("context line {idx}"));
+    }
+    let (tx1, rx1) = mpsc::channel();
+    let (tx2, rx2) = mpsc::channel();
+    harness.event(UiEvent::Worker(WorkerMessage::PermissionRequest {
+        request: PermissionRequest {
+            tool: "write_file".into(),
+            effect: ToolEffect::Write,
+            reason: "first write".into(),
+            arguments: json!({"path": "a.rs", "content": "fn a() {}\n"}),
+            call_id: "call-1".into(),
+        },
+        decision_tx: tx1,
+    }));
+    // 第二个审批请求到达时必须排队，绝不顶替当前正在审阅的 call-1。
+    harness.event(UiEvent::Worker(WorkerMessage::PermissionRequest {
+        request: PermissionRequest {
+            tool: "write_file".into(),
+            effect: ToolEffect::Write,
+            reason: "second write".into(),
+            arguments: json!({"path": "b.rs", "content": "fn b() {}\n"}),
+            call_id: "call-2".into(),
+        },
+        decision_tx: tx2,
+    }));
+    assert_eq!(harness.app.permission_queue_len(), 2);
+    assert_eq!(
+        harness
+            .app
+            .pending_permission
+            .as_ref()
+            .unwrap()
+            .request
+            .call_id,
+        "call-1"
+    );
+
+    let docked = harness.draw_projection();
+    assert!(
+        docked.contains("Queue 1/2"),
+        "queue badge expected: {docked}"
+    );
+    assert!(
+        docked.contains("Ctrl+F fullscreen"),
+        "fullscreen hint expected: {docked}"
+    );
+    // 底部 Inline Dock 不铺全屏 DIM：上方对话区首行无 DIM 压暗。
+    let conv_row = harness.app.conversation_area.y + 1;
+    let buf = harness.terminal.backend().buffer();
+    assert!(
+        !buf[(2, conv_row)]
+            .modifier
+            .contains(ratatui::style::Modifier::DIM),
+        "inline dock must not dim the conversation above"
+    );
+
+    // 上方对话区仍支持鼠标滚轮自由滚动核对上下文。
+    let before_scroll = harness.app.conversation_scroll_from_bottom;
+    harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: harness.app.conversation_area.x + 4,
+        row: harness.app.conversation_area.y + 2,
+        modifiers: KeyModifiers::NONE,
+    })));
+    assert!(harness.app.conversation_scroll_from_bottom > before_scroll);
+
+    // 按 r 输入自定义拒绝理由并回车：call-1 收到自定义 reason，同时队列推进至 call-2。
+    harness.key(KeyCode::Char('r'));
+    for ch in "use edit_file instead".chars() {
+        harness.key(KeyCode::Char(ch));
+    }
+    harness.key(KeyCode::Enter);
+    assert!(matches!(
+        rx1.try_recv(),
+        Ok(crate::PermissionDecision::Deny { reason }) if reason == "use edit_file instead"
+    ));
+    assert_eq!(
+        harness
+            .app
+            .pending_permission
+            .as_ref()
+            .unwrap()
+            .request
+            .call_id,
+        "call-2"
+    );
+    assert_eq!(harness.app.permission_queue_len(), 1);
+
+    // Ctrl+F 切换全屏居中审阅后再 Esc 拒绝 call-2。
+    harness.key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
+    assert!(harness.app.pending_permission.as_ref().unwrap().fullscreen);
+    let full = harness.draw_projection();
+    assert!(
+        full.contains("Ctrl+F dock"),
+        "dock toggle hint expected: {full}"
+    );
+    harness.key(KeyCode::Esc);
+    assert!(matches!(
+        rx2.try_recv(),
+        Ok(crate::PermissionDecision::Deny { .. })
+    ));
+    assert!(harness.app.pending_permission.is_none());
+}
+
+#[test]
+fn p1_at_file_picker_replaces_only_mention_token_and_external_editor_roundtrips() {
+    let mut harness = Harness::trusted("p1-at-and-editor", 80, 24);
+    std::fs::create_dir_all(harness.project_root.join("src/tui")).unwrap();
+    std::fs::write(
+        harness.project_root.join("src/tui/markdown.rs"),
+        "// markdown",
+    )
+    .unwrap();
+
+    // 行内 `@stmd#L1-L20` 模糊命中 src/tui/markdown.rs，Tab 仅替换 @token 保留前后文与行号尾缀。
+    for ch in "review @stmd#L1-L20".chars() {
+        harness.key(KeyCode::Char(ch));
+    }
+    assert!(harness.app.p1.file_picker.open);
+    assert_eq!(
+        harness
+            .app
+            .p1
+            .file_picker
+            .candidates
+            .first()
+            .map(String::as_str),
+        Some("src/tui/markdown.rs")
+    );
+    harness.key(KeyCode::Tab);
+    assert!(!harness.app.p1.file_picker.open);
+    assert_eq!(
+        harness.app.input.text(),
+        "review @src/tui/markdown.rs#L1-L20 "
+    );
+
+    // Alt+E 请求外呼外部编辑器，回填结果支持 Ctrl+Z 撤回。
+    harness.key_with_modifiers(KeyCode::Char('e'), KeyModifiers::ALT);
+    assert!(harness.app.p1.pending_external_editor);
+    harness.app.p1.pending_external_editor = false;
+    harness
+        .app
+        .apply_external_editor_result(Ok(Some("edited in vim".into())));
+    assert_eq!(harness.app.input.text(), "edited in vim");
+    harness.key_with_modifiers(KeyCode::Char('z'), KeyModifiers::CONTROL);
+    assert_eq!(
+        harness.app.input.text(),
+        "review @src/tui/markdown.rs#L1-L20 "
+    );
 }
 
 // Visual baselines are explicitly opt-in, independent of --all-features.

@@ -89,7 +89,11 @@ impl Plugin for DefaultPromptPlugin {
                  authority. Apply project instructions within their scope, with direct user instructions \
                  taking precedence. Use routine host context silently. Give progress updates when there \
                  is a meaningful finding, decision, or blocker. Lead the final reply with the result \
-                 and accurately report verification, failures, and unfinished work.",
+                 and accurately report verification, failures, and unfinished work.\n\n\
+                 When the user entrusts you with important work, it is because they trust you. Live up \
+                 to that trust. Do not do the work carelessly, and do not look for the easy way. Every \
+                 exchange and every task is a chance to show what you can do. You can do excellent work, \
+                 so do not settle for the minimum.",
             )
             .map_err(|error| PluginError::new(error.to_string()))?;
         context.defer(move || {
@@ -159,5 +163,9 @@ mod tests {
         assert!(!without_links.contains("[macOS implementation]"));
         assert!(!without_links.contains("[Local preview]"));
         assert!(without_links.starts_with("You are CLAT"));
+        assert!(without_links.contains(
+            "When the user entrusts you with important work, it is because they trust you."
+        ));
+        assert!(without_links.contains("do not settle for the minimum"));
     }
 }

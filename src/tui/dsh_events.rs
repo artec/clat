@@ -1187,22 +1187,40 @@ impl App {
 
     /// 单条会话事件的完整归约（session 归属与暂存Redirect由调用方完成）。
     fn dsh_reduce_session_event(&mut self, session_id: &str, event: SessionEvent) {
-        let Some(dsh) = self.dsh.as_mut() else {
+        if self.dsh.is_none() {
             return;
+        }
+        if dsh_event_produced_output(&event) {
+            self.p1.early_abort.mark_output();
+        }
+        let (ring_bell, early_abort_restore) = self.dsh_reduce_event_metadata(session_id, &event);
+        self.dsh_reduce_event_phase_and_transcript(&event);
+        if let Some(was_cancel) = early_abort_restore {
+            self.restore_early_aborted_prompt(was_cancel);
+        }
+        if ring_bell {
+            self.notify();
+        }
+    }
+
+    fn dsh_reduce_event_metadata(
+        &mut self,
+        session_id: &str,
+        event: &SessionEvent,
+    ) -> (bool, Option<bool>) {
+        let Some(dsh) = self.dsh.as_mut() else {
+            return (false, None);
         };
-        // turn 结束的铃（见 turn/end 拦截）——推迟到 dsh 借用结束后落。
         let mut ring_bell = false;
-        // INV-D8：未知非 ignorable 类型计数 + 可见提示，绝不静默。
-        if event_vocabulary_violation(session_id, &event).is_some() {
+        let mut early_abort_restore = None;
+        if event_vocabulary_violation(session_id, event).is_some() {
             dsh.unknown_events += 1;
         }
-        // INV-D5：间隙 → 拉历史补齐。
-        if dsh.transcript.gap_before(&event).is_some() {
+        if dsh.transcript.gap_before(event).is_some() {
             dsh.send_task(DshTask::History {
                 session: session_id.to_owned(),
             });
         }
-        // 投影拦截（§3：先拦，title 不进转录）。
         match event.event_type.as_str() {
             "session/title" => {
                 if let Some(title) = event.data.get("title").and_then(Value::as_str) {
@@ -1223,18 +1241,16 @@ impl App {
                 self.running = false;
                 self.phases.finish();
                 dsh.pending_round_start = None;
-                // 铃（2026-08-24 负责人 dogfood：dsh 模式此前 turn 结束
-                // 不响——本地 run 结束响、dsh 只有审批/问答弹框响，后台
-                // 等待落空）。aborted = 用户主动取消，同本地语义不响；
-                // completed/error/max-tokens/blocked 都响（B-1 的焦点
-                // 三态在 notify 内统一裁决）。实际鸣响推迟到函数末尾
-                //（notify 需 &self，与 dsh 的借用互斥）。
+                let was_user_cancel = std::mem::take(&mut self.cancel_requested);
                 let kind = event
                     .data
                     .get("reason")
                     .and_then(|reason| reason.get("kind"))
                     .and_then(Value::as_str);
-                if kind != Some("aborted") {
+                if kind == Some("aborted") {
+                    early_abort_restore = Some(was_user_cancel);
+                } else {
+                    self.p1.early_abort.clear();
                     ring_bell = true;
                 }
             }
@@ -1243,24 +1259,25 @@ impl App {
                     dsh.preset = Some(mode.to_owned());
                 }
             }
-            "request/context" => {
-                dsh.apply_request_context(&event);
-            }
-            "request/header" => {
-                dsh.apply_request_header(&event);
-            }
+            "request/context" => dsh.apply_request_context(event),
+            "request/header" => dsh.apply_request_header(event),
             _ => {}
         }
-        // phase 派生（§2.4：chunk type 词汇以事件目录为准——text-delta
-        // / reasoning-delta；未知 type 维持当前 phase）。
+        (ring_bell, early_abort_restore)
+    }
+
+    fn dsh_reduce_event_phase_and_transcript(&mut self, event: &SessionEvent) {
+        let Some(dsh) = self.dsh.as_mut() else {
+            return;
+        };
         match event.event_type.as_str() {
             "assistant/chunk" => {
-                let chunk_type = event
+                match event
                     .data
                     .get("chunk")
                     .and_then(|chunk| chunk.get("type"))
-                    .and_then(Value::as_str);
-                match chunk_type {
+                    .and_then(Value::as_str)
+                {
                     Some("text-delta") => self.phases.advance(Phase::Responding),
                     Some("reasoning-delta") => self.phases.advance(Phase::Thinking),
                     _ => {}
@@ -1269,14 +1286,13 @@ impl App {
             "tool/call" => self.phases.advance(Phase::ExecutingTools),
             _ => {}
         }
-        // usage 投影（assistant/message 的 usage 字段）。
         if event.event_type == "assistant/message"
             && let Some(usage) = event.data.get("usage")
         {
             dsh.usage.observe(usage);
         }
         if event.event_type != "session/title" {
-            dsh.transcript.apply(&mut self.conversation, &event);
+            dsh.transcript.apply(&mut self.conversation, event);
         }
         if matches!(event.event_type.as_str(), "turn/start" | "user/message")
             && let Some((turn, started)) = dsh.pending_round_start
@@ -1298,9 +1314,6 @@ impl App {
         }
         if event.event_type == "turn/end" {
             self.conversation.finish_live_round();
-        }
-        if ring_bell {
-            self.notify();
         }
     }
 
@@ -1330,6 +1343,7 @@ impl App {
             reason.unwrap_or_default(),
             call_id.unwrap_or_default(),
         );
+        self.p1.early_abort.mark_output();
         self.pending_permission = Some(PendingPermission {
             request,
             decision_tx,
@@ -1339,6 +1353,11 @@ impl App {
             reviewed_through: 0,
             reviewed_to_end: true,
             escalations: Vec::new(),
+            rpc_id: None,
+            fullscreen: false,
+            allow_reject_reason: false,
+            reject_input: None,
+            review_width: None,
         });
         dsh.pending_approval = Some(DshPendingApproval {
             rpc_id,
@@ -1363,6 +1382,7 @@ impl App {
             return;
         }
         let first = questions[0].clone();
+        self.p1.early_abort.mark_output();
         let (answer_tx, answer_rx) = mpsc::channel();
         self.pending_ask_user = Some(dsh_ask_dialog(first, 0, questions.len(), answer_tx));
         dsh.pending_question = Some(DshPendingQuestion {
@@ -1469,6 +1489,7 @@ impl App {
             self.conversation.push_pending_steering(text);
             self.flash_message(UiMessage::new("tui.steering_progress"));
         } else {
+            self.p1.early_abort.arm(text);
             self.flash_message(UiMessage::new("tui.sending_progress"));
         }
     }
@@ -1565,6 +1586,7 @@ impl App {
             return;
         };
         if let Some(session) = dsh.current_session.clone() {
+            self.cancel_requested = true;
             dsh.send_task(DshTask::Cancel { session });
             self.flash_message(UiMessage::new("tui.cancelling_progress"));
         }
@@ -1623,6 +1645,20 @@ impl App {
     }
 }
 
+/// 判定 DSH 会话事件是否已产出可见回复/推理/工具调用（供提前打断取回使用）。
+fn dsh_event_produced_output(event: &SessionEvent) -> bool {
+    match event.event_type.as_str() {
+        "assistant/chunk" => event
+            .data
+            .get("chunk")
+            .and_then(|c| c.get("text").or_else(|| c.get("delta")))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        "assistant/message" | "tool/call" => true,
+        _ => false,
+    }
+}
+
 /// DSH 单题 → CLAT ask 弹框（多题时题面前缀 `(i/N)`；选项题
 /// allow_custom=false、自由题 true——D-1 同款取舍）。
 fn dsh_ask_dialog(
@@ -1672,6 +1708,12 @@ fn dsh_ask_dialog(
         selection: 0,
         custom: None,
         plan_review: None,
+        scroll: 0,
+        follow_selection: true,
+        selected_line: None,
+        fullscreen: false,
+        max_scroll: 0,
+        page_size: 1,
     }
 }
 

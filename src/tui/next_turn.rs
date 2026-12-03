@@ -27,7 +27,7 @@ impl App {
         if enqueue
             && (!self.running
                 || !self.attachments.is_empty()
-                || self.input.text().trim().is_empty())
+                || self.input.expanded_text().trim().is_empty())
         {
             self.flash_message(UiMessage::new("tui.queue_hint"));
             return true;
@@ -40,7 +40,7 @@ impl App {
             return true;
         };
         if enqueue {
-            let text = self.input.text().to_owned();
+            let text = self.input.expanded_text();
             match app.enqueue_next_turn(uuid::Uuid::new_v4().to_string(), text) {
                 Ok(()) => {
                     self.input.take();

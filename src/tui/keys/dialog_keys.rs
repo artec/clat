@@ -25,6 +25,9 @@ impl App {
         if self.plugin_key(key) {
             return true;
         }
+        if self.handle_command_palette_key(key) {
+            return true;
+        }
 
         if self.history_key(key) {
             return true;
@@ -35,19 +38,7 @@ impl App {
 
         // /perm 选择器：独占按键直到选择或取消。
         if self.permission_picker.is_some() {
-            // 档位数据源（D-2 §2.6）：dsh = preset 投影（sandbox/mode
-            // latest-wins fold 的 journal 值）；local = application 直读。
-            // Another client may have downgraded since our snapshot. Always
-            // require full-access confirmation on a host-attached client.
-            let current = if self.native.is_some() {
-                PermissionMode::ReadOnly
-            } else {
-                self.current_permission_mode()
-            };
-            if let Some(picker) = self.permission_picker.as_mut() {
-                let action = picker.handle_key(key, current);
-                self.apply_permission_picker_action(action);
-            }
+            self.handle_permission_picker_key(key);
             return true;
         }
 
@@ -81,6 +72,22 @@ impl App {
 
         false
     }
+    fn handle_permission_picker_key(&mut self, key: KeyEvent) {
+        // 档位数据源（D-2 §2.6）：dsh = preset 投影（sandbox/mode
+        // latest-wins fold 的 journal 值）；local = application 直读。
+        // Another client may have downgraded since our snapshot. Always
+        // require full-access confirmation on a host-attached client.
+        let current = if self.native.is_some() {
+            PermissionMode::ReadOnly
+        } else {
+            self.current_permission_mode()
+        };
+        if let Some(picker) = self.permission_picker.as_mut() {
+            let action = picker.handle_key(key, current);
+            self.apply_permission_picker_action(action);
+        }
+    }
+
     fn handle_info_dialog_key(&mut self, key: KeyEvent) -> bool {
         // 信息弹窗（/help、/mcp）独占按键：Esc/Enter 关闭，↑/↓ 逐行、
         // PgUp/PgDn 翻页（步长＝绘制期记录的可视行数；钳制在最大滚
@@ -115,123 +122,193 @@ impl App {
     }
 
     fn handle_permission_dialog_key(&mut self, key: KeyEvent) -> bool {
-        // A permission decision is pending: every key belongs to the dialog
-        // until the user allows or denies it.
-        if self.pending_permission.is_some() {
-            // 决策键必须是"裸键"：raw 模式下 Ctrl+W / Alt+Y 等修饰组合也
-            // 以 `Char(..)` 形态到达——不挡住它们，Ctrl+W 就成了"切档并
-            // 放行"的快捷键（对抗审计 2026-08-19）。CLAT 的输入惯例里
-            // Shift/Ctrl/Alt+Enter 都是换行语义，同样不得触发 allow。
-            let plain = !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
-            let requested_allow = match key.code {
-                KeyCode::Enter => key.modifiers.is_empty(),
-                KeyCode::Char('y') | KeyCode::Char('Y') => plain,
-                _ => false,
-            };
-            let deny = match key.code {
-                KeyCode::Esc => true,
-                KeyCode::Char('n') | KeyCode::Char('N') => plain,
-                _ => false,
-            };
-            // 升级键（P5）：只对 offered 集合生效；与 allow 同受审阅门
-            //（未读完参数不允许任何放行类回答）；同样要求裸键。
-            let escalate_project_write =
-                plain && matches!(key.code, KeyCode::Char('w') | KeyCode::Char('W'));
-            let escalate_full_access =
-                plain && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F'));
-            let mut blocked_allow = false;
-            let mut allow = false;
-            let mut escalation: Option<PermissionMode> = None;
+        let Some(in_reject_mode) = self
+            .pending_permission
+            .as_ref()
+            .map(|p| p.reject_input.is_some())
+        else {
+            return false;
+        };
+        if in_reject_mode {
+            self.handle_permission_reject_input_key(key);
+            return true;
+        }
+        if key.modifiers == KeyModifiers::CONTROL
+            && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F'))
+        {
             if let Some(pending) = self.pending_permission.as_mut() {
-                let max_scroll = pending
-                    .argument_line_count
-                    .saturating_sub(pending.argument_page_size.max(1));
-                match key.code {
-                    KeyCode::Down => {
-                        pending.argument_scroll =
-                            pending.argument_scroll.saturating_add(1).min(max_scroll);
-                    }
-                    KeyCode::Up => {
-                        pending.argument_scroll = pending.argument_scroll.saturating_sub(1);
-                    }
-                    KeyCode::PageDown => {
-                        pending.argument_scroll = pending
-                            .argument_scroll
-                            .saturating_add(pending.argument_page_size.max(1))
-                            .min(max_scroll);
-                    }
-                    KeyCode::PageUp => {
-                        pending.argument_scroll = pending
-                            .argument_scroll
-                            .saturating_sub(pending.argument_page_size.max(1));
-                    }
-                    KeyCode::End => pending.argument_scroll = max_scroll,
-                    KeyCode::Home => pending.argument_scroll = 0,
-                    _ => {}
-                }
-                if requested_allow {
-                    allow = pending.reviewed_to_end;
-                    blocked_allow = !allow;
-                }
-                if escalate_project_write || escalate_full_access {
-                    if pending.reviewed_to_end {
-                        if escalate_project_write
-                            && pending.escalations.contains(&PermissionMode::ProjectWrite)
-                        {
-                            escalation = Some(PermissionMode::ProjectWrite);
-                        } else if escalate_full_access
-                            && pending.escalations.contains(&PermissionMode::FullAccess)
-                        {
-                            escalation = Some(PermissionMode::FullAccess);
-                        }
-                    } else {
-                        // 升级键与 allow 同门：未审完参数时提示而不是无声空转。
-                        blocked_allow = true;
-                    }
-                }
-            }
-            if (allow || deny || escalation.is_some())
-                && let Some(pending) = self.pending_permission.take()
-            {
-                // 升级 = 先切共享档位（下一次检查即生效）再放行本次调用。
-                // 持久化失败不拦放行（内存已切换），警告留在最终 flash 里
-                //——先 flash 会被下面的结果 flash 覆盖（对抗审计）。
-                let mut persist_warning = None;
-                if let Some(mode) = escalation
-                    && let Some(application) = &self.application
-                    && let Err(error) = application.set_permission_mode(mode)
-                {
-                    persist_warning = Some(error.to_string());
-                }
-                let decision = if allow || escalation.is_some() {
-                    PermissionDecision::Allow
-                } else {
-                    PermissionDecision::Deny {
-                        reason: "denied by user".into(),
-                    }
-                };
-                let _ = pending.decision_tx.send(decision);
-                if let Some(mode) = escalation {
-                    match persist_warning {
-                        Some(error) => self.flash_message(UiMessage::new("tui.message_permission_mode_value_call_allowed_not_saved_to_this_session_value").arg("mode",(mode).to_string()).arg("error",(error).to_string())),
-                        None => {
-                            self.flash_message(UiMessage::new("tui.message_permission_mode_value_call_allowed").arg("mode",(mode).to_string()));
-                        }
-                    }
-                } else if allow {
-                    self.flash_message(UiMessage::new("tui.permission_granted"));
-                } else {
-                    self.flash_message(UiMessage::new("tui.permission_denied_model"));
-                }
-            }
-            if blocked_allow {
-                self.flash_message(UiMessage::new("tui.permission_review"));
+                pending.fullscreen = !pending.fullscreen;
+                pending.argument_scroll = 0;
+                pending.reviewed_through = 0;
+                pending.reviewed_to_end = false;
+                pending.review_width = None;
             }
             return true;
         }
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+        if plain
+            && matches!(key.code, KeyCode::Char('r') | KeyCode::Char('R'))
+            && self
+                .pending_permission
+                .as_ref()
+                .is_some_and(|p| p.allow_reject_reason)
+        {
+            if let Some(pending) = self.pending_permission.as_mut() {
+                pending.reject_input = Some(InputBuffer::default());
+            }
+            return true;
+        }
+        self.handle_permission_review_and_decision_key(key, plain);
+        true
+    }
 
-        false
+    fn handle_permission_reject_input_key(&mut self, key: KeyEvent) {
+        let mut submit_reason: Option<String> = None;
+        if let Some(pending) = self.pending_permission.as_mut()
+            && let Some(buffer) = pending.reject_input.as_mut()
+        {
+            match key.code {
+                KeyCode::Esc => {
+                    pending.reject_input = None;
+                }
+                KeyCode::Enter => {
+                    let trimmed = buffer.take().trim().to_owned();
+                    submit_reason = Some(if trimmed.is_empty() {
+                        "denied by user".into()
+                    } else {
+                        trimmed
+                    });
+                }
+                _ if crate::tui::keys::apply_buffer_edit_key(buffer, key) => {}
+                KeyCode::Char(ch)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    buffer.insert_char(ch);
+                }
+                _ => {}
+            }
+        }
+        if let Some(reason) = submit_reason {
+            self.commit_permission_decision(false, None, Some(reason));
+        }
+    }
+
+    fn handle_permission_review_and_decision_key(&mut self, key: KeyEvent, plain: bool) {
+        let requested_allow = match key.code {
+            KeyCode::Enter => key.modifiers.is_empty(),
+            KeyCode::Char('y') | KeyCode::Char('Y') => plain,
+            _ => false,
+        };
+        let deny = matches!(key.code, KeyCode::Esc)
+            || (plain && matches!(key.code, KeyCode::Char('n') | KeyCode::Char('N')));
+        let escalate_write = plain && matches!(key.code, KeyCode::Char('w') | KeyCode::Char('W'));
+        let escalate_full = plain && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F'));
+        let mut blocked_allow = false;
+        let mut allow = false;
+        let mut escalation: Option<PermissionMode> = None;
+        if let Some(pending) = self.pending_permission.as_mut() {
+            scroll_permission_arguments(pending, key.code);
+            let can_allow = pending.reviewed_to_end && pending.argument_page_size > 0;
+            if requested_allow {
+                allow = can_allow;
+                blocked_allow = !allow;
+            }
+            if escalate_write || escalate_full {
+                if can_allow {
+                    if escalate_write && pending.escalations.contains(&PermissionMode::ProjectWrite)
+                    {
+                        escalation = Some(PermissionMode::ProjectWrite);
+                    } else if escalate_full
+                        && pending.escalations.contains(&PermissionMode::FullAccess)
+                    {
+                        escalation = Some(PermissionMode::FullAccess);
+                    }
+                } else {
+                    blocked_allow = true;
+                }
+            }
+        }
+        if allow || deny || escalation.is_some() {
+            self.commit_permission_decision(allow, escalation, None);
+        }
+        if blocked_allow {
+            self.flash_message(UiMessage::new("tui.permission_review"));
+        }
+    }
+
+    fn commit_permission_decision(
+        &mut self,
+        allow: bool,
+        escalation: Option<PermissionMode>,
+        deny_reason: Option<String>,
+    ) {
+        let Some(pending) = self.pending_permission.take() else {
+            return;
+        };
+        let mut persist_warning = None;
+        if let Some(mode) = escalation
+            && let Some(application) = &self.application
+            && let Err(error) = application.set_permission_mode(mode)
+        {
+            persist_warning = Some(error.to_string());
+        }
+        let decision = if allow || escalation.is_some() {
+            PermissionDecision::Allow
+        } else {
+            PermissionDecision::Deny {
+                reason: deny_reason.unwrap_or_else(|| "denied by user".into()),
+            }
+        };
+        let _ = pending.decision_tx.send(decision);
+        self.advance_permission_queue();
+        if let Some(mode) = escalation {
+            match persist_warning {
+                Some(error) => self.flash_message(
+                    UiMessage::new(
+                        "tui.message_permission_mode_value_call_allowed_not_saved_to_this_session_value",
+                    )
+                    .arg("mode", mode.to_string())
+                    .arg("error", error),
+                ),
+                None => self.flash_message(
+                    UiMessage::new("tui.message_permission_mode_value_call_allowed")
+                        .arg("mode", mode.to_string()),
+                ),
+            }
+        } else if allow {
+            self.flash_message(UiMessage::new("tui.permission_granted"));
+        } else {
+            self.flash_message(UiMessage::new("tui.permission_denied_model"));
+        }
+    }
+}
+
+fn scroll_permission_arguments(pending: &mut PendingPermission, code: KeyCode) {
+    let max_scroll = pending
+        .argument_line_count
+        .saturating_sub(pending.argument_page_size.max(1));
+    match code {
+        KeyCode::Down => {
+            pending.argument_scroll = pending.argument_scroll.saturating_add(1).min(max_scroll);
+        }
+        KeyCode::Up => pending.argument_scroll = pending.argument_scroll.saturating_sub(1),
+        KeyCode::PageDown => {
+            pending.argument_scroll = pending
+                .argument_scroll
+                .saturating_add(pending.argument_page_size.max(1))
+                .min(max_scroll);
+        }
+        KeyCode::PageUp => {
+            pending.argument_scroll = pending
+                .argument_scroll
+                .saturating_sub(pending.argument_page_size.max(1));
+        }
+        KeyCode::End => pending.argument_scroll = max_scroll,
+        KeyCode::Home => pending.argument_scroll = 0,
+        _ => {}
     }
 }

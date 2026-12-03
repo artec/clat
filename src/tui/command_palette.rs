@@ -1,0 +1,893 @@
+//! 全局模糊 Command Palette（`Ctrl+P`，TUI-OC-09）。
+//!
+//! 单一模糊检索面板聚合三类入口：
+//! 1. **命令（Commands）**：复用当前模式命令目录（Standalone / Attached / DSH + 本地呈现命令），
+//!    执行时统一回流既有提交流程，不绕过 `core.commands` 边界；
+//! 2. **快捷动作与设置（Actions & Settings）**：主题/语言/工具卡/Think/工作台/查找/复制/外部编辑器/推理档位；
+//! 3. **最近会话（Recent Sessions）**：Standalone 实时列举、Enter 直接切换。
+
+use super::*;
+use crate::tui::popup::{centered_rect, clear_popup_with_guards, popup_block, popup_height_cap};
+
+/// 轻量模糊子序列匹配与打分（供 `Ctrl+P` 命令面板与 `@` 文件补全共用）。
+///
+/// - 空查询返回 `Some(0)`；
+/// - 连续精确子串命中获得高基础分（前缀命中再加分）；
+/// - 否则按子序列匹配：连续命中、词首/分隔符后命中加分，长跨度轻微扣分。
+pub(super) fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let h = haystack.to_lowercase();
+    if let Some(pos) = h.find(&q) {
+        let prefix_bonus = if pos == 0 { 120 } else { 0 };
+        let boundary_bonus = if pos > 0 && is_word_sep(h.as_bytes()[pos - 1]) {
+            60
+        } else {
+            0
+        };
+        let len_penalty = (h.chars().count() as i32).min(120) / 4;
+        return Some(10_000 + prefix_bonus + boundary_bonus - pos as i32 - len_penalty);
+    }
+    let h_chars: Vec<char> = h.chars().collect();
+    let mut hi = 0usize;
+    let mut score = 100i32;
+    let mut consecutive = 0i32;
+    let mut prev_match: Option<usize> = None;
+    for qc in q.chars() {
+        let mut found = None;
+        while hi < h_chars.len() {
+            if h_chars[hi] == qc {
+                found = Some(hi);
+                hi += 1;
+                break;
+            }
+            hi += 1;
+        }
+        let pos = found?;
+        if prev_match.is_some_and(|p| p + 1 == pos) {
+            consecutive += 1;
+            score += 24 + consecutive * 6;
+        } else {
+            consecutive = 0;
+            if let Some(p) = prev_match {
+                score -= ((pos - p - 1) as i32).min(20);
+            }
+        }
+        if pos == 0 || is_word_sep_char(h_chars[pos - 1]) {
+            score += 32;
+        }
+        prev_match = Some(pos);
+    }
+    score -= (h_chars.len() as i32).min(120) / 4;
+    Some(score.min(5_000))
+}
+
+fn is_word_sep(b: u8) -> bool {
+    matches!(b, b'/' | b'\\' | b'-' | b'_' | b' ' | b'.' | b':')
+}
+
+fn is_word_sep_char(ch: char) -> bool {
+    ch.is_ascii() && is_word_sep(ch as u8)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PaletteGroup {
+    Commands,
+    Actions,
+    Sessions,
+}
+
+impl PaletteGroup {
+    fn title_key(self) -> &'static str {
+        match self {
+            Self::Commands => "tui.palette_group_commands",
+            Self::Actions => "tui.palette_group_actions",
+            Self::Sessions => "tui.palette_group_sessions",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum PaletteAction {
+    RunSlash(String),
+    FillInput(String),
+    SetTheme(theme::ThemePreference),
+    CycleToolCards,
+    ToggleReasoning,
+    OpenWorkbench,
+    OpenFind,
+    CopyLatestReply,
+    CopyLatestCode,
+    OpenLanguagePicker,
+    OpenExternalEditor,
+    CycleReasoningEffort,
+    SwitchLocalSession(SessionId),
+    SwitchHostSession(SessionId),
+    SwitchDshSession(Box<crate::dsh::files::DshSessionRow>),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PaletteEntry {
+    pub(super) group: PaletteGroup,
+    pub(super) label: String,
+    pub(super) detail: String,
+    pub(super) keywords: String,
+    pub(super) action: PaletteAction,
+}
+
+pub(super) struct CommandPalette {
+    pub(super) query: InputBuffer,
+    pub(super) entries: Vec<PaletteEntry>,
+    pub(super) selected: usize,
+    pub(super) scroll: usize,
+}
+
+impl CommandPalette {
+    pub(super) fn new(entries: Vec<PaletteEntry>) -> Self {
+        Self {
+            query: InputBuffer::default(),
+            entries,
+            selected: 0,
+            scroll: 0,
+        }
+    }
+
+    pub(super) fn filtered_indices(&self) -> Vec<usize> {
+        let query = self.query.text().trim();
+        if query.is_empty() {
+            return (0..self.entries.len()).collect();
+        }
+        let mut scored: Vec<(i32, usize)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| {
+                let best = [
+                    fuzzy_score(&entry.label, query).map(|s| s + 40),
+                    fuzzy_score(&entry.detail, query),
+                    fuzzy_score(&entry.keywords, query).map(|s| s - 10),
+                ]
+                .into_iter()
+                .flatten()
+                .max()?;
+                Some((best, idx))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, idx)| idx).collect()
+    }
+
+    fn clamp_selection(&mut self, len: usize) {
+        if len == 0 {
+            self.selected = 0;
+            self.scroll = 0;
+        } else if self.selected >= len {
+            self.selected = len - 1;
+        }
+    }
+
+    pub(super) fn paste_filter(&mut self, text: &str) {
+        let single = text.replace(['\r', '\n'], " ");
+        self.query.insert_str(&single);
+        self.selected = 0;
+        self.scroll = 0;
+    }
+}
+
+impl App {
+    pub(super) fn open_command_palette(&mut self) {
+        if self.native.is_some() {
+            self.refresh_palette_native_sessions();
+        }
+        let entries = self.build_palette_entries();
+        self.p1.command_palette = Some(CommandPalette::new(entries));
+    }
+
+    pub(super) fn update_palette_host_sessions(&mut self) {
+        if self.p1.command_palette.is_none() {
+            return;
+        }
+        let mut session_entries = Vec::new();
+        self.push_palette_sessions(&mut session_entries);
+        if let Some(palette) = self.p1.command_palette.as_mut() {
+            palette
+                .entries
+                .retain(|entry| entry.group != PaletteGroup::Sessions);
+            palette.entries.extend(session_entries);
+            let len = palette.filtered_indices().len();
+            palette.clamp_selection(len);
+        }
+    }
+
+    fn build_palette_entries(&self) -> Vec<PaletteEntry> {
+        let mut entries = Vec::new();
+        self.push_palette_commands(&mut entries);
+        self.push_palette_actions(&mut entries);
+        self.push_palette_sessions(&mut entries);
+        entries
+    }
+
+    fn push_palette_commands(&self, entries: &mut Vec<PaletteEntry>) {
+        let mut seen = std::collections::BTreeSet::new();
+        self.push_catalog_commands(entries, &mut seen);
+        self.push_local_commands(entries, &mut seen);
+    }
+
+    fn push_catalog_commands(
+        &self,
+        entries: &mut Vec<PaletteEntry>,
+        seen: &mut std::collections::BTreeSet<String>,
+    ) {
+        // Standalone 命令目录（来自 core.commands）
+        if let Some(app) = &self.application
+            && let Ok(catalog) = app.interaction_catalog()
+        {
+            for cmd in catalog.commands {
+                if cmd.unavailable_reason.is_some() || !seen.insert(cmd.name.clone()) {
+                    continue;
+                }
+                let text = format!("/{}", cmd.name);
+                let desc = cmd
+                    .description_presentation
+                    .as_ref()
+                    .map(|m| self.locale.render(m))
+                    .unwrap_or(cmd.description);
+                let action = if cmd.usage.trim().is_empty() || cmd.usage.trim() == text {
+                    PaletteAction::RunSlash(text.clone())
+                } else {
+                    PaletteAction::FillInput(format!("{text} "))
+                };
+                entries.push(PaletteEntry {
+                    group: PaletteGroup::Commands,
+                    label: text,
+                    detail: desc,
+                    keywords: cmd.aliases.join(" "),
+                    action,
+                });
+            }
+        } else if !self.discovery.help_commands.is_empty() {
+            for cmd in &self.discovery.help_commands {
+                if !seen.insert(cmd.name.clone()) {
+                    continue;
+                }
+                let text = format!("/{}", cmd.name);
+                entries.push(PaletteEntry {
+                    group: PaletteGroup::Commands,
+                    label: text.clone(),
+                    detail: cmd.description.clone(),
+                    keywords: String::new(),
+                    action: PaletteAction::RunSlash(text),
+                });
+            }
+        }
+    }
+
+    fn push_local_commands(
+        &self,
+        entries: &mut Vec<PaletteEntry>,
+        seen: &mut std::collections::BTreeSet<String>,
+    ) {
+        // 本地呈现命令（/language、/copy、/theme、/editor）
+        for (name, desc_key, keywords, action) in [
+            (
+                "/language",
+                "command.language.description",
+                "lang zh en locale",
+                PaletteAction::OpenLanguagePicker,
+            ),
+            (
+                "/copy",
+                "tui.command_copy",
+                "clipboard copy reply",
+                PaletteAction::CopyLatestReply,
+            ),
+            (
+                "/copy code",
+                "tui.copy_usage",
+                "clipboard code block",
+                PaletteAction::CopyLatestCode,
+            ),
+            (
+                "/theme",
+                "tui.command_theme",
+                "dark light auto color",
+                PaletteAction::FillInput("/theme ".into()),
+            ),
+            (
+                "/editor",
+                "tui.command_editor",
+                "vim nvim nano external",
+                PaletteAction::OpenExternalEditor,
+            ),
+        ] {
+            if seen.insert(name.to_owned()) {
+                entries.push(PaletteEntry {
+                    group: PaletteGroup::Commands,
+                    label: name.to_owned(),
+                    detail: self.locale.text(desc_key).to_owned(),
+                    keywords: keywords.to_owned(),
+                    action,
+                });
+            }
+        }
+    }
+
+    fn push_palette_actions(&self, entries: &mut Vec<PaletteEntry>) {
+        let items = [
+            (
+                "tui.palette_action_theme_dark",
+                "theme dark night",
+                PaletteAction::SetTheme(theme::ThemePreference::Dark),
+            ),
+            (
+                "tui.palette_action_theme_light",
+                "theme light day",
+                PaletteAction::SetTheme(theme::ThemePreference::Light),
+            ),
+            (
+                "tui.palette_action_theme_auto",
+                "theme auto terminal system",
+                PaletteAction::SetTheme(theme::ThemePreference::Auto),
+            ),
+            (
+                "tui.palette_action_toggle_cards",
+                "tool cards expand collapse ctrl+o",
+                PaletteAction::CycleToolCards,
+            ),
+            (
+                "tui.palette_action_toggle_think",
+                "think reasoning ctrl+r",
+                PaletteAction::ToggleReasoning,
+            ),
+            (
+                "tui.palette_action_workbench",
+                "workbench git queue turns f6",
+                PaletteAction::OpenWorkbench,
+            ),
+            (
+                "tui.palette_action_find",
+                "find search conversation ctrl+f",
+                PaletteAction::OpenFind,
+            ),
+            (
+                "tui.palette_action_copy",
+                "copy assistant answer alt+c",
+                PaletteAction::CopyLatestReply,
+            ),
+            (
+                "tui.palette_action_copy_code",
+                "copy code block fenced",
+                PaletteAction::CopyLatestCode,
+            ),
+            (
+                "tui.palette_action_language",
+                "language locale chinese english",
+                PaletteAction::OpenLanguagePicker,
+            ),
+            (
+                "tui.palette_action_editor",
+                "editor external vim nano alt+e",
+                PaletteAction::OpenExternalEditor,
+            ),
+            (
+                "tui.palette_action_reasoning",
+                "reasoning effort thinking shift+tab",
+                PaletteAction::CycleReasoningEffort,
+            ),
+        ];
+        for (label_key, keywords, action) in items {
+            entries.push(PaletteEntry {
+                group: PaletteGroup::Actions,
+                label: self.locale.text(label_key).to_owned(),
+                detail: String::new(),
+                keywords: keywords.to_owned(),
+                action,
+            });
+        }
+    }
+
+    fn push_palette_sessions(&self, entries: &mut Vec<PaletteEntry>) {
+        if let Some(native) = &self.native {
+            for session in native.cached_sessions.iter().take(12) {
+                let title = session
+                    .title
+                    .as_deref()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or(session.id.as_str())
+                    .to_owned();
+                entries.push(PaletteEntry {
+                    group: PaletteGroup::Sessions,
+                    label: title,
+                    detail: session.id.as_str().to_owned(),
+                    keywords: format!("resume session {}", session.id.as_str()),
+                    action: PaletteAction::SwitchHostSession(session.id.clone()),
+                });
+            }
+            return;
+        }
+        if self.dsh.is_some() {
+            if let Some(home) = crate::dsh::files::dsh_home()
+                && let Some(rows) = crate::dsh::files::read_sessions(&home)
+            {
+                for row in rows.into_iter().take(12) {
+                    let title = row
+                        .title
+                        .as_deref()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(row.session_id.as_str())
+                        .to_owned();
+                    let detail = if row.workspace_title.trim().is_empty() {
+                        row.session_id.clone()
+                    } else {
+                        format!("{} · {}", row.workspace_title, row.session_id)
+                    };
+                    entries.push(PaletteEntry {
+                        group: PaletteGroup::Sessions,
+                        label: title,
+                        detail,
+                        keywords: format!(
+                            "resume session {} {}",
+                            row.session_id, row.workspace_title
+                        ),
+                        action: PaletteAction::SwitchDshSession(Box::new(row)),
+                    });
+                }
+            }
+            return;
+        }
+        let Some(app) = &self.application else {
+            return;
+        };
+        let Ok(sessions) = app.list_sessions() else {
+            return;
+        };
+        for session in sessions.into_iter().take(12) {
+            let title = session
+                .title
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(session.id.as_str())
+                .to_owned();
+            entries.push(PaletteEntry {
+                group: PaletteGroup::Sessions,
+                label: title,
+                detail: session.id.as_str().to_owned(),
+                keywords: format!("resume session {}", session.id.as_str()),
+                action: PaletteAction::SwitchLocalSession(session.id),
+            });
+        }
+    }
+
+    pub(super) fn handle_command_palette_key(&mut self, key: KeyEvent) -> bool {
+        let Some(palette) = self.p1.command_palette.as_mut() else {
+            return false;
+        };
+        if key.modifiers == KeyModifiers::CONTROL
+            && matches!(key.code, KeyCode::Char('p') | KeyCode::Char('P'))
+        {
+            self.p1.command_palette = None;
+            return true;
+        }
+        let filtered = palette.filtered_indices();
+        palette.clamp_selection(filtered.len());
+        match key.code {
+            KeyCode::Esc => {
+                self.p1.command_palette = None;
+            }
+            KeyCode::Up => {
+                palette.selected = palette.selected.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                if !filtered.is_empty() {
+                    palette.selected = (palette.selected + 1).min(filtered.len() - 1);
+                }
+            }
+            KeyCode::Char('n') if key.modifiers == KeyModifiers::CONTROL => {
+                if !filtered.is_empty() {
+                    palette.selected = (palette.selected + 1).min(filtered.len() - 1);
+                }
+            }
+            KeyCode::Tab => {
+                let fill = filtered
+                    .get(palette.selected)
+                    .map(|&idx| &palette.entries[idx])
+                    .and_then(|entry| match &entry.action {
+                        PaletteAction::RunSlash(cmd) => Some(cmd.clone()),
+                        PaletteAction::FillInput(text) => Some(text.clone()),
+                        _ => None,
+                    });
+                self.p1.command_palette = None;
+                if let Some(text) = fill {
+                    self.input.clear();
+                    self.input.insert_str(&text);
+                }
+            }
+            KeyCode::Enter => {
+                let action = filtered
+                    .get(palette.selected)
+                    .map(|&idx| palette.entries[idx].action.clone());
+                self.p1.command_palette = None;
+                if let Some(action) = action {
+                    self.execute_palette_action(action);
+                }
+            }
+            _ if crate::tui::keys::apply_buffer_edit_key(&mut palette.query, key) => {
+                palette.selected = 0;
+                palette.scroll = 0;
+            }
+            KeyCode::Char(ch)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                palette.query.insert_char(ch);
+                palette.selected = 0;
+                palette.scroll = 0;
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn execute_palette_action(&mut self, action: PaletteAction) {
+        match action {
+            PaletteAction::RunSlash(cmd) => self.dispatch_palette_slash(cmd),
+            PaletteAction::FillInput(text) => {
+                self.input.clear();
+                self.input.insert_str(&text);
+            }
+            PaletteAction::SetTheme(pref) => self.apply_theme_preference(pref),
+            PaletteAction::CycleToolCards => {
+                self.card_visibility = self.card_visibility.next();
+                self.flash_message(self.card_visibility.presentation());
+            }
+            PaletteAction::ToggleReasoning => {
+                let expanded = self.conversation.toggle_reasoning();
+                self.flash_status(if expanded {
+                    UiMessage::new("tui.reasoning_open")
+                } else {
+                    UiMessage::new("tui.reasoning_closed")
+                });
+            }
+            PaletteAction::OpenWorkbench => {
+                self.workbench = Some(workbench::Workbench::default());
+            }
+            PaletteAction::OpenFind => {
+                self.discovery.picker = None;
+                self.discovery.find = Some(conversation_find::ConversationFind::default());
+            }
+            PaletteAction::CopyLatestReply => self.copy_latest_assistant(),
+            PaletteAction::CopyLatestCode => self.copy_latest_code_block(),
+            PaletteAction::OpenLanguagePicker => {
+                self.open_language_picker();
+            }
+            PaletteAction::OpenExternalEditor => self.request_external_editor(),
+            PaletteAction::CycleReasoningEffort => {
+                if self.dsh.is_some() {
+                    self.cycle_dsh_effort();
+                } else {
+                    self.cycle_thinking_level();
+                }
+            }
+            PaletteAction::SwitchLocalSession(id) => {
+                if let Err(error) = self.switch_session(id) {
+                    self.flash_status(error);
+                }
+            }
+            PaletteAction::SwitchHostSession(id) => {
+                self.submit_native(format!("/resume {}", id.as_str()));
+            }
+            PaletteAction::SwitchDshSession(row) => {
+                self.dsh_adopt_session(session_picker::DshResumeRow::from_source(&row));
+            }
+        }
+    }
+
+    fn dispatch_palette_slash(&mut self, command: String) {
+        if self.dsh.is_some() {
+            self.submit_dsh(command);
+        } else if self.native.is_some() {
+            self.submit_native(command);
+        } else {
+            self.execute_standalone_slash_command(&command);
+        }
+    }
+
+    pub(super) fn draw_command_palette(&mut self, frame: &mut Frame, area: Rect) {
+        let Some(palette) = self.p1.command_palette.as_mut() else {
+            return;
+        };
+        let filtered = palette.filtered_indices();
+        palette.clamp_selection(filtered.len());
+        let rows_budget = 14usize
+            .min(popup_height_cap(area).saturating_sub(6) as usize)
+            .max(4);
+        let height = (rows_budget as u16 + 6).min(popup_height_cap(area)).max(8);
+        let rect = centered_rect(76, height, area);
+        clear_popup_with_guards(frame, rect);
+        let title = self.locale.text("tui.palette_title");
+        let block = popup_block(title);
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+
+        let lines = build_palette_lines(palette, &filtered, inner, self.locale);
+        frame.render_widget(Paragraph::new(lines), inner);
+        if inner.width > 3 && inner.height > 1 {
+            let col = UnicodeWidthStr::width(&palette.query.text()[..palette.query.cursor()]);
+            let cursor_x = inner.x + 2 + (col as u16).min(inner.width.saturating_sub(3));
+            frame.set_cursor_position((cursor_x, inner.y));
+        }
+    }
+}
+
+fn palette_prompt_line(query_text: &str, locale: LocaleContext) -> Line<'static> {
+    let body = if query_text.is_empty() {
+        Span::styled(
+            locale.text("tui.palette_placeholder").to_owned(),
+            theme::style(theme::Role::Dim),
+        )
+    } else {
+        Span::raw(query_text.to_owned())
+    };
+    Line::from(vec![
+        Span::styled("› ", theme::style(theme::Role::Warning)),
+        body,
+    ])
+}
+
+fn build_palette_lines(
+    palette: &mut CommandPalette,
+    filtered: &[usize],
+    inner: Rect,
+    locale: LocaleContext,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    lines.push(palette_prompt_line(palette.query.text(), locale));
+    lines.push(Line::from(Span::styled(
+        "─".repeat(inner.width as usize),
+        theme::style(theme::Role::Faint),
+    )));
+
+    let list_rows = (inner.height as usize).saturating_sub(4).max(1);
+    if filtered.is_empty() {
+        lines.push(Line::from(Span::styled(
+            locale.text("tui.palette_empty").to_owned(),
+            theme::style(theme::Role::Dim),
+        )));
+    } else {
+        if palette.selected < palette.scroll {
+            palette.scroll = palette.selected;
+        } else if palette.selected >= palette.scroll + list_rows {
+            palette.scroll = palette.selected + 1 - list_rows;
+        }
+        let mut last_group: Option<PaletteGroup> = None;
+        for (pos, &entry_idx) in filtered
+            .iter()
+            .enumerate()
+            .skip(palette.scroll)
+            .take(list_rows)
+        {
+            if lines.len() >= list_rows + 2 {
+                break;
+            }
+            let entry = &palette.entries[entry_idx];
+            if last_group != Some(entry.group) && lines.len() + 1 < list_rows + 2 {
+                last_group = Some(entry.group);
+                lines.push(Line::from(Span::styled(
+                    locale.text(entry.group.title_key()).to_owned(),
+                    theme::style(theme::Role::Faint),
+                )));
+            }
+            let is_selected = pos == palette.selected;
+            let row_text = if entry.detail.is_empty() {
+                format!("  {}", entry.label)
+            } else {
+                format!("  {}  ·  {}", entry.label, entry.detail)
+            };
+            let style = if is_selected {
+                theme::style(theme::Role::Selected)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::from(Span::styled(row_text, style)));
+        }
+    }
+    while lines.len() < inner.height.saturating_sub(1) as usize {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(Span::styled(
+        locale.text("tui.palette_footer").to_owned(),
+        theme::style(theme::Role::Dim),
+    )));
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_score_prefers_exact_prefix_and_matches_subsequences() {
+        let prefix = fuzzy_score("src/tui/markdown.rs", "src/tui").unwrap();
+        let substr = fuzzy_score("src/tui/markdown.rs", "markdown").unwrap();
+        let subseq = fuzzy_score("src/tui/markdown.rs", "stmd").unwrap();
+        assert!(prefix > substr);
+        assert!(substr > subseq);
+        assert!(fuzzy_score("src/tui/markdown.rs", "zzz").is_none());
+    }
+
+    #[test]
+    fn early_abort_tracker_restores_only_when_user_cancelled_before_any_output() {
+        let mut tracker = EarlyAbortTracker::default();
+        // 1. 尚无输出时用户取消 → 取回原提示词并清空。
+        tracker.arm("fix the typo".into());
+        assert_eq!(
+            tracker.take_if_early_cancelled(true).as_deref(),
+            Some("fix the typo")
+        );
+        assert_eq!(tracker.take_if_early_cancelled(true), None);
+
+        // 2. 已产生输出后取消 → 绝不取回。
+        tracker.arm("already answered".into());
+        tracker.mark_output();
+        assert_eq!(tracker.take_if_early_cancelled(true), None);
+
+        // 3. 非本端取消（例如其他端/外部中断）→ 不取回。
+        tracker.arm("other cancel".into());
+        assert_eq!(tracker.take_if_early_cancelled(false), None);
+    }
+
+    #[cfg(feature = "runtime-tests")]
+    #[test]
+    fn ctrl_p_opens_fuzzy_palette_executes_theme_action_and_early_abort_preserves_new_draft() {
+        let mut harness = crate::tui::snapshot_tests::Harness::trusted("p1-palette", 80, 24);
+        // Ctrl+P 打开面板，模糊输入 "tlight" 匹配 "Theme: Light" 并回车生效。
+        harness.key_with_modifiers(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert!(harness.app.p1.command_palette.is_some());
+        for ch in "tlight".chars() {
+            harness.key(KeyCode::Char(ch));
+        }
+        harness.key(KeyCode::Enter);
+        assert!(harness.app.p1.command_palette.is_none());
+        assert_eq!(theme::current_mode(), theme::ThemeMode::Light);
+
+        // 提前打断取回：若用户在 run 期间已经键入新草稿，原提示词前置拼接且不覆盖新草稿。
+        harness.app.p1.early_abort.arm("original prompt".into());
+        harness.app.input.insert_str("new draft");
+        harness.app.restore_early_aborted_prompt(true);
+        assert_eq!(harness.app.input.text(), "original prompt\nnew draft");
+    }
+
+    #[test]
+    fn fuzzy_score_always_ranks_exact_substring_above_long_fuzzy_subsequence() {
+        let exact = fuzzy_score("abcdefghijklmnopqrstuv.rs", "abcdefghijklmnopqrstuv").unwrap();
+        let fuzzy = fuzzy_score("abcdefghijklmnopqrstu-v.rs", "abcdefghijklmnopqrstuv").unwrap();
+        assert!(exact > fuzzy, "exact={exact} must outrank fuzzy={fuzzy}");
+    }
+
+    #[test]
+    fn early_abort_tracker_token_prevents_stale_failure_from_clearing_newer_run() {
+        let mut tracker = EarlyAbortTracker::default();
+        let tok1 = tracker.arm("first prompt".into()).unwrap();
+        let tok2 = tracker.arm("second prompt".into()).unwrap();
+        assert_ne!(tok1, tok2);
+        // 迟到的旧提交失败只按令牌清理，不得误清新一轮。
+        tracker.clear_if_token(tok1);
+        assert_eq!(
+            tracker.take_if_early_cancelled(true).as_deref(),
+            Some("second prompt")
+        );
+    }
+
+    #[cfg(feature = "runtime-tests")]
+    #[test]
+    fn p1_audit_regression_overlay_priority_permission_review_and_palette_draft_safety() {
+        use std::sync::mpsc;
+
+        let mut harness = crate::tui::snapshot_tests::Harness::trusted("p1-audit-reg", 80, 24);
+
+        // P1-5 & P2-7：输入框已有草稿 + 粘贴块 + 撤销栈时，命令面板执行 /help 与打开语言选择器都不损坏草稿。
+        harness.app.input.insert_str("keep me ");
+        let long_paste = (1..=8)
+            .map(|i| format!("payload-line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        harness
+            .app
+            .input
+            .insert_paste_localized(&long_paste, harness.app.locale);
+        let before_text = harness.app.input.text().to_owned();
+        let before_expanded = harness.app.input.expanded_text();
+
+        harness
+            .app
+            .execute_palette_action(PaletteAction::RunSlash("/help".into()));
+        assert!(harness.app.info_dialog.is_some());
+        harness.key(KeyCode::Esc);
+        assert_eq!(harness.app.input.text(), before_text);
+        assert_eq!(harness.app.input.expanded_text(), before_expanded);
+
+        harness
+            .app
+            .execute_palette_action(PaletteAction::OpenLanguagePicker);
+        assert!(harness.app.language_picker.is_some());
+        harness.key(KeyCode::Esc);
+        assert_eq!(harness.app.input.text(), before_text);
+
+        // P1-1：命令面板打开时异步到达审批请求，面板让位于审批且 Enter 路由给审批。
+        harness.key_with_modifiers(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert!(harness.app.command_palette_active());
+        let (tx, rx) = mpsc::channel();
+        harness.event(UiEvent::Worker(WorkerMessage::PermissionRequest {
+            request: PermissionRequest {
+                tool: "write_file".into(),
+                effect: crate::ToolEffect::Write,
+                reason: "audit test".into(),
+                arguments: serde_json::json!({"path": "a.rs", "content": "fn main() {}\n"}),
+                call_id: "call-audit-1".into(),
+            },
+            decision_tx: tx,
+        }));
+        assert!(!harness.app.command_palette_active());
+        let screen = harness.draw_projection();
+        assert!(!screen.contains("Command Palette"));
+        // P1-2：Ctrl+F 切换布局时重置审阅进度，重绘前禁止直接确认。
+        harness.key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
+        assert!(
+            !harness
+                .app
+                .pending_permission
+                .as_ref()
+                .unwrap()
+                .reviewed_to_end
+        );
+        harness.key(KeyCode::Enter);
+        assert!(
+            rx.try_recv().is_err(),
+            "unreviewed after layout toggle must block Enter"
+        );
+        harness.draw_projection();
+        harness.key(KeyCode::Enter);
+        assert!(matches!(rx.try_recv(), Ok(PermissionDecision::Allow)));
+
+        // P2-4：长题干 + 多选项 Ask Dock 跟随选中项且允许 Ctrl+F 切换全屏查看题干。
+        let (ask_tx, ask_rx) = mpsc::channel();
+        let options = (1..=10)
+            .map(|i| crate::AskOption {
+                label: format!("opt-{i:02}"),
+                description: Some(format!("detail for option {i:02}")),
+            })
+            .collect();
+        harness.event(UiEvent::Worker(WorkerMessage::AskUserRequest {
+            question: crate::AskQuestion {
+                presentation: None,
+                question: "Long question header\nline 2\nline 3\nline 4\nline 5".into(),
+                options,
+                allow_custom: true,
+            },
+            answer_tx: ask_tx,
+        }));
+        for _ in 0..9 {
+            harness.key(KeyCode::Down);
+        }
+        let ask_screen = harness.draw_projection();
+        assert!(
+            ask_screen.contains("opt-10"),
+            "selected option must stay in viewport"
+        );
+        harness.key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
+        assert!(harness.app.pending_ask_user.as_ref().unwrap().fullscreen);
+        harness.draw_projection();
+        harness.key(KeyCode::Home);
+        harness.draw_projection();
+        harness.key(KeyCode::Enter);
+        assert!(ask_rx.try_recv().is_err());
+        assert!(harness.draw_projection().contains("opt-10"));
+        harness.key(KeyCode::Enter);
+        assert!(
+            matches!(ask_rx.try_recv(), Ok(crate::AskAnswer::Selected(label)) if label == "opt-10")
+        );
+    }
+}

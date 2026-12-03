@@ -1,7 +1,37 @@
+use clat_core::client_ports::presentation::{LocaleContext, UiMessage};
 use std::collections::VecDeque;
 use unicode_width::UnicodeWidthChar;
 
 const MAX_UNDO_STEPS: usize = 100;
+/// 粘贴自动折叠为 Chip 的阈值（TUI-OC-08）：
+/// 1–7 行且 <600 字的短多段粘贴保持所见即所得（保护 `tui_pty_paste` 等既有体验）；
+/// 达到阈值的大段日志/堆栈收折为本地化粘贴标签，提交与复制时按实际字节区间还原全文。
+const PASTE_CHIP_MIN_LINES: usize = 8;
+const PASTE_CHIP_MIN_CHARS: usize = 600;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PastedBlock {
+    id: usize,
+    start: usize,
+    end: usize,
+    lines: usize,
+    content: String,
+}
+
+fn pasted_chip_label(id: usize, lines: usize, locale: LocaleContext) -> String {
+    locale.render(
+        &UiMessage::new("tui.pasted_chip_label")
+            .arg("id", id.to_string())
+            .arg("lines", lines.to_string()),
+    )
+}
+
+#[derive(Clone, Debug, Default)]
+struct DraftSnapshot {
+    text: String,
+    cursor: usize,
+    blocks: Vec<PastedBlock>,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum EditGroup {
@@ -19,13 +49,16 @@ pub(crate) struct InputBuffer {
     /// 浏览前的原草稿暂存（B8-R2）：`Some` = 有一份未发送草稿正等待还原。
     /// 同值快照替换不清空；列表真变化且游标锚点失效时也保留——`↓` 仍可
     /// 精确取回；用户编辑（leave_history）即接管所有权并丢弃。
-    draft: Option<String>,
+    draft: Option<DraftSnapshot>,
     generation: u64,
     /// 连续视觉上下行移动时记住的目标列。
     preferred_col: Option<usize>,
-    undo_stack: VecDeque<(String, usize)>,
-    redo_stack: Vec<(String, usize)>,
+    undo_stack: VecDeque<DraftSnapshot>,
+    redo_stack: Vec<DraftSnapshot>,
     last_edit: EditGroup,
+    pasted_blocks: Vec<PastedBlock>,
+    next_paste_id: usize,
+    locale: LocaleContext,
 }
 
 impl InputBuffer {
@@ -52,18 +85,123 @@ impl InputBuffer {
         self.history_index = None;
         self.draft = None;
         self.preferred_col = None;
+        self.pasted_blocks.clear();
         self.clear_undo();
     }
 
     pub fn take(&mut self) -> String {
         self.generation = self.generation.wrapping_add(1);
-        let value = std::mem::take(&mut self.text);
+        let expanded = self.expanded_text();
+        self.text.clear();
         self.cursor = 0;
         self.history_index = None;
         self.draft = None;
         self.preferred_col = None;
+        self.pasted_blocks.clear();
         self.clear_undo();
-        value
+        expanded
+    }
+
+    /// 展开所有折叠粘贴 Chip 后的完整正文（供提交、复制、`$EDITOR` 使用）。
+    pub fn expanded_text(&self) -> String {
+        self.expand_byte_range(0, self.text.len())
+    }
+
+    /// 按草稿源文本字节区间 `[range_start, range_end)` 展开相交的粘贴块，
+    /// 同名普通文本原样保留，软折行选区也不会因视觉换行而匹配失败。
+    pub fn expand_byte_range(&self, range_start: usize, range_end: usize) -> String {
+        let (range_start, range_end) = self.chip_edit_range(range_start, range_end);
+        if self.pasted_blocks.is_empty() {
+            return self.text[range_start..range_end].to_owned();
+        }
+        let mut out = String::with_capacity(range_end - range_start);
+        let mut cursor = range_start;
+        for block in &self.pasted_blocks {
+            if block.end <= range_start || block.start >= range_end {
+                continue;
+            }
+            if block.start >= cursor && block.end <= range_end {
+                out.push_str(&self.text[cursor..block.start]);
+                out.push_str(&block.content);
+                cursor = block.end;
+            }
+        }
+        out.push_str(&self.text[cursor..range_end]);
+        out
+    }
+
+    /// 实时语言切换时同步重渲染草稿内所有折叠粘贴标签，保持字节区间与光标精确对齐。
+    pub fn relocalize_pasted_blocks(&mut self, locale: LocaleContext) {
+        self.locale = locale;
+        if self.pasted_blocks.is_empty() {
+            return;
+        }
+        for idx in (0..self.pasted_blocks.len()).rev() {
+            let (id, start, end, lines) = {
+                let block = &self.pasted_blocks[idx];
+                (block.id, block.start, block.end, block.lines)
+            };
+            let next_label = pasted_chip_label(id, lines, locale);
+            let old_len = end - start;
+            let new_len = next_label.len();
+            if self.text[start..end] == next_label {
+                continue;
+            }
+            self.text.replace_range(start..end, &next_label);
+            self.pasted_blocks[idx].end = start + new_len;
+            let delta = new_len as isize - old_len as isize;
+            for later in &mut self.pasted_blocks[idx + 1..] {
+                later.start = later.start.saturating_add_signed(delta);
+                later.end = later.end.saturating_add_signed(delta);
+            }
+            if self.cursor >= end {
+                self.cursor = self.cursor.saturating_add_signed(delta);
+            } else if self.cursor > start {
+                self.cursor = start + new_len;
+            }
+        }
+    }
+
+    /// 局部替换字节区间 `[start, end)`（`@` 文件补全用），记录可撤销快照。
+    pub fn replace_range(&mut self, start: usize, end: usize, replacement: &str) {
+        let (start, end) = self.chip_edit_range(start, end);
+        self.push_undo();
+        self.last_edit = EditGroup::None;
+        self.preferred_col = None;
+        self.leave_history();
+        self.generation = self.generation.wrapping_add(1);
+        self.text.replace_range(start..end, replacement);
+        self.cursor = start + replacement.len();
+        self.shift_pasted_blocks(start, end, replacement.len());
+    }
+
+    /// 整体替换草稿内容并保留 Undo 快照（外部编辑器 `$EDITOR` 回填用，可 Ctrl+Z 撤回）。
+    pub fn replace_all_undoable(&mut self, next: String) {
+        self.push_undo();
+        self.last_edit = EditGroup::None;
+        self.preferred_col = None;
+        self.leave_history();
+        self.generation = self.generation.wrapping_add(1);
+        self.pasted_blocks.clear();
+        self.cursor = next.len();
+        self.text = next;
+    }
+
+    /// 若光标落在某个折叠粘贴 Chip 上，将其原地展开为完整文本（支持 Ctrl+Z 重新折叠）。
+    pub fn expand_pasted_at_cursor(&mut self) -> bool {
+        let Some((block_idx, start, end)) = self.pasted_chip_at(self.cursor, true) else {
+            return false;
+        };
+        self.push_undo();
+        self.last_edit = EditGroup::None;
+        self.preferred_col = None;
+        self.leave_history();
+        self.generation = self.generation.wrapping_add(1);
+        let content = self.pasted_blocks.remove(block_idx).content;
+        self.text.replace_range(start..end, &content);
+        self.cursor = start + content.len();
+        self.shift_pasted_blocks(start, end, content.len());
+        true
     }
 
     /// 只读视图（弹框预填/提交校验用；不改变光标与历史状态）。
@@ -136,8 +274,10 @@ impl InputBuffer {
         self.preferred_col = None;
         self.generation = self.generation.wrapping_add(1);
         self.leave_history();
-        self.text.insert(self.cursor, ch);
-        self.cursor += ch.len_utf8();
+        let pos = self.chip_insertion_point(self.cursor);
+        self.text.insert(pos, ch);
+        self.cursor = pos + ch.len_utf8();
+        self.shift_pasted_blocks(pos, pos, ch.len_utf8());
     }
 
     /// Inserts a line break (Shift+Enter), turning the input into a
@@ -155,18 +295,69 @@ impl InputBuffer {
         self.preferred_col = None;
         self.generation = self.generation.wrapping_add(1);
         self.leave_history();
-        self.text.insert_str(self.cursor, value);
-        self.cursor += value.len();
+        let pos = self.chip_insertion_point(self.cursor);
+        self.text.insert_str(pos, value);
+        self.cursor = pos + value.len();
+        self.shift_pasted_blocks(pos, pos, value.len());
+    }
+
+    #[cfg(test)]
+    pub fn insert_paste(&mut self, value: &str) {
+        self.insert_paste_localized(value, LocaleContext::default());
     }
 
     /// 粘贴入口（bracketed paste 与 Ctrl+V 系统剪贴板共用）：把终端送来的
-    /// 行分隔归一为 `\n` 再入草稿。终端在 bracketed paste 中把粘贴换行发为
-    /// `\r`（xterm/Terminal.app 键盘等价行为）或 `\r\n`，而本缓冲的行模型、
-    /// 渲染与提交都以 `\n` 为准——未归一化时多段文本会视觉塌成一行，提交
-    /// 内容也携带原始 CR（PASTE-1）。Unicode 行/段分隔符一并归一，输入法
-    /// 富文本源粘贴不再依赖终端是否转换。
-    pub fn insert_paste(&mut self, value: &str) {
+    /// 行分隔归一为 `\n` 再入草稿，长粘贴按当前语言折叠为带精确字节区间的标签。
+    pub fn insert_paste_localized(&mut self, value: &str, locale: LocaleContext) {
+        if self.locale.locale != locale.locale {
+            self.relocalize_pasted_blocks(locale);
+        }
         let normalized = normalize_pasted_newlines(value);
+        if normalized.is_empty() {
+            return;
+        }
+        // 若再次粘贴与已有折叠 Chip 完全相同的大段文本，按区间原地展开该 Chip 方便查看与编辑。
+        if let Some(pos) = self
+            .pasted_blocks
+            .iter()
+            .position(|block| block.content == normalized)
+        {
+            self.push_undo();
+            self.last_edit = EditGroup::None;
+            self.preferred_col = None;
+            self.leave_history();
+            self.generation = self.generation.wrapping_add(1);
+            let block = self.pasted_blocks.remove(pos);
+            self.text.replace_range(block.start..block.end, &normalized);
+            self.cursor = block.start + normalized.len();
+            self.shift_pasted_blocks(block.start, block.end, normalized.len());
+            return;
+        }
+        let lines = normalized.split('\n').count();
+        let chars = normalized.chars().count();
+        if lines >= PASTE_CHIP_MIN_LINES || chars >= PASTE_CHIP_MIN_CHARS {
+            self.next_paste_id = self.next_paste_id.saturating_add(1);
+            let id = self.next_paste_id;
+            let label = pasted_chip_label(id, lines, locale);
+            self.push_undo();
+            self.last_edit = EditGroup::None;
+            self.preferred_col = None;
+            self.leave_history();
+            self.generation = self.generation.wrapping_add(1);
+            let pos = self.chip_insertion_point(self.cursor);
+            self.text.insert_str(pos, &label);
+            self.cursor = pos + label.len();
+            self.shift_pasted_blocks(pos, pos, label.len());
+            self.pasted_blocks.push(PastedBlock {
+                id,
+                start: pos,
+                end: pos + label.len(),
+                lines,
+                content: normalized,
+            });
+            self.pasted_blocks.sort_by_key(|block| block.start);
+            return;
+        }
         self.insert_str(&normalized);
     }
 
@@ -188,26 +379,14 @@ impl InputBuffer {
         if self.cursor == 0 {
             return;
         }
-        self.push_undo();
-        self.last_edit = EditGroup::None;
-        self.preferred_col = None;
-        let previous = previous_boundary(&self.text, self.cursor);
-        self.generation = self.generation.wrapping_add(1);
-        self.text.drain(previous..self.cursor);
-        self.cursor = previous;
+        self.replace_range(previous_boundary(&self.text, self.cursor), self.cursor, "");
     }
 
     pub fn delete(&mut self) {
         self.leave_history();
-        if self.cursor >= self.text.len() {
-            return;
+        if self.cursor < self.text.len() {
+            self.replace_range(self.cursor, next_boundary(&self.text, self.cursor), "");
         }
-        self.push_undo();
-        self.last_edit = EditGroup::None;
-        self.preferred_col = None;
-        let next = next_boundary(&self.text, self.cursor);
-        self.generation = self.generation.wrapping_add(1);
-        self.text.drain(self.cursor..next);
     }
 
     pub fn left(&mut self) {
@@ -333,12 +512,7 @@ impl InputBuffer {
         if target == self.cursor {
             return;
         }
-        self.push_undo();
-        self.last_edit = EditGroup::None;
-        self.preferred_col = None;
-        self.text.drain(target..self.cursor);
-        self.cursor = target;
-        self.generation = self.generation.wrapping_add(1);
+        self.replace_range(target, self.cursor, "");
     }
 
     /// 删除光标到当前逻辑行首（Ctrl+U）。
@@ -348,12 +522,7 @@ impl InputBuffer {
         if start == self.cursor {
             return;
         }
-        self.push_undo();
-        self.last_edit = EditGroup::None;
-        self.preferred_col = None;
-        self.text.drain(start..self.cursor);
-        self.cursor = start;
-        self.generation = self.generation.wrapping_add(1);
+        self.replace_range(start, self.cursor, "");
     }
 
     /// 删除光标到当前逻辑行尾（Ctrl+K）；若已在行尾则合并下一行。
@@ -362,26 +531,22 @@ impl InputBuffer {
         if self.cursor >= self.text.len() {
             return;
         }
-        let end = match self.text[self.cursor..].find('\n') {
-            Some(0) => self.cursor + 1,
-            Some(offset) => self.cursor + offset,
+        let start = self.cursor;
+        let end = match self.text[start..].find('\n') {
+            Some(0) => start + 1,
+            Some(offset) => start + offset,
             None => self.text.len(),
         };
-        self.push_undo();
-        self.last_edit = EditGroup::None;
-        self.preferred_col = None;
-        self.text.drain(self.cursor..end);
-        self.generation = self.generation.wrapping_add(1);
+        self.replace_range(self.cursor, end, "");
     }
 
     /// 撤销上一次编辑（Ctrl+Z）。
     pub fn undo(&mut self) -> bool {
-        let Some((prev_text, prev_cursor)) = self.undo_stack.pop_back() else {
+        let Some(snapshot) = self.undo_stack.pop_back() else {
             return false;
         };
-        self.redo_stack.push((self.text.clone(), self.cursor));
-        self.text = prev_text;
-        self.cursor = prev_cursor.min(self.text.len());
+        self.redo_stack.push(self.snapshot());
+        self.restore_snapshot(snapshot);
         self.last_edit = EditGroup::None;
         self.preferred_col = None;
         self.leave_history();
@@ -391,15 +556,14 @@ impl InputBuffer {
 
     /// 重做最近撤销的编辑（Ctrl+Shift+Z / Alt+Shift+Z）。
     pub fn redo(&mut self) -> bool {
-        let Some((next_text, next_cursor)) = self.redo_stack.pop() else {
+        let Some(snapshot) = self.redo_stack.pop() else {
             return false;
         };
         if self.undo_stack.len() >= MAX_UNDO_STEPS {
             self.undo_stack.pop_front();
         }
-        self.undo_stack.push_back((self.text.clone(), self.cursor));
-        self.text = next_text;
-        self.cursor = next_cursor.min(self.text.len());
+        self.undo_stack.push_back(self.snapshot());
+        self.restore_snapshot(snapshot);
         self.last_edit = EditGroup::None;
         self.preferred_col = None;
         self.leave_history();
@@ -411,8 +575,76 @@ impl InputBuffer {
         if self.undo_stack.len() >= MAX_UNDO_STEPS {
             self.undo_stack.pop_front();
         }
-        self.undo_stack.push_back((self.text.clone(), self.cursor));
+        self.undo_stack.push_back(self.snapshot());
         self.redo_stack.clear();
+    }
+
+    fn pasted_chip_at(&self, pos: usize, inclusive_edges: bool) -> Option<(usize, usize, usize)> {
+        for (idx, block) in self.pasted_blocks.iter().enumerate() {
+            let hit = if inclusive_edges {
+                pos >= block.start && pos <= block.end
+            } else {
+                pos > block.start && pos < block.end
+            };
+            if hit {
+                return Some((idx, block.start, block.end));
+            }
+        }
+        None
+    }
+
+    fn snapshot(&self) -> DraftSnapshot {
+        DraftSnapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+            blocks: self.pasted_blocks.clone(),
+        }
+    }
+
+    fn restore_snapshot(&mut self, snapshot: DraftSnapshot) {
+        self.text = snapshot.text;
+        self.cursor = snapshot.cursor;
+        self.pasted_blocks = snapshot.blocks;
+        self.relocalize_pasted_blocks(self.locale);
+    }
+
+    // 标签是一个编辑单元。落在标签内的插入跟在块后，非空选区覆盖整个相交块。
+    fn chip_insertion_point(&self, pos: usize) -> usize {
+        self.pasted_chip_at(pos, false)
+            .map_or(pos, |(_, _, end)| end)
+    }
+
+    fn chip_edit_range(&self, start: usize, end: usize) -> (usize, usize) {
+        let start = start.min(self.text.len());
+        let end = end.clamp(start, self.text.len());
+        if start == end {
+            let pos = self.chip_insertion_point(start);
+            return (pos, pos);
+        }
+        let start = self
+            .pasted_chip_at(start, false)
+            .map_or(start, |(_, begin, _)| begin);
+        (start, self.chip_insertion_point(end))
+    }
+
+    /// 文本区间 `[edit_start, edit_end)` 被替换为 `new_len` 字节后，同步平移/清理粘贴块区间。
+    fn shift_pasted_blocks(&mut self, edit_start: usize, edit_end: usize, new_len: usize) {
+        if self.pasted_blocks.is_empty() {
+            return;
+        }
+        let delta = new_len as isize - (edit_end - edit_start) as isize;
+        self.pasted_blocks.retain_mut(|block| {
+            if block.end <= edit_start {
+                true
+            } else if block.start >= edit_end {
+                block.start = (block.start as isize + delta) as usize;
+                block.end = (block.end as isize + delta) as usize;
+                true
+            } else {
+                // 编辑覆盖整个标签，随文本移除对应载荷。
+                false
+            }
+        });
     }
 
     fn clear_undo(&mut self) {
@@ -444,7 +676,11 @@ impl InputBuffer {
                 // 首次 ↑ 暂存原草稿；被快照打断后重新进入浏览时不覆盖
                 // 仍待还原的原草稿（B8-R2）。
                 if self.draft.is_none() {
-                    self.draft = Some(self.text.clone());
+                    self.draft = Some(DraftSnapshot {
+                        cursor: self.text.len(),
+                        text: std::mem::take(&mut self.text),
+                        blocks: std::mem::take(&mut self.pasted_blocks),
+                    });
                 }
                 self.history.len() - 1
             }
@@ -452,19 +688,23 @@ impl InputBuffer {
             Some(index) => index - 1,
         };
         self.history_index = Some(next);
+        self.last_edit = EditGroup::None;
+        self.preferred_col = None;
         self.generation = self.generation.wrapping_add(1);
+        self.pasted_blocks.clear();
         self.text = self.history[next].clone();
         self.cursor = self.text.len();
     }
 
     pub fn history_next(&mut self) {
+        self.last_edit = EditGroup::None;
+        self.preferred_col = None;
         if self.history_index.is_none() {
             // B8-R2：游标已被列表替换打断时，暂存的原草稿仍可经 ↓ 取回
             // （仅一次；正常浏览流程在此状态下没有暂存）。
             if let Some(draft) = self.draft.take() {
                 self.generation = self.generation.wrapping_add(1);
-                self.text = draft;
-                self.cursor = self.text.len();
+                self.restore_snapshot(draft);
             }
             return;
         }
@@ -472,13 +712,15 @@ impl InputBuffer {
         if index + 1 < self.history.len() {
             let next = index + 1;
             self.history_index = Some(next);
+            self.pasted_blocks.clear();
             self.text = self.history[next].clone();
+            self.cursor = self.text.len();
         } else {
             self.history_index = None;
-            self.text = self.draft.take().unwrap_or_default();
+            let draft = self.draft.take().unwrap_or_default();
+            self.restore_snapshot(draft);
         }
         self.generation = self.generation.wrapping_add(1);
-        self.cursor = self.text.len();
     }
 
     /// Number of visual rows the input occupies when wrapped at `width`,
@@ -571,7 +813,7 @@ impl InputBuffer {
                 current_row
             };
             let display_col = if display_row > current_row { 0 } else { column };
-            if display_row == row && display_col >= col {
+            if display_row > row || (display_row == row && (display_col >= col || ch == '\n')) {
                 return index;
             }
             if ch == '\n' {
@@ -640,18 +882,13 @@ impl InputBuffer {
     }
 
     /// 删除字节区间 [start, end) 的文本并把光标移到 start，返回被删
-    /// 除的内容（剪切选区用）。
+    /// 除的内容（剪切选区用，完整覆盖的粘贴块自动还原为原文）。
     pub fn remove_range(&mut self, start: usize, end: usize) -> String {
-        self.leave_history();
+        let expanded = self.expand_byte_range(start, end);
         if start < end {
-            self.push_undo();
-            self.last_edit = EditGroup::None;
-            self.preferred_col = None;
+            self.replace_range(start, end, "");
         }
-        let removed = self.text.drain(start..end).collect();
-        self.generation = self.generation.wrapping_add(1);
-        self.cursor = start;
-        removed
+        expanded
     }
 
     fn leave_history(&mut self) {
@@ -1023,5 +1260,142 @@ mod tests {
         assert!(three_rows.move_up_visual(3));
         assert_eq!(three_rows.cursor_position(3).0, 0);
         assert!(!three_rows.move_up_visual(3));
+    }
+
+    #[test]
+    fn long_paste_folds_into_chip_expands_on_submit_copy_or_repaste_and_supports_atomic_delete_undo()
+     {
+        let mut input = InputBuffer::default();
+        // 1. 短多段（4 行）不折叠，保持逐行所见即所得。
+        input.insert_paste("a\nb\nc\nd");
+        assert_eq!(input.text(), "a\nb\nc\nd");
+        input.clear();
+
+        // 2. 长粘贴（≥8 行）自动折叠为 Chip，提交/展开与选区复制均还原完整原文。
+        let payload = (1..=10)
+            .map(|i| format!("log line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        input.insert_str("inspect ");
+        input.insert_paste(&payload);
+        assert_eq!(input.text(), "inspect [Pasted #1 · 10 lines]");
+        assert_eq!(input.expanded_text(), format!("inspect {payload}"));
+        let chip_start = "inspect ".len();
+        assert_eq!(
+            input.expand_byte_range(chip_start, input.text().len()),
+            payload,
+            "copying a chip byte range must restore full pasted content"
+        );
+
+        // 3. Backspace 在 Chip 右边界一次整块删除，Ctrl+Z 无损恢复 Chip 与其载荷。
+        input.backspace();
+        assert_eq!(input.text(), "inspect ");
+        assert!(input.undo());
+        assert_eq!(input.text(), "inspect [Pasted #1 · 10 lines]");
+        assert_eq!(input.expanded_text(), format!("inspect {payload}"));
+
+        // 4. 光标位于 Chip 上展开后变成全文，Ctrl+Z 可重新折叠回 Chip。
+        assert!(input.expand_pasted_at_cursor());
+        assert_eq!(input.text(), format!("inspect {payload}"));
+        assert!(input.undo());
+        assert_eq!(input.text(), "inspect [Pasted #1 · 10 lines]");
+
+        // 5. 再次粘贴同一内容自动原地展开。
+        input.insert_paste(&payload);
+        assert_eq!(input.text(), format!("inspect {payload}"));
+
+        // 6. take() 自动展开所有剩余 Chip。
+        let mut submit = InputBuffer::default();
+        submit.insert_str("prefix ");
+        submit.insert_paste(&payload);
+        assert_eq!(submit.take(), format!("prefix {payload}"));
+    }
+
+    #[test]
+    fn literal_text_matching_chip_label_stays_verbatim_and_soft_wrap_selection_restores_payload() {
+        let mut input = InputBuffer::default();
+        let payload = (1..=8)
+            .map(|i| format!("line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // 先键入与标签完全同名的普通示例文本，再粘贴八行。
+        input.insert_str("example [Pasted #1 · 8 lines] real: ");
+        let chip_start = input.text().len();
+        input.insert_paste(&payload);
+        let chip_end = input.text().len();
+
+        // 提交展开只替换实际粘贴区间，同名普通文本逐字保留。
+        assert_eq!(
+            input.expanded_text(),
+            format!("example [Pasted #1 · 8 lines] real: {payload}")
+        );
+        // 选中普通文本区间不误展开。
+        let literal_start = "example ".len();
+        let literal_end = literal_start + "[Pasted #1 · 8 lines]".len();
+        assert_eq!(
+            input.expand_byte_range(literal_start, literal_end),
+            "[Pasted #1 · 8 lines]"
+        );
+        // 10 列软折行选中实际粘贴块，按源字节区间精确还原全文。
+        let mut wrapped = InputBuffer::default();
+        wrapped.insert_paste(&payload);
+        let rows = wrapped.visual_rows(10);
+        assert!(rows.len() > 1, "label must soft-wrap at 10 columns");
+        let start = wrapped.char_index_at(10, 0, 0);
+        let end = wrapped.char_index_at(10, rows.len() - 1, rows.last().unwrap().len());
+        assert_eq!(wrapped.expand_byte_range(start, end), payload);
+        assert_eq!(input.expand_byte_range(chip_start, chip_end), payload);
+
+        // 实时切换到简体中文后标签本地化且正文仍完整还原。
+        let zh = LocaleContext::new(clat_core::client_ports::presentation::Locale::Simplified);
+        wrapped.relocalize_pasted_blocks(zh);
+        assert_eq!(wrapped.text(), "[已粘贴 #1 · 8 行]");
+        assert_eq!(wrapped.expanded_text(), payload);
+    }
+
+    #[test]
+    fn history_recall_keeps_each_drafts_paste_ranges_and_current_locale() {
+        let history = "a previous prompt longer than the folded label";
+        let payload = "1\n2\n3\n4\n5\n6\n7\n8";
+        let mut input = InputBuffer::new(vec![history.into()]);
+        input.insert_paste(payload);
+        input.insert_str(" after");
+        input.history_previous();
+        assert_eq!(input.expanded_text(), history);
+        let zh = LocaleContext::new(clat_core::client_ports::presentation::Locale::Simplified);
+        input.relocalize_pasted_blocks(zh);
+        input.history_next();
+        let label = pasted_chip_label(1, 8, zh);
+        assert_eq!(input.text(), format!("{label} after"));
+        assert_eq!(input.expanded_text(), format!("{payload} after"));
+        assert!(input.undo());
+        assert_eq!(input.text(), label);
+        assert!(input.redo());
+        assert_eq!(input.text(), format!("{label} after"));
+        input.history_previous();
+        assert_eq!(input.take(), history);
+    }
+
+    #[test]
+    fn editing_and_cutting_inside_a_paste_chip_keep_it_atomic() {
+        let payload = "1\n2\n3\n4\n5\n6\n7\n8";
+        let mut input = InputBuffer::default();
+        input.insert_paste(payload);
+        input.set_cursor(2);
+        input.insert_char('x');
+        assert_eq!(input.expanded_text(), format!("{payload}x"));
+        assert_eq!(input.remove_range(2, 3), payload);
+        assert_eq!(input.text(), "x");
+        assert!(input.undo());
+        assert_eq!(input.expanded_text(), format!("{payload}x"));
+    }
+
+    #[test]
+    fn selecting_to_the_right_of_a_row_stops_before_the_next_row() {
+        for (text, width, expected) in [("abc\nnext", 10, "abc"), ("abc中after", 4, "abc")] {
+            let input = InputBuffer::from_text(text.into());
+            let end = input.char_index_at(width, 0, 4);
+            assert_eq!(input.expand_byte_range(0, end), expected);
+        }
     }
 }

@@ -17,6 +17,22 @@ pub(super) fn with_locale(mut app: App, locale: LocaleContext) -> App {
     app
 }
 impl App {
+    pub(super) fn open_language_picker(&mut self) {
+        self.language_picker = Some(0);
+    }
+
+    pub(super) fn handle_language_command_text(&mut self, text: &str) -> bool {
+        let Some(action) = language_command(text) else {
+            return false;
+        };
+        match action {
+            Ok(LanguageAction::Choose) => self.language_picker = Some(0),
+            Ok(LanguageAction::Set(preference)) => self.change_language(preference),
+            Err(message) => self.flash_message(message),
+        }
+        true
+    }
+
     pub(super) fn handle_language_command(&mut self) -> bool {
         let Some(action) = language_command(self.input.text()) else {
             return false;
@@ -34,6 +50,10 @@ impl App {
     /// 在 standalone / attached / dsh 三种模式下均纯本地生效，不触碰 Core/Host。
     pub(super) fn handle_local_presentation_command(&mut self, raw: &str) -> bool {
         let trimmed = raw.trim();
+        if trimmed == "/editor" {
+            self.request_external_editor();
+            return true;
+        }
         if trimmed == "/copy" || trimmed.starts_with("/copy ") {
             let arg = trimmed.strip_prefix("/copy").unwrap_or("").trim();
             match arg {
@@ -67,6 +87,14 @@ impl App {
             return true;
         }
         false
+    }
+
+    pub(super) fn apply_theme_preference(&mut self, pref: theme::ThemePreference) {
+        match pref {
+            theme::ThemePreference::Auto => self.apply_theme_mode(theme::detected_mode()),
+            theme::ThemePreference::Dark => self.apply_theme_mode(theme::ThemeMode::Dark),
+            theme::ThemePreference::Light => self.apply_theme_mode(theme::ThemeMode::Light),
+        }
     }
 
     pub(super) fn apply_theme_mode(&mut self, mode: theme::ThemeMode) {
@@ -121,6 +149,7 @@ impl App {
             self.status_presentation = Some(Box::new(UiMessage::new("tui.loading_conversation")));
         }
         self.plugins.set_locale(locale);
+        self.input.relocalize_pasted_blocks(locale);
         if let Some(pending) = self.pending_permission.as_mut() {
             pending.argument_scroll = 0;
             pending.reviewed_through = 0;

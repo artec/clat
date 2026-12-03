@@ -74,6 +74,7 @@ pub(super) enum NativeEvent {
     ),
     ApprovalReply(Result<Value, String>),
     Sessions(u64, u64, Result<Vec<crate::SessionSummary>, String>),
+    PaletteSessions(u64, u64, Result<Vec<crate::SessionSummary>, String>),
     SharePreview(
         u64,
         u64,
@@ -118,6 +119,8 @@ pub(super) struct NativeState {
     /// 在宿主选择世代未变（会话未被切换）时才入史——迟到回执不得把旧会
     /// 话提示词写进新会话历史；steering 只能经 durable claim 后由快照补录。
     pending_history: Option<(u64, String)>,
+    pending_early_abort_token: Option<u64>,
+    pub(super) cached_sessions: Vec<crate::SessionSummary>,
     pub(super) next_turn: Vec<crate::application::NextTurnItem>,
     pub(super) selected_queue_retry: Option<super::next_turn::SelectedQueueRetry>,
     pub(super) queue_pending: bool,
@@ -127,7 +130,7 @@ pub(super) struct NativeState {
     pub(super) queue_recovered: Vec<(Option<String>, String)>,
     pending_images: crate::tui::attachments::AttachmentComposer,
     share_retry: std::collections::HashMap<Option<SessionId>, ShareRetry>,
-    approval_id: Option<String>,
+    pub(super) approval_id: Option<String>,
     replay: Vec<crate::session::replay::ReplayEvent>,
     rename_target: Option<(u64, u64, String)>,
     rename_pending: bool,
@@ -200,6 +203,8 @@ impl App {
             snapshot_selection: None,
             pending: None,
             pending_history: None,
+            pending_early_abort_token: None,
+            cached_sessions: Vec::new(),
             next_turn: Vec::new(),
             selected_queue_retry: None,
             queue_pending: false,
@@ -265,6 +270,7 @@ impl App {
         native.online = false;
         native.interrupt.take();
         native.approval_id = None;
+        self.p1.queued_permissions.clear();
         self.pending_permission = None;
         let client = native.client.clone();
         let epoch = native.epoch;
@@ -445,8 +451,10 @@ impl App {
         // user journal 事件，不入史，只等 durable claim 后由快照
         // recent_inputs 补录。
         native.pending_history = if running || text.starts_with('/') {
+            native.pending_early_abort_token = None;
             None
         } else {
+            native.pending_early_abort_token = self.p1.early_abort.arm(text.clone());
             Some((selection, text.clone()))
         };
         if !text.starts_with('/') {
@@ -502,6 +510,23 @@ impl App {
         thread::spawn(move || {
             let result = client.sessions();
             let _ = ui.send(UiEvent::Native(NativeEvent::Sessions(
+                epoch, selection, result,
+            )));
+        });
+    }
+
+    pub(super) fn refresh_palette_native_sessions(&mut self) {
+        let (Some(native), Some(ui)) = (&self.native, self.event_sender.clone()) else {
+            return;
+        };
+        if !native.online {
+            return;
+        }
+        let client = native.client.clone();
+        let (epoch, selection) = (native.epoch, native.selection);
+        thread::spawn(move || {
+            let result = client.sessions();
+            let _ = ui.send(UiEvent::Native(NativeEvent::PaletteSessions(
                 epoch, selection, result,
             )));
         });
@@ -582,6 +607,9 @@ impl App {
                     if changed {
                         native.pending.take();
                         native.pending_history.take();
+                        if let Some(tok) = native.pending_early_abort_token.take() {
+                            self.p1.early_abort.clear_if_token(tok);
+                        }
                         native.pending_images = Default::default();
                         return None;
                     }
@@ -688,12 +716,28 @@ impl App {
                     .is_some_and(|n| n.epoch == epoch && n.selection == selection) =>
             {
                 match result {
-                    Ok(rows) => self.refresh_picker_sessions(rows),
+                    Ok(rows) => {
+                        if let Some(native) = self.native.as_mut() {
+                            native.cached_sessions = rows.clone();
+                        }
+                        self.refresh_picker_sessions(rows);
+                    }
                     Err(error) => {
                         self.share_picker = None;
                         self.flash_status(error);
                     }
                 }
+            }
+            NativeEvent::PaletteSessions(epoch, selection, Ok(rows))
+                if self
+                    .native
+                    .as_ref()
+                    .is_some_and(|n| n.epoch == epoch && n.selection == selection) =>
+            {
+                if let Some(native) = self.native.as_mut() {
+                    native.cached_sessions = rows;
+                }
+                self.update_palette_host_sessions();
             }
             NativeEvent::Connected(epoch, interrupt)
                 if self.native.as_ref().is_some_and(|n| n.epoch == epoch) =>
@@ -819,6 +863,10 @@ impl App {
             .as_ref()
             .is_ok_and(|value| value["kind"] == "plugin_manager");
         let draft = self.native.as_mut().and_then(|n| n.pending.take());
+        let abort_token = self
+            .native
+            .as_mut()
+            .and_then(|n| n.pending_early_abort_token.take());
         // HIST-TUI-1/T2 + B8-R1 同类：接纳事实以回执为准（Ok 或 committed
         // 错误均为“已持久入账”），且宿主选择世代未变（提交属于当前会话）
         // 才具备资格入史；未入账失败不污染（草稿走还原路径）。
@@ -846,11 +894,16 @@ impl App {
         match result {
             Ok(value) => {
                 if plugins {
+                    if let Some(tok) = abort_token {
+                        self.p1.early_abort.clear_if_token(tok);
+                    }
                     self.open_plugin_dialog();
                     return;
                 }
                 if let Some((_, text)) = history_entry {
                     self.input.remember(text);
+                } else if let Some(tok) = abort_token {
+                    self.p1.early_abort.clear_if_token(tok);
                 }
                 if let Some(presentation) = value
                     .get("presentation")
@@ -879,6 +932,9 @@ impl App {
                     );
                     self.refresh_native();
                     return;
+                }
+                if let Some(tok) = abort_token {
+                    self.p1.early_abort.clear_if_token(tok);
                 }
                 if let Some(draft) = draft {
                     self.input.prepend_recalled_line(&draft);
@@ -921,11 +977,18 @@ impl App {
         self.session_id = value["session"]["id"]
             .as_str()
             .map(|id| SessionId::new(id.to_owned()));
+        let materialized = previous_session_id.is_none()
+            && self.session_id.is_some()
+            && self
+                .native
+                .as_ref()
+                .is_some_and(|native| native.snapshot_selection == Some(native.selection));
+        let session_changed = previous_session_id != self.session_id;
+        if session_changed && !materialized {
+            self.p1.early_abort.clear();
+        }
         if let Some(native) = &mut self.native {
-            if previous_session_id.is_none()
-                && self.session_id.is_some()
-                && native.snapshot_selection == Some(native.selection)
-            {
+            if materialized {
                 self.share_drafts.materialize(&self.session_id);
                 if let Some(retry) = native.share_retry.remove(&None) {
                     native.share_retry.insert(self.session_id.clone(), retry);
@@ -957,7 +1020,6 @@ impl App {
                 .filter(|text| !text.trim().is_empty())
                 .map(str::to_owned)
                 .collect();
-            let session_changed = previous_session_id.as_ref() != self.session_id.as_ref();
             if session_changed {
                 self.input.retire_history(history);
             } else {
@@ -1102,10 +1164,19 @@ impl App {
                 self.refresh_native();
             }
             "notice" if payload["kind"] == "approval_resolved" => {
-                let native = self.native.as_mut().unwrap();
-                if native.approval_id.as_deref() == payload["payload"]["rpc_id"].as_str() {
-                    native.approval_id = None;
-                    self.pending_permission = None;
+                let resolved_id = payload["payload"]["rpc_id"].as_str();
+                if let Some(id) = resolved_id {
+                    self.p1
+                        .queued_permissions
+                        .retain(|item| item.rpc_id.as_deref() != Some(id));
+                    if self
+                        .pending_permission
+                        .as_ref()
+                        .is_some_and(|cur| cur.rpc_id.as_deref() == Some(id))
+                    {
+                        self.pending_permission = None;
+                    }
+                    self.advance_permission_queue();
                 }
             }
             "notice"
@@ -1156,6 +1227,7 @@ impl App {
         // 证）。切会话/重连后的 replay.end 已把 running 复位，旧会话的
         // 迟到结算不会乱响。
         let was_running = self.running;
+        let was_user_cancel = self.cancel_requested;
         self.running = false;
         // CF1：宿主侧 prompt 结算同样是 run 终态。
         self.cancel_requested = false;
@@ -1176,6 +1248,11 @@ impl App {
         // 驻状态栏；存在可观察未完成待办时给出诚实交代。todo 事实经既有
         // workflow.details RPC（不加新 wire 面）。
         let outcome_type = payload["outcome"]["type"].as_str().unwrap_or("").to_owned();
+        if outcome_type == "cancelled" {
+            self.restore_early_aborted_prompt(was_user_cancel);
+        } else {
+            self.p1.early_abort.clear();
+        }
         // BELL-HOST-1（AG-DOGFOOD-10，2026-10-19）：attached 腿 run 终态响
         // 铃——与 standalone（run_events.rs `finish_run`）/ dsh
         // （dsh_events.rs `turn/end`）同语义：completed/failed 各一声，
@@ -1251,30 +1328,48 @@ impl App {
         let (Some(native), Some(ui)) = (&mut self.native, self.event_sender.clone()) else {
             return;
         };
-        if native.approval_id.as_ref() == Some(&id) {
+        let duplicate = native.approval_id.as_ref() == Some(&id)
+            || self
+                .p1
+                .queued_permissions
+                .iter()
+                .any(|item| item.rpc_id.as_deref() == Some(id.as_str()));
+        if duplicate {
             return;
         }
-        native.approval_id = Some(id.clone());
         let client = native.client.clone();
         let (decision_tx, decisions) = mpsc::channel();
-        self.handle_worker_message(WorkerMessage::PermissionRequest {
+        self.phases.finish();
+        self.enqueue_permission(PendingPermission {
             request,
             decision_tx,
+            argument_scroll: 0,
+            argument_page_size: 1,
+            argument_line_count: 0,
+            reviewed_through: 0,
+            reviewed_to_end: false,
+            escalations: Vec::new(),
+            rpc_id: Some(id.clone()),
+            fullscreen: false,
+            allow_reject_reason: true,
+            reject_input: None,
+            review_width: None,
         });
+        self.notify();
+        self.flash_message(UiMessage::new("tui.approval_wait"));
         thread::spawn(move || {
             // A closed dialog/client is not a denial on behalf of other clients.
             let Ok(decision) = decisions.recv_timeout(Duration::from_secs(600)) else {
                 return;
             };
-            let decision = if matches!(decision, PermissionDecision::Allow) {
-                "allow"
-            } else {
-                "deny"
+            let body = match decision {
+                PermissionDecision::Allow => json!({"rpcId": id, "decision": "allow"}),
+                PermissionDecision::Deny { reason } if !reason.trim().is_empty() => {
+                    json!({"rpcId": id, "decision": "deny", "reason": reason})
+                }
+                _ => json!({"rpcId": id, "decision": "deny"}),
             };
-            let result = client.call(
-                "approval.respond",
-                &json!({"rpcId":id, "decision":decision}),
-            );
+            let result = client.call("approval.respond", &body);
             let _ = ui.send(UiEvent::Native(NativeEvent::ApprovalReply(result)));
         });
     }

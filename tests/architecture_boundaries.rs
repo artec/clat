@@ -479,8 +479,13 @@ fn frontend_styles_come_from_the_theme_module() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for name in [
         "src/tui.rs",
+        "src/tui/command_palette.rs",
+        "src/tui/conversation/grouping.rs",
         "src/tui/diff.rs",
+        "src/tui/external_editor.rs",
+        "src/tui/file_picker.rs",
         "src/tui/markdown.rs",
+        "src/tui/markdown/streaming.rs",
         "src/tui/model_editor.rs",
         "src/tui/model_editor/picker.rs",
         "src/tui/popup/arguments.rs",

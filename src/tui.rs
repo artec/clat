@@ -47,7 +47,7 @@ use crate::{
     next_thinking_level_for, thinking_display,
 };
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, Event, KeyCode, KeyEvent,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, Event, KeyCode, KeyEvent,
     KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
@@ -83,7 +83,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod actions;
 mod attachments;
 mod bell;
+mod command_palette;
 mod dialogs;
+mod external_editor;
+mod file_picker;
 mod history;
 mod keys;
 mod popup;
@@ -327,6 +330,88 @@ fn user_facing_error_line(error: &str) -> String {
 mod localization;
 use clat_core::client_ports::presentation::{LanguagePreference, LocaleContext, UiMessage};
 
+/// 提前打断取回追踪器（TUI-OC-09）：
+/// 仅在本端用户手工提交普通 run 且模型尚未产出任何正文/推理/工具/交互请求前按 Esc
+/// 取消时，才允许把原提示词无损退回输入框，避免误取回其他客户端或自动续办提示词。
+/// 每次武装分配单调递增令牌，使异步提交失败仅清理对应提交，迟到成功回执不再重置输出位。
+#[derive(Default)]
+pub(in crate::tui) struct EarlyAbortTracker {
+    prompt: Option<String>,
+    produced_output: bool,
+    active_token: Option<u64>,
+    next_token: u64,
+}
+
+impl EarlyAbortTracker {
+    pub(in crate::tui) fn arm(&mut self, prompt: String) -> Option<u64> {
+        if prompt.trim().is_empty() {
+            self.clear();
+            return None;
+        }
+        self.next_token = self.next_token.wrapping_add(1).max(1);
+        let token = self.next_token;
+        self.prompt = Some(prompt);
+        self.produced_output = false;
+        self.active_token = Some(token);
+        Some(token)
+    }
+
+    pub(in crate::tui) fn clear_if_token(&mut self, token: u64) {
+        if self.active_token == Some(token) {
+            self.clear();
+        }
+    }
+
+    pub(in crate::tui) fn mark_output(&mut self) {
+        self.produced_output = true;
+    }
+
+    pub(in crate::tui) fn clear(&mut self) {
+        self.prompt = None;
+        self.produced_output = false;
+        self.active_token = None;
+    }
+
+    pub(in crate::tui) fn take_if_early_cancelled(
+        &mut self,
+        user_cancelled: bool,
+    ) -> Option<String> {
+        let prompt = self.prompt.take();
+        let produced = std::mem::replace(&mut self.produced_output, false);
+        self.active_token = None;
+        if user_cancelled && !produced {
+            prompt
+        } else {
+            None
+        }
+    }
+}
+
+/// P1 交互前端扩展状态聚合容器（命令面板、文件补全、提前打断取回、审批排队、Inline Dock 与外部编辑器）。
+pub(in crate::tui) struct P1UiState {
+    pub(in crate::tui) command_palette: Option<command_palette::CommandPalette>,
+    pub(in crate::tui) file_picker: file_picker::FilePickerUi,
+    pub(in crate::tui) early_abort: EarlyAbortTracker,
+    pub(in crate::tui) queued_permissions: VecDeque<PendingPermission>,
+    pub(in crate::tui) dock_area: Rect,
+    pub(in crate::tui) pending_external_editor: bool,
+    pub(in crate::tui) external_editor_runner: external_editor::ExternalEditorRunner,
+}
+
+impl Default for P1UiState {
+    fn default() -> Self {
+        Self {
+            command_palette: None,
+            file_picker: file_picker::FilePickerUi::default(),
+            early_abort: EarlyAbortTracker::default(),
+            queued_permissions: VecDeque::new(),
+            dock_area: Rect::default(),
+            pending_external_editor: false,
+            external_editor_runner: external_editor::run_system_external_editor,
+        }
+    }
+}
+
 struct App {
     locale: LocaleContext,
     acp: acp::UiState,
@@ -562,6 +647,8 @@ struct App {
     system_clipboard_writer: fn(&str) -> bool,
     /// 主输入框文本视口顶部视觉行号（TUI-OC-04，超 14 行时框内滚动）。
     input_scroll: usize,
+    /// P1 前端扩展状态（Command Palette、提前打断取回、审批队列、外部编辑器请求）。
+    p1: P1UiState,
     /// Shared `/paste-image` / Ctrl+V clipboard reader. Tests replace this
     /// boundary so key routing is verified without touching the OS clipboard.
     clipboard_paste_reader: attachments::ClipboardPasteReader,
@@ -617,9 +704,8 @@ impl App {
     /// 任表；不挂载项目、不读会话、不启动 MCP。
     fn open_minimal(project: Project, storage_root: Option<PathBuf>) -> Result<Self, String> {
         let (bootstrap, trusted) = minimal_bootstrap(&project, storage_root)?;
-        let (config, credentials) = initial_model_state();
         let status = abbreviate_home(project.root());
-        let mut app = Self::new_shell(project, status, config, credentials);
+        let mut app = Self::new_shell(project, status);
         app.bootstrap = Some(bootstrap);
         app.trust_prompt = !trusted;
         Ok(app)
@@ -631,19 +717,14 @@ impl App {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let (dsh_tx, dsh_rx) = crate::dsh::backend::event_channel();
         let status = "connecting to dsh…".to_owned();
-        let (config, credentials) = initial_model_state();
-        let mut app = Self::new_shell(Project::new(&cwd), status, config, credentials);
+        let mut app = Self::new_shell(Project::new(&cwd), status);
         app.dsh_connect = Some((preferred_port, dsh_tx));
         app.dsh_connect_rx = Some(dsh_rx);
         Ok(app)
     }
 
-    fn new_shell(
-        project: Project,
-        status: String,
-        config: ModelConfig,
-        credentials: ProviderCredentials,
-    ) -> Self {
+    fn new_shell(project: Project, status: String) -> Self {
+        let (config, credentials) = initial_model_state();
         Self {
             locale: LocaleContext::default(),
             acp: Default::default(),
@@ -750,9 +831,70 @@ impl App {
             clipboard_writer: write_osc52_to_stdout,
             system_clipboard_writer: default_system_clipboard_writer(),
             input_scroll: 0,
+            p1: P1UiState::default(),
             clipboard_paste_reader: attachments::system_clipboard_paste_reader(),
             clipboard_image_pending: false,
         }
+    }
+
+    /// 提前打断取回（TUI-OC-09）：仅当用户主动取消且本轮未产生任何输出/工具时，
+    /// 将原提示词无损回填至输入框（空框直填、非空框前置不覆盖新草稿）。
+    pub(super) fn restore_early_aborted_prompt(&mut self, was_user_cancel: bool) {
+        if let Some(prompt) = self.p1.early_abort.take_if_early_cancelled(was_user_cancel) {
+            self.input.prepend_recalled_line(&prompt);
+            self.flash_message(UiMessage::new("tui.run_cancelled_prompt_restored"));
+        }
+    }
+
+    /// 标记挂起 TUI 外呼 `$EDITOR` 编辑当前草稿（由主循环安全执行，避免读线程争抢 stdin）。
+    pub(super) fn request_external_editor(&mut self) {
+        self.p1.pending_external_editor = true;
+    }
+
+    /// 将新审批请求纳入活跃槽或 FIFO 队列（TUI-OC-07）：严格锁定当前正在审阅的请求，
+    /// 绝不被后到请求顶替，避免用户在按 Enter 瞬间误批新工具调用。
+    pub(super) fn enqueue_permission(&mut self, pending: PendingPermission) {
+        self.p1.early_abort.mark_output();
+        if let Some(rpc) = pending.rpc_id.as_deref() {
+            let duplicate = self
+                .pending_permission
+                .as_ref()
+                .is_some_and(|cur| cur.rpc_id.as_deref() == Some(rpc))
+                || self
+                    .p1
+                    .queued_permissions
+                    .iter()
+                    .any(|item| item.rpc_id.as_deref() == Some(rpc));
+            if duplicate {
+                return;
+            }
+        }
+        if self.pending_permission.is_some() {
+            self.p1.queued_permissions.push_back(pending);
+        } else {
+            if let Some(native) = self.native.as_mut() {
+                native.approval_id = pending.rpc_id.clone();
+            }
+            self.pending_permission = Some(pending);
+        }
+    }
+
+    /// 当前审批结束后自动推进队列中的下一条审批，并同步 `native.approval_id`。
+    pub(super) fn advance_permission_queue(&mut self) {
+        if self.pending_permission.is_none() {
+            self.pending_permission = self.p1.queued_permissions.pop_front();
+        }
+        if let Some(native) = self.native.as_mut() {
+            native.approval_id = self
+                .pending_permission
+                .as_ref()
+                .and_then(|p| p.rpc_id.clone());
+        }
+    }
+
+    /// 当前审批队列总数（含活跃项）。
+    pub(super) fn permission_queue_len(&self) -> usize {
+        usize::from(self.pending_permission.is_some()) + self.p1.queued_permissions.len()
     }
 
     /// 双通道写剪贴板（TUI-OC-01）：OSC 52 与本机系统剪贴板同步尝试，任一成功即视为成功。
@@ -907,20 +1049,55 @@ impl App {
         Ok(())
     }
 
-    fn spawn_terminal_reader(&self, event_sender: &SyncSender<UiEvent>, startup_input: Vec<u8>) {
-        // 先将 OSC 11 探测期间保留的用户输入按原顺序推入队列，再启动持续读取线程，
-        // 保证探测前后的按键顺序严格一致。
+    fn spawn_terminal_reader(
+        &self,
+        event_sender: &SyncSender<UiEvent>,
+        startup_input: Vec<u8>,
+    ) -> external_editor::TerminalReaderGuard {
+        // 先将 OSC 11 探测期间保留的用户输入按原顺序推入队列，再启动可控读线程，
+        // 保证探测前后的按键顺序严格一致，且外呼 $EDITOR 时可安全释放 stdin。
         for ev in theme::decode_startup_input_events(&startup_input) {
             let _ = event_sender.try_send(UiEvent::Terminal(ev));
         }
-        let input_sender = event_sender.clone();
-        // detach：通道关闭（run 返回）后 send 失败线程自行退出；
-        // 阻塞中的 read 随进程结束回收，不影响终端恢复。
-        thread::spawn(move || {
-            while let Ok(event) = event::read()
-                && input_sender.send(UiEvent::Terminal(event)).is_ok()
-            {}
-        });
+        external_editor::TerminalReaderGuard::spawn(event_sender.clone())
+    }
+
+    fn run_pending_external_editor(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        reader: &mut external_editor::TerminalReaderGuard,
+        event_sender: &SyncSender<UiEvent>,
+    ) {
+        if !std::mem::take(&mut self.p1.pending_external_editor) {
+            return;
+        }
+        let initial = self.input.expanded_text();
+        reader.suspend();
+        let suspend_res = external_editor::suspend_terminal_modes();
+        let edit_result = match suspend_res {
+            Ok(()) => (self.p1.external_editor_runner)(&initial),
+            Err(error) => Err(error.to_string()),
+        };
+        let _ = external_editor::resume_terminal_modes(terminal);
+        reader.resume(event_sender.clone());
+        self.apply_external_editor_result(edit_result);
+    }
+
+    pub(super) fn apply_external_editor_result(&mut self, result: Result<Option<String>, String>) {
+        match result {
+            Ok(Some(updated)) => {
+                self.input.replace_all_undoable(updated);
+                self.flash_message(UiMessage::new("tui.external_editor_updated"));
+            }
+            Ok(None) => {
+                self.flash_message(UiMessage::new("tui.external_editor_unchanged"));
+            }
+            Err(error) => {
+                self.flash_message(
+                    UiMessage::new("tui.external_editor_failed").arg("error", error),
+                );
+            }
+        }
     }
 
     fn spawn_dsh_bridge(&mut self, event_sender: &SyncSender<UiEvent>) {
@@ -947,7 +1124,7 @@ impl App {
         let _update_checks = update_notice::start(event_sender.clone());
         self.event_sender = Some(event_sender.clone());
         self.events = Some(events);
-        self.spawn_terminal_reader(&event_sender, startup_input);
+        let mut reader_guard = self.spawn_terminal_reader(&event_sender, startup_input);
         self.wire_application_events();
         self.start_native();
         self.spawn_dsh_bridge(&event_sender);
@@ -1008,6 +1185,7 @@ impl App {
             // dsh：自动重连排程 + 审批/问答应答排水（每帧轮询）。
             self.poll_dsh();
             self.poll_acp();
+            self.run_pending_external_editor(terminal, &mut reader_guard, &event_sender);
             draw_synchronized(terminal, self)?;
         }
         drop(events); // Pending plugin replies now drop their RAII tickets.

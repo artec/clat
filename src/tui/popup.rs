@@ -300,6 +300,7 @@ pub(crate) fn centered_rect(percent_x: u16, height: u16, area: Rect) -> Rect {
 /// `draw_permission_dialog` 共用同一矩形和边距计算，避免测试或
 /// 预览再次把百分比误当成固定列数。边框 2 列与弹窗内边距
 /// 2×POPUP_TEXT_PADDING 列必须先扣掉，预览行才不会贴框或右侧被裁。
+#[cfg(test)]
 pub(super) fn permission_argument_width(area: Rect) -> usize {
     centered_rect(84, 1, area)
         .width

@@ -13,7 +13,7 @@ use crate::RunEvent;
 use crate::ToolCall;
 use crate::model::ModelEvent;
 use crate::session::replay::{ReplayEvent, ReplayTurnEnd};
-use crate::tui::markdown::render_markdown;
+use crate::tui::markdown::{render_markdown, render_markdown_streaming};
 use crate::tui::theme;
 use crate::tui::tool_argument_lines_localized;
 use crate::tui::wrap_text;
@@ -24,6 +24,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use unicode_width::UnicodeWidthStr;
 mod find;
+mod grouping;
 mod rounds;
 mod timestamp;
 pub(crate) use find::BodyMatch;
@@ -183,6 +184,10 @@ pub(crate) struct ConversationModel {
     /// 最近一次 ToolRequested 的 call id：live `PermissionDenied` 不带
     /// call id，只能据此回指。
     last_call_id: Option<String>,
+    /// 单张工具卡的独立展开集合（TUI-OC-06，纯前端状态，键为 `ItemCache::identity`）。
+    expanded_cards: std::collections::BTreeSet<u64>,
+    /// 只读探索分组的展开集合（TUI-OC-06，纯前端状态，键为组首卡 `ItemCache::identity`）。
+    expanded_groups: std::collections::BTreeSet<u64>,
 }
 
 impl ConversationModel {
@@ -976,21 +981,99 @@ impl ConversationModel {
         end: usize,
         visibility: ToolCardVisibility,
     ) -> Option<usize> {
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
         let mut row = 0;
-        for (item, cache) in &mut self.items {
-            let count = item_row_count(item, cache, visibility);
-            if count > 0
+        for slot in &slots {
+            let count =
+                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
+            if let grouping::DisplaySlot::Item { index } = slot
+                && count > 0
                 && row < end
                 && row + count > start
-                && let ConversationItem::Compaction { expanded, .. } = item
+                && matches!(self.items[*index].0, ConversationItem::Compaction { .. })
             {
-                *expanded = !*expanded;
-                cache.dirty = true;
-                return Some(row);
+                let (item, cache) = &mut self.items[*index];
+                if let ConversationItem::Compaction { expanded, .. } = item {
+                    *expanded = !*expanded;
+                    cache.dirty = true;
+                    return Some(row);
+                }
             }
             row += count + usize::from(count > 0);
         }
         None
+    }
+
+    /// 切换指定内容行处的只读探索分组或单张工具卡展开态，返回命中槽位起始行供视口锚定。
+    pub(crate) fn toggle_tool_or_group_at_row(
+        &mut self,
+        target_row: usize,
+        visibility: ToolCardVisibility,
+    ) -> Option<usize> {
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
+        let mut row = 0usize;
+        for slot in &slots {
+            let count =
+                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
+            if count > 0 && target_row >= row && target_row < row + count {
+                return self.toggle_display_slot(slot, row, visibility);
+            }
+            row += count + usize::from(count > 0);
+        }
+        None
+    }
+
+    /// 切换视口 `[start, end)` 内首个可见的探索分组或工具卡（`Alt+O`），返回起始行供锚定。
+    pub(crate) fn toggle_tool_or_group_in_viewport(
+        &mut self,
+        start: usize,
+        end: usize,
+        visibility: ToolCardVisibility,
+    ) -> Option<usize> {
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
+        let mut row = 0usize;
+        for slot in &slots {
+            let count =
+                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
+            if count > 0
+                && row < end
+                && row + count > start
+                && let Some(anchor) = self.toggle_display_slot(slot, row, visibility)
+            {
+                return Some(anchor);
+            }
+            row += count + usize::from(count > 0);
+        }
+        None
+    }
+
+    fn toggle_display_slot(
+        &mut self,
+        slot: &grouping::DisplaySlot,
+        row: usize,
+        visibility: ToolCardVisibility,
+    ) -> Option<usize> {
+        match slot {
+            grouping::DisplaySlot::CollapsedGroup { anchor_id, .. } => {
+                self.expanded_groups.insert(*anchor_id);
+                Some(row)
+            }
+            grouping::DisplaySlot::ExpandedGroupHeader { anchor_id, .. } => {
+                self.expanded_groups.remove(anchor_id);
+                Some(row)
+            }
+            grouping::DisplaySlot::Item { index }
+                if visibility == ToolCardVisibility::Collapsed
+                    && matches!(self.items[*index].0, ConversationItem::ToolCard { .. }) =>
+            {
+                let id = self.items[*index].1.identity;
+                if !self.expanded_cards.remove(&id) {
+                    self.expanded_cards.insert(id);
+                }
+                Some(row)
+            }
+            _ => None,
+        }
     }
 
     /// 空会话（无 items 且无 pending）：draw 以 LOGO 欢迎页接管会话区。
@@ -1003,11 +1086,12 @@ impl ConversationModel {
         if self.is_empty() {
             return 0;
         }
-        let items = self
-            .items
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
+        let items = slots
             .iter()
-            .map(|(item, cache)| {
-                let rows = item_row_count(item, cache, visibility);
+            .map(|slot| {
+                let rows =
+                    grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
                 rows + usize::from(rows > 0)
             })
             .sum::<usize>();
@@ -1020,8 +1104,7 @@ impl ConversationModel {
         items + pending
     }
 
-    /// 取视口行——消息行零拷贝借用，卡片行按 visibility 物化（折叠态
-    /// 有界；展开态受 core 工具结果截断约束），每帧成本 O(viewport)。
+    /// 取视口行——消息行零拷贝借用，卡片行与探索组按 visibility 物化，每帧成本 O(viewport)。
     pub(crate) fn visible_lines(
         &mut self,
         start: usize,
@@ -1033,11 +1116,18 @@ impl ConversationModel {
         if self.is_empty() {
             return Vec::new();
         }
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
         let mut out = Vec::with_capacity(count.min(64));
         let mut row = 0usize;
-        let end = start + count;
-        'items: for (item, cache) in &self.items {
-            let rows = item_rows(item, cache, visibility, self.locale);
+        let end = start.saturating_add(count);
+        'items: for slot in &slots {
+            let rows = grouping::slot_rows(
+                slot,
+                &self.items,
+                visibility,
+                &self.expanded_cards,
+                self.locale,
+            );
             for line in rows.as_slice() {
                 if row >= end {
                     break 'items;
@@ -1094,13 +1184,18 @@ impl ConversationModel {
         if self.is_empty() {
             return String::new();
         }
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
         let mut current = 0usize;
-        for (item, cache) in &self.items {
-            let rows = item_rows(item, cache, visibility, self.locale);
+        for slot in &slots {
+            let rows = grouping::slot_rows(
+                slot,
+                &self.items,
+                visibility,
+                &self.expanded_cards,
+                self.locale,
+            );
             for line in rows.as_slice() {
                 if current == row {
-                    // 复制出口统一裁尾（G4）：用户块的满宽背景填充是纯
-                    // 视觉，不进复制文本。
                     let text: String = line
                         .spans
                         .iter()
@@ -1770,20 +1865,20 @@ fn render_assistant(
     if !text.is_empty() {
         let text_width = width.saturating_sub(2).max(1);
         let has_reasoning = reasoning.is_some();
-        lines.extend(
+        let rendered = if stream_marker.is_some() {
+            render_markdown_streaming(text, text_width)
+        } else {
             render_markdown(text, text_width)
-                .into_iter()
-                .enumerate()
-                .map(|(index, line)| {
-                    let mut spans = vec![if index == 0 && !has_reasoning {
-                        marker.clone()
-                    } else {
-                        Span::raw("  ")
-                    }];
-                    spans.extend(line.spans);
-                    Line::from(spans)
-                }),
-        );
+        };
+        lines.extend(rendered.into_iter().enumerate().map(|(index, line)| {
+            let mut spans = vec![if index == 0 && !has_reasoning {
+                marker.clone()
+            } else {
+                Span::raw("  ")
+            }];
+            spans.extend(line.spans);
+            Line::from(spans)
+        }));
     }
     // Preserve the existing waiting-first-token marker before either
     // reasoning or answer text arrives.
@@ -2622,5 +2717,91 @@ mod tests {
                 "scrolling to bottom must reveal the final reply line ({vis:?}), got: {last_non_empty:?}"
             );
         }
+    }
+
+    #[test]
+    fn exploration_tools_group_in_collapsed_mode_while_pending_errors_and_interactive_break_out() {
+        let mut model = ConversationModel::new();
+        model.set_locale(LocaleContext::new(
+            clat_core::client_ports::presentation::Locale::English,
+        ));
+        // 连续 3 张正常结束的只读探索工具卡应合并为 1 条 Exploration 摘要组。
+        for (id, tool) in [("e1", "read_file"), ("e2", "search"), ("e3", "list_files")] {
+            model.open_tool_card(id.into(), tool.into(), serde_json::json!({"path": "a.rs"}));
+            model.settle_tool_card(
+                id,
+                CardState::Settled {
+                    output: serde_json::json!("ok"),
+                    is_error: false,
+                },
+            );
+        }
+        // 紧接着一张失败只读卡与一张 Pending 只读卡，必须破壳外露不被折叠。
+        model.open_tool_card("err".into(), "read_file".into(), serde_json::json!({}));
+        model.settle_tool_card(
+            "err",
+            CardState::Settled {
+                output: serde_json::json!("not found"),
+                is_error: true,
+            },
+        );
+        model.open_tool_card("pend".into(), "search".into(), serde_json::json!({}));
+        model.ensure_rendered(80);
+
+        let vis = ToolCardVisibility::Collapsed;
+        let total = model.total_lines(vis);
+        let lines = model.visible_lines(0, total + 10, 80, vis);
+        assert_eq!(
+            total,
+            lines.len(),
+            "total_lines must equal materialized slot rows"
+        );
+        let joined = lines
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains("▸ Explored 3 steps · 1 read, 1 search, 1 list"),
+            "3 consecutive settled exploration tools must collapse into one group: {joined}"
+        );
+        assert!(
+            joined.contains("✗ Tool / Read a file") && joined.contains("Technical name: read_file"),
+            "failed read_file must stay ungrouped and expose technical id: {joined}"
+        );
+        assert!(
+            joined.contains("○ Tool / Search project files"),
+            "pending search must stay ungrouped: {joined}"
+        );
+
+        // 点击第 0 行展开探索组：组头变 ▾，3 张子卡全部现身，且 total_lines 精确对齐。
+        assert_eq!(model.toggle_tool_or_group_at_row(0, vis), Some(0));
+        let expanded_total = model.total_lines(vis);
+        let expanded_lines = model.visible_lines(0, expanded_total + 10, 80, vis);
+        assert_eq!(expanded_total, expanded_lines.len());
+        let expanded_joined = expanded_lines
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(expanded_joined.contains("▾ Explored 3 steps"));
+        assert!(expanded_joined.contains("● Tool / Read a file"));
+
+        // 单独点击展开组内的第一张子卡（行 2，紧跟组头行 0 + 空行 1），该单卡独立展开并露出 Technical name。
+        assert_eq!(model.toggle_tool_or_group_at_row(2, vis), Some(2));
+        let card_expanded = model
+            .visible_lines(0, 40, 80, vis)
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            card_expanded.contains("Technical name: read_file"),
+            "single card click must expand card details: {card_expanded}"
+        );
+
+        // 再次点击组头（行 0）收回整组回 1 行。
+        assert_eq!(model.toggle_tool_or_group_at_row(0, vis), Some(0));
+        assert_eq!(model.total_lines(vis), total);
     }
 }

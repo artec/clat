@@ -257,7 +257,9 @@ impl App {
             return false;
         };
         if !view.rewind.loading && !view.rewind.failed && !view.rewind.confirming {
-            view.rewind.input.insert_paste(text);
+            view.rewind
+                .input
+                .insert_str(&crate::tui::input::normalize_pasted_newlines(text));
         }
         true
     }
@@ -521,6 +523,19 @@ mod tests {
         });
         app.preserve_rewind_draft();
         assert_eq!(app.input.text(), "existing\n\noriginal");
+    }
+
+    #[test]
+    fn rewind_editor_preserves_long_pasted_text_when_returning_to_composer() {
+        let mut app = App::open_dsh(0).unwrap();
+        app.workbench = Some(Workbench {
+            view: View::Rewind,
+            ..Default::default()
+        });
+        let pasted = "a\rb\rc\rd\re\rf\rg\rh";
+        assert!(app.rewind_paste(pasted));
+        app.preserve_rewind_draft();
+        assert_eq!(app.input.text(), pasted.replace('\r', "\n"));
     }
 
     #[test]

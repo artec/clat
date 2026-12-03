@@ -1,6 +1,9 @@
 //! Read-only turn navigation from replay facts already owned by the transcript.
 use super::*;
 
+/// 展开态探索组头的锚点高位标记，使其与首张工具卡的 `identity` 严格可区分。
+const EXPANDED_GROUP_ANCHOR_BIT: u64 = 1 << 63;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RoundSummary {
     pub turn: Option<u64>,
@@ -170,11 +173,20 @@ impl ConversationModel {
         target: usize,
         visibility: ToolCardVisibility,
     ) -> Option<(u64, usize)> {
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
         let mut row = 0;
-        for (item, cache) in &self.items {
-            let count = item_row_count(item, cache, visibility);
+        for slot in &slots {
+            let count =
+                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
             if count > 0 && target >= row && target <= row + count {
-                return Some((cache.identity, target - row));
+                let id = match slot {
+                    grouping::DisplaySlot::Item { index } => self.items[*index].1.identity,
+                    grouping::DisplaySlot::CollapsedGroup { anchor_id, .. } => *anchor_id,
+                    grouping::DisplaySlot::ExpandedGroupHeader { anchor_id, .. } => {
+                        *anchor_id | EXPANDED_GROUP_ANCHOR_BIT
+                    }
+                };
+                return Some((id, target - row));
             }
             row += count + usize::from(count > 0);
         }
@@ -186,10 +198,28 @@ impl ConversationModel {
         anchor: (u64, usize),
         visibility: ToolCardVisibility,
     ) -> Option<usize> {
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
+        let raw_id = anchor.0 & !EXPANDED_GROUP_ANCHOR_BIT;
+        let is_group_header = (anchor.0 & EXPANDED_GROUP_ANCHOR_BIT) != 0;
         let mut row = 0;
-        for (item, cache) in &self.items {
-            let count = item_row_count(item, cache, visibility);
-            if cache.identity == anchor.0 && count > 0 {
+        for slot in &slots {
+            let count =
+                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
+            let matches_anchor = match slot {
+                grouping::DisplaySlot::Item { index } => {
+                    !is_group_header && self.items[*index].1.identity == anchor.0
+                }
+                grouping::DisplaySlot::CollapsedGroup { indices, anchor_id } => {
+                    *anchor_id == raw_id
+                        || indices
+                            .clone()
+                            .any(|idx| self.items[idx].1.identity == raw_id)
+                }
+                grouping::DisplaySlot::ExpandedGroupHeader { anchor_id, .. } => {
+                    is_group_header && *anchor_id == raw_id
+                }
+            };
+            if matches_anchor && count > 0 {
                 return Some(row + anchor.1.min(count));
             }
             row += count + usize::from(count > 0);
@@ -340,8 +370,9 @@ impl ConversationModel {
     }
 
     fn expand_round_identity(&mut self, identity: u64, include_reasoning: bool) -> bool {
+        let raw_identity = identity & !EXPANDED_GROUP_ANCHOR_BIT;
         let Some(index) = self.items.iter().position(|(_, cache)| {
-            cache.identity == identity
+            cache.identity == raw_identity
                 && (cache.round_hidden || include_reasoning && cache.round_hide_reasoning)
         }) else {
             return false;
@@ -390,12 +421,12 @@ impl ConversationModel {
         visibility: ToolCardVisibility,
     ) -> Option<usize> {
         let rounds = self.replay_round_projections(self.round_history_more?);
-        let mut prefix = Vec::with_capacity(self.items.len() + 1);
-        prefix.push(0usize);
-        for (item, cache) in &self.items {
-            let count = item_row_count(item, cache, visibility);
-            prefix.push(prefix.last().copied().unwrap() + count + usize::from(count > 0));
-        }
+        let prefix = grouping::item_prefix_rows(
+            &self.items,
+            visibility,
+            &self.expanded_groups,
+            &self.expanded_cards,
+        );
         for round in rounds {
             if self
                 .live_rounds
@@ -981,5 +1012,52 @@ mod tests {
         let (item, cache) = &model.items[1];
         assert!(!cache.round_hidden);
         assert!(item_row_count(item, cache, ToolCardVisibility::Hidden) > 0);
+    }
+
+    #[test]
+    fn expanded_exploration_group_anchor_roundtrips_every_row_without_jumping_to_header() {
+        let mut model = ConversationModel::default();
+        model.open_tool_card(
+            "c1".into(),
+            "read_file".into(),
+            serde_json::json!({"path": "a.rs"}),
+        );
+        model.open_tool_card(
+            "c2".into(),
+            "search".into(),
+            serde_json::json!({"query": "foo"}),
+        );
+        for id in ["c1", "c2"] {
+            model.settle_tool_card(
+                id,
+                CardState::Settled {
+                    output: serde_json::json!("ok"),
+                    is_error: false,
+                },
+            );
+        }
+        model.ensure_rendered(80);
+        // 展开探索组（槽位依次为组头、首卡、次卡）。
+        assert!(
+            model
+                .toggle_tool_or_group_at_row(0, ToolCardVisibility::Collapsed)
+                .is_some()
+        );
+        model.ensure_rendered(80);
+        let total = model.total_lines(ToolCardVisibility::Collapsed);
+        assert!(total >= 5, "expanded group must have header + two cards");
+        // 组头与首卡均必须各自正反向定位回原行。
+        for row in 0..total {
+            let anchor = model
+                .row_anchor(row, ToolCardVisibility::Collapsed)
+                .unwrap_or_else(|| panic!("row {row} must yield an anchor"));
+            let mapped = model
+                .row_for_anchor(anchor, ToolCardVisibility::Collapsed)
+                .unwrap_or_else(|| panic!("anchor {anchor:?} must map back"));
+            assert_eq!(
+                mapped, row,
+                "row {row} anchor {anchor:?} jumped to {mapped}"
+            );
+        }
     }
 }

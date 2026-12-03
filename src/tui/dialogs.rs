@@ -13,10 +13,17 @@ pub(super) struct PendingPermission {
     /// 只有参数最后一页实际进入过视口，才允许批准。
     pub(super) reviewed_to_end: bool,
     /// 升级选项（P5）：能让本次调用直接放行的更宽档位（宽度升序）。
-    /// 弹框打开时由 `escalation_targets(当前档, effect)` 算出；键位
-    /// `w`/`f` 按此集合生效——先 `set_permission_mode` 再回 Allow，
-    /// approver 契约零改动。
     pub(super) escalations: Vec<PermissionMode>,
+    /// Native Host 审批 RPC 标识（用于多审批排队去重与远端解决摘除）。
+    pub(super) rpc_id: Option<String>,
+    /// `Ctrl+F` 切换底部 Inline Dock（false）与全屏居中审阅（true，TUI-OC-07）。
+    pub(super) fullscreen: bool,
+    /// 是否支持按 `r` 输入自定义拒绝理由（Standalone/Host 为 true，DSH 为 false）。
+    pub(super) allow_reject_reason: bool,
+    /// 拒绝纠偏理由输入缓冲（`Some` 表示正处于理由输入态）。
+    pub(super) reject_input: Option<InputBuffer>,
+    /// 上次渲染参数区使用的折行宽度；布局或终端宽度变化时重置审阅进度，防止旧行数误解锁。
+    pub(super) review_width: Option<usize>,
 }
 
 /// ask-user 对话框状态：选项模式（`custom = None`，selection 游标含
@@ -28,6 +35,14 @@ pub(super) struct PendingAskUser {
     pub(super) selection: usize,
     pub(super) custom: Option<InputBuffer>,
     pub(super) plan_review: Option<super::plan_review::PlanReview>,
+    /// 内容区顶部滚动行；`follow_selection` 为真时渲染自动将当前选中项保持在视口内。
+    pub(super) scroll: usize,
+    pub(super) follow_selection: bool,
+    pub(super) selected_line: Option<usize>,
+    /// `Ctrl+F` 切换底部 Inline Dock 与居中大框，便于阅读长题干或长说明。
+    pub(super) fullscreen: bool,
+    pub(super) max_scroll: usize,
+    pub(super) page_size: usize,
 }
 
 /// 信息弹窗（/help、/mcp）的种类。两类共用滚动/翻页/绘制骨架；键位

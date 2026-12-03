@@ -52,7 +52,7 @@ pub(crate) struct DshResumeRow {
 }
 
 impl DshResumeRow {
-    fn from_source(row: &DshSessionRow) -> Self {
+    pub(super) fn from_source(row: &DshSessionRow) -> Self {
         Self {
             session_id: row.session_id.clone(),
             workspace_title: row.workspace_title.clone(),

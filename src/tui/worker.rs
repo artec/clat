@@ -42,6 +42,11 @@ pub(crate) enum UiEvent {
     Application(ApplicationEvent),
     Native(super::native::NativeEvent),
     UpdateNotice(Option<String>),
+    /// `@` 文件补全在 Attached 模式下的异步项目文件检索回执（按 `seq` 去旧）。
+    FileSearchLoaded {
+        seq: u64,
+        paths: Vec<String>,
+    },
     Followups {
         epoch: u64,
         session: crate::SessionId,

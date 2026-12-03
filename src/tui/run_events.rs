@@ -26,7 +26,7 @@ impl App {
                         escalation_targets(application.permission_mode(), request.effect)
                     })
                     .unwrap_or_default();
-                self.pending_permission = Some(PendingPermission {
+                self.enqueue_permission(PendingPermission {
                     request,
                     decision_tx,
                     argument_scroll: 0,
@@ -35,6 +35,11 @@ impl App {
                     reviewed_through: 0,
                     reviewed_to_end: false,
                     escalations,
+                    rpc_id: None,
+                    fullscreen: false,
+                    allow_reject_reason: true,
+                    reject_input: None,
+                    review_width: None,
                 });
                 // AFK 提醒：run 正卡在等你批准——不响铃它可能静默卡到
                 // 天荒地老。
@@ -45,20 +50,7 @@ impl App {
                 question,
                 answer_tx,
             } => {
-                self.phases.finish();
-                // 无选项时直接进入自定义输入模式（无可选内容）。
-                let custom = question.options.is_empty().then(InputBuffer::default);
-                self.pending_ask_user = Some(PendingAskUser {
-                    question,
-                    answer_tx,
-                    selection: 0,
-                    custom,
-                    plan_review: None,
-                });
-                self.detect_local_plan_review();
-                // AFK 提醒：同权限框——run 在等你的回答。
-                self.notify();
-                self.flash_message(UiMessage::new("tui.question_wait"));
+                self.show_ask_request(question, answer_tx);
             }
             WorkerMessage::ClipboardPastePrepared(result) => self.apply_clipboard_result(result),
             WorkerMessage::RunStartFinished(finished) => self.restore_started_run(*finished),
@@ -75,6 +67,34 @@ impl App {
                 self.finish_run(epoch, result);
             }
         }
+    }
+
+    fn show_ask_request(
+        &mut self,
+        question: crate::interaction::AskQuestion,
+        answer_tx: Sender<crate::interaction::AskAnswer>,
+    ) {
+        self.phases.finish();
+        self.p1.early_abort.mark_output();
+        // 无选项时直接进入自定义输入模式（无可选内容）。
+        let custom = question.options.is_empty().then(InputBuffer::default);
+        self.pending_ask_user = Some(PendingAskUser {
+            question,
+            answer_tx,
+            selection: 0,
+            custom,
+            plan_review: None,
+            scroll: 0,
+            follow_selection: true,
+            selected_line: None,
+            fullscreen: false,
+            max_scroll: 0,
+            page_size: 1,
+        });
+        self.detect_local_plan_review();
+        // AFK 提醒：同权限框——run 在等你的回答。
+        self.notify();
+        self.flash_message(UiMessage::new("tui.question_wait"));
     }
 
     fn apply_clipboard_result(
@@ -102,7 +122,10 @@ impl App {
             Ok(crate::tui::attachments::PreparedClipboardPaste::Text(text)) => {
                 // Ctrl+V 系统剪贴板文本与 bracketed paste 同一保真契约
                 //（PASTE-1）：段落换行归一为 `\n` 后入草稿。
-                self.input.insert_paste(&text);
+                self.input.insert_paste_localized(&text, self.locale);
+                if self.p1.file_picker.open {
+                    self.update_file_picker();
+                }
                 self.flash_message(UiMessage::new("tui.clipboard_text"));
             }
             Ok(crate::tui::attachments::PreparedClipboardPaste::Empty) => {
@@ -134,6 +157,7 @@ impl App {
                 self.run_epoch += 1;
                 let epoch = self.run_epoch;
                 self.cancel_requested = false;
+                self.p1.early_abort.arm(prompt.clone());
                 if share_ids.is_empty() {
                     self.conversation.push_user(prompt);
                 } else {
@@ -265,11 +289,11 @@ impl App {
         }
     }
 
-    pub(super) fn handle_run_event(&mut self, event: RunEvent) {
+    fn forget_applied_steering(&mut self, event: &RunEvent) {
         if let RunEvent::SteeringApplied {
             client_message_id: Some(id),
             ..
-        } = &event
+        } = event
             && let Some(draft) = self
                 .pending_native_steering
                 .iter()
@@ -285,6 +309,10 @@ impl App {
             };
             self.conversation.forget_pending_steering(&label);
         }
+    }
+
+    pub(super) fn handle_run_event(&mut self, event: RunEvent) {
+        self.forget_applied_steering(&event);
         // 转录装配的唯一 live 入口（G8）：状态行闪烁等呈现逻辑之外，
         // 事件先喂会话模型。
         if let RunEvent::RunStarted { message, .. } = &event {
@@ -316,6 +344,7 @@ impl App {
         }
         // 派生阶段（G6）：新模型步重开 Waiting；步内按事件推进、只进
         // 不退；未知事件落 `_ => {}` 保持现状、永不 panic。
+        self.observe_early_abort_run_event(&event);
         match &event {
             RunEvent::ModelRequested { .. } => self.phases.model_requested(),
             RunEvent::ModelStream {
@@ -493,6 +522,46 @@ impl App {
         }
     }
 
+    /// 追踪本轮 run 是否已产出任意可见输出、推理或工具/权限交互（TUI-OC-09）。
+    fn observe_early_abort_run_event(&mut self, event: &RunEvent) {
+        let produced = match event {
+            RunEvent::ModelStream { event, .. } => match event {
+                ModelEvent::TextDelta { delta }
+                | ModelEvent::RefusalDelta { delta }
+                | ModelEvent::ReasoningDelta { delta }
+                | ModelEvent::ReasoningSummaryDelta { delta } => !delta.is_empty(),
+                ModelEvent::ToolCallCompleted { .. } => true,
+                _ => false,
+            },
+            RunEvent::ToolRequested { .. }
+            | RunEvent::ToolFinished { .. }
+            | RunEvent::PermissionDenied { .. } => true,
+            _ => false,
+        };
+        if produced {
+            self.p1.early_abort.mark_output();
+        }
+    }
+
+    fn settle_run_output(&mut self, done: &crate::ApplicationRunDone, was_user_cancel: bool) {
+        // 非流式 provider 兜底：本轮无任何 delta 时以最终输出
+        // 回填 assistant（与 journal 的 settled 文本对拍一致）。
+        self.conversation.settle_streamed_output(&done.output);
+        if !done.output.trim().is_empty() {
+            self.p1.early_abort.mark_output();
+        }
+        if done.cancelled {
+            self.conversation
+                .push_turn_end_message(UiMessage::new("tui.turn_cancelled"));
+            self.restore_early_aborted_prompt(was_user_cancel);
+        } else {
+            self.p1.early_abort.clear();
+            self.conversation
+                .push_turn_end_message(UiMessage::new("tui.turn_completed"));
+            self.notify();
+        }
+    }
+
     fn settle_finished_run(&mut self, epoch: u64, result: crate::ApplicationRunResult) {
         // W1-13：纪元失配 = 上一 run 的陈旧完成（新 run 已启动）。此时
         // 一切 `self` 上的收尾动作（take/join 新 run 的句柄、running 置
@@ -504,8 +573,7 @@ impl App {
             return;
         }
         self.running = false;
-        // CANCEL-1（C1）：run 终态后取消请求标志必须复位——否则下一
-        // 个 run 的 phase 行会在第一帧错误地显示 Cancelling…。
+        let was_user_cancel = self.cancel_requested;
         self.cancel_requested = false;
         if let Some(handle) = self.run_handle.take() {
             let _ = handle.join();
@@ -554,25 +622,13 @@ impl App {
                         }
                     }
                 }
-                // 非流式 provider 兜底：本轮无任何 delta 时以最终输出
-                // 回填 assistant（与 journal 的 settled 文本对拍一致）。
-                self.conversation.settle_streamed_output(&done.output);
-                // 终态通知进转录（G7）：与回放 TurnEnded 同源文本。
-                if done.cancelled {
-                    self.conversation
-                        .push_turn_end_message(UiMessage::new("tui.turn_cancelled"));
-                } else {
-                    self.conversation
-                        .push_turn_end_message(UiMessage::new("tui.turn_completed"));
-                    // AFK 提醒：对话结束响铃。用户主动取消不响——人就在
-                    // 键盘前（Esc 是他按的）。
-                    self.notify();
-                }
+                self.settle_run_output(&done, was_user_cancel);
                 // CONT-1（C1/C2）：run 真实终态常驻状态栏 + 未完工作诚实
                 // 交代（RunCompleted ≠ 业务目标已核验完成）。
                 self.settle_run_terminal_status(&done);
             }
             Err(failure) => {
+                self.p1.early_abort.clear();
                 match self.run_usage_base.take() {
                     Some(base) => {
                         self.session_usage = base;

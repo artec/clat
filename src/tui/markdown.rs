@@ -13,6 +13,15 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::tui::theme;
 
+mod streaming;
+
+/// 流式输出期 Markdown 渲染（TUI-OC-10）：暂扣尾行裸起手符并自愈未闭合行内标记，
+/// 消除流式 token 生长时的符号闪烁与版式跳变；落定态仍直接调用 `render_markdown`。
+pub(crate) fn render_markdown_streaming(text: &str, width: usize) -> Vec<Line<'static>> {
+    let stabilized = streaming::stabilize_streaming_markdown(text);
+    render_markdown(stabilized.as_ref(), width)
+}
+
 pub(crate) fn render_markdown(text: &str, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     let normalized = text.replace("\r\n", "\n");
@@ -1354,5 +1363,73 @@ mod tests {
                 .iter()
                 .any(|s| s.content == "a `b` c" && s.style.bg == Some(code_bg()))
         );
+    }
+
+    #[test]
+    fn streaming_markdown_withholds_pending_block_prefixes_and_heals_inline_tails() {
+        // 1. 尾行裸块起手符（标题/围栏/任务项/Alert 头/有序列表）在流式期暂扣，不闪裸符号。
+        for raw in [
+            "done\n###",
+            "done\n```",
+            "done\n---",
+            "done\n- [",
+            "done\n1.",
+            "done\n> [!WARN",
+        ] {
+            let lines = render_markdown_streaming(raw, 80);
+            assert_eq!(
+                lines.len(),
+                1,
+                "pending block prefix must be withheld in streaming mode: {raw:?}"
+            );
+            assert_eq!(plain_text(&lines[0]), "done");
+        }
+
+        // 2. 活跃末行未闭合粗体/代码/链接/图片临时自愈，不闪原始标记或半截 URL。
+        let bold = render_markdown_streaming("hello **world", 80);
+        assert_eq!(plain_text(&bold[0]), "hello world");
+        assert!(
+            bold[0]
+                .spans
+                .iter()
+                .any(|s| s.content == "world" && s.style.add_modifier.contains(Modifier::BOLD))
+        );
+
+        let dangling = render_markdown_streaming("hello **", 80);
+        assert_eq!(plain_text(&dangling[0]), "hello");
+
+        let code = render_markdown_streaming("run `cargo test", 80);
+        assert_eq!(plain_text(&code[0]), "run cargo test");
+        assert!(
+            code[0]
+                .spans
+                .iter()
+                .any(|s| s.content == "cargo test" && s.style.bg == Some(code_bg()))
+        );
+
+        let link = render_markdown_streaming("see [CLAT Docs](https://example.com/pa", 80);
+        assert_eq!(plain_text(&link[0]), "see CLAT Docs");
+
+        let img = render_markdown_streaming("look ![arch](https://example.com/a.pn", 80);
+        assert_eq!(plain_text(&img[0]), "look");
+
+        // 3. 词中下划线、普通乘法与未闭合代码围栏内部不被误改写。
+        let snake = render_markdown_streaming("keep my_snake_case and 2 * 3", 80);
+        assert_eq!(plain_text(&snake[0]), "keep my_snake_case and 2 * 3");
+
+        let fenced = render_markdown_streaming("```rust\nlet s = \"**raw\n``", 80);
+        let fenced_text: Vec<String> = fenced.iter().map(plain_text).collect();
+        assert!(
+            fenced_text.iter().any(|l| l.contains("**raw")),
+            "inside open fence, emphasis syntax must stay literal: {fenced_text:?}"
+        );
+        assert!(
+            !fenced_text.iter().any(|l| l.trim() == "``"),
+            "partial closing fence tail must be withheld: {fenced_text:?}"
+        );
+
+        // 4. 落定态 render_markdown 仍按原契约将未闭合构造降级纯文本。
+        let settled = render_markdown("hello **world", 80);
+        assert_eq!(plain_text(&settled[0]), "hello **world");
     }
 }

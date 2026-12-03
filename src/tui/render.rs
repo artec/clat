@@ -280,6 +280,44 @@ impl App {
         true
     }
 
+    /// 原地展开/折叠指定内容行处的只读探索分组或单张工具卡，并锚定视口行防止跳动（TUI-OC-06）。
+    pub(super) fn toggle_tool_or_group_at_row(&mut self, content_row: usize) -> bool {
+        let width = conversation_wrap_width(self.conversation_area);
+        self.conversation.ensure_rendered(width);
+        let Some(anchor_row) = self
+            .conversation
+            .toggle_tool_or_group_at_row(content_row, self.card_visibility)
+        else {
+            return false;
+        };
+        self.reanchor_conversation_after_toggle(anchor_row);
+        true
+    }
+
+    /// `Alt+O`：切换视口内首个可见探索分组或工具卡并锚定视口行（TUI-OC-06）。
+    pub(super) fn toggle_tool_or_group_at_viewport(&mut self) -> bool {
+        let width = conversation_wrap_width(self.conversation_area);
+        self.conversation.ensure_rendered(width);
+        let Some(anchor_row) = self.conversation.toggle_tool_or_group_in_viewport(
+            self.conversation_start,
+            self.conversation_start + self.conversation_visible_rows(),
+            self.card_visibility,
+        ) else {
+            return false;
+        };
+        self.reanchor_conversation_after_toggle(anchor_row);
+        true
+    }
+
+    fn reanchor_conversation_after_toggle(&mut self, anchor_row: usize) {
+        let relative = anchor_row.saturating_sub(self.conversation_start);
+        let total = self.conversation.total_lines(self.card_visibility);
+        let visible = self.conversation_visible_rows();
+        let start = anchor_row.saturating_sub(relative);
+        self.conversation_scroll_from_bottom = total.saturating_sub(visible).saturating_sub(start);
+        self.conversation_rows = total;
+    }
+
     /// 输入框文本的可用宽度：内容区宽减去行首前缀（`❯ ` / 两个空格）。
     /// 换行、光标定位与鼠标选区映射统一使用该宽度。
     pub(super) fn input_text_width(&self) -> usize {
@@ -325,33 +363,80 @@ impl App {
         self.conversation.set_stream_marker(streaming);
         // 瞬时提示到期回落为常驻状态（当前目录）。
         self.expire_status();
-        let input_rows = self.composer_rows(area);
+        let dock_active = self.inline_dock_active();
+        let bottom_rows = if dock_active {
+            self.inline_dock_rows(area)
+        } else {
+            self.composer_rows(area)
+        };
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(3),
                 Constraint::Min(6),
-                Constraint::Length(input_rows as u16),
+                Constraint::Length(bottom_rows as u16),
                 Constraint::Length(1),
             ])
             .split(area);
-        self.input_area = chunks[2];
         self.conversation_area = chunks[1];
+        if dock_active {
+            self.p1.dock_area = chunks[2];
+            self.input_area = Rect::default();
+        } else {
+            self.p1.dock_area = Rect::default();
+            self.input_area = chunks[2];
+        }
         self.sync_find_anchor();
 
         self.draw_header(frame, chunks[0]);
         self.draw_conversation(frame, chunks[1]);
-        self.sync_input_scroll(chunks[2]);
-        self.draw_input(frame, chunks[2]);
-        self.draw_command_picker(frame);
+        if !dock_active {
+            self.sync_input_scroll(chunks[2]);
+            self.draw_input(frame, chunks[2]);
+            self.draw_command_picker(frame);
+            self.draw_file_picker(frame);
+        }
         self.draw_conversation_find(frame);
-        // 状态栏：左边是 storage 等常规状态，最右边是模型遥测
-        // （Wallet/Token · Cache% · Context current/total）。窄终端时
-        // 左侧保底 MIN_STATUS_LEFT，右侧按优先级让位（TUI-L02）。
-        // 左右各留 1 列边距，文字不贴终端边缘。
         self.draw_status_bar(frame, chunks[3], tick);
 
         self.draw_modal_layer(frame, area);
+    }
+
+    pub(super) fn inline_permission_dock(&self) -> bool {
+        self.pending_permission
+            .as_ref()
+            .is_some_and(|pending| !pending.fullscreen)
+    }
+
+    pub(super) fn inline_ask_dock(&self) -> bool {
+        self.pending_ask_user
+            .as_ref()
+            .is_some_and(|pending| pending.plan_review.is_none() && !pending.fullscreen)
+    }
+
+    /// 命令面板仅在未被审批、提问或插件弹层遮挡时处于活动焦点，
+    /// 保证视觉置顶与按键分派严格一致（P1 · OC-07/09）。
+    pub(super) fn command_palette_active(&self) -> bool {
+        self.p1.command_palette.is_some()
+            && self.pending_permission.is_none()
+            && self.pending_ask_user.is_none()
+            && self.plugins.dialog.is_none()
+    }
+
+    pub(super) fn inline_dock_active(&self) -> bool {
+        self.inline_permission_dock() || self.inline_ask_dock()
+    }
+
+    fn inline_dock_rows(&self, area: Rect) -> usize {
+        let max_budget = (area.height as usize)
+            .saturating_sub(10)
+            .max(6)
+            .min(((area.height as usize) * 45 / 100).max(14));
+        if self.inline_permission_dock() {
+            max_budget
+        } else {
+            max_budget.min(12)
+        }
     }
 
     pub(super) fn composer_rail_rows(&self) -> usize {
@@ -404,8 +489,17 @@ impl App {
         // 亮度、不清内容；弹窗保持全亮。起因是真实事故：权限框与背景
         // 同亮度被当成背景忽略。不支持 faint 的终端优雅退化为仅剩
         // 边框色对比。压暗必须先于下方弹窗链绘制。
-        if self.pending_ask_user.is_some()
-            || self.pending_permission.is_some()
+        // 仅居中模态弹窗铺全屏压暗层；底部 Inline Dock 保持上方对话清晰可读可滚动（TUI-OC-07）。
+        let has_centered_ask = self
+            .pending_ask_user
+            .as_ref()
+            .is_some_and(|pending| pending.plan_review.is_some() || pending.fullscreen);
+        let has_centered_perm = self
+            .pending_permission
+            .as_ref()
+            .is_some_and(|pending| pending.fullscreen);
+        if has_centered_ask
+            || has_centered_perm
             || self.session_picker.is_some()
             || self.picker.is_some()
             || self.editor.is_some()
@@ -414,6 +508,7 @@ impl App {
             || self.rename_dialog.is_some()
             || self.plugins.dialog.is_some()
             || self.workbench.is_some()
+            || self.command_palette_active()
         {
             frame.render_widget(
                 Block::default().style(Style::default().add_modifier(Modifier::DIM)),
@@ -469,20 +564,24 @@ impl App {
     }
 
     fn draw_runtime_dialogs(&mut self, frame: &mut Frame, area: Rect) {
-        if self.pending_ask_user.is_some() {
-            self.draw_ask_dialog(frame);
-        }
-        if self.pending_permission.is_some() {
-            self.draw_permission_dialog(frame);
-        }
         self.draw_info_dialog(frame);
         self.draw_plugin_dialog(frame);
+        if self.command_palette_active() {
+            self.draw_command_palette(frame, area);
+        }
         if let Some(picker) = &self.permission_picker {
             let current = self.current_permission_mode();
             picker.draw(frame, area, current);
         }
         if self.rename_dialog.is_some() {
             self.draw_rename_dialog(frame);
+        }
+        // 异步提问与审批始终位于最顶层绘制，与 handle_modal_key 的输入优先级严格一致。
+        if self.pending_ask_user.is_some() {
+            self.draw_ask_dialog(frame);
+        }
+        if self.pending_permission.is_some() {
+            self.draw_permission_dialog(frame);
         }
         if !self.discovery_modal_open() {
             self.find_cursor(frame);
@@ -499,6 +598,7 @@ impl App {
             || self.permission_picker.is_some()
             || self.rename_dialog.is_some()
             || self.plugins.dialog.is_some()
+            || self.p1.command_palette.is_some()
     }
 
     /// /mcp 弹窗内 `r` 刷新：从 Application 重取 MCP 状态并复位滚动
@@ -768,9 +868,8 @@ impl App {
         frame.render_widget(Paragraph::new(body).block(popup_block(title)), dialog);
     }
 
-    /// ask-user 对话框：问题原文（按实际宽度换行）+ 选项列表（选择行
-    /// 高亮，描述 dim）+ 自定义行 / 输入回显 + 键位脚注。窄屏降级为
-    /// 问题 + 脚注（选项照常可按 ↑↓ 选中）。
+    /// ask-user 对话框：问题原文 + 选项列表（视口自动跟随当前高亮项）+ 钉底脚注。
+    /// 超出高度时支持 PgUp/PgDn 翻阅长题干，或 Ctrl+F 切换居中大框。
     pub(super) fn draw_ask_dialog(&mut self, frame: &mut Frame) {
         if self
             .pending_ask_user
@@ -780,200 +879,150 @@ impl App {
             self.draw_plan_review(frame);
             return;
         }
-        let Some(pending) = self.pending_ask_user.as_ref() else {
+        let dock_area = self.p1.dock_area;
+        let locale = self.locale;
+        let Some(pending) = self.pending_ask_user.as_mut() else {
             return;
         };
         let area = frame.area();
-        let dialog = centered_rect(72, 12.min(popup_height_cap(area)), area);
-        let inner_width = dialog.width.saturating_sub(2 + 2 * POPUP_TEXT_PADDING) as usize;
-
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        for wrapped in wrap_text(&pending.question.question_text(self.locale), inner_width) {
-            lines.push(Line::from(wrapped));
-        }
-        lines.push(Line::from(""));
-
-        if let Some(buffer) = &pending.custom {
-            lines.extend(ask_custom_input_lines(buffer, inner_width));
+        let docked = !pending.fullscreen && dock_area.width > 0 && dock_area.height > 0;
+        let dialog = if docked {
+            dock_area
+        } else if pending.fullscreen {
+            centered_rect(84, popup_height_cap(area), area)
         } else {
-            lines.extend(ask::option_lines(
-                &pending.question,
-                pending.selection,
-                inner_width,
-                self.locale,
-            ));
-            if pending.question.allow_custom {
-                lines.push(custom_question_option(
-                    pending.selection == pending.question.options.len(),
-                    self.locale,
-                ));
-            }
-        }
-
-        lines.push(Line::from(""));
-        let footer = if pending.custom.is_some() {
-            self.locale.text("tui.enter_send_esc_back_decline")
-        } else {
-            self.locale
-                .text("tui.select_enter_confirm_c_custom_esc_decline")
+            centered_rect(72, 12.min(popup_height_cap(area)), area)
         };
-        lines.push(Line::from(Span::styled(
-            footer,
-            theme::style(theme::Role::Faint),
-        )));
-
-        let mut spans: Vec<Line<'static>> = Vec::new();
+        let inner_width = dialog.width.saturating_sub(2 + 2 * POPUP_TEXT_PADDING) as usize;
         let visible = (dialog.height as usize).saturating_sub(2);
-        // 底部对齐保留脚注与输入行：超出视口时从顶部截断问题文本。
-        if lines.len() > visible {
-            let tail = lines.split_off(lines.len() - visible.min(lines.len()));
-            spans.extend(tail);
-        } else {
-            spans.extend(lines);
+        let (body_lines, focus_range) = build_ask_body_lines(pending, inner_width, locale);
+        pending.selected_line = focus_range.map(|(start, _)| start);
+        let body_visible = visible.saturating_sub(2).max(1);
+        let max_scroll = body_lines.len().saturating_sub(body_visible);
+        pending.max_scroll = max_scroll;
+        pending.page_size = body_visible;
+        if pending.follow_selection
+            && let Some((sel_start, sel_end)) = focus_range
+        {
+            pending.scroll = keep_range_in_view(pending.scroll, body_visible, sel_start, sel_end);
         }
-        clear_popup_with_guards(frame, dialog);
+        pending.scroll = pending.scroll.min(max_scroll);
+        let mut spans: Vec<Line<'static>> = body_lines
+            .into_iter()
+            .skip(pending.scroll)
+            .take(body_visible)
+            .collect();
+        let footer = if pending.custom.is_some() {
+            locale.text("tui.enter_send_esc_back_decline")
+        } else {
+            locale.text("tui.select_enter_confirm_c_custom_esc_decline")
+        };
+        if visible >= 2 {
+            spans.push(Line::from(""));
+            spans.push(Line::from(Span::styled(
+                footer,
+                theme::style(theme::Role::Faint),
+            )));
+        }
+        if docked {
+            frame.render_widget(Clear, dialog);
+        } else {
+            clear_popup_with_guards(frame, dialog);
+        }
         frame.render_widget(
-            Paragraph::new(spans).block(popup_block(self.locale.text("tui.question"))),
+            Paragraph::new(spans).block(popup_block(locale.text("tui.question"))),
             dialog,
         );
     }
 
     pub(super) fn draw_permission_dialog(&mut self, frame: &mut Frame) {
+        let queue_total = self.permission_queue_len();
+        let dock_area = self.p1.dock_area;
+        let locale = self.locale;
         let Some(pending) = self.pending_permission.as_mut() else {
             return;
         };
         let area = frame.area();
-        // `centered_rect(84, ..)` 的 84 是百分比，不是 84 列。预览
-        // 必须使用本次真实矩形宽度换行，否则在 80 列终端里会按
-        // 78 列排版、再被约 65 列的框裁掉危险命令尾部。
-        let argument_width = permission_argument_width(area);
-        let mut lines = permission_headers(&pending.request, self.locale);
-        // 写/执行类工具的专用预览：JSON 转义长串对内容审阅不友好
-        // （write_file 的 content 会变成一行带 \n 的转义串）。改为
-        // 人类可读形式：edit_file 显示 old→new 的迷你 diff，write_file
-        // 显示目标与内容，run_command 突出命令与执行环境。其余工具
-        // 回退完整 pretty JSON。两种形态共享同一滚动/强制审阅机制
-        // ——预览行就是被审阅的参数。
-        let argument_lines = match tool_argument_lines_localized(
-            &pending.request.tool,
-            &pending.request.arguments,
-            argument_width,
-            self.locale,
-        ) {
-            Some(preview) => preview,
-            None => {
-                // 完整 pretty JSON 逐行入列（不再静默截断到 8 行）；
-                // 对框高不足时在尾部追加"还有 N 行未显示"的醒目计数。
-                let pretty = serde_json::to_string_pretty(&pending.request.arguments)
-                    .unwrap_or_else(|_| "<unavailable>".into());
-                let mut json_lines = Vec::new();
-                for source_line in pretty.split('\n') {
-                    for wrapped in wrap_text(source_line, argument_width) {
-                        json_lines.push(Line::from(format!("  {wrapped}")));
-                    }
-                }
-                json_lines
-            }
+        let docked = !pending.fullscreen && dock_area.width > 0 && dock_area.height > 0;
+        let target_width = if docked {
+            dock_area.width
+        } else {
+            centered_rect(84, popup_height_cap(area), area).width
         };
-        // 对话框最高占屏（减边距）。参数可滚动，且只有最后一页
-        // 确实进入视口后才开放批准键，避免隐藏字段未审阅即放行。
-        // 预算必须与 centered_rect 的实际钳制同源（popup_height_cap），
-        // 否则分页页底会渲染在框外。
-        let max_dialog_height = popup_height_cap(frame.area()).min(area.height.saturating_sub(2));
-        // 升级提示独立成行（宽度永不超框）：预留数随之 +1。
-        let escalation_hint = pending
-            .escalations
-            .iter()
-            .map(|mode| match mode {
-                PermissionMode::ProjectWrite => self.locale.text("tui.w_project_write"),
-                PermissionMode::FullAccess => self.locale.text("tui.f_full_access"),
-                PermissionMode::ReadOnly => "",
-            })
-            .filter(|hint| !hint.is_empty())
-            .collect::<Vec<_>>()
-            .join("      ·      ");
-        let reserved = lines.len() + 5 + usize::from(!escalation_hint.is_empty()); // 状态 + 空行 + 快捷键 + 边框
-        let available_for_arguments = (max_dialog_height as usize).saturating_sub(reserved);
-        if available_for_arguments == 0 || argument_width < 8 {
+        let argument_width = target_width
+            .saturating_sub(2 + 2 * POPUP_TEXT_PADDING + 2)
+            .max(1) as usize;
+        let max_dialog_height = if docked {
+            dock_area.height
+        } else {
+            popup_height_cap(area).min(area.height.saturating_sub(2))
+        };
+        let title = permission_dialog_title(queue_total, locale);
+        let mut lines = if docked {
+            permission_dock_headers(&pending.request, locale)
+        } else {
+            permission_headers(&pending.request, locale)
+        };
+        let argument_lines = permission_argument_lines(&pending.request, argument_width, locale);
+        let escalation_hint = permission_escalation_hint(&pending.escalations, locale);
+        let escalation_rows = if escalation_hint.is_empty() {
+            0
+        } else {
+            escalation_hint.lines().count()
+        };
+        let reject_rows = usize::from(pending.reject_input.is_some()) * 2;
+        let reserved = lines.len() + 5 + escalation_rows + reject_rows;
+        let available = (max_dialog_height as usize).saturating_sub(reserved);
+        if available == 0 || argument_width < 8 {
             pending.argument_page_size = 0;
             pending.argument_line_count = argument_lines.len();
-            let compact = vec![
-                Line::from(Span::styled(
-                    self.locale.text("tui.permission_required"),
-                    theme::style(theme::Role::Bold),
-                )),
-                Line::from(
-                    self.locale
-                        .text("tui.terminal_is_too_small_to_review_arguments"),
-                ),
-                Line::from(self.locale.text("tui.maximize_to_continue_esc_n_deny")),
-            ];
-            let height = (compact.len() as u16 + 2).min(max_dialog_height);
-            let dialog = centered_rect(84, height, area);
-            clear_popup_with_guards(frame, dialog);
-            frame.render_widget(
-                Paragraph::new(compact).block(popup_block(self.locale.text("tui.permission"))),
-                dialog,
-            );
+            pending.reviewed_through = 0;
+            pending.reviewed_to_end = false;
+            pending.review_width = None;
+            render_compact_permission_warning(frame, area, dock_area, docked, &title, locale);
             return;
         }
-        pending.argument_page_size = available_for_arguments;
+        if pending
+            .review_width
+            .is_some_and(|prev| prev != argument_width)
+        {
+            pending.argument_scroll = 0;
+            pending.reviewed_through = 0;
+            pending.reviewed_to_end = false;
+        }
+        pending.review_width = Some(argument_width);
+        pending.argument_page_size = available;
         pending.argument_line_count = argument_lines.len();
-        let max_scroll = argument_lines.len().saturating_sub(available_for_arguments);
+        let max_scroll = argument_lines.len().saturating_sub(available);
         pending.argument_scroll = pending.argument_scroll.min(max_scroll);
         let start = pending.argument_scroll;
-        let shown = argument_lines
-            .len()
-            .saturating_sub(start)
-            .min(available_for_arguments);
+        let shown = argument_lines.len().saturating_sub(start).min(available);
         lines.extend(argument_lines.into_iter().skip(start).take(shown));
         let end = start + shown;
-        // 只累计从首行起连续看过的区间。End 跳跃只用于查看，不会
-        // 越过中间未显示内容而解锁 Allow。
         pending.reviewed_through = advance_reviewed_through(pending.reviewed_through, start, end);
         pending.reviewed_to_end = pending.reviewed_through >= pending.argument_line_count;
-        lines.push(Line::from(Span::styled(
-            self.locale.render(
-                &UiMessage::new(
-                    "tui.message_arguments_lines_value_value_of_value_pgup_pgdn_home_end",
-                )
-                .arg(
-                    "value1",
-                    (start.saturating_add(1).min(pending.argument_line_count)).to_string(),
-                )
-                .arg("value2", (end).to_string())
-                .arg("value3", (pending.argument_line_count).to_string()),
-            ),
-            theme::style(theme::Role::Bold),
-        )));
-        lines.push(Line::from(""));
-        let mut actions = if pending.reviewed_to_end {
-            self.locale.text("tui.enter_y_allow_esc_n_deny").to_owned()
-        } else {
-            self.locale
-                .text("tui.review_through_the_final_line_to_enable_allow_esc_n_deny")
-                .to_owned()
-        };
-        // 升级提示（P5）：只列出本弹框 offered 的档位——切过去仍要问
-        // 的档位不出现（Execute@Read Only 不提示切 Project Write）。
-        // 独立成行，宽度永不超框（合并进动作行会在窄弹框里截断）。
-        if pending.reviewed_to_end && !escalation_hint.is_empty() {
-            actions = format!("{actions}\n{escalation_hint}");
-        }
-        for action in actions.split('\n') {
-            lines.push(Line::from(Span::styled(
-                action,
-                theme::style(theme::Role::Bold),
-            )));
-        }
-
-        let height = (lines.len() as u16 + 2).min(max_dialog_height);
-        let dialog = centered_rect(84, height.max(10), area);
-        clear_popup_with_guards(frame, dialog);
-        frame.render_widget(
-            Paragraph::new(lines).block(popup_block(self.locale.text("tui.permission"))),
-            dialog,
+        append_permission_footer(
+            &mut lines,
+            pending,
+            start,
+            end,
+            &escalation_hint,
+            argument_width,
+            locale,
         );
+
+        let dialog = if docked {
+            dock_area
+        } else {
+            let height = (lines.len() as u16 + 2).min(max_dialog_height);
+            centered_rect(84, height.max(10), area)
+        };
+        if !docked {
+            clear_popup_with_guards(frame, dialog);
+        } else {
+            frame.render_widget(Clear, dialog);
+        }
+        frame.render_widget(Paragraph::new(lines).block(popup_block(&title)), dialog);
     }
 
     /// /rename 弹框：预填的 InputBuffer + 真实光标（与主输入框同一套
@@ -1640,4 +1689,217 @@ fn dsh_header_prefix(dsh: &DshState) -> Vec<Span<'static>> {
         ));
     }
     prefix
+}
+
+fn permission_dialog_title(queue_total: usize, locale: LocaleContext) -> String {
+    let base = locale.text("tui.permission");
+    if queue_total > 1 {
+        let badge = locale.render(
+            &UiMessage::new("tui.permission_queue")
+                .arg("current", "1")
+                .arg("total", queue_total.to_string()),
+        );
+        format!("{base} · {badge}")
+    } else {
+        base.to_owned()
+    }
+}
+
+/// 底部 Inline Dock 紧凑头部：边框已标明 `Permission`，省去重复标题与空行，
+/// 把更多纵向空间留给参数/Diff 审阅区。
+fn permission_dock_headers(
+    request: &PermissionRequest,
+    locale: LocaleContext,
+) -> Vec<Line<'static>> {
+    let tool = locale.render(&clat_core::client_ports::presentation::tool_action(
+        &request.tool,
+    ));
+    let effect = locale.render(&clat_core::client_ports::presentation::tool_effect(
+        request.effect,
+    ));
+    let mut lines = vec![Line::from(vec![
+        Span::styled(tool, theme::style(theme::Role::Bold)),
+        Span::styled(format!("  ·  {effect}"), theme::style(theme::Role::Dim)),
+    ])];
+    if !request.reason.trim().is_empty() {
+        lines.push(Line::from(Span::styled(
+            request.reason.clone(),
+            theme::style(theme::Role::Dim),
+        )));
+    }
+    lines
+}
+
+fn permission_argument_lines(
+    request: &PermissionRequest,
+    argument_width: usize,
+    locale: LocaleContext,
+) -> Vec<Line<'static>> {
+    match tool_argument_lines_localized(&request.tool, &request.arguments, argument_width, locale) {
+        Some(preview) => preview,
+        None => {
+            let pretty = serde_json::to_string_pretty(&request.arguments)
+                .unwrap_or_else(|_| "<unavailable>".into());
+            let mut json_lines = Vec::new();
+            for source_line in pretty.split('\n') {
+                for wrapped in wrap_text(source_line, argument_width) {
+                    json_lines.push(Line::from(format!("  {wrapped}")));
+                }
+            }
+            json_lines
+        }
+    }
+}
+
+fn permission_escalation_hint(escalations: &[PermissionMode], locale: LocaleContext) -> String {
+    escalations
+        .iter()
+        .map(|mode| match mode {
+            PermissionMode::ProjectWrite => locale.text("tui.permission_escalate_scope_write"),
+            PermissionMode::FullAccess => locale.text("tui.permission_escalate_scope_full"),
+            PermissionMode::ReadOnly => "",
+        })
+        .filter(|hint| !hint.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn render_compact_permission_warning(
+    frame: &mut Frame,
+    area: Rect,
+    dock_area: Rect,
+    docked: bool,
+    title: &str,
+    locale: LocaleContext,
+) {
+    let compact = vec![
+        Line::from(Span::styled(
+            locale.text("tui.permission_required"),
+            theme::style(theme::Role::Bold),
+        )),
+        Line::from(locale.text("tui.terminal_is_too_small_to_review_arguments")),
+        Line::from(locale.text("tui.maximize_to_continue_esc_n_deny")),
+    ];
+    let dialog = if docked {
+        dock_area
+    } else {
+        let max_h = popup_height_cap(area).min(area.height.saturating_sub(2));
+        centered_rect(84, (compact.len() as u16 + 2).min(max_h), area)
+    };
+    if !docked {
+        clear_popup_with_guards(frame, dialog);
+    } else {
+        frame.render_widget(Clear, dialog);
+    }
+    frame.render_widget(Paragraph::new(compact).block(popup_block(title)), dialog);
+}
+
+fn append_permission_footer(
+    lines: &mut Vec<Line<'static>>,
+    pending: &PendingPermission,
+    start: usize,
+    end: usize,
+    escalation_hint: &str,
+    argument_width: usize,
+    locale: LocaleContext,
+) {
+    let mode_hint = if pending.fullscreen {
+        locale.text("tui.permission_dock_hint")
+    } else {
+        locale.text("tui.permission_fullscreen_hint")
+    };
+    let progress = locale.render(
+        &UiMessage::new("tui.message_arguments_lines_value_value_of_value_pgup_pgdn_home_end")
+            .arg(
+                "value1",
+                (start.saturating_add(1).min(pending.argument_line_count)).to_string(),
+            )
+            .arg("value2", end.to_string())
+            .arg("value3", pending.argument_line_count.to_string()),
+    );
+    lines.push(Line::from(Span::styled(
+        format!("{progress} · {mode_hint}"),
+        theme::style(theme::Role::Bold),
+    )));
+    lines.push(Line::from(""));
+    if let Some(buffer) = &pending.reject_input {
+        lines.push(Line::from(Span::styled(
+            locale.text("tui.permission_reject_reason_prompt"),
+            theme::style(theme::Role::Warning),
+        )));
+        lines.extend(ask_custom_input_lines(buffer, argument_width));
+        return;
+    }
+    let mut actions = if pending.reviewed_to_end {
+        locale.text("tui.enter_y_allow_esc_n_deny").to_owned()
+    } else {
+        locale
+            .text("tui.review_through_the_final_line_to_enable_allow_esc_n_deny")
+            .to_owned()
+    };
+    if pending.allow_reject_reason {
+        let reject_hint = locale.text("tui.permission_reject_reason_hint");
+        actions = format!("{actions} · {reject_hint}");
+    }
+    if pending.reviewed_to_end && !escalation_hint.is_empty() {
+        actions = format!("{actions}\n{escalation_hint}");
+    }
+    for action in actions.split('\n') {
+        lines.push(Line::from(Span::styled(
+            action.to_owned(),
+            theme::style(theme::Role::Bold),
+        )));
+    }
+}
+
+fn build_ask_body_lines(
+    pending: &PendingAskUser,
+    inner_width: usize,
+    locale: LocaleContext,
+) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for wrapped in wrap_text(&pending.question.question_text(locale), inner_width) {
+        lines.push(Line::from(wrapped));
+    }
+    lines.push(Line::from(""));
+    let focus_range = if let Some(buffer) = &pending.custom {
+        let start = lines.len();
+        lines.extend(ask_custom_input_lines(buffer, inner_width));
+        Some((start, lines.len()))
+    } else {
+        let base = lines.len();
+        let (opt_lines, opt_range) = ask::option_lines_with_selection_range(
+            &pending.question,
+            pending.selection,
+            inner_width,
+            locale,
+        );
+        lines.extend(opt_lines);
+        let mut focus = opt_range.map(|(s, e)| (base + s, base + e));
+        if pending.question.allow_custom {
+            let custom_start = lines.len();
+            let selected = pending.selection == pending.question.options.len();
+            lines.push(custom_question_option(selected, locale));
+            if selected {
+                focus = Some((custom_start, lines.len()));
+            }
+        }
+        focus
+    };
+    (lines, focus_range)
+}
+
+fn keep_range_in_view(scroll: usize, visible: usize, start: usize, end: usize) -> usize {
+    if start < scroll {
+        start
+    } else if end > scroll + visible {
+        let height = end.saturating_sub(start);
+        if height >= visible {
+            start
+        } else {
+            end.saturating_sub(visible)
+        }
+    } else {
+        scroll
+    }
 }

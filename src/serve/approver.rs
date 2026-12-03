@@ -153,7 +153,7 @@ pub(crate) fn respond(
     let decision = match params.get("decision").and_then(|value| value.as_str()) {
         Some("allow") => PermissionDecision::Allow,
         Some("deny") => PermissionDecision::Deny {
-            reason: "denied by client".into(),
+            reason: deny_reason_from_params(params),
         },
         _ => {
             return Err(RpcError::bad_request(
@@ -180,5 +180,60 @@ pub(crate) fn respond(
         None => Err(RpcError::not_pending(format!(
             "no pending approval for rpcId {rpc_id}"
         ))),
+    }
+}
+
+/// 拒绝理由上限（计划约定 2 KiB 字节；超限回退默认理由，不截断采用）。
+const MAX_DENY_REASON_BYTES: usize = 2048;
+
+fn deny_reason_from_params(params: &serde_json::Map<String, serde_json::Value>) -> String {
+    params
+        .get("reason")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && text.len() <= MAX_DENY_REASON_BYTES)
+        .map(str::to_owned)
+        .unwrap_or_else(|| "denied by client".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deny_reason_from_params;
+    use serde_json::{Map, Value};
+
+    #[test]
+    fn approval_respond_deny_accepts_optional_reason_with_legacy_fallback() {
+        let empty = Map::new();
+        assert_eq!(deny_reason_from_params(&empty), "denied by client");
+
+        let mut blank = Map::new();
+        blank.insert("reason".into(), Value::String("   ".into()));
+        assert_eq!(deny_reason_from_params(&blank), "denied by client");
+
+        let mut custom = Map::new();
+        custom.insert(
+            "reason".into(),
+            Value::String("  use edit_file instead  ".into()),
+        );
+        assert_eq!(deny_reason_from_params(&custom), "use edit_file instead");
+
+        // 恰好 2048 字节 ASCII 放行，2049 字节回退默认理由。
+        let exact = "a".repeat(2048);
+        let mut exact_params = Map::new();
+        exact_params.insert("reason".into(), Value::String(exact.clone()));
+        assert_eq!(deny_reason_from_params(&exact_params), exact);
+
+        let mut over_ascii = Map::new();
+        over_ascii.insert("reason".into(), Value::String("a".repeat(2049)));
+        assert_eq!(deny_reason_from_params(&over_ascii), "denied by client");
+
+        // 多字节 UTF-8（中文/emoji）：字符数 < 2048 但字节数 > 2048，必须回退默认理由。
+        let mut over_cjk = Map::new();
+        over_cjk.insert("reason".into(), Value::String("拒".repeat(700)));
+        assert_eq!(deny_reason_from_params(&over_cjk), "denied by client");
+
+        let mut over_emoji = Map::new();
+        over_emoji.insert("reason".into(), Value::String("🚫".repeat(520)));
+        assert_eq!(deny_reason_from_params(&over_emoji), "denied by client");
     }
 }

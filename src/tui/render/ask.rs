@@ -1,14 +1,18 @@
 //! Question option presentation only; selected wire labels remain unchanged.
 use super::*;
 
-pub(super) fn option_lines(
+/// 渲染全部选项行并返回当前选中选项（若命中）的行区间 `[start, end)`，
+/// 供提问视口在高度受限时始终将当前可提交选项保持在可见范围内。
+pub(super) fn option_lines_with_selection_range(
     question: &crate::interaction::AskQuestion,
     selection: usize,
     width: usize,
     locale: LocaleContext,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
     let mut lines = Vec::new();
+    let mut selected_range = None;
     for (index, option) in question.options.iter().enumerate() {
+        let start = lines.len();
         let selected = index == selection;
         let marker = if selected { "● " } else { "○ " };
         let mut spans = vec![Span::styled(
@@ -36,6 +40,9 @@ pub(super) fn option_lines(
                 )));
             }
         }
+        if selected {
+            selected_range = Some((start, lines.len()));
+        }
     }
-    lines
+    (lines, selected_range)
 }

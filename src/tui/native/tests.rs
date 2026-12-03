@@ -7,6 +7,25 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[test]
+fn first_session_snapshot_preserves_early_prompt_until_a_real_switch() {
+    let (mut app, storage) = shell();
+    let selection = app.native.as_ref().unwrap().selection;
+    app.native.as_mut().unwrap().snapshot_selection = Some(selection);
+    app.session_id = None;
+    app.p1.early_abort.arm("first draft".into());
+    app.native_snapshot(json!({"session":{"id":"first","recent_inputs":["first draft"]}}));
+    assert_eq!(
+        app.p1.early_abort.take_if_early_cancelled(true).as_deref(),
+        Some("first draft")
+    );
+    app.p1.early_abort.arm("belongs to first".into());
+    app.native_snapshot(json!({"session":{"id":"another"}}));
+    assert!(app.p1.early_abort.take_if_early_cancelled(true).is_none());
+    drop(app);
+    crate::test_support::cleanup_tree(&storage);
+}
+
+#[test]
 fn rewind_selection_notice_before_receipt_does_not_restore_submitted_text() {
     let (mut app, storage) = shell();
     let session = SessionId::new("current");

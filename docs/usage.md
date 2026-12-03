@@ -319,15 +319,19 @@ The main screen has three surfaces:
 | `F8` | select an available automatic next-step suggestion; Enter adds it to the draft without sending; when none is available, show a status message |
 | `Ctrl+R` | expand or collapse Think details in the conversation |
 | `Ctrl+O` | cycle tool cards through collapsed, expanded and hidden states |
-| `Ctrl+F` | find original user/agent body text in the loaded conversation window; query limit 256 characters |
+| `Alt+O` | expand or collapse the active exploration group or single tool card in the viewport (clicking a card or group also toggles it in place) |
+| `Ctrl+P` | open the global fuzzy Command Palette (commands, quick actions/settings, and recent sessions) |
+| `Ctrl+F` | find original user/agent body text in the loaded conversation window (query limit 256 characters); while a permission or question dock is open, toggle centered fullscreen review |
 | `Ctrl+G` (also `Alt+S`) | request one manual prompt suggestion when the utility policy allows it |
+| `Alt+E` | edit the current composer draft in `$VISUAL` / `$EDITOR` (also `/editor`) |
+| `Alt+X` | expand a folded long-paste chip (`[Pasted #N · M lines]`) at the cursor back into editable text |
 | `Ctrl+U` | when the composer has text, delete to the start of the current line; when the composer is empty, idle, with no modal dialog open and a newer stable release is shown, exit the TUI and run the signed upgrade in the same terminal process |
-| mouse wheel | scroll the conversation |
+| mouse wheel | scroll the conversation (also works above an open permission or question inline dock) |
 | mouse drag | select text and copy it on release via OSC 52 and the system clipboard |
 | `Alt+C` | copy the active selection, or the latest assistant reply when nothing is selected |
 | `Cmd+C` / `Ctrl+Shift+C` | copy the current selection again |
 | `Cmd+X` / `Ctrl+Shift+X` | cut the input selection |
-| `Esc` | while a run is active: cancel it in the default host-attached TUI, or in `clat standalone` first recall the newest queued steering; when idle, clear input |
+| `Esc` | while a run is active: cancel it in the default host-attached TUI, or in `clat standalone` first recall the newest queued steering (if cancelled before any output, tool call, approval or question starts, the just-submitted prompt is returned to the composer without overwriting newer draft text); when idle, clear input |
 | `Ctrl+C` | copy an active selection; otherwise quit |
 
 Input history is the **current session's committed prompts** in both standalone
@@ -355,7 +359,22 @@ normalize line breaks the terminal delivers as `CR` or `CRLF` (plus Unicode
 line/paragraph separators) to ordinary line breaks, so pasted paragraphs and
 blank lines stay separate rows in the draft and in the submitted message. A
 paste never submits: embedded newlines edit the draft only — press `Enter`
-yourself to send.
+yourself to send. Longer pastes (at least 8 lines or 600 characters) collapse
+into an inline `[Pasted #N · M lines]` chip so the composer stays compact;
+chips delete atomically, expand in place with `Alt+X` (or by pasting the same
+content again), undo/redo cleanly, and expand back to the original full text on
+submission or copy. Selecting part of a folded chip copies or cuts the whole
+paste. Typing inside its label inserts text after the chip. Browsing input
+history and returning to the draft restores its folded pastes.
+
+Typing `@` followed by a path fragment (without a space) opens an inline fuzzy
+file picker backed by the project file browser, supporting subsequence matches,
+frecency ranking for recently chosen files, and preserved `#L` line suffixes.
+`Tab` or `Enter` replaces only the active `@` token; email addresses and the
+leading `@ <image>` attachment alias are left untouched. Press `Alt+E` (or run
+`/editor`) to pause the TUI, edit the current expanded draft in `$VISUAL` /
+`$EDITOR` through a private temporary file, and return the saved text as an
+undoable composer edit.
 
 When a run ends, the transcript explains the stop in place: `completed`,
 `cancelled`, or — for a failed run — `error: <reason>` with the host's real
@@ -367,9 +386,19 @@ values inside failure text (`Bearer …` tokens, `sk-…` keys, `api_key=…`
 assignments) are masked as `[REDACTED]` on every surface before display —
 status codes, URLs, and messages stay diagnosable.
 
-While a permission dialog is open, `Esc` denies that tool call instead of
-cancelling the run. Hold `Shift` while dragging if you want the terminal's own
-selection behavior instead of CLAT's mouse handling.
+Regular tool permission prompts and `ask_user` questions dock inline at the
+bottom in place of the composer rather than dimming the transcript, so you can
+scroll the conversation with the mouse wheel while deciding. Concurrent
+permission requests queue in FIFO order instead of preempting the active review.
+Press `Ctrl+F` to switch an inline dock to centered fullscreen review (and back),
+or `r` in native CLAT/Host permission prompts to attach an optional denial
+reason for the model; `plan_review` stays a centered modal, and long permission
+payloads keep their scroll-to-unlock and resize-reset safeguards. While a
+permission dialog is open, `Esc` denies that tool call instead of cancelling
+the run. In a question, use PageUp or PageDown to read the prompt. If the selected answer
+is off screen, the first Enter brings it back into view and the next Enter confirms it.
+Hold `Shift` while dragging if you want the terminal's own selection
+behavior instead of CLAT's mouse handling.
 
 Typing `/` opens commands and a separate Skills section from the current host's
 read-only catalog. Narrow the name or description, use ↑/↓, and select with
@@ -435,7 +464,8 @@ Terminal-local commands are not part of this host catalog: `/language` (see
 [Interface languages](localization.md)), `/copy` (copy the latest assistant
 reply, or `/copy code` for its last fenced code block, via OSC 52 and the
 background system clipboard), `/theme [auto|dark|light]` (switch the terminal
-dark/light palette at runtime), `/acp` (see [ACP](acp.md)) and `/suggest` act
+dark/light palette at runtime), `/editor` (open the current draft in `$VISUAL`
+/ `$EDITOR`), `/acp` (see [ACP](acp.md)) and `/suggest` act
 inside the TUI itself, like `/share-session` above. On startup, the TUI adapts
 to dark or light terminal backgrounds automatically using `CLAT_TUI_THEME`
 (`auto`, `dark`, or `light`), falling back to a bounded 80 ms OSC 11 background
@@ -446,10 +476,18 @@ keeping the cursor and mouse selection aligned. `ask_user` custom answers use
 the same line/word/undo editing keys and bracketed paste, and start editing
 automatically when you type while the custom row is selected. Transcript tool
 cards show localized action labels as their primary title and retain the raw
-technical identifier in expanded, failed, or denied details; `edit_file`
-permission previews and the read-only Git detail view (`F6`) render colored
-unified diffs with aligned line-number gutters, and TUI frames use DEC 2026
-synchronized output to reduce flicker on supporting terminals.
+technical identifier in expanded, failed, or denied details. When tool cards
+are collapsed, two or more consecutive settled read-only exploration calls
+(file reads, search, directory listings, read-only Git) automatically fold into
+a single `Exploration` summary row while pending, failed, denied, or
+human-interaction cards stay visible; click any group or card (or press
+`Alt+O`) to expand or collapse it in place without jumping the viewport.
+Streaming assistant Markdown withholds incomplete trailing block prefixes and
+heals unclosed inline markers on the active tail line to prevent flicker, then
+renders exact standard Markdown once settled. `edit_file` permission previews
+and the read-only Git detail view (`F6`) render colored unified diffs with
+aligned line-number gutters, and TUI frames use DEC 2026 synchronized output to
+reduce flicker on supporting terminals.
 
 `/vision-probe` (VP-1) is the only capability probe CLAT runs, and it never
 runs on its own: built-in presets carry officially-declared capabilities that

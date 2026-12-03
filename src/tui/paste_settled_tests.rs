@@ -103,16 +103,22 @@ fn paste_variants_normalize_without_early_submit() {
         );
     }
 
-    // 较长多段文本：保持响应与有界（单次归一化不改资源界，段落计数正确）。
+    // 较长多段文本（120 行 ≥ 8 行折叠阈值，TUI-OC-08）：输入框收折为单个 Chip 防撑爆，
+    // 提交/展开正文保持完整归一化（无 CR，60 个非空段全部保真）。
     let long = "段落内容０１２３４５６７８９\r\r".repeat(60);
     let mut harness = Harness::trusted("ag4-paste-long", 80, 24);
     harness.event(super::UiEvent::Terminal(Event::Paste(long)));
-    let text = harness.app.input.text().to_owned();
-    assert_eq!(text.matches('\r').count(), 0, "no CR may survive paste");
+    assert!(
+        harness.app.input.text().starts_with("[Pasted #1 · "),
+        "120-line paste should fold into a chip: {}",
+        harness.app.input.text()
+    );
+    let expanded = harness.app.input.expanded_text();
+    assert_eq!(expanded.matches('\r').count(), 0, "no CR may survive paste");
     assert_eq!(
-        text.split('\n').filter(|line| !line.is_empty()).count(),
+        expanded.split('\n').filter(|line| !line.is_empty()).count(),
         60,
-        "all 60 paragraphs must survive"
+        "all 60 paragraphs must survive in expanded submit text"
     );
 }
 

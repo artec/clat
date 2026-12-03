@@ -84,7 +84,7 @@ impl FileBrowser {
             .canonicalize()
             .map_err(|e| e.to_string())?;
         let query = query.to_lowercase();
-        let mut paths = Vec::new();
+        let mut scored: Vec<((u8, i32), String)> = Vec::new();
         let mut truncated = false;
         let mut walker = ignore::WalkBuilder::new(self.project.root());
         walker.follow_links(false).max_depth(Some(32)).hidden(false);
@@ -100,7 +100,7 @@ impl FileBrowser {
         for (index, entry) in walker.build().enumerate() {
             if index >= 10_000
                 || started.elapsed() > Duration::from_millis(200)
-                || paths.len() >= 100
+                || scored.len() >= 400
             {
                 truncated = true;
                 break;
@@ -118,11 +118,18 @@ impl FileBrowser {
                 .map_err(|e| e.to_string())?
                 .to_string_lossy()
                 .into_owned();
-            if path.to_lowercase().contains(&query) && valid_path(&path).is_ok() {
-                paths.push(path);
+            if valid_path(&path).is_ok()
+                && let Some(rank) = match_file_path(&path, &query)
+            {
+                scored.push((rank, path));
             }
         }
-        paths.sort();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        if scored.len() > 100 {
+            truncated = true;
+            scored.truncate(100);
+        }
+        let paths: Vec<String> = scored.into_iter().map(|(_, path)| path).collect();
         Ok(json!({"paths":paths,"truncated":truncated,"scope":"current_project","limit":100}))
     }
 
@@ -274,6 +281,49 @@ fn valid_path(path: &str) -> Result<(), String> {
         return Err("File path must be a non-sensitive project-relative path".into());
     }
     Ok(())
+}
+
+/// 项目文件路径匹配：先按完整子串（tier=1）与模糊子序列（tier=0）分级，再在同级内评分，
+/// 避免长模糊查询累积加分反超完整子串命中。
+fn match_file_path(path: &str, query_lower: &str) -> Option<(u8, i32)> {
+    if query_lower.is_empty() {
+        return Some((1, 0));
+    }
+    let lower = path.to_lowercase();
+    if let Some(pos) = lower.find(query_lower) {
+        let boundary = pos == 0 || matches!(lower.as_bytes()[pos - 1], b'/' | b'-' | b'_' | b'.');
+        let bonus = if boundary { 80 } else { 0 };
+        return Some((
+            1,
+            500 + bonus - pos as i32 - (lower.len() as i32).min(120) / 4,
+        ));
+    }
+    let h_chars: Vec<char> = lower.chars().collect();
+    let mut hi = 0usize;
+    let mut score = 100i32;
+    let mut prev: Option<usize> = None;
+    for qc in query_lower.chars() {
+        let mut found = None;
+        while hi < h_chars.len() {
+            if h_chars[hi] == qc {
+                found = Some(hi);
+                hi += 1;
+                break;
+            }
+            hi += 1;
+        }
+        let pos = found?;
+        if prev.is_some_and(|p| p + 1 == pos) {
+            score += 24;
+        } else if let Some(p) = prev {
+            score -= ((pos - p - 1) as i32).min(20);
+        }
+        if pos == 0 || matches!(h_chars[pos - 1], '/' | '-' | '_' | '.') {
+            score += 32;
+        }
+        prev = Some(pos);
+    }
+    Some((0, score - (h_chars.len() as i32).min(120) / 4))
 }
 
 #[cfg(test)]

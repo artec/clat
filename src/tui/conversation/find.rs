@@ -18,41 +18,58 @@ impl ConversationModel {
     ) -> Vec<BodyMatch> {
         self.ensure_rendered(width);
         let query = query.to_lowercase();
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
         let mut matches = Vec::new();
         let mut row = 0;
-        for (item, cache) in &self.items {
-            let rows = item_rows(item, cache, visibility, self.locale);
-            let text = match item {
-                ConversationItem::User { text } | ConversationItem::Assistant { text, .. } => {
-                    Some(text)
-                }
-                _ => None,
-            };
-            if let Some(text) = text.filter(|_| !query.is_empty()) {
-                let search_lines = if cache.round_hidden {
-                    cache.lines.as_slice()
-                } else {
-                    rows.as_slice()
-                };
-                let (folded, source_offsets) = folded_source(text);
-                let body_start = match item {
-                    ConversationItem::Assistant { .. } => search_lines.len().saturating_sub(
-                        render_markdown(text, width.saturating_sub(2).max(1)).len(),
-                    ),
-                    _ => 0,
-                };
-                for (occurrence, (folded_offset, _)) in folded.match_indices(&query).enumerate() {
-                    if matches.len() >= 2000 {
-                        break;
+        for slot in &slots {
+            let rows = grouping::slot_rows(
+                slot,
+                &self.items,
+                visibility,
+                &self.expanded_cards,
+                self.locale,
+            );
+            if let grouping::DisplaySlot::Item { index } = slot {
+                let (item, cache) = &self.items[*index];
+                let text = match item {
+                    ConversationItem::User { text } | ConversationItem::Assistant { text, .. } => {
+                        Some(text)
                     }
-                    let offset = source_offsets[folded_offset];
-                    let line = occurrence_row(&search_lines[body_start..], &query, occurrence);
-                    matches.push(BodyMatch {
-                        identity: cache.identity,
-                        offset,
-                        row: row + body_start + line,
-                        preview: text[offset..].chars().take(120).collect(),
-                    });
+                    _ => None,
+                };
+                if let Some(text) = text.filter(|_| !query.is_empty()) {
+                    let search_lines = if cache.round_hidden {
+                        cache.lines.as_slice()
+                    } else {
+                        rows.as_slice()
+                    };
+                    let (folded, source_offsets) = folded_source(text);
+                    let body_start = match item {
+                        ConversationItem::Assistant { .. } => {
+                            let body_width = width.saturating_sub(2).max(1);
+                            let body_rows = if cache.marker.is_some() {
+                                render_markdown_streaming(text, body_width).len()
+                            } else {
+                                render_markdown(text, body_width).len()
+                            };
+                            search_lines.len().saturating_sub(body_rows)
+                        }
+                        _ => 0,
+                    };
+                    for (occurrence, (folded_offset, _)) in folded.match_indices(&query).enumerate()
+                    {
+                        if matches.len() >= 2000 {
+                            break;
+                        }
+                        let offset = source_offsets[folded_offset];
+                        let line = occurrence_row(&search_lines[body_start..], &query, occurrence);
+                        matches.push(BodyMatch {
+                            identity: cache.identity,
+                            offset,
+                            row: row + body_start + line,
+                            preview: text[offset..].chars().take(120).collect(),
+                        });
+                    }
                 }
             }
             row += rows.as_slice().len() + usize::from(!rows.as_slice().is_empty());

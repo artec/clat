@@ -199,7 +199,7 @@ impl App {
 
     /// 切换到指定会话（/resume 确认时）：workspace 选择 CAS → 冷恢
     /// 复目标会话（原始事件永不删除，随时可再次 resume）→ 重置视图。
-    fn switch_session(&mut self, session_id: SessionId) -> Result<(), String> {
+    pub(super) fn switch_session(&mut self, session_id: SessionId) -> Result<(), String> {
         let window = self
             .application
             .as_mut()
@@ -221,6 +221,7 @@ impl App {
         self.conversation_history_loading = false;
         self.conversation_history_windowed = window.has_more;
         self.input = InputBuffer::new(snapshot.input_history);
+        self.p1.early_abort.clear();
         self.conversation_scroll_from_bottom = 0;
         // 用量指标归属会话（TUI-L04）：恢复目标会话的 journal 统计
         // （与挂载路径同源），Cache/Context 切换即有值；路由桶同源
@@ -739,6 +740,31 @@ impl App {
         self.submit_local_input();
     }
 
+    /// Standalone 模式下从命令面板直接执行 Slash 命令，保留输入框草稿、粘贴块与撤销栈。
+    pub(super) fn execute_standalone_slash_command(&mut self, raw: &str) {
+        let value = raw.trim();
+        if value.is_empty() {
+            return;
+        }
+        if self.handle_language_command_text(value) {
+            return;
+        }
+        if self.handle_local_presentation_command(value) {
+            return;
+        }
+        if self.handle_acp_command(value)
+            || self.handle_share_command(value)
+            || self.handle_attachment_command(value)
+        {
+            return;
+        }
+        if value == "/licenses" {
+            self.open_license_notices();
+            return;
+        }
+        self.submit_local_command(value);
+    }
+
     fn submit_local_input(&mut self) {
         if self.clipboard_image_pending {
             self.flash_message(UiMessage::new(
@@ -848,6 +874,7 @@ impl App {
         self.conversation_history_loading = false;
         self.conversation_history_windowed = false;
         self.input = InputBuffer::new(Vec::new());
+        self.p1.early_abort.clear();
         self.session_usage = Usage::default();
         self.usage_routes.clear();
         self.last_turn_usage = None;
@@ -1394,6 +1421,11 @@ impl App {
         self.share_drafts.committed(&share_owner, &sent_shares);
         self.run_epoch += 1;
         let epoch = self.run_epoch;
+        if queued {
+            self.p1.early_abort.clear();
+        } else {
+            self.p1.early_abort.arm(prompt.clone());
+        }
         self.conversation.push_user(prompt);
         self.conversation_scroll_from_bottom = 0;
         self.run_handle = Some(handle);

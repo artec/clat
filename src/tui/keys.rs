@@ -39,7 +39,7 @@ pub(super) fn pasted_image_path(text: &str) -> Option<std::path::PathBuf> {
 
 /// 主输入框与 `ask_user` 共用的编辑按键分发（TUI-OC-04）：行首尾、词级移动/删除、
 /// 行首/行尾删除及撤销/重做。返回 `true` 表示按键已消费。
-fn apply_buffer_edit_key(buffer: &mut InputBuffer, key: KeyEvent) -> bool {
+pub(super) fn apply_buffer_edit_key(buffer: &mut InputBuffer, key: KeyEvent) -> bool {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -109,6 +109,7 @@ impl App {
             UiEvent::Application(event) => self.handle_application_event(event),
             UiEvent::Native(event) => self.handle_native_event(event),
             UiEvent::UpdateNotice(version) => self.update_version = version,
+            UiEvent::FileSearchLoaded { seq, paths } => self.apply_file_search_results(seq, paths),
             UiEvent::Followups {
                 epoch,
                 session,
@@ -295,7 +296,8 @@ impl App {
             Event::Mouse(mouse)
                 if self.info_dialog.is_none()
                     && self.plugins.dialog.is_none()
-                    && self.workbench.is_none() =>
+                    && self.workbench.is_none()
+                    && !self.command_palette_active() =>
             {
                 self.handle_mouse(mouse)
             }
@@ -355,7 +357,10 @@ impl App {
         {
             return;
         }
-        if self.handle_conversation_find_key(key) || self.handle_command_picker_key(key) {
+        if self.handle_conversation_find_key(key)
+            || self.handle_command_picker_key(key)
+            || self.handle_file_picker_key(key)
+        {
             return;
         }
         if self.handle_workbench_key(key) {
@@ -383,6 +388,7 @@ impl App {
             self.open_command_picker();
         }
         self.update_command_query();
+        self.update_file_picker();
     }
 
     fn handle_global_key(&mut self, key: KeyEvent) -> bool {
@@ -392,6 +398,26 @@ impl App {
             self.card_visibility = self.card_visibility.next();
             self.flash_message(self.card_visibility.presentation());
             return true;
+        }
+        // Alt+O：原地展开/折叠视口内首个只读探索分组或单张工具卡（TUI-OC-06）。
+        if key.modifiers == KeyModifiers::ALT
+            && matches!(key.code, KeyCode::Char('o') | KeyCode::Char('O'))
+        {
+            return self.toggle_tool_or_group_at_viewport();
+        }
+        // Ctrl+P：打开/关闭全局模糊 Command Palette（仅在无其他模态弹窗阻塞时打开，TUI-OC-09）。
+        if key.modifiers == KeyModifiers::CONTROL
+            && matches!(key.code, KeyCode::Char('p') | KeyCode::Char('P'))
+        {
+            if self.command_palette_active() {
+                self.p1.command_palette = None;
+                return true;
+            }
+            if !self.discovery_modal_open() && self.workbench.is_none() && self.loading.is_none() {
+                self.discovery.picker = None;
+                self.open_command_palette();
+                return true;
+            }
         }
         // Ctrl+R：Think 披露行全局展开/折叠。与 Ctrl+O 同为纯呈现
         // 状态；本地与 dsh 共用 ConversationModel，行为天然一致。
@@ -571,6 +597,21 @@ impl App {
             self.start_smart_clipboard_paste();
             return;
         }
+        // Alt+E：挂起 TUI 外呼 $EDITOR 编辑草稿（TUI-OC-08）。
+        if key.modifiers == KeyModifiers::ALT
+            && matches!(key.code, KeyCode::Char('e') | KeyCode::Char('E'))
+        {
+            self.request_external_editor();
+            return;
+        }
+        // Alt+X：光标位于粘贴折叠 Chip 上时原地展开为完整文本（支持 Ctrl+Z 撤销）。
+        if key.modifiers == KeyModifiers::ALT
+            && matches!(key.code, KeyCode::Char('x') | KeyCode::Char('X'))
+            && self.input.expand_pasted_at_cursor()
+        {
+            self.flash_message(UiMessage::new("tui.pasted_chip_expanded"));
+            return;
+        }
         if apply_buffer_edit_key(&mut self.input, key) {
             return;
         }
@@ -723,7 +764,16 @@ impl App {
         if self.plugin_paste(text) {
             return;
         }
+        if self.paste_permission_reject(text) {
+            return;
+        }
         if self.paste_ask_dialog(text) {
+            return;
+        }
+        if self.command_palette_active()
+            && let Some(palette) = self.p1.command_palette.as_mut()
+        {
+            palette.paste_filter(text);
             return;
         }
         self.discovery.picker = None;
@@ -762,8 +812,11 @@ impl App {
                 }
             } else {
                 // 普通文本粘贴：仅写入草稿。换行在此归一为 `\n`
-                //（PASTE-1，见 `InputBuffer::insert_paste`），不触发发送。
-                self.input.insert_paste(text);
+                //（PASTE-1，见 `InputBuffer::insert_paste_localized`），不触发发送。
+                self.input.insert_paste_localized(text, self.locale);
+                if self.p1.file_picker.open {
+                    self.update_file_picker();
+                }
             }
         }
     }
@@ -930,6 +983,15 @@ impl App {
     /// Enter 选中，c 直接进输入，光标在自定义行时直接键入也进输入，Esc 拒绝。
     /// 输入模式由 `InputBuffer` 支撑（光标移动、词级编辑、撤销重做、粘贴）。
     fn handle_ask_dialog_key(&mut self, key: KeyEvent) {
+        if key.modifiers == KeyModifiers::CONTROL
+            && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F'))
+            && let Some(pending) = self.pending_ask_user.as_mut()
+        {
+            pending.fullscreen = !pending.fullscreen;
+            pending.scroll = 0;
+            pending.follow_selection = true;
+            return;
+        }
         let answer = self.pending_ask_user.as_mut().and_then(|pending| {
             if pending.custom.is_some() {
                 handle_ask_custom_key(pending, key)
@@ -952,6 +1014,22 @@ impl App {
             let _ = pending.answer_tx.send(answer);
             self.flash_status(note);
         }
+    }
+
+    /// `pending_permission` 处于拒绝理由输入态时接收 bracketed paste。
+    fn paste_permission_reject(&mut self, text: &str) -> bool {
+        let Some(buffer) = self
+            .pending_permission
+            .as_mut()
+            .and_then(|pending| pending.reject_input.as_mut())
+        else {
+            return false;
+        };
+        let single_line = text
+            .replace("\r\n", " ")
+            .replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ");
+        buffer.insert_str(&single_line);
+        true
     }
 
     /// `ask_user` 处于自定义输入态或光标停在自定义行时接收 bracketed paste。
@@ -996,8 +1074,18 @@ impl App {
         // is: terminals report wheel positions unreliably, and a scoped
         // check would swallow the event.
         match mouse.kind {
-            MouseEventKind::ScrollUp => self.scroll_up(WHEEL_SCROLL_ROWS),
-            MouseEventKind::ScrollDown => self.scroll_down(WHEEL_SCROLL_ROWS),
+            MouseEventKind::ScrollUp => {
+                if self.scroll_permission_dock_wheel(mouse.column, mouse.row, -1) {
+                    return;
+                }
+                self.scroll_up(WHEEL_SCROLL_ROWS);
+            }
+            MouseEventKind::ScrollDown => {
+                if self.scroll_permission_dock_wheel(mouse.column, mouse.row, 1) {
+                    return;
+                }
+                self.scroll_down(WHEEL_SCROLL_ROWS);
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 // 在会话/输入框内按下：开始拖拽选区；点在其他位置清空。
                 self.selection =
@@ -1028,10 +1116,38 @@ impl App {
                     .as_ref()
                     .is_some_and(|selection| selection.active) =>
             {
-                self.finish_mouse_selection();
+                self.finish_mouse_selection(mouse.column, mouse.row);
             }
             _ => {}
         }
+    }
+
+    /// 鼠标指针落在底部审批 Inline Dock 内时，滚轮滚动审批参数；落在上方对话区则滚动对话。
+    fn scroll_permission_dock_wheel(&mut self, x: u16, y: u16, delta: isize) -> bool {
+        let dock = self.p1.dock_area;
+        if !self.inline_permission_dock()
+            || x < dock.x
+            || x >= dock.x + dock.width
+            || y < dock.y
+            || y >= dock.y + dock.height
+        {
+            return false;
+        }
+        if let Some(pending) = self.pending_permission.as_mut() {
+            let max_scroll = pending
+                .argument_line_count
+                .saturating_sub(pending.argument_page_size.max(1));
+            if delta < 0 {
+                pending.argument_scroll = pending.argument_scroll.saturating_sub(WHEEL_SCROLL_ROWS);
+            } else {
+                pending.argument_scroll = pending
+                    .argument_scroll
+                    .saturating_add(WHEEL_SCROLL_ROWS)
+                    .min(max_scroll);
+            }
+            return true;
+        }
+        false
     }
 
     /// 按下位置落在哪个组件的内容区内，返回对应的选区类型和内容坐标。
@@ -1098,7 +1214,7 @@ impl App {
     /// 复制到系统剪贴板**（OSC 52）。"选中即复制"于 2026-08-19 按用户
     /// 决策恢复——覆盖系统剪贴板正是预期行为；Ctrl+C 保留为显式重试
     /// 路径（复制失败或想重发时），Shift+拖选走终端原生选区。
-    fn finish_mouse_selection(&mut self) {
+    fn finish_mouse_selection(&mut self, x: u16, y: u16) {
         let Some(selection) = self.selection.as_mut() else {
             return;
         };
@@ -1106,11 +1222,15 @@ impl App {
         if selection.is_empty() {
             let kind = selection.kind;
             let (row, col) = (selection.head.row, selection.head.col);
+            self.selection = None;
             if kind == SelectionKind::Input {
                 let index = self.input.char_index_at(self.input_text_width(), row, col);
                 self.input.set_cursor(index);
+            } else if kind == SelectionKind::Conversation
+                && let Some(raw_row) = self.unclamped_conversation_row(x, y)
+            {
+                self.toggle_tool_or_group_at_row(raw_row);
             }
-            self.selection = None;
             return;
         }
         if let Some(text) = self.selection_text().filter(|text| !text.is_empty()) {
@@ -1123,6 +1243,21 @@ impl App {
                 self.flash_message(UiMessage::new("tui.copy_retry"));
             }
         }
+    }
+
+    /// 将屏幕坐标换算为未钳制的会话内容行号；落在内容区下方空白处或空会话时返回 `None`，
+    /// 防止单击空白处误触最后一张工具卡展开/折叠。
+    fn unclamped_conversation_row(&self, x: u16, y: u16) -> Option<usize> {
+        if self.conversation.is_empty() || self.conversation_rows == 0 {
+            return None;
+        }
+        let pos = content_pos(self.conversation_area, x, y)?;
+        let indicator_rows = self.conversation_indicator_rows();
+        if pos.row < indicator_rows {
+            return None;
+        }
+        let raw_row = self.conversation_start + pos.row - indicator_rows;
+        (raw_row < self.conversation_rows).then_some(raw_row)
     }
 
     /// 提取当前选区的文本。会话区按渲染行拼接（跨行以 \n 连接），
@@ -1151,14 +1286,8 @@ impl App {
                 }
             }
             SelectionKind::Input => {
-                let width = self.input_text_width();
-                let rows = self.input.visual_rows(width);
-                let last = to.row.min(rows.len().saturating_sub(1));
-                for (row, text) in rows.iter().enumerate().take(last + 1).skip(from.row) {
-                    let start = if row == from.row { from.col } else { 0 };
-                    let end = if row == to.row { to.col } else { usize::MAX };
-                    pieces.push(slice_by_columns(text, start, end));
-                }
+                let (start, end) = self.input_selection_range()?;
+                return Some(self.input.expand_byte_range(start, end));
             }
         }
         Some(pieces.join("\n"))
@@ -1267,19 +1396,56 @@ fn handle_ask_option_key(
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
     match key.code {
-        KeyCode::Up => pending.selection = pending.selection.saturating_sub(1),
-        KeyCode::Down => pending.selection = (pending.selection + 1).min(rows.saturating_sub(1)),
+        KeyCode::Up => {
+            pending.selection = pending.selection.saturating_sub(1);
+            pending.follow_selection = true;
+        }
+        KeyCode::Down => {
+            pending.selection = (pending.selection + 1).min(rows.saturating_sub(1));
+            pending.follow_selection = true;
+        }
+        KeyCode::PageUp => {
+            pending.scroll = pending.scroll.saturating_sub(pending.page_size.max(1));
+            pending.follow_selection = false;
+        }
+        KeyCode::PageDown => {
+            pending.scroll = pending
+                .scroll
+                .saturating_add(pending.page_size.max(1))
+                .min(pending.max_scroll);
+            pending.follow_selection = false;
+        }
+        KeyCode::Home => {
+            pending.scroll = 0;
+            pending.follow_selection = false;
+        }
+        KeyCode::End => {
+            pending.scroll = pending.max_scroll;
+            pending.follow_selection = false;
+        }
         KeyCode::Char('c' | 'C') if custom_row && !on_custom_row && plain_char => {
             pending.custom = Some(InputBuffer::default());
+            pending.follow_selection = true;
         }
         KeyCode::Char(ch) if on_custom_row && plain_char => {
             let mut buffer = InputBuffer::default();
             buffer.insert_char(ch);
             pending.custom = Some(buffer);
+            pending.follow_selection = true;
         }
         KeyCode::Enter => {
+            if !pending.follow_selection
+                && !pending.selected_line.is_some_and(|row| {
+                    (pending.scroll..pending.scroll.saturating_add(pending.page_size))
+                        .contains(&row)
+                })
+            {
+                pending.follow_selection = true;
+                return None;
+            }
             if on_custom_row {
                 pending.custom = Some(InputBuffer::default());
+                pending.follow_selection = true;
             } else if let Some(option) = pending.question.options.get(pending.selection) {
                 return Some(crate::interaction::AskAnswer::Selected(
                     option.label.clone(),

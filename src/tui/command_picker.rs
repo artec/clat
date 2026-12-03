@@ -555,6 +555,15 @@ fn local_choices() -> Vec<Choice> {
         unavailable: false,
         skill: false,
     });
+    choices.push(Choice {
+        text: "/editor".into(),
+        label: "/editor".into(),
+        description: UiMessage::new("tui.command_editor").into(),
+        hint: "Alt+E".into(),
+        aliases: "vim nvim nano".into(),
+        unavailable: false,
+        skill: false,
+    });
     choices
 }
 
