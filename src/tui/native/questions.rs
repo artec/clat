@@ -136,7 +136,9 @@ impl App {
                 self.show_native_question();
                 if let Some(dialog) = &mut self.pending_ask_user {
                     match answer {
-                        AskAnswer::Custom(text) => dialog.custom = Some(text),
+                        AskAnswer::Custom(text) => {
+                            dialog.custom = Some(InputBuffer::from_text(text))
+                        }
                         AskAnswer::Selected(label) => {
                             dialog.selection = dialog
                                 .question

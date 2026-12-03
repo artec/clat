@@ -195,10 +195,32 @@ impl ConversationModel {
             return;
         }
         self.locale = locale;
+        self.invalidate_theme_cache();
+    }
+
+    /// 主题或语言切换时使全部渲染缓存失效，下次绘制按新样式重算。
+    pub(crate) fn invalidate_theme_cache(&mut self) {
         for (_, cache) in &mut self.items {
             cache.dirty = true;
         }
         self.pending_width = None;
+    }
+
+    /// 最近一条非空助手回答原文（供 `/copy` 与 `Alt+C` 一键复制）。
+    pub(crate) fn latest_assistant_text(&self) -> Option<&str> {
+        self.items.iter().rev().find_map(|(item, _)| match item {
+            ConversationItem::Assistant { text, .. } if !text.trim().is_empty() => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+    }
+
+    /// 最近一条非空助手回答中的最后一个围栏代码块正文（供 `/copy code`）。
+    /// 严格限定在最新一条回复内，避免最新纯文本回复后误复制更早回复中的旧命令。
+    pub(crate) fn latest_assistant_code_block(&self) -> Option<String> {
+        self.latest_assistant_text()
+            .and_then(extract_last_code_block)
     }
 
     // ---- 共享构造器（live 与 replay 的唯一汇合点，G8）----
@@ -1149,7 +1171,7 @@ fn item_rows<'a>(
     match item {
         ConversationItem::ToolCard { state, tool, .. } => {
             let visibility = card_visibility(tool, state, visibility);
-            Rows::Owned(card_display_lines(cache, visibility, locale))
+            Rows::Owned(card_display_lines(tool, state, cache, visibility, locale))
         }
         _ => Rows::Borrowed(&cache.lines),
     }
@@ -1173,6 +1195,16 @@ fn card_visibility(
     }
 }
 
+fn card_shows_identifier(tool: &str, state: &CardState, visibility: ToolCardVisibility) -> bool {
+    visibility != ToolCardVisibility::Hidden
+        && (visibility == ToolCardVisibility::Expanded
+            || matches!(
+                state,
+                CardState::Denied { .. } | CardState::Settled { is_error: true, .. }
+            ))
+        && !matches!(tool, "request_plan_mode" | "propose_goal")
+}
+
 fn item_row_count(
     item: &ConversationItem,
     cache: &ItemCache,
@@ -1182,7 +1214,8 @@ fn item_row_count(
         return 0;
     }
     if let ConversationItem::ToolCard { state, tool, .. } = item {
-        return match card_visibility(tool, state, visibility) {
+        let effective = card_visibility(tool, state, visibility);
+        let base = match effective {
             ToolCardVisibility::Hidden => 0,
             ToolCardVisibility::Expanded => cache.lines.len(),
             ToolCardVisibility::Collapsed => {
@@ -1190,6 +1223,7 @@ fn item_row_count(
                     + usize::from(cache.lines.len() > MAX_TOOL_OUTPUT_LINES)
             }
         };
+        return base + usize::from(card_shows_identifier(tool, state, effective));
     }
     cache.lines.len()
 }
@@ -1543,34 +1577,82 @@ fn value_display_text(value: &Value) -> String {
     }
 }
 
+/// 从 Markdown 文本中提取最后一个围栏代码块正文（支持 3+ 个 `` ` `` 或 `~` 围栏）。
+pub(super) fn extract_last_code_block(markdown: &str) -> Option<String> {
+    let mut open: Option<(char, usize)> = None;
+    let mut current: Vec<&str> = Vec::new();
+    let mut last_block: Option<String> = None;
+
+    for raw_line in markdown.lines() {
+        let trimmed = raw_line.trim_start();
+        if let Some((fence_ch, fence_len)) = open {
+            let close_len = trimmed.chars().take_while(|&c| c == fence_ch).count();
+            let rest = trimmed[close_len..].trim();
+            if close_len >= fence_len && rest.is_empty() {
+                last_block = Some(current.join("\n"));
+                current.clear();
+                open = None;
+            } else {
+                current.push(raw_line);
+            }
+            continue;
+        }
+        if let Some(first) = trimmed.chars().next().filter(|&c| c == '`' || c == '~') {
+            let count = trimmed.chars().take_while(|&c| c == first).count();
+            if count >= 3 {
+                let info = &trimmed[count..];
+                if first == '~' || !info.contains('`') {
+                    open = Some((first, count));
+                    current.clear();
+                }
+            }
+        }
+    }
+    if open.is_some() && !current.is_empty() {
+        last_block = Some(current.join("\n"));
+    }
+    last_block.filter(|code| !code.is_empty())
+}
+
 /// 卡片在当前 visibility 下的展示行。折叠 = head/tail 各
 /// `MAX_TOOL_OUTPUT_LINES/2` + 计数标记；隐藏 = 0 行（G5）。
+/// 展开态及错误/拒绝态保留原始技术标识符（宪法：展开技术详情保留原名）。
 fn card_display_lines(
+    tool: &str,
+    state: &CardState,
     cache: &ItemCache,
     visibility: ToolCardVisibility,
     locale: LocaleContext,
 ) -> Vec<Line<'static>> {
-    match visibility {
-        ToolCardVisibility::Hidden => Vec::new(),
+    let mut out = match visibility {
+        ToolCardVisibility::Hidden => return Vec::new(),
         ToolCardVisibility::Expanded => cache.lines.clone(),
         ToolCardVisibility::Collapsed => {
             let budget = MAX_TOOL_OUTPUT_LINES;
             if cache.lines.len() <= budget {
-                return cache.lines.clone();
+                cache.lines.clone()
+            } else {
+                let head = budget.div_ceil(2);
+                let tail = budget - head;
+                let mut rows: Vec<Line<'static>> = cache.lines[..head].to_vec();
+                rows.push(Line::from(Span::styled(
+                    locale.render(
+                        &UiMessage::new("tui.card_more").arg("count", cache.lines.len() - budget),
+                    ),
+                    theme::style(theme::Role::Dim),
+                )));
+                rows.extend(cache.lines[cache.lines.len() - tail..].to_vec());
+                rows
             }
-            let head = budget.div_ceil(2);
-            let tail = budget - head;
-            let mut out: Vec<Line<'static>> = cache.lines[..head].to_vec();
-            out.push(Line::from(Span::styled(
-                locale.render(
-                    &UiMessage::new("tui.card_more").arg("count", cache.lines.len() - budget),
-                ),
-                theme::style(theme::Role::Dim),
-            )));
-            out.extend(cache.lines[cache.lines.len() - tail..].to_vec());
-            out
         }
+    };
+    if card_shows_identifier(tool, state, visibility) {
+        out.push(Line::from(Span::styled(
+            locale.render(&UiMessage::new("web.tool_action.identifier").arg("name", tool)),
+            theme::style(theme::Role::Dim),
+        )));
     }
+    out
 }
 
 /// 用户消息块：`❯ ` 前缀 + 背景填充到内容区满宽（横贯左右的视觉长条，
@@ -2475,5 +2557,70 @@ mod tests {
     #[test]
     fn live_and_replay_agree_for_a_failed_run() {
         assert_frontend_parity("conv-parity-fail", TestBehavior::Failure, false);
+    }
+
+    #[test]
+    fn tool_card_identifier_rows_are_counted_in_total_lines_and_bottom_viewport() {
+        let mut model = ConversationModel::new();
+        // 连续多张展开/失败/拒绝工具卡，每张在显示详情时都会额外生成一行技术名称。
+        for (idx, tool) in ["read_file", "edit_file", "run_command", "write_file"]
+            .iter()
+            .enumerate()
+        {
+            let call_id = format!("call-{idx}");
+            model.open_tool_card(call_id.clone(), (*tool).into(), serde_json::json!({}));
+            if idx % 2 == 0 {
+                model.settle_tool_card(
+                    &call_id,
+                    CardState::Settled {
+                        output: serde_json::json!("boom"),
+                        is_error: true,
+                    },
+                );
+            } else {
+                model.settle_tool_card(
+                    &call_id,
+                    CardState::Denied {
+                        reason: "denied".into(),
+                    },
+                );
+            }
+        }
+        model.apply_run_event(&RunEvent::ModelRequested {
+            provider: "p".into(),
+            model: "m".into(),
+            turn: 1,
+        });
+        model.apply_run_event(&RunEvent::ModelStream {
+            turn: 1,
+            event: ModelEvent::TextDelta {
+                delta: "line 1\nline 2\nline 3\nFINAL_TAIL_LINE".into(),
+            },
+        });
+        model.settle_streamed_output("line 1\nline 2\nline 3\nFINAL_TAIL_LINE");
+        model.ensure_rendered(80);
+
+        for vis in [ToolCardVisibility::Expanded, ToolCardVisibility::Collapsed] {
+            let total = model.total_lines(vis);
+            let all = model.visible_lines(0, total + 32, 80, vis);
+            assert_eq!(
+                total,
+                all.len(),
+                "total_lines must match rendered row count including technical identifier rows ({vis:?})"
+            );
+            let viewport = 6usize;
+            let bottom_start = total.saturating_sub(viewport);
+            let bottom_view = model.visible_lines(bottom_start, viewport, 80, vis);
+            let last_non_empty = bottom_view
+                .iter()
+                .rev()
+                .map(|l| l.to_string())
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or_default();
+            assert!(
+                last_non_empty.contains("FINAL_TAIL_LINE"),
+                "scrolling to bottom must reveal the final reply line ({vis:?}), got: {last_non_empty:?}"
+            );
+        }
     }
 }

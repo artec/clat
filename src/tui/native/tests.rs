@@ -1106,12 +1106,13 @@ fn native_question_failed_reply_keeps_answer_without_automatic_resend() {
     let (tx, rx) = mpsc::sync_channel(16);
     app.event_sender = Some(tx);
     app.native_control("notice", question_notice("first"));
-    app.pending_ask_user.as_mut().unwrap().custom = Some("my answer".into());
-    let dialog = app.pending_ask_user.take().unwrap();
+    app.pending_ask_user.as_mut().unwrap().custom =
+        Some(InputBuffer::from_text("my answer".into()));
+    let mut dialog = app.pending_ask_user.take().unwrap();
     dialog
         .answer_tx
         .send(crate::interaction::AskAnswer::Custom(
-            dialog.custom.unwrap(),
+            dialog.custom.as_mut().unwrap().take(),
         ))
         .unwrap();
     assert!(app.pending_ask_user.is_none());
@@ -1123,7 +1124,12 @@ fn native_question_failed_reply_keeps_answer_without_automatic_resend() {
     );
     app.handle_native_event(event);
     assert_eq!(
-        app.pending_ask_user.as_ref().unwrap().custom.as_deref(),
+        app.pending_ask_user
+            .as_ref()
+            .unwrap()
+            .custom
+            .as_ref()
+            .map(InputBuffer::text),
         Some("my answer")
     );
     app.native_question_reply(

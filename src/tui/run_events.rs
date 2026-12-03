@@ -47,7 +47,7 @@ impl App {
             } => {
                 self.phases.finish();
                 // 无选项时直接进入自定义输入模式（无可选内容）。
-                let custom = question.options.is_empty().then(String::new);
+                let custom = question.options.is_empty().then(InputBuffer::default);
                 self.pending_ask_user = Some(PendingAskUser {
                     question,
                     answer_tx,

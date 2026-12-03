@@ -37,6 +37,42 @@ pub(super) fn pasted_image_path(text: &str) -> Option<std::path::PathBuf> {
     Some(candidate)
 }
 
+/// 主输入框与 `ask_user` 共用的编辑按键分发（TUI-OC-04）：行首尾、词级移动/删除、
+/// 行首/行尾删除及撤销/重做。返回 `true` 表示按键已消费。
+fn apply_buffer_edit_key(buffer: &mut InputBuffer, key: KeyEvent) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    match key.code {
+        KeyCode::Backspace if alt => buffer.delete_word_back(),
+        KeyCode::Backspace if !ctrl => buffer.backspace(),
+        KeyCode::Delete if !ctrl && !alt => buffer.delete(),
+        KeyCode::Left if alt || ctrl => buffer.move_word_left(),
+        KeyCode::Right if alt || ctrl => buffer.move_word_right(),
+        KeyCode::Left => buffer.left(),
+        KeyCode::Right => buffer.right(),
+        KeyCode::Home if ctrl => buffer.home(),
+        KeyCode::Home => buffer.line_start(),
+        KeyCode::End if ctrl => buffer.end(),
+        KeyCode::End => buffer.line_end(),
+        KeyCode::Char('a' | 'A') if ctrl && !alt => buffer.line_start(),
+        KeyCode::Char('e' | 'E') if ctrl && !alt => buffer.line_end(),
+        KeyCode::Char('b' | 'B') if alt && !ctrl => buffer.move_word_left(),
+        KeyCode::Char('f' | 'F') if alt && !ctrl => buffer.move_word_right(),
+        KeyCode::Char('w' | 'W') if ctrl && !alt => buffer.delete_word_back(),
+        KeyCode::Char('u' | 'U') if ctrl && !alt => buffer.delete_to_line_start(),
+        KeyCode::Char('k' | 'K') if ctrl && !alt => buffer.delete_to_line_end(),
+        KeyCode::Char('z' | 'Z') if (ctrl || alt) && shift => {
+            buffer.redo();
+        }
+        KeyCode::Char('z' | 'Z') if ctrl && !alt && !shift => {
+            buffer.undo();
+        }
+        _ => return false,
+    }
+    true
+}
+
 impl App {
     pub(super) fn handle_ui_event(&mut self, event: UiEvent) {
         let identity = (self.session_id.clone(), self.native_selection_identity());
@@ -460,6 +496,19 @@ impl App {
     }
 
     fn handle_copy_cut_key(&mut self, key: KeyEvent) -> bool {
+        // Alt+C（无 Control/Super）：有选区复制选区，无选区一键复制最近一条助手回答。
+        if key.modifiers == KeyModifiers::ALT
+            && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
+            && self.editor.is_none()
+            && self.picker.is_none()
+            && self.pending_ask_user.is_none()
+            && self.pending_permission.is_none()
+        {
+            if !self.copy_selection() {
+                self.copy_latest_assistant();
+            }
+            return true;
+        }
         // Cmd+C / Ctrl+Shift+C 复制选区，Cmd+X / Ctrl+Shift+X 剪切输入
         // 选区。没有选区时不拦截，按键走原有处理。Cmd+V / Ctrl+Shift+V
         // 的粘贴由终端通过 bracketed paste（Event::Paste）送达，这里
@@ -522,60 +571,18 @@ impl App {
             self.start_smart_clipboard_paste();
             return;
         }
-
+        if apply_buffer_edit_key(&mut self.input, key) {
+            return;
+        }
         match key.code {
-            // 输入在 run 进行中保持可用：Enter 变为插话（DSH "steer
-            // while running, send while idle"），其余编辑键不变。
-            KeyCode::Enter => {
-                // Claude Code style: Shift+Enter (or Alt+Enter) inserts a
-                // line break, plain Enter submits. Ctrl+J is the fallback
-                // for terminals that cannot distinguish Shift+Enter.
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
-                {
-                    self.input.insert_newline();
-                } else if self.running {
-                    self.steer_input();
-                } else {
-                    self.submit_input();
-                }
-            }
+            KeyCode::Enter => self.handle_composer_enter(key),
             KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.input.insert_newline();
             }
-            KeyCode::Backspace => self.input.backspace(),
-            KeyCode::Delete => self.input.delete(),
-            KeyCode::Left => self.input.left(),
-            KeyCode::Right => self.input.right(),
-            KeyCode::Home => self.input.home(),
-            KeyCode::End => self.input.end(),
-            KeyCode::Up => {
-                // With no input history to recall, the arrows scroll the
-                // conversation instead of doing nothing.
-                if self.input.history_is_empty() {
-                    self.scroll_up(WHEEL_SCROLL_ROWS);
-                } else {
-                    self.input.history_previous();
-                }
-            }
-            KeyCode::Down => {
-                // 空历史且**没有待恢复的浏览暂存**时 ↓ 保持会话滚动（既有
-                // 语义）；有待恢复暂存时即使历史已空（如窗口滑空），↓ 仍
-                // 走召回路径取回草稿（B8-R2-3：真实按键入口不得绕过底层
-                // 恢复机制）。
-                if self.input.history_is_empty() && !self.input.has_pending_history_draft() {
-                    self.scroll_down(WHEEL_SCROLL_ROWS);
-                } else {
-                    self.input.history_next();
-                }
-            }
+            KeyCode::Up => self.handle_composer_up(),
+            KeyCode::Down => self.handle_composer_down(),
             KeyCode::PageUp => self.scroll_up(PAGE_SCROLL_ROWS),
             KeyCode::PageDown => self.scroll_down(PAGE_SCROLL_ROWS),
-            // Shift+Tab 循环思考档位（Low→High→Max→Low）。不 gate
-            // running：配置每次 run 重读，对下一次 run 生效；当前 run
-            // 不受影响。dsh 态同键循环宿主档位（档位接入 2026-08-23，
-            // /model 的 efforts 表——adapter 自有词汇，非本地枚举）。
             KeyCode::BackTab => {
                 if self.dsh.is_some() {
                     self.cycle_dsh_effort();
@@ -583,43 +590,88 @@ impl App {
                     self.cycle_thinking_level();
                 }
             }
-            KeyCode::Esc => {
-                if self.running {
-                    // dsh：无栈式召回（DSH 无 recall API，INV-U3 例外②）
-                    // ——直接取消宿主 turn。
-                    if self.dsh.is_some() {
-                        self.cancel_dsh();
-                        return;
-                    }
-                    // 栈式 ESC（INV-SV4）：先撤最近的用户动作——有未
-                    // claim 的插话先召回（文本退回编辑框，可改可重发，
-                    // run 不受影响）；队列空了才轮到取消 run。已被
-                    // claim 的消息 core 侧返回 None，自然落到取消路径。
-                    if !self.recall_local_steering()
-                        && let Some(handle) = &self.run_handle
-                    {
-                        handle.cancel();
-                        self.cancel_requested = true;
-                        self.flash_message(UiMessage::new("tui.cancelling_progress"));
-                    }
-                } else if let Some(handle) = self
-                    .compact_handle
-                    .as_ref()
-                    .filter(|handle| !handle.is_finished())
-                {
-                    // 与 Run 取消一致：只发令牌不 join——摘要请求带 60s
-                    // 总截止，join 最长会冻结 UI 一分钟；完成事件（失败
-                    // 文本）异步回流覆盖状态栏。
-                    handle.cancel();
-                    self.flash_message(UiMessage::new("tui.cancel_compact"));
-                } else {
-                    // 空闲 Esc：清输入连同未发送的附件。
-                    self.input.clear();
-                    self.clear_attachment_draft();
-                }
+            KeyCode::Esc => self.handle_composer_esc(),
+            KeyCode::Char(ch)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.input.insert_char(ch);
             }
-            KeyCode::Char(ch) => self.input.insert_char(ch),
             _ => {}
+        }
+    }
+
+    fn handle_composer_enter(&mut self, key: KeyEvent) {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
+        {
+            self.input.insert_newline();
+        } else if self.running {
+            self.steer_input();
+        } else {
+            self.submit_input();
+        }
+    }
+
+    fn composer_nav_width(&self) -> usize {
+        if self.input_area.width == 0 {
+            usize::MAX
+        } else {
+            self.input_text_width()
+        }
+    }
+
+    fn handle_composer_up(&mut self) {
+        if !self.input.is_browsing_history() && self.input.move_up_visual(self.composer_nav_width())
+        {
+            return;
+        }
+        if self.input.history_is_empty() {
+            self.scroll_up(WHEEL_SCROLL_ROWS);
+        } else {
+            self.input.history_previous();
+        }
+    }
+
+    fn handle_composer_down(&mut self) {
+        if !self.input.is_browsing_history()
+            && self.input.move_down_visual(self.composer_nav_width())
+        {
+            return;
+        }
+        if self.input.history_is_empty() && !self.input.has_pending_history_draft() {
+            self.scroll_down(WHEEL_SCROLL_ROWS);
+        } else {
+            self.input.history_next();
+        }
+    }
+
+    fn handle_composer_esc(&mut self) {
+        if self.running {
+            if self.dsh.is_some() {
+                self.cancel_dsh();
+                return;
+            }
+            if !self.recall_local_steering()
+                && let Some(handle) = &self.run_handle
+            {
+                handle.cancel();
+                self.cancel_requested = true;
+                self.flash_message(UiMessage::new("tui.cancelling_progress"));
+            }
+        } else if let Some(handle) = self
+            .compact_handle
+            .as_ref()
+            .filter(|handle| !handle.is_finished())
+        {
+            handle.cancel();
+            self.flash_message(UiMessage::new("tui.cancel_compact"));
+        } else {
+            self.input.clear();
+            self.input_scroll = 0;
+            self.clear_attachment_draft();
         }
     }
 
@@ -669,6 +721,9 @@ impl App {
             return;
         }
         if self.plugin_paste(text) {
+            return;
+        }
+        if self.paste_ask_dialog(text) {
             return;
         }
         self.discovery.picker = None;
@@ -872,70 +927,17 @@ impl App {
     }
 
     /// ask-user 对话框键位。选项模式：↑↓ 移动（末行是"自定义输入"），
-    /// Enter 选中，c 直接进输入，Esc 拒绝。输入模式：Enter 提交非空
-    /// 文本，Backspace 删字符，Esc 有选项时返回选项、无选项时拒绝。
+    /// Enter 选中，c 直接进输入，光标在自定义行时直接键入也进输入，Esc 拒绝。
+    /// 输入模式由 `InputBuffer` 支撑（光标移动、词级编辑、撤销重做、粘贴）。
     fn handle_ask_dialog_key(&mut self, key: KeyEvent) {
-        enum Resolution {
-            Pending,
-            Answer(crate::interaction::AskAnswer),
-        }
-        let mut resolution = Resolution::Pending;
-        if let Some(pending) = self.pending_ask_user.as_mut() {
-            let has_options = !pending.question.options.is_empty();
-            if let Some(text) = pending.custom.as_mut() {
-                match key.code {
-                    KeyCode::Enter if !text.trim().is_empty() => {
-                        resolution = Resolution::Answer(crate::interaction::AskAnswer::Custom(
-                            std::mem::take(text),
-                        ));
-                    }
-                    KeyCode::Backspace => {
-                        text.pop();
-                    }
-                    KeyCode::Esc => {
-                        if has_options {
-                            pending.custom = None;
-                        } else {
-                            resolution =
-                                Resolution::Answer(crate::interaction::AskAnswer::Declined);
-                        }
-                    }
-                    KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        text.push(ch);
-                    }
-                    _ => {}
-                }
+        let answer = self.pending_ask_user.as_mut().and_then(|pending| {
+            if pending.custom.is_some() {
+                handle_ask_custom_key(pending, key)
             } else {
-                // 行数 = 选项 + 可选的"自定义输入"行。
-                let rows =
-                    pending.question.options.len() + usize::from(pending.question.allow_custom);
-                let custom_row = pending.question.allow_custom;
-                match key.code {
-                    KeyCode::Up => pending.selection = pending.selection.saturating_sub(1),
-                    KeyCode::Down => {
-                        pending.selection = (pending.selection + 1).min(rows.saturating_sub(1))
-                    }
-                    KeyCode::Char('c') | KeyCode::Char('C') if custom_row => {
-                        pending.custom = Some(String::new());
-                    }
-                    KeyCode::Enter => {
-                        if custom_row && pending.selection == pending.question.options.len() {
-                            pending.custom = Some(String::new());
-                        } else if let Some(option) = pending.question.options.get(pending.selection)
-                        {
-                            resolution = Resolution::Answer(
-                                crate::interaction::AskAnswer::Selected(option.label.clone()),
-                            );
-                        }
-                    }
-                    KeyCode::Esc => {
-                        resolution = Resolution::Answer(crate::interaction::AskAnswer::Declined);
-                    }
-                    _ => {}
-                }
+                handle_ask_option_key(pending, key)
             }
-        }
-        if let Resolution::Answer(answer) = resolution
+        });
+        if let Some(answer) = answer
             && let Some(pending) = self.pending_ask_user.take()
         {
             let note = match &answer {
@@ -950,6 +952,28 @@ impl App {
             let _ = pending.answer_tx.send(answer);
             self.flash_status(note);
         }
+    }
+
+    /// `ask_user` 处于自定义输入态或光标停在自定义行时接收 bracketed paste。
+    fn paste_ask_dialog(&mut self, text: &str) -> bool {
+        let Some(pending) = self.pending_ask_user.as_mut() else {
+            return false;
+        };
+        if pending.plan_review.is_some() {
+            return false;
+        }
+        let on_custom_row =
+            pending.question.allow_custom && pending.selection == pending.question.options.len();
+        let buffer = match pending.custom.as_mut() {
+            Some(buffer) => buffer,
+            None if on_custom_row => pending.custom.insert(InputBuffer::default()),
+            None => return false,
+        };
+        let single_line = text
+            .replace("\r\n", " ")
+            .replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ");
+        buffer.insert_str(&single_line);
+        true
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
@@ -1024,20 +1048,18 @@ impl App {
                 SelectionKind::Conversation,
                 SelectionPos { row, col: pos.col },
             ))
-        } else if content_pos(self.input_area, x, y).is_some() {
-            // 输入框行数由内容决定，按下位置必然在有效行内；列坐标
-            // 跳过行首箭头前缀，与文本坐标对齐。
-            let pos = clamped_pos(
-                self.input_area,
-                self.input.visual_rows(self.input_text_width()).len(),
-                x,
-                y,
-            );
+        } else if let Some(raw_pos) = content_pos(self.input_area, x, y) {
+            let rail = self.composer_rail_rows();
+            if raw_pos.row < rail {
+                return None;
+            }
+            let total_rows = self.input.visual_rows(self.input_text_width()).len();
+            let row = (self.input_scroll + raw_pos.row - rail).min(total_rows.saturating_sub(1));
             Some((
                 SelectionKind::Input,
                 SelectionPos {
-                    row: pos.row,
-                    col: pos.col.saturating_sub(INPUT_MARKER_WIDTH),
+                    row,
+                    col: raw_pos.col.saturating_sub(INPUT_MARKER_WIDTH),
                 },
             ))
         } else {
@@ -1056,14 +1078,13 @@ impl App {
                 SelectionPos { row, col: pos.col }
             }
             SelectionKind::Input => {
-                let pos = clamped_pos(
-                    self.input_area,
-                    self.input.visual_rows(self.input_text_width()).len(),
-                    x,
-                    y,
-                );
+                let total_rows = self.input.visual_rows(self.input_text_width()).len();
+                let body_rows = self.composer_body_rows(self.input_area);
+                let pos = clamped_pos(self.input_area, self.composer_rail_rows() + body_rows, x, y);
+                let local_row = pos.row.saturating_sub(self.composer_rail_rows());
+                let row = (self.input_scroll + local_row).min(total_rows.saturating_sub(1));
                 SelectionPos {
-                    row: pos.row,
+                    row,
                     col: pos.col.saturating_sub(INPUT_MARKER_WIDTH),
                 }
             }
@@ -1094,9 +1115,8 @@ impl App {
         }
         if let Some(text) = self.selection_text().filter(|text| !text.is_empty()) {
             let count = text.chars().count();
-            // FIX-5/CA-08：编码后经注入写出口（测试零真实终端副作用）。
-            let copied =
-                osc52_copy_bytes(&text).is_some_and(|bytes| (self.clipboard_writer)(&bytes));
+            // FIX-5/CA-08 + TUI-OC-01：双通道经注入写出口（测试零真实终端/剪贴板副作用）。
+            let copied = self.copy_text_to_clipboard(&text);
             if copied {
                 self.flash_message(UiMessage::new("tui.message_copied_value_chars_shift_drag_uses_the_terminal_s_own_selection").arg("count",(count).to_string()));
             } else {
@@ -1131,7 +1151,7 @@ impl App {
                 }
             }
             SelectionKind::Input => {
-                let width = self.input_area.width.saturating_sub(2).max(1) as usize;
+                let width = self.input_text_width();
                 let rows = self.input.visual_rows(width);
                 let last = to.row.min(rows.len().saturating_sub(1));
                 for (row, text) in rows.iter().enumerate().take(last + 1).skip(from.row) {
@@ -1168,8 +1188,8 @@ impl App {
             return false;
         };
         let count = text.chars().count();
-        // FIX-5/CA-08：编码后经注入写出口。
-        let copied = osc52_copy_bytes(&text).is_some_and(|bytes| (self.clipboard_writer)(&bytes));
+        // FIX-5/CA-08 + TUI-OC-01：双通道经注入写出口。
+        let copied = self.copy_text_to_clipboard(&text);
         if copied {
             self.flash_message(
                 UiMessage::new("tui.message_copied_value_chars").arg("count", (count).to_string()),
@@ -1193,14 +1213,81 @@ impl App {
             return false;
         }
         let count = text.chars().count();
-        // FIX-5/CA-08：编码后经注入写出口。
-        if let Some(bytes) = osc52_copy_bytes(&text) {
-            let _ = (self.clipboard_writer)(&bytes);
-        }
+        // FIX-5/CA-08 + TUI-OC-01：双通道经注入写出口。
+        let _ = self.copy_text_to_clipboard(&text);
         self.flash_message(
             UiMessage::new("tui.message_cut_value_chars").arg("count", (count).to_string()),
         );
         self.selection = None;
         true
     }
+}
+
+/// `ask_user` 自定义输入态键位：提交、返回/拒绝或交给 `InputBuffer` 编辑。
+fn handle_ask_custom_key(
+    pending: &mut PendingAskUser,
+    key: KeyEvent,
+) -> Option<crate::interaction::AskAnswer> {
+    let has_options = !pending.question.options.is_empty();
+    let buffer = pending.custom.as_mut()?;
+    match key.code {
+        KeyCode::Enter if !buffer.text().trim().is_empty() => {
+            Some(crate::interaction::AskAnswer::Custom(buffer.take()))
+        }
+        KeyCode::Esc => {
+            if has_options {
+                pending.custom = None;
+                None
+            } else {
+                Some(crate::interaction::AskAnswer::Declined)
+            }
+        }
+        _ if apply_buffer_edit_key(buffer, key) => None,
+        KeyCode::Char(ch)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            buffer.insert_char(ch);
+            None
+        }
+        _ => None,
+    }
+}
+
+/// `ask_user` 选项浏览态键位：上下选择、回车确认、自定义行直打字或 `Esc` 拒绝。
+fn handle_ask_option_key(
+    pending: &mut PendingAskUser,
+    key: KeyEvent,
+) -> Option<crate::interaction::AskAnswer> {
+    let custom_row = pending.question.allow_custom;
+    let rows = pending.question.options.len() + usize::from(custom_row);
+    let on_custom_row = custom_row && pending.selection == pending.question.options.len();
+    let plain_char = !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    match key.code {
+        KeyCode::Up => pending.selection = pending.selection.saturating_sub(1),
+        KeyCode::Down => pending.selection = (pending.selection + 1).min(rows.saturating_sub(1)),
+        KeyCode::Char('c' | 'C') if custom_row && !on_custom_row && plain_char => {
+            pending.custom = Some(InputBuffer::default());
+        }
+        KeyCode::Char(ch) if on_custom_row && plain_char => {
+            let mut buffer = InputBuffer::default();
+            buffer.insert_char(ch);
+            pending.custom = Some(buffer);
+        }
+        KeyCode::Enter => {
+            if on_custom_row {
+                pending.custom = Some(InputBuffer::default());
+            } else if let Some(option) = pending.question.options.get(pending.selection) {
+                return Some(crate::interaction::AskAnswer::Selected(
+                    option.label.clone(),
+                ));
+            }
+        }
+        KeyCode::Esc => return Some(crate::interaction::AskAnswer::Declined),
+        _ => {}
+    }
+    None
 }

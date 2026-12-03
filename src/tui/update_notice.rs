@@ -59,12 +59,16 @@ impl App {
         title
     }
 
-    /// 主界面按下 Ctrl+U：未检测到新版本时静默忽略（不插入字符），
-    /// 有活动任务时闪提示保护现场，空闲时退出 TUI 交由 CLI 同进程升级。
+    /// 主界面按下 Ctrl+U：输入框非空时一律让渡给输入框删至行首（不中断编辑退出）；
+    /// 输入框为空且有新版本时拦截为升级（忙碌态保护现场）；
+    /// 输入框为空且无新版本时静默忽略（不插字符）。
     pub(super) fn handle_upgrade_key(&mut self, key: KeyEvent) -> bool {
         if key.modifiers != KeyModifiers::CONTROL
             || !matches!(key.code, KeyCode::Char('u') | KeyCode::Char('U'))
         {
+            return false;
+        }
+        if !self.input.text().is_empty() {
             return false;
         }
         if self.update_version.is_none() {
@@ -216,5 +220,26 @@ mod tests {
         harness.key_with_modifiers(KeyCode::Char('u'), KeyModifiers::CONTROL);
         assert!(!harness.app.should_quit);
         assert!(matches!(harness.app.exit_outcome(), TuiExit::Done));
+    }
+
+    #[test]
+    fn ctrl_u_edits_non_empty_draft_and_upgrades_only_when_composer_is_empty() {
+        let mut harness = Harness::trusted("ctrl-u-draft-vs-upgrade", 100, 24);
+        harness.event(UiEvent::UpdateNotice(Some("9.9.9".into())));
+
+        // 存在更新提示且输入框有草稿时：Ctrl+U 只删至行首，绝不退出升级。
+        harness.app.input.insert_str("keep editing");
+        harness.key_with_modifiers(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(
+            !harness.app.should_quit,
+            "Ctrl+U with a non-empty draft must not quit for upgrade"
+        );
+        assert!(matches!(harness.app.exit_outcome(), TuiExit::Done));
+        assert_eq!(harness.app.input.text(), "");
+
+        // 同一个更新提示下，当输入框为空时再按 Ctrl+U：才进入升级退出流程。
+        harness.key_with_modifiers(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(harness.app.should_quit);
+        assert!(matches!(harness.app.exit_outcome(), TuiExit::Upgrade(_)));
     }
 }

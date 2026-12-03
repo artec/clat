@@ -26,7 +26,7 @@ pub(super) struct PendingAskUser {
     pub(super) question: crate::interaction::AskQuestion,
     pub(super) answer_tx: Sender<crate::interaction::AskAnswer>,
     pub(super) selection: usize,
-    pub(super) custom: Option<String>,
+    pub(super) custom: Option<InputBuffer>,
     pub(super) plan_review: Option<super::plan_review::PlanReview>,
 }
 

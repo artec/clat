@@ -4173,5 +4173,15 @@
   "experience.speed_trend_meta": "近 {count} 次 · 均值 {avg} tok/s",
   "experience.speed_trend_point": "#{index} · {tps} tok/s",
   "experience.speed_trend_aria": "近期請求輸出速率趨勢圖",
-  "experience.speed_estimated_badge": "估算"
+  "experience.speed_estimated_badge": "估算",
+  "tui.command_copy": "複製最近一條助手回覆或程式碼區塊",
+  "tui.copy_usage": "用法：/copy [code]",
+  "tui.copy_no_assistant": "沒有可複製的助手回覆",
+  "tui.copy_no_code_block": "助手回覆中未找到程式碼區塊",
+  "tui.command_theme": "切換終端明暗主題",
+  "tui.theme_usage": "用法：/theme [auto|dark|light]",
+  "tui.theme_dark": "深色",
+  "tui.theme_light": "淺色",
+  "tui.theme_current": "目前主題：{mode}（/theme auto|dark|light）",
+  "tui.theme_changed": "已切換為{mode}主題"
 }

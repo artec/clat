@@ -231,14 +231,9 @@ impl App {
         }
         if state.page == GitPage::Detail {
             let width = (area.width as usize * 84 / 100).saturating_sub(4).max(1);
-            let lines = wrap_text(&state.detail, width);
+            let lines = crate::tui::diff::render_unified_diff(&state.detail, width);
             let start = state.offset.min(lines.len().saturating_sub(1));
-            return lines
-                .into_iter()
-                .skip(start)
-                .take(visible)
-                .map(Line::from)
-                .collect();
+            return lines.into_iter().skip(start).take(visible).collect();
         }
         let labels: Vec<String> = if state.page == GitPage::Categories {
             ["tui.git_staged", "tui.git_unstaged", "tui.git_history"]
@@ -416,5 +411,53 @@ mod tests {
         ];
         assert_eq!(files_for_side(&files, true).len(), 1);
         assert_eq!(files_for_side(&files, false).len(), 2);
+    }
+
+    #[test]
+    fn git_workbench_untracked_file_detail_renders_added_lines_with_numbers() {
+        let mut harness = Harness::trusted("git-untracked-diff", 80, 24);
+        let app = &mut harness.app;
+        let session = app.session_id.clone();
+        let project = app.project.root().to_path_buf();
+        app.workbench = Some(Workbench {
+            view: View::Git,
+            git: GitState {
+                page: GitPage::Detail,
+                repository: "repo".into(),
+                request: "untracked-req".into(),
+                loading: true,
+                ..GitState::default()
+            },
+            ..Workbench::default()
+        });
+        // 镜像 src/development/git/query.rs::working_patch(untracked = true) 的真实输出格式。
+        app.workbench_git_reply(
+            "untracked-req",
+            None,
+            session,
+            &project,
+            Ok(json!({"patch": "+first line\n+second line\n"})),
+        );
+        let view = app.workbench.as_ref().expect("workbench open");
+        let rendered = app.git_lines(view, Rect::new(0, 0, 80, 24), 10);
+        assert_eq!(rendered.len(), 2);
+        assert!(
+            rendered[0].to_string().starts_with("    1 +first line"),
+            "first untracked line must render as numbered addition: {:?}",
+            rendered[0].to_string()
+        );
+        assert!(
+            rendered[1].to_string().starts_with("    2 +second line"),
+            "second untracked line must render as numbered addition: {:?}",
+            rendered[1].to_string()
+        );
+        assert_eq!(
+            rendered[0].spans[1].style,
+            crate::tui::theme::style(crate::tui::theme::Role::DiffAdded)
+        );
+        assert_eq!(
+            rendered[1].spans[1].style,
+            crate::tui::theme::style(crate::tui::theme::Role::DiffAdded)
+        );
     }
 }

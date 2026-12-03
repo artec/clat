@@ -1354,8 +1354,11 @@ fn ag8_native_submit_history_recall_roundtrip() {
     );
 
     // 有内容的未发送草稿（CJK + 换行）在浏览后必须逐字还原。
+    // 多行草稿末尾首次 ↑ 先移到首行，再按 ↑ 才进入历史浏览（TUI-OC-04）。
     let draft = "未发送草稿\n第二行：浏览后必须还原";
     harness.app.input.insert_str(draft);
+    harness.key(KeyCode::Up);
+    assert_eq!(harness.app.input.text(), draft);
     harness.key(KeyCode::Up);
     assert_eq!(harness.app.input.text(), "beta second line");
     harness.key(KeyCode::Down);
@@ -1511,6 +1514,9 @@ fn ag8_native_duplicate_snapshot_preserves_browsing_draft() {
     );
     let draft = "未发送草稿\n第二行：重复快照后必须还原";
     harness.app.input.insert_str(draft);
+    // 多行草稿末尾首次 ↑ 先移到首行，再按 ↑ 才进入历史浏览（TUI-OC-04）。
+    harness.key(KeyCode::Up);
+    assert_eq!(harness.app.input.text(), draft);
     harness.key(KeyCode::Up);
     assert_eq!(harness.app.input.text(), "committed beta");
     harness.key(KeyCode::Up);
@@ -1535,7 +1541,9 @@ fn ag8_native_duplicate_snapshot_preserves_browsing_draft() {
         draft,
         "an identical snapshot must not void the browsing draft"
     );
-    // 浏览继续可用：↑ 回到最新项。
+    // 浏览继续可用：还原后的两行草稿光标在末尾，先 ↑ 到首行再 ↑ 回到最新项。
+    harness.key(KeyCode::Up);
+    assert_eq!(harness.app.input.text(), draft);
     harness.key(KeyCode::Up);
     assert_eq!(harness.app.input.text(), "committed beta");
     drop(harness);

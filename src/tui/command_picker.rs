@@ -537,6 +537,24 @@ fn local_choices() -> Vec<Choice> {
         unavailable: false,
         skill: false,
     });
+    choices.push(Choice {
+        text: "/copy ".into(),
+        label: "/copy".into(),
+        description: UiMessage::new("tui.command_copy").into(),
+        hint: UiMessage::new("tui.copy_usage").into(),
+        aliases: "code".into(),
+        unavailable: false,
+        skill: false,
+    });
+    choices.push(Choice {
+        text: "/theme ".into(),
+        label: "/theme".into(),
+        description: UiMessage::new("tui.command_theme").into(),
+        hint: UiMessage::new("tui.theme_usage").into(),
+        aliases: "dark light auto".into(),
+        unavailable: false,
+        skill: false,
+    });
     choices
 }
 

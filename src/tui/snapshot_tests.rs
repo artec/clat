@@ -5902,6 +5902,103 @@ fn ga3_tui_real_enter_command_uses_core_content_and_invalidates_draft_session_id
     );
 }
 
+#[test]
+fn p0_composer_scrolls_beyond_14_lines_and_keeps_cursor_and_click_aligned() {
+    let mut harness = Harness::trusted("p0-composer-scroll", 80, 24);
+    let content = (1..=18)
+        .map(|i| format!("line-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    harness.app.input.insert_str(&content);
+    let bottom = harness.draw_projection();
+    assert!(
+        bottom.contains("line-18") && !bottom.contains("line-01"),
+        "viewport must scroll to keep the cursor at line-18 visible: {bottom}"
+    );
+    assert!(harness.app.input_scroll > 0);
+    // 连续按 Ctrl+Home 跳回第 1 行，视口必须滚回顶部显示 line-01。
+    harness.key_with_modifiers(KeyCode::Home, KeyModifiers::CONTROL);
+    let top = harness.draw_projection();
+    assert!(
+        top.contains("line-01") && !top.contains("line-18"),
+        "Ctrl+Home must scroll composer viewport back to line-01: {top}"
+    );
+    assert_eq!(harness.app.input_scroll, 0);
+
+    // 跳回底部并点击视口首行：坐标应叠加 input_scroll 落到对应逻辑行而非 line-01。
+    harness.key_with_modifiers(KeyCode::End, KeyModifiers::CONTROL);
+    harness.draw_projection();
+    let scroll_before_click = harness.app.input_scroll;
+    let area = harness.app.input_area;
+    harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: area.x + 3,
+        row: area.y + 1,
+        modifiers: KeyModifiers::NONE,
+    })));
+    harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: area.x + 3,
+        row: area.y + 1,
+        modifiers: KeyModifiers::NONE,
+    })));
+    let (clicked_row, _) = harness
+        .app
+        .input
+        .cursor_position(harness.app.input_text_width());
+    assert_eq!(clicked_row, scroll_before_click);
+}
+
+#[test]
+fn p0_ask_dialog_supports_input_buffer_editing_paste_and_direct_typing_on_custom_row() {
+    let mut harness = Harness::trusted("p0-ask-input", 80, 24);
+    let (answer_tx, answer_rx) = mpsc::channel();
+    harness.event(UiEvent::Worker(WorkerMessage::AskUserRequest {
+        question: ask_question_fixture(),
+        answer_tx,
+    }));
+    // 移到自定义输入行（options.len() == 2）后直接敲字符自动进入自定义态。
+    harness.key(KeyCode::Down);
+    harness.key(KeyCode::Down);
+    harness.key(KeyCode::Char('h'));
+    harness.key(KeyCode::Char('i'));
+    harness.event(UiEvent::Terminal(Event::Paste(" there\nfriend".into())));
+    // 用 Ctrl+W 删除最后一个词 "friend"，再用 Left + 插入验证真实光标编辑。
+    harness.key_with_modifiers(KeyCode::Char('w'), KeyModifiers::CONTROL);
+    harness.key(KeyCode::Char('!'));
+    harness.key(KeyCode::Enter);
+    assert!(
+        matches!(answer_rx.try_recv(), Ok(crate::AskAnswer::Custom(text)) if text == "hi there !")
+    );
+}
+
+#[test]
+fn p0_alt_c_copies_latest_assistant_reply_when_no_selection_exists() {
+    let mut harness = Harness::trusted("p0-alt-c-copy", 80, 24);
+    harness
+        .app
+        .conversation
+        .apply_run_event(&RunEvent::ModelRequested {
+            provider: "p".into(),
+            model: "m".into(),
+            turn: 1,
+        });
+    harness
+        .app
+        .conversation
+        .apply_run_event(&RunEvent::ModelStream {
+            turn: 1,
+            event: ModelEvent::TextDelta {
+                delta: "copyable answer".into(),
+            },
+        });
+    CLIPBOARD_BYTES.with(|cell| cell.borrow_mut().clear());
+    harness.key_with_modifiers(KeyCode::Char('c'), KeyModifiers::ALT);
+    let bytes = CLIPBOARD_BYTES.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    let expected = crate::tui::selection::osc52_copy_bytes("copyable answer").unwrap();
+    assert_eq!(bytes, expected);
+}
+
 // Visual baselines are explicitly opt-in, independent of --all-features.
 pub(in crate::tui) fn visual_snapshots_enabled() -> bool {
     std::env::var("CLAT_VISUAL_SNAPSHOTS").as_deref() == Ok("1")

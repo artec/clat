@@ -399,6 +399,9 @@ impl App {
     }
 
     pub(super) fn submit_native(&mut self, text: String) {
+        if self.handle_local_presentation_command(&text) {
+            return;
+        }
         if self.native_local_command(text.trim()) {
             return;
         }

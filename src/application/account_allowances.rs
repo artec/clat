@@ -639,6 +639,7 @@ mod tests {
     fn tray_allowance_stamps_each_vendor_when_it_answers_not_after_slow_peers() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Condvar, Mutex};
+        use std::time::Duration;
 
         let clock = Arc::new(FakeClock::new());
         let kimi_done = Arc::new(AtomicBool::new(false));
@@ -656,10 +657,25 @@ mod tests {
                         hook_kimi_done.store(true, Ordering::SeqCst);
                     } else if vendor == "deepseek" {
                         let (lock, cvar) = &*hook_kimi_stamped;
+                        let deadline = std::time::Instant::now() + Duration::from_secs(5);
                         let mut done = lock.lock().expect("kimi stamp lock");
                         while !*done {
-                            done = cvar.wait(done).expect("kimi stamp wait");
+                            let remaining =
+                                deadline.saturating_duration_since(std::time::Instant::now());
+                            if remaining.is_zero() {
+                                break;
+                            }
+                            let (guard, timeout) =
+                                cvar.wait_timeout(done, remaining).expect("kimi stamp wait");
+                            done = guard;
+                            if timeout.timed_out() {
+                                break;
+                            }
                         }
+                        assert!(
+                            *done,
+                            "kimi stamp was not recorded before the deepseek read continued"
+                        );
                         // deepseek 在 kimi 已经记录 t=0 之后又耗时 12 秒才返回。
                         hook_clock.set_ms(12_000);
                     }

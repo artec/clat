@@ -726,6 +726,11 @@ impl App {
         if self.handle_language_command() {
             return;
         }
+        let preview = self.input.text().trim().to_owned();
+        if self.handle_local_presentation_command(&preview) {
+            self.input.take();
+            return;
+        }
         if self.native.is_some() {
             let text = self.input.take().trim().to_owned();
             self.submit_native(text);

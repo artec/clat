@@ -4173,5 +4173,15 @@
   "experience.speed_trend_meta": "Last {count} · avg {avg} tok/s",
   "experience.speed_trend_point": "#{index} · {tps} tok/s",
   "experience.speed_trend_aria": "Recent request output speed chart",
-  "experience.speed_estimated_badge": "est."
+  "experience.speed_estimated_badge": "est.",
+  "tui.command_copy": "Copy the latest assistant reply or code block",
+  "tui.copy_usage": "Usage: /copy [code]",
+  "tui.copy_no_assistant": "no assistant reply to copy",
+  "tui.copy_no_code_block": "no code block found in assistant replies",
+  "tui.command_theme": "Switch terminal light or dark theme",
+  "tui.theme_usage": "Usage: /theme [auto|dark|light]",
+  "tui.theme_dark": "dark",
+  "tui.theme_light": "light",
+  "tui.theme_current": "Theme: {mode} (/theme auto|dark|light)",
+  "tui.theme_changed": "Theme switched to {mode}"
 }

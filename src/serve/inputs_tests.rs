@@ -137,12 +137,9 @@ fn session_share_legacy_steering_freezes_the_selected_source() {
     gate.release();
     events.wait_settled();
     let destination = input_rpc(handle.addr, "session.info", json!({}))["session_id"].clone();
-    let history = input_rpc(
+    let history = conversation_when_stable(
         handle.addr,
-        "history.conversation",
-        json!({
-            "reference":{"project":info["project"]["root"],"session":destination,"seq":null}
-        }),
+        json!({"project":info["project"]["root"],"session":destination,"seq":null}),
     );
     assert!(
         history["messages"]
@@ -199,12 +196,9 @@ fn session_share_preview_checks_session_project_and_selection() {
     );
     let session = input_rpc(handle.addr, "session.info", json!({}));
     let destination = session["session_id"].clone();
-    let history = input_rpc(
+    let history = conversation_when_stable(
         handle.addr,
-        "history.conversation",
-        json!({
-            "reference":{"project":info["project"]["root"],"session":session["session_id"],"seq":null}
-        }),
+        json!({"project":info["project"]["root"],"session":session["session_id"],"seq":null}),
     );
     assert!(
         history["messages"]

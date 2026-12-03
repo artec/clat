@@ -3,14 +3,7 @@ use clat_core::client_ports::presentation::{
     LanguageAction, language_command, save_preference, terminal_preferences_path,
 };
 pub(super) fn workflow_tool_name(name: &str) -> UiMessage {
-    match name {
-        "request_plan_mode" => UiMessage::new("web.tool_action.request_plan_mode"),
-        "propose_goal" => UiMessage::new("web.tool_action.propose_goal"),
-        "ui_apps" | "ui_tree" | "ui_wait" | "ui_act" => {
-            clat_core::client_ports::presentation::tool_action(name)
-        }
-        _ => UiMessage::new("common.diagnostic").arg("detail", name),
-    }
+    clat_core::client_ports::presentation::tool_action(name)
 }
 
 const PREFERENCES: [LanguagePreference; 4] = [
@@ -35,6 +28,84 @@ impl App {
             Err(message) => self.flash_message(message),
         }
         true
+    }
+
+    /// 本地呈现命令（`/copy`、`/copy code`、`/theme [auto|dark|light]`），
+    /// 在 standalone / attached / dsh 三种模式下均纯本地生效，不触碰 Core/Host。
+    pub(super) fn handle_local_presentation_command(&mut self, raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed == "/copy" || trimmed.starts_with("/copy ") {
+            let arg = trimmed.strip_prefix("/copy").unwrap_or("").trim();
+            match arg {
+                "" => self.copy_latest_assistant(),
+                "code" => self.copy_latest_code_block(),
+                _ => self.flash_message(UiMessage::new("tui.copy_usage")),
+            }
+            return true;
+        }
+        if trimmed == "/theme" || trimmed.starts_with("/theme ") {
+            let arg = trimmed.strip_prefix("/theme").unwrap_or("").trim();
+            if arg.is_empty() {
+                let mode = theme::current_mode();
+                self.flash_message(
+                    UiMessage::new("tui.theme_current")
+                        .arg_message("mode", UiMessage::new(mode.label_key())),
+                );
+                return true;
+            }
+            match theme::parse_theme_preference(arg) {
+                Some(theme::ThemePreference::Auto) => {
+                    let mode = theme::detected_mode();
+                    self.apply_theme_mode(mode);
+                }
+                Some(theme::ThemePreference::Dark) => self.apply_theme_mode(theme::ThemeMode::Dark),
+                Some(theme::ThemePreference::Light) => {
+                    self.apply_theme_mode(theme::ThemeMode::Light);
+                }
+                None => self.flash_message(UiMessage::new("tui.theme_usage")),
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn apply_theme_mode(&mut self, mode: theme::ThemeMode) {
+        theme::set_mode(mode);
+        self.conversation.invalidate_theme_cache();
+        self.flash_message(
+            UiMessage::new("tui.theme_changed")
+                .arg_message("mode", UiMessage::new(mode.label_key())),
+        );
+    }
+
+    pub(super) fn copy_latest_assistant(&mut self) {
+        let Some(text) = self.conversation.latest_assistant_text().map(str::to_owned) else {
+            self.flash_message(UiMessage::new("tui.copy_no_assistant"));
+            return;
+        };
+        let count = text.chars().count();
+        if self.copy_text_to_clipboard(&text) {
+            self.flash_message(
+                UiMessage::new("tui.message_copied_value_chars").arg("count", count.to_string()),
+            );
+        } else {
+            self.flash_message(UiMessage::new("tui.copy_failed"));
+        }
+    }
+
+    pub(super) fn copy_latest_code_block(&mut self) {
+        let Some(code) = self.conversation.latest_assistant_code_block() else {
+            self.flash_message(UiMessage::new("tui.copy_no_code_block"));
+            return;
+        };
+        let count = code.chars().count();
+        if self.copy_text_to_clipboard(&code) {
+            self.flash_message(
+                UiMessage::new("tui.message_copied_value_chars").arg("count", count.to_string()),
+            );
+        } else {
+            self.flash_message(UiMessage::new("tui.copy_failed"));
+        }
     }
     fn apply_language_context(&mut self, locale: LocaleContext) {
         self.locale = locale;
@@ -245,6 +316,179 @@ mod tests {
             answer_rx.try_recv(),
             Err(mpsc::TryRecvError::Empty)
         ));
+        drop(app);
+        clat_core::test_support::cleanup_tree(&root);
+    }
+
+    #[test]
+    fn dual_clipboard_copy_commands_and_theme_switching_work_locally() {
+        use std::sync::Mutex;
+        static OSC_CAPTURED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+        static SYS_CAPTURED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn record_osc(bytes: &[u8]) -> bool {
+            OSC_CAPTURED.lock().unwrap().push(bytes.to_vec());
+            true
+        }
+        fn record_sys(text: &str) -> bool {
+            SYS_CAPTURED.lock().unwrap().push(text.to_owned());
+            true
+        }
+
+        let (root, _) = clat_core::test_support::roots("tui-p0-copy-theme");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app =
+            App::open_minimal(Project::new(root.clone()), Some(root.join("storage"))).unwrap();
+        app.clipboard_writer = record_osc;
+        app.system_clipboard_writer = record_sys;
+        OSC_CAPTURED.lock().unwrap().clear();
+        SYS_CAPTURED.lock().unwrap().clear();
+
+        // 空对话时 `/copy` 给出提示，不写剪贴板。
+        assert!(app.handle_local_presentation_command("/copy"));
+        assert!(SYS_CAPTURED.lock().unwrap().is_empty());
+
+        app.conversation.apply_run_event(&RunEvent::ModelRequested {
+            provider: "p".into(),
+            model: "m".into(),
+            turn: 1,
+        });
+        app.conversation.apply_run_event(&RunEvent::ModelStream {
+            turn: 1,
+            event: ModelEvent::TextDelta {
+                delta: "Answer:\n```rust\nfn main() {}\n```\nDone.".into(),
+            },
+        });
+
+        assert!(app.handle_local_presentation_command("/copy code"));
+        assert_eq!(
+            SYS_CAPTURED.lock().unwrap().last().map(String::as_str),
+            Some("fn main() {}")
+        );
+        assert!(
+            !OSC_CAPTURED.lock().unwrap().is_empty(),
+            "OSC 52 channel must fire alongside system clipboard"
+        );
+
+        assert!(app.handle_local_presentation_command("/copy"));
+        assert_eq!(
+            SYS_CAPTURED.lock().unwrap().last().map(String::as_str),
+            Some("Answer:\n```rust\nfn main() {}\n```\nDone.")
+        );
+
+        // `/theme light` -> `/theme auto` 切换当前线程主题模式并标脏对话缓存。
+        theme::set_detected_mode(theme::ThemeMode::Dark);
+        assert!(app.handle_local_presentation_command("/theme light"));
+        assert_eq!(theme::current_mode(), theme::ThemeMode::Light);
+        assert!(app.handle_local_presentation_command("/theme auto"));
+        assert_eq!(theme::current_mode(), theme::ThemeMode::Dark);
+
+        drop(app);
+        clat_core::test_support::cleanup_tree(&root);
+    }
+
+    #[test]
+    fn tool_cards_show_human_readable_titles_and_keep_technical_id_in_details() {
+        let mut conv = crate::tui::conversation::ConversationModel::new();
+        conv.set_locale(LocaleContext::new(
+            clat_core::client_ports::presentation::Locale::Simplified,
+        ));
+        conv.open_tool_card(
+            "call-1".into(),
+            "read_file".into(),
+            serde_json::json!({"path": "src/main.rs"}),
+        );
+        let collapsed: Vec<String> = conv
+            .visible_lines(0, 100, 80, ToolCardVisibility::Collapsed)
+            .into_iter()
+            .map(|l| l.to_string())
+            .collect();
+        let collapsed_joined = collapsed.join("\n");
+        assert!(
+            collapsed_joined.contains("读取文件"),
+            "collapsed heading must be localized human label: {collapsed_joined}"
+        );
+        assert!(
+            !collapsed_joined.contains("read_file"),
+            "collapsed primary label must not expose raw snake_case identifier: {collapsed_joined}"
+        );
+
+        let expanded = conv
+            .visible_lines(0, 100, 80, ToolCardVisibility::Expanded)
+            .into_iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            expanded.contains("技术名称：read_file"),
+            "expanded details must preserve raw technical identifier: {expanded}"
+        );
+    }
+
+    #[test]
+    fn copy_code_only_inspects_latest_assistant_reply_and_reports_dual_clipboard_failure() {
+        use std::sync::Mutex;
+        static SYS_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn record_sys(text: &str) -> bool {
+            SYS_LOG.lock().unwrap().push(text.to_owned());
+            true
+        }
+        fn fail_osc(_: &[u8]) -> bool {
+            false
+        }
+        fn fail_sys(_: &str) -> bool {
+            false
+        }
+
+        let (root, _) = clat_core::test_support::roots("tui-p0-copy-latest-only");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app =
+            App::open_minimal(Project::new(root.clone()), Some(root.join("storage"))).unwrap();
+        app.clipboard_writer = fail_osc;
+        app.system_clipboard_writer = record_sys;
+        SYS_LOG.lock().unwrap().clear();
+
+        // 第一条回复包含旧代码块，随后第二条（最新）回复用纯文本纠正。
+        app.conversation.apply_run_event(&RunEvent::ModelRequested {
+            provider: "p".into(),
+            model: "m".into(),
+            turn: 1,
+        });
+        app.conversation.apply_run_event(&RunEvent::ModelStream {
+            turn: 1,
+            event: ModelEvent::TextDelta {
+                delta: "Try this:\n```bash\necho old_command\n```".into(),
+            },
+        });
+        app.conversation
+            .settle_streamed_output("Try this:\n```bash\necho old_command\n```");
+        app.conversation.push_user("wait, is that safe?".into());
+        app.conversation.apply_run_event(&RunEvent::ModelRequested {
+            provider: "p".into(),
+            model: "m".into(),
+            turn: 2,
+        });
+        app.conversation.apply_run_event(&RunEvent::ModelStream {
+            turn: 2,
+            event: ModelEvent::TextDelta {
+                delta: "Do not run that command; check manually.".into(),
+            },
+        });
+        app.conversation
+            .settle_streamed_output("Do not run that command; check manually.");
+
+        // `/copy code` 必须拒绝回溯旧回复，提示无代码块且不改写剪贴板。
+        assert!(app.handle_local_presentation_command("/copy code"));
+        assert!(
+            SYS_LOG.lock().unwrap().is_empty(),
+            "/copy code must not copy code from an earlier assistant reply"
+        );
+        assert_eq!(app.status, app.locale.text("tui.copy_no_code_block"));
+
+        // 当 OSC 52 与系统剪贴板双双失败时，`/copy` 必须如实报告复制失败。
+        app.system_clipboard_writer = fail_sys;
+        assert!(app.handle_local_presentation_command("/copy"));
+        assert_eq!(app.status, app.locale.text("tui.copy_failed"));
+
         drop(app);
         clat_core::test_support::cleanup_tree(&root);
     }

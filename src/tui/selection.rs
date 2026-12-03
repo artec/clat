@@ -165,3 +165,126 @@ pub(super) fn write_osc52_to_stdout(bytes: &[u8]) -> bool {
     let mut out = stdout();
     out.write_all(bytes).and_then(|_| out.flush()).is_ok()
 }
+
+/// 测试用空系统剪贴板写出口，确保单元与快照测试永不触碰宿主剪贴板。
+#[cfg(test)]
+pub(super) fn discard_system_clipboard(_text: &str) -> bool {
+    false
+}
+
+/// 返回默认系统剪贴板写入器：生产走单有界后台 `arboard` 线程，测试默认空实现。
+pub(super) fn default_system_clipboard_writer() -> fn(&str) -> bool {
+    #[cfg(test)]
+    {
+        discard_system_clipboard
+    }
+    #[cfg(not(test))]
+    {
+        write_system_clipboard_async
+    }
+}
+
+/// 有界超时后台剪贴板工作线程（TUI-OC-01）：
+/// - 在后台线程常驻持有 `arboard::Clipboard` 句柄（避免 Linux X11/Wayland 每次
+///   写完立即释放剪贴板所有权导致无剪贴板管理器时无法跨应用粘贴）；
+/// - 每次写入经短超时结果通道回传真实成败，不将“成功入队”误报为“复制成功”，
+///   且后台卡死时按上限超时返回 `false`，不无限阻塞 UI 线程。
+struct ClipboardWorker {
+    tx: SyncSender<(String, SyncSender<bool>)>,
+}
+
+impl ClipboardWorker {
+    fn spawn_with<F>(mut writer: F) -> Self
+    where
+        F: FnMut(&str) -> bool + Send + 'static,
+    {
+        let (tx, rx) = mpsc::sync_channel::<(String, SyncSender<bool>)>(4);
+        let _ = thread::Builder::new()
+            .name("clat-clipboard-write".into())
+            .spawn(move || {
+                for (payload, reply) in rx {
+                    let _ = reply.send(writer(&payload));
+                }
+            });
+        Self { tx }
+    }
+
+    fn write(&self, text: &str, timeout: Duration) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<bool>(1);
+        if self.tx.try_send((text.to_owned(), reply_tx)).is_err() {
+            return false;
+        }
+        reply_rx.recv_timeout(timeout).unwrap_or(false)
+    }
+}
+
+/// 生产系统剪贴板写入入口：复用持久后台剪贴板句柄并限时等待真实写入结果。
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn write_system_clipboard_async(text: &str) -> bool {
+    use std::sync::OnceLock;
+    static WORKER: OnceLock<ClipboardWorker> = OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let mut clipboard: Option<arboard::Clipboard> = None;
+        ClipboardWorker::spawn_with(move |payload| {
+            write_arboard_persistent(&mut clipboard, payload)
+        })
+    });
+    worker.write(text, Duration::from_millis(120))
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn write_arboard_persistent(clipboard: &mut Option<arboard::Clipboard>, payload: &str) -> bool {
+    if let Some(cb) = clipboard.as_mut()
+        && cb.set_text(payload.to_owned()).is_ok()
+    {
+        return true;
+    }
+    *clipboard = None;
+    match arboard::Clipboard::new() {
+        Ok(mut cb) => {
+            if cb.set_text(payload.to_owned()).is_ok() {
+                *clipboard = Some(cb);
+                true
+            } else {
+                false
+            }
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod clipboard_worker_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn clipboard_worker_reports_backend_failure_keeps_state_and_bounds_timeout() {
+        // 1. 后端写入失败必须如实返回 false（不能把入队当作复制成功）。
+        let failing = ClipboardWorker::spawn_with(|_| false);
+        assert!(!failing.write("secret", Duration::from_millis(200)));
+
+        // 2. 后端句柄在单工作线程中持久复用，跨多次写入保持同一实例而非每次销毁。
+        let writes = Arc::new(AtomicUsize::new(0));
+        let writes_in_worker = Arc::clone(&writes);
+        let persistent = ClipboardWorker::spawn_with(move |_| {
+            writes_in_worker.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        assert!(persistent.write("first", Duration::from_millis(200)));
+        assert!(persistent.write("second", Duration::from_millis(200)));
+        assert_eq!(writes.load(Ordering::SeqCst), 2);
+
+        // 3. 后端挂起时按给定超时返回 false，不无限卡住 UI。
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        let stalled = ClipboardWorker::spawn_with(move |_| {
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            true
+        });
+        assert!(!stalled.write("blocked", Duration::from_millis(20)));
+        let _ = release_tx.try_send(());
+    }
+}

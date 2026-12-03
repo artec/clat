@@ -24,31 +24,13 @@ pub(crate) fn tool_argument_lines_localized(
         _ => None,
     }
 }
-fn visible(text: &str) -> String {
-    text.chars()
-        .map(|ch| match ch {
-            '\t' => "    ".to_owned(),
-            '\n' => ch.to_string(),
-            '\x00'..='\x1f' => format!("^{}", (b'@' + ch as u8) as char),
-            '\x7f' => "^?".to_owned(),
-            _ => ch.to_string(),
-        })
-        .collect()
-}
 fn push_header(lines: &mut Vec<Line<'static>>, title: String, width: usize) {
-    for logical in visible(&title).split('\n') {
+    for logical in crate::tui::diff::visible_text(&title).split('\n') {
         for wrapped in wrap_text(logical, width.saturating_sub(2)) {
             lines.push(Line::from(Span::styled(
                 format!("  {wrapped}"),
                 theme::style(theme::Role::Bold),
             )));
-        }
-    }
-}
-fn push_wrapped(lines: &mut Vec<Line<'static>>, prefix: &str, text: &str, width: usize) {
-    for logical in visible(text).split('\n') {
-        for wrapped in wrap_text(logical, width.saturating_sub(prefix.len() + 2)) {
-            lines.push(Line::from(format!("{prefix} {wrapped}")));
         }
     }
 }
@@ -66,16 +48,7 @@ fn edit_preview(
         locale.render(&UiMessage::new("tui.preview_edit").arg("path", path)),
         width,
     );
-    lines.push(Line::from(Span::styled(
-        locale.text("tui.preview_old"),
-        theme::style(theme::Role::Dim),
-    )));
-    push_wrapped(&mut lines, "-", old, width);
-    lines.push(Line::from(Span::styled(
-        locale.text("tui.preview_new"),
-        theme::style(theme::Role::Dim),
-    )));
-    push_wrapped(&mut lines, "+", new, width);
+    lines.extend(crate::tui::diff::render_edit_diff(old, new, width, locale));
     Some(lines)
 }
 fn write_preview(
@@ -95,7 +68,7 @@ fn write_preview(
         ),
         width,
     );
-    for logical in visible(content).split('\n') {
+    for logical in crate::tui::diff::visible_text(content).split('\n') {
         for wrapped in wrap_text(logical, width.saturating_sub(2)) {
             lines.push(Line::from(format!("  {wrapped}")));
         }

@@ -18,6 +18,7 @@ mod acp;
 mod command_picker;
 pub(crate) mod conversation;
 mod conversation_find;
+mod diff;
 mod dsh_events;
 mod followups;
 mod input;
@@ -51,6 +52,7 @@ use crossterm::event::{
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
@@ -237,12 +239,17 @@ fn parse_dsh_url(args: &[String]) -> Option<String> {
 fn run_frontend(mut app: App) -> io::Result<TuiExit> {
     let mut terminal = ratatui::init();
     let focus_result = enable_terminal_modes()?;
+    // 在输入读取线程启动前完成限时 OSC 11 背景探测，避免与 event::read 争抢字节；
+    // 探测窗口内已到达的用户输入字节随 startup_input 按原顺序重放到事件队列。
+    let (_, startup_input) = theme::detect_and_apply_terminal_theme();
+    app.conversation.invalidate_theme_cache();
     let (result, close_error) = {
-        let run_result = app.run(&mut terminal);
+        let run_result = app.run(&mut terminal, startup_input);
         app.finish_plugin_jobs();
         app.close_application();
         (run_result, app.take_close_error())
     };
+    let _ = execute!(stdout(), EndSynchronizedUpdate);
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     let paste_result = execute!(stdout(), DisableBracketedPaste);
     let _ = execute!(stdout(), DisableFocusChange);
@@ -264,13 +271,22 @@ fn run_frontend(mut app: App) -> io::Result<TuiExit> {
         .map(|()| exit)
 }
 
+/// DEC 2026 同步输出包裹绘制（TUI-OC-02）：单帧内避免终端撕裂，不支持终端静默忽略。
+fn draw_synchronized(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
+    let _ = execute!(stdout(), BeginSynchronizedUpdate);
+    let result = terminal.draw(|frame| app.draw(frame));
+    let _ = execute!(stdout(), EndSynchronizedUpdate);
+    result.map(|_| ())
+}
+
 fn enable_terminal_modes() -> io::Result<io::Result<()>> {
     // ratatui::init() 安装的 panic hook 只恢复 raw mode 和备用屏幕，
-    // 不覆盖下面手动启用的鼠标模式、bracketed paste 和 kitty 键盘增强。
+    // 不覆盖下面手动启用的鼠标模式、bracketed paste、同步输出和 kitty 键盘增强。
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = execute!(
             stdout(),
+            EndSynchronizedUpdate,
             DisableMouseCapture,
             DisableBracketedPaste,
             DisableFocusChange,
@@ -541,6 +557,11 @@ struct App {
     /// stdout（生产行为零变化）；测试 = 记录 sink——单元/快照测试不
     /// 写真实终端或系统剪贴板。接收**已编码**字节。
     clipboard_writer: fn(&[u8]) -> bool,
+    /// 系统剪贴板异步写出口（TUI-OC-01，双写补齐不支持 OSC 52 的终端）。
+    /// 测试环境默认空实现，避免触碰宿主机剪贴板。
+    system_clipboard_writer: fn(&str) -> bool,
+    /// 主输入框文本视口顶部视觉行号（TUI-OC-04，超 14 行时框内滚动）。
+    input_scroll: usize,
     /// Shared `/paste-image` / Ctrl+V clipboard reader. Tests replace this
     /// boundary so key routing is verified without touching the OS clipboard.
     clipboard_paste_reader: attachments::ClipboardPasteReader,
@@ -597,134 +618,38 @@ impl App {
     fn open_minimal(project: Project, storage_root: Option<PathBuf>) -> Result<Self, String> {
         let (bootstrap, trusted) = minimal_bootstrap(&project, storage_root)?;
         let (config, credentials) = initial_model_state();
-
-        // 状态栏初始显示当前打开的项目目录（home 缩写为 ~）。
         let status = abbreviate_home(project.root());
-        Ok(Self {
-            locale: LocaleContext::default(),
-            acp: Default::default(),
-            language_picker: None,
-            native: None,
-            project,
-            bootstrap: Some(bootstrap),
-            application: None,
-            plan_tiers: Vec::new(),
-            session_id: None,
-            session_title: None,
-            close_error: None,
-            config,
-            credentials,
-            provider_descriptors: Vec::new(),
-            conversation: crate::tui::conversation::ConversationModel::new(),
-            card_visibility: ToolCardVisibility::default(),
-            input: InputBuffer::new(Vec::new()),
-            trust_prompt: !trusted,
-            default_status: status.clone(),
-            status,
-            status_presentation: None,
-            status_until: None,
-            terminal_status: None,
-            terminal_presentation: None,
-            cancel_requested: false,
-            editor: None,
-            picker: None,
-            picker_return: None,
-            session_picker: None,
-            share_drafts: Default::default(),
-            share_picker: None,
-            running: false,
-            run_start_pending: false,
-            workflow_handoff_session: None,
-            workflow_starting: false,
-            suggestions: Default::default(),
-            followup_epoch: 0,
-            followup_owner: None,
-            steering_admission_pending: false,
-            quit_after_run_start: false,
-            events: None,
-            event_sender: None,
-            pending_permission: None,
-            pending_ask_user: None,
-            permission_picker: None,
-            rename_dialog: None,
-            attachments: crate::tui::attachments::AttachmentComposer::default(),
-            deferred_core_staged_releases: Vec::new(),
-            pending_native_steering: VecDeque::new(),
-            native_steering_claim_credits: VecDeque::new(),
-            recovered_native_steering: VecDeque::new(),
-            run_handle: None,
-            run_epoch: 0,
-            compact_handle: None,
-            phases: PhaseTracker::default(),
-            animation_epoch: Instant::now(),
-            conversation_scroll_from_bottom: 0,
-            conversation_has_more: false,
-            conversation_history_loading: false,
-            conversation_history_windowed: false,
-            input_area: Rect::default(),
-            editor_area: None,
-            conversation_area: Rect::default(),
-            conversation_start: 0,
-            conversation_rows: 0,
-            selection: None,
-            should_quit: false,
-            upgrade_on_exit: false,
-            plugins: plugins::PluginUi::default(),
-            info_dialog: None,
-            workbench: None,
-            info_scroll_max: 0,
-            info_page: 1,
-            mcp_view: None,
-            context_view: None,
-            skills_view: None,
-            content_view: None,
-            discovery: command_picker::DiscoveryUi::default(),
-            balance: None,
-            update_version: None,
-            session_usage: Usage::default(),
-            usage_routes: BTreeMap::new(),
-            run_routes_base: None,
-            run_route: None,
-            last_turn_usage: None,
-            run_usage_base: None,
-            run_usage_acc: Usage::default(),
-            loading: None,
-            #[cfg(test)]
-            test_freeze_tick: false,
-            #[cfg(test)]
-            test_render_version: None,
-            #[cfg(test)]
-            test_phase_elapsed: None,
-            #[cfg(test)]
-            test_run_elapsed: None,
-            bell: app_bell(),
-            focused: None,
-            dsh: None,
-            dsh_connect: None,
-            dsh_connect_rx: None,
-            dsh_memory_path: crate::dsh::last_session::last_session_path(),
-            clipboard_writer: write_osc52_to_stdout,
-            clipboard_paste_reader: attachments::system_clipboard_paste_reader(),
-            clipboard_image_pending: false,
-        })
+        let mut app = Self::new_shell(project, status, config, credentials);
+        app.bootstrap = Some(bootstrap);
+        app.trust_prompt = !trusted;
+        Ok(app)
     }
 
     /// dsh 态构造器（D-2 §1.0 字段初值表）：**不走本地信任门**——本地
-    /// run 全家（application/bootstrap/run_handle/compact_handle）不激
-    /// 活、无信任交互、不读写本地存储；模型与余额来自宿主侧，相关
-    /// refresh 调用点不接线。连接期形态：`dsh=None` + `dsh_connect`
-    /// 占位 + status "connecting to dsh…"（快照 dsh-connecting 断言此态）。
+    /// run 全家不激活、无信任交互、不读写本地存储；模型与余额来自宿主侧。
     fn open_dsh(preferred_port: u16) -> Result<Self, String> {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let (dsh_tx, dsh_rx) = crate::dsh::backend::event_channel();
         let status = "connecting to dsh…".to_owned();
         let (config, credentials) = initial_model_state();
-        Ok(Self {
+        let mut app = Self::new_shell(Project::new(&cwd), status, config, credentials);
+        app.dsh_connect = Some((preferred_port, dsh_tx));
+        app.dsh_connect_rx = Some(dsh_rx);
+        Ok(app)
+    }
+
+    fn new_shell(
+        project: Project,
+        status: String,
+        config: ModelConfig,
+        credentials: ProviderCredentials,
+    ) -> Self {
+        Self {
             locale: LocaleContext::default(),
             acp: Default::default(),
             language_picker: None,
             native: None,
-            project: Project::new(&cwd),
+            project,
             bootstrap: None,
             application: None,
             plan_tiers: Vec::new(),
@@ -819,13 +744,25 @@ impl App {
             bell: app_bell(),
             focused: None,
             dsh: None,
-            dsh_connect: Some((preferred_port, dsh_tx)),
-            dsh_connect_rx: Some(dsh_rx),
+            dsh_connect: None,
+            dsh_connect_rx: None,
             dsh_memory_path: crate::dsh::last_session::last_session_path(),
             clipboard_writer: write_osc52_to_stdout,
+            system_clipboard_writer: default_system_clipboard_writer(),
+            input_scroll: 0,
             clipboard_paste_reader: attachments::system_clipboard_paste_reader(),
             clipboard_image_pending: false,
-        })
+        }
+    }
+
+    /// 双通道写剪贴板（TUI-OC-01）：OSC 52 与本机系统剪贴板同步尝试，任一成功即视为成功。
+    pub(super) fn copy_text_to_clipboard(&self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let osc = osc52_copy_bytes(text).is_some_and(|bytes| (self.clipboard_writer)(&bytes));
+        let sys = (self.system_clipboard_writer)(text);
+        osc || sys
     }
 
     /// 项目级资源初始化：挂载 Trusted Project（已信任路径）并采纳
@@ -970,20 +907,12 @@ impl App {
         Ok(())
     }
 
-    fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
-        // 统一事件通道：主循环从此只与消息打交道。
-        //
-        // - 输入线程阻塞读终端事件（event::read），按键到达即刻转发，
-        //   零轮询、零节流——不再有 60ms/16ms 的自适应间隔；
-        // - 核心 Monitor 插件的 ApplicationEvent 由前端桥接线程转发；
-        // - 无消息时主循环挂起在 recv_timeout 上，唤醒时刻是"最近
-        //   一次必须重绘的deadline"（状态栏 TTL 到期、思考动画换帧），
-        //   空闲时一次唤醒都没有。
-        let (event_sender, events) = ui_event_channel();
-        let _update_checks = update_notice::start(event_sender.clone());
-        self.event_sender = Some(event_sender.clone());
-        self.events = Some(events);
-
+    fn spawn_terminal_reader(&self, event_sender: &SyncSender<UiEvent>, startup_input: Vec<u8>) {
+        // 先将 OSC 11 探测期间保留的用户输入按原顺序推入队列，再启动持续读取线程，
+        // 保证探测前后的按键顺序严格一致。
+        for ev in theme::decode_startup_input_events(&startup_input) {
+            let _ = event_sender.try_send(UiEvent::Terminal(ev));
+        }
         let input_sender = event_sender.clone();
         // detach：通道关闭（run 返回）后 send 失败线程自行退出；
         // 阻塞中的 read 随进程结束回收，不影响终端恢复。
@@ -992,12 +921,9 @@ impl App {
                 && input_sender.send(UiEvent::Terminal(event)).is_ok()
             {}
         });
+    }
 
-        // 启动即挂载（同步 open，测试路径）在这里订阅；后台交接路径
-        // 在 poll_loading 完成时订阅——两者共用 wire_application_events。
-        self.wire_application_events();
-        self.start_native();
-
+    fn spawn_dsh_bridge(&mut self, event_sender: &SyncSender<UiEvent>) {
         // dsh 连接期启动（D-2 §1.0）：DshEvent 通道 + 转发线程（汇入
         // UiEvent::Dsh）+ ensure_online 连接线程。
         if let Some((port, dsh_tx)) = self.dsh_connect.clone()
@@ -1005,7 +931,7 @@ impl App {
         {
             let ui = event_sender.clone();
             thread::spawn(move || {
-                while let Ok(event) = dsh_rx.recv() {
+                for event in dsh_rx {
                     if ui.send(UiEvent::Dsh(event)).is_err() {
                         break;
                     }
@@ -1013,6 +939,18 @@ impl App {
             });
             crate::dsh::backend::spawn_connect(port, dsh_tx);
         }
+    }
+
+    fn run(&mut self, terminal: &mut DefaultTerminal, startup_input: Vec<u8>) -> io::Result<()> {
+        // 统一事件通道：主循环从此只与消息打交道。
+        let (event_sender, events) = ui_event_channel();
+        let _update_checks = update_notice::start(event_sender.clone());
+        self.event_sender = Some(event_sender.clone());
+        self.events = Some(events);
+        self.spawn_terminal_reader(&event_sender, startup_input);
+        self.wire_application_events();
+        self.start_native();
+        self.spawn_dsh_bridge(&event_sender);
 
         let events = self
             .events
@@ -1023,7 +961,7 @@ impl App {
         // monitor 订阅、无 worker），首绘绝不能以"事件先到达"为前提，
         // 否则用户看到的是空备用屏 + 左上角光标（实机 pty 复现）。
         self.expire_status();
-        terminal.draw(|frame| self.draw(frame))?;
+        draw_synchronized(terminal, self)?;
         while !self.should_quit {
             let deadline = self.next_repaint_deadline();
             let received = match deadline {
@@ -1070,7 +1008,7 @@ impl App {
             // dsh：自动重连排程 + 审批/问答应答排水（每帧轮询）。
             self.poll_dsh();
             self.poll_acp();
-            terminal.draw(|frame| self.draw(frame))?;
+            draw_synchronized(terminal, self)?;
         }
         drop(events); // Pending plugin replies now drop their RAII tickets.
         Ok(())

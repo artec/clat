@@ -306,9 +306,11 @@ The main screen has three surfaces:
 | `Ctrl+Q` | explicitly queue text for the next ordinary turn while a CLAT run is active |
 | `Alt+Q` | recall the newest next-turn item into the composer, preserving existing text |
 | `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | insert a line break |
-| `←` / `→`, `Home`, `End` | move the input cursor |
-| `Backspace` / `Delete` | edit input |
-| `↑` / `↓` | recall input history; if none, scroll the conversation |
+| `←` / `→`, `Home` / `End`, `Ctrl+A` / `Ctrl+E` | move the input cursor (current logical line start/end; `Ctrl+Home` / `Ctrl+End` jump to draft start/end) |
+| `Alt+←` / `Alt+→`, `Alt+B` / `Alt+F`, `Ctrl+←` / `Ctrl+→` | move by word in the composer |
+| `Backspace` / `Delete`, `Ctrl+W` / `Alt+Backspace`, `Ctrl+K` | delete character, previous word, or to end of line |
+| `Ctrl+Z`, `Ctrl+Shift+Z` / `Alt+Shift+Z` | undo / redo composer edits |
+| `↑` / `↓` | move across multiline or wrapped draft lines; at the top/bottom edge, recall input history or scroll the conversation |
 | `PageUp` / `PageDown` | scroll the conversation |
 | `Shift+Tab` | cycle the active vendor's reasoning level |
 | `F6` | open the workbench for loaded conversation turns, the next-turn queue, cached plan allowance, plans and goals, read-only Git, and operation history; in the turn list, Enter jumps to the start of the selected turn |
@@ -319,9 +321,10 @@ The main screen has three surfaces:
 | `Ctrl+O` | cycle tool cards through collapsed, expanded and hidden states |
 | `Ctrl+F` | find original user/agent body text in the loaded conversation window; query limit 256 characters |
 | `Ctrl+G` (also `Alt+S`) | request one manual prompt suggestion when the utility policy allows it |
-| `Ctrl+U` | when a newer stable release is shown and the TUI is idle with no modal dialog open, exit the TUI and run the signed upgrade in the same terminal process |
+| `Ctrl+U` | when the composer has text, delete to the start of the current line; when the composer is empty, idle, with no modal dialog open and a newer stable release is shown, exit the TUI and run the signed upgrade in the same terminal process |
 | mouse wheel | scroll the conversation |
-| mouse drag | select text and copy it with OSC 52 on release |
+| mouse drag | select text and copy it on release via OSC 52 and the system clipboard |
+| `Alt+C` | copy the active selection, or the latest assistant reply when nothing is selected |
 | `Cmd+C` / `Ctrl+Shift+C` | copy the current selection again |
 | `Cmd+X` / `Ctrl+Shift+X` | cut the input selection |
 | `Esc` | while a run is active: cancel it in the default host-attached TUI, or in `clat standalone` first recall the newest queued steering; when idle, clear input |
@@ -429,8 +432,24 @@ Renamed primaries keep their old inputs working: `/memory` and `/subagents`
 still dispatch unchanged.
 
 Terminal-local commands are not part of this host catalog: `/language` (see
-[Interface languages](localization.md)), `/acp` (see [ACP](acp.md)) and
-`/suggest` act inside the TUI itself, like `/share-session` above.
+[Interface languages](localization.md)), `/copy` (copy the latest assistant
+reply, or `/copy code` for its last fenced code block, via OSC 52 and the
+background system clipboard), `/theme [auto|dark|light]` (switch the terminal
+dark/light palette at runtime), `/acp` (see [ACP](acp.md)) and `/suggest` act
+inside the TUI itself, like `/share-session` above. On startup, the TUI adapts
+to dark or light terminal backgrounds automatically using `CLAT_TUI_THEME`
+(`auto`, `dark`, or `light`), falling back to a bounded 80 ms OSC 11 background
+probe on TTYs and `COLORFGBG`.
+
+Long drafts beyond 14 visible lines scroll inside the composer viewport while
+keeping the cursor and mouse selection aligned. `ask_user` custom answers use
+the same line/word/undo editing keys and bracketed paste, and start editing
+automatically when you type while the custom row is selected. Transcript tool
+cards show localized action labels as their primary title and retain the raw
+technical identifier in expanded, failed, or denied details; `edit_file`
+permission previews and the read-only Git detail view (`F6`) render colored
+unified diffs with aligned line-number gutters, and TUI frames use DEC 2026
+synchronized output to reduce flicker on supporting terminals.
 
 `/vision-probe` (VP-1) is the only capability probe CLAT runs, and it never
 runs on its own: built-in presets carry officially-declared capabilities that
@@ -591,11 +610,11 @@ Goal operations outside active planning mode, and automatic targets keep working
 Already approved plan text remains durable guidance. The TUI marks retained
 planning restrictions as **Plan (read only)**.
 
-The TUI composer title shows **Plan** in amber (`#f0bd5a`) before the permission
-label. An armed goal shows **Goal** in green (`#5cf07d`) in the same location;
+The TUI composer title shows **Plan** in theme amber before the permission
+label. An armed goal shows **Goal** in theme green in the same location;
 paused or otherwise disarmed goals have no marker. These markers reflect core
 state and are absent in the DSH frontend. Full Access keeps its existing warning
-yellow.
+accent.
 
 Active Plan Mode and an armed Goal are mutually exclusive: `/goal run` and
 `/goal create --run` require leaving Plan Mode first; entering Plan Mode requires

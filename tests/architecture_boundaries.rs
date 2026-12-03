@@ -479,10 +479,14 @@ fn frontend_styles_come_from_the_theme_module() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for name in [
         "src/tui.rs",
+        "src/tui/diff.rs",
         "src/tui/markdown.rs",
         "src/tui/model_editor.rs",
         "src/tui/model_editor/picker.rs",
+        "src/tui/popup/arguments.rs",
+        "src/tui/render.rs",
         "src/tui/session_picker.rs",
+        "src/tui/workbench/git.rs",
         // D-2（INV-U1 撤豁免）：dsh 协议文件不渲染（天然绿），入清单
         // 锁未来——任何新的渲染代码必须走 theme 角色。
         "src/dsh/backend.rs",

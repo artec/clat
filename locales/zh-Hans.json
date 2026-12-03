@@ -4173,5 +4173,15 @@
   "experience.speed_trend_meta": "近 {count} 次 · 均值 {avg} tok/s",
   "experience.speed_trend_point": "#{index} · {tps} tok/s",
   "experience.speed_trend_aria": "近期请求输出速率趋势图",
-  "experience.speed_estimated_badge": "估算"
+  "experience.speed_estimated_badge": "估算",
+  "tui.command_copy": "复制最近一条助手回复或代码块",
+  "tui.copy_usage": "用法：/copy [code]",
+  "tui.copy_no_assistant": "没有可复制的助手回复",
+  "tui.copy_no_code_block": "助手回复中未找到代码块",
+  "tui.command_theme": "切换终端明暗主题",
+  "tui.theme_usage": "用法：/theme [auto|dark|light]",
+  "tui.theme_dark": "深色",
+  "tui.theme_light": "浅色",
+  "tui.theme_current": "当前主题：{mode}（/theme auto|dark|light）",
+  "tui.theme_changed": "已切换为{mode}主题"
 }

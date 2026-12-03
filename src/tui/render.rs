@@ -1,6 +1,84 @@
 use super::*;
 mod ask;
 
+/// 计算输入框视口顶部滚动行，确保光标行始终可见且不越界。
+pub(super) fn composer_viewport_scroll(
+    total_rows: usize,
+    body_rows: usize,
+    cursor_row: usize,
+    current_scroll: usize,
+) -> usize {
+    let body = body_rows.max(1);
+    let max_scroll = total_rows.saturating_sub(body);
+    let mut scroll = current_scroll.min(max_scroll);
+    if cursor_row < scroll {
+        scroll = cursor_row;
+    } else if cursor_row >= scroll + body {
+        scroll = cursor_row + 1 - body;
+    }
+    scroll.min(max_scroll)
+}
+
+/// 渲染 `ask_user` 自定义输入行：光标位于末尾时保留 `❯ text_` 样式（兼容既有快照），
+/// 光标在中间时以反显高亮光标字符，长文本按可用宽度折行展示。
+fn ask_custom_input_lines(buffer: &InputBuffer, inner_width: usize) -> Vec<Line<'static>> {
+    let text = buffer.text();
+    let cursor = buffer.cursor().min(text.len());
+    let text_width = inner_width.saturating_sub(INPUT_MARKER_WIDTH).max(1);
+    if cursor == text.len() && UnicodeWidthStr::width(text) < text_width && !text.contains('\n') {
+        return vec![Line::from(vec![
+            Span::styled("❯ ", theme::style(theme::Role::UserMarker)),
+            Span::raw(text.to_owned()),
+            Span::styled("_", theme::style(theme::Role::Faint)),
+        ])];
+    }
+    let rows = buffer.visual_rows(text_width);
+    let (cursor_row, cursor_col) = buffer.cursor_position(text_width);
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let prefix = if index == 0 {
+                Span::styled("❯ ", theme::style(theme::Role::UserMarker))
+            } else {
+                Span::raw("  ")
+            };
+            if index != cursor_row {
+                return Line::from(vec![prefix, Span::raw(row)]);
+            }
+            let mut spans = vec![prefix];
+            let (before, cur, after) = split_at_display_col(&row, cursor_col);
+            if !before.is_empty() {
+                spans.push(Span::raw(before));
+            }
+            if let Some(ch) = cur {
+                spans.push(Span::styled(ch, theme::style(theme::Role::Selected)));
+            } else {
+                spans.push(Span::styled("_", theme::style(theme::Role::Faint)));
+            }
+            if !after.is_empty() {
+                spans.push(Span::raw(after));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn split_at_display_col(row: &str, target_col: usize) -> (String, Option<String>, String) {
+    let mut col = 0usize;
+    for (idx, ch) in row.char_indices() {
+        if col >= target_col {
+            let end = idx + ch.len_utf8();
+            return (
+                row[..idx].to_owned(),
+                Some(row[idx..end].to_owned()),
+                row[end..].to_owned(),
+            );
+        }
+        col += UnicodeWidthChar::width(ch).unwrap_or(0);
+    }
+    (row.to_owned(), None, String::new())
+}
+
 impl App {
     /// Resolve presentation inputs before measuring or wrapping text.
     pub(super) fn render_version(&self) -> &'static str {
@@ -263,6 +341,7 @@ impl App {
 
         self.draw_header(frame, chunks[0]);
         self.draw_conversation(frame, chunks[1]);
+        self.sync_input_scroll(chunks[2]);
         self.draw_input(frame, chunks[2]);
         self.draw_command_picker(frame);
         self.draw_conversation_find(frame);
@@ -275,6 +354,34 @@ impl App {
         self.draw_modal_layer(frame, area);
     }
 
+    pub(super) fn composer_rail_rows(&self) -> usize {
+        self.session_share_rail().len()
+            + if self.attachments.is_empty() {
+                0
+            } else {
+                self.attachments.len() + 1
+            }
+    }
+
+    pub(super) fn composer_body_rows(&self, area: Rect) -> usize {
+        area.height
+            .saturating_sub(2)
+            .saturating_sub(self.suggestion_rows() as u16)
+            .saturating_sub(self.composer_rail_rows() as u16)
+            .max(1) as usize
+    }
+
+    fn sync_input_scroll(&mut self, area: Rect) {
+        let width = area
+            .width
+            .saturating_sub(2 + INPUT_MARKER_WIDTH as u16)
+            .max(1) as usize;
+        let total = self.input.line_count(width);
+        let body = self.composer_body_rows(area);
+        let (cursor_row, _) = self.input.cursor_position(width);
+        self.input_scroll = composer_viewport_scroll(total, body, cursor_row, self.input_scroll);
+    }
+
     fn composer_rows(&self, area: Rect) -> usize {
         // The input box grows with the number of wrapped lines, up to
         // eight content rows, Claude Code style. 行首箭头前缀占 2 列，
@@ -284,15 +391,9 @@ impl App {
             .saturating_sub(2)
             .saturating_sub(INPUT_MARKER_WIDTH as u16)
             .max(1) as usize;
-        let attachment_rows = if self.attachments.is_empty() {
-            0
-        } else {
-            self.attachments.len() + 1
-        };
         (self.input.line_count(input_width)
             + 2
-            + attachment_rows
-            + self.session_share_rail().len()
+            + self.composer_rail_rows()
             + self.suggestion_rows())
         .clamp(3, 14)
     }
@@ -351,22 +452,14 @@ impl App {
             // 输入被禁用，不显示光标（不暗示可输入）。
             if self.input_area.width > 2 && self.input_area.height > 2 && self.loading.is_none() {
                 let (row, column) = self.input.cursor_position(self.input_text_width());
-                let visible_rows = self
-                    .input_area
-                    .height
-                    .saturating_sub(2 + self.suggestion_rows() as u16)
-                    as usize;
-                let row = row.min(visible_rows.saturating_sub(1));
-                // 光标跳过行首箭头前缀（`❯ ` / 两个空格）与附件徽标行。
-                let attachment_offset = self.session_share_rail().len()
-                    + if self.attachments.is_empty() {
-                        0
-                    } else {
-                        self.attachments.len() + 1
-                    };
+                let body_rows = self.composer_body_rows(self.input_area);
+                let visible_row = row
+                    .saturating_sub(self.input_scroll)
+                    .min(body_rows.saturating_sub(1));
+                let attachment_offset = self.composer_rail_rows();
                 frame.set_cursor_position((
                     self.input_area.x + 1 + INPUT_MARKER_WIDTH as u16 + column as u16,
-                    self.input_area.y + 1 + (row + attachment_offset) as u16,
+                    self.input_area.y + 1 + (visible_row + attachment_offset) as u16,
                 ));
             }
         }
@@ -700,12 +793,8 @@ impl App {
         }
         lines.push(Line::from(""));
 
-        if let Some(text) = &pending.custom {
-            lines.push(Line::from(vec![
-                Span::styled("❯ ", theme::style(theme::Role::UserMarker)),
-                Span::raw(text.clone()),
-                Span::styled("_", theme::style(theme::Role::Faint)),
-            ]));
+        if let Some(buffer) = &pending.custom {
+            lines.extend(ask_custom_input_lines(buffer, inner_width));
         } else {
             lines.extend(ask::option_lines(
                 &pending.question,
@@ -1292,7 +1381,7 @@ impl App {
             {
                 spans.push(Span::styled(
                     self.locale.text("web.goal"),
-                    Style::default().fg(ratatui::style::Color::Rgb(92, 240, 125)),
+                    theme::style(theme::Role::GoalBadge),
                 ));
                 spans.push(Span::styled(" · ", theme::style(theme::Role::Faint)));
             }
@@ -1304,7 +1393,7 @@ impl App {
                         } else {
                             "extension.retained_plan_label"
                         }),
-                    Style::default().fg(ratatui::style::Color::Rgb(240, 189, 90)),
+                    theme::style(theme::Role::PlanBadge),
                 ));
                 spans.push(Span::styled(" · ", theme::style(theme::Role::Faint)));
             }
@@ -1319,7 +1408,7 @@ impl App {
             .width
             .saturating_sub(2 + INPUT_MARKER_WIDTH as u16)
             .max(1) as usize;
-        let mut lines = self.composer_lines(width);
+        let mut lines = self.composer_lines(area, width);
         let preview = self.suggestion_lines(width);
         if !preview.is_empty() {
             let available = area.height.saturating_sub(2) as usize;
@@ -1334,49 +1423,45 @@ impl App {
         );
     }
 
-    fn composer_lines(&self, width: usize) -> Vec<Line<'static>> {
+    fn composer_lines(&self, area: Rect, width: usize) -> Vec<Line<'static>> {
         // 输入框与聊天记录的用户消息同款排版：首行 `❯ ` 前缀，续行
-        // 两个空格保持等宽左缩进，文本按扣除前缀后的宽度换行。与
-        // 光标定位、鼠标选区映射共用同一换行算法，三者坐标一致。
-        let mut lines: Vec<Line<'static>> = self
+        // 两个空格保持等宽左缩进，超 14 行按 `input_scroll` 视口切片。
+        let body_rows = self.composer_body_rows(area);
+        let selection = self
+            .selection
+            .filter(|selection| selection.kind == SelectionKind::Input && !selection.is_empty())
+            .map(|selection| selection.ordered());
+        let text_lines: Vec<Line<'static>> = self
             .input
             .visual_rows(width)
             .into_iter()
             .enumerate()
-            .map(|(index, row)| {
-                let prefix = if index == 0 { "❯ " } else { "  " };
-                Line::from(vec![Span::raw(prefix), Span::raw(row)])
+            .skip(self.input_scroll)
+            .take(body_rows)
+            .map(|(global_row, row)| {
+                let prefix = if global_row == 0 { "❯ " } else { "  " };
+                let line = Line::from(vec![Span::raw(prefix), Span::raw(row)]);
+                match selection {
+                    Some((from, to)) if global_row >= from.row && global_row <= to.row => {
+                        let highlight_from = if global_row == from.row {
+                            from.col + INPUT_MARKER_WIDTH
+                        } else {
+                            0
+                        };
+                        let highlight_to = if global_row == to.row {
+                            to.col.saturating_add(INPUT_MARKER_WIDTH)
+                        } else {
+                            usize::MAX
+                        };
+                        highlight_line(&line, highlight_from, highlight_to)
+                    }
+                    _ => line,
+                }
             })
             .collect();
-        // 结构化附件 rail：稳定 [Image #N] 身份与顺序独立于可编辑文本，
-        // 因此删改正文不会悄悄重绑图片。每图一行，末行给批次预算。
-        let mut rail = self.session_share_rail();
-        rail.extend(self.attachment_rail());
-        rail.extend(lines);
-        lines = rail;
-        if let Some((from, to)) = self
-            .selection
-            .filter(|selection| selection.kind == SelectionKind::Input && !selection.is_empty())
-            .map(|selection| selection.ordered())
-        {
-            for (row, line) in lines.iter_mut().enumerate() {
-                if row < from.row || row > to.row {
-                    continue;
-                }
-                // 选区列是文本坐标，高亮时整体平移前缀宽度。
-                let highlight_from = if row == from.row {
-                    from.col + INPUT_MARKER_WIDTH
-                } else {
-                    0
-                };
-                let highlight_to = if row == to.row {
-                    to.col.saturating_add(INPUT_MARKER_WIDTH)
-                } else {
-                    usize::MAX
-                };
-                *line = highlight_line(line, highlight_from, highlight_to);
-            }
-        }
+        let mut lines = self.session_share_rail();
+        lines.extend(self.attachment_rail());
+        lines.extend(text_lines);
         lines
     }
 

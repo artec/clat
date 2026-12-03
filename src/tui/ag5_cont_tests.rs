@@ -108,10 +108,11 @@ fn ag5_completed_run_with_open_todos_gets_honest_accounting_and_persistent_termi
         projection.contains("verify outputs"),
         "accounting must name the unfinished items: {projection}"
     );
-    // 工具失败卡仍在（可控制失败 ≠ run 失败）——run 终态是 completed。
+    // 工具失败卡仍在（可控制失败 ≠ run 失败）——主标题走人性化标签、详情保留原技术名。
     assert!(
-        projection.contains("✗ Tool / edit_file"),
-        "the controllable tool failure must stay visible as a failed card: {projection}"
+        projection.contains("✗ Tool / Edit files")
+            && projection.contains("Technical name: edit_file"),
+        "the controllable tool failure must stay visible as a humanized failed card with identifier: {projection}"
     );
 
     // C1：终态常驻状态栏。
