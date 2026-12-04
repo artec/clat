@@ -112,12 +112,12 @@ impl FileBrowser {
             {
                 continue;
             }
-            let path = entry
-                .path()
-                .strip_prefix(self.project.root())
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .into_owned();
+            let path = slash_relative(
+                entry
+                    .path()
+                    .strip_prefix(self.project.root())
+                    .map_err(|e| e.to_string())?,
+            );
             if valid_path(&path).is_ok()
                 && let Some(rank) = match_file_path(&path, &query)
             {
@@ -270,6 +270,18 @@ fn excluded_component(name: &str) -> bool {
             "credentials.json" | "web-token" | "id_rsa" | "id_ed25519" | ".ssh"
         )
 }
+/// 项目相对路径一律用 `/`。Windows 上 `Path` 的显示形式是 `\`，
+/// 直接送进 [`valid_path`] 会被整份拒绝，文件搜索就变成空列表。
+fn slash_relative(path: &Path) -> String {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn valid_path(path: &str) -> Result<(), String> {
     if path.is_empty()
         || path.len() > 4096

@@ -12,6 +12,34 @@ fn fixture() -> (std::path::PathBuf, FileBrowser) {
     )
 }
 #[test]
+fn search_reports_nested_paths_with_slashes() {
+    let (root, browser) = fixture();
+    std::fs::create_dir_all(root.join("src").join("tui")).unwrap();
+    std::fs::write(
+        root.join("src").join("tui").join("markdown.rs"),
+        "// markdown",
+    )
+    .unwrap();
+    let value = browser.search("stmd").unwrap();
+    let paths = value["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        paths.contains(&"src/tui/markdown.rs"),
+        "project search must keep slash paths, got {paths:?}"
+    );
+    assert!(paths.iter().all(|path| !path.contains('\\')));
+    assert_eq!(
+        slash_relative(&std::path::Path::new("src").join("tui").join("markdown.rs")),
+        "src/tui/markdown.rs"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn reference_is_a_verified_fixed_snapshot_and_deleted_or_changed_files_fail() {
     let (root, browser) = fixture();
     std::fs::write(root.join("a.rs"), "one\ntwo\nthree").unwrap();

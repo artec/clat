@@ -2251,7 +2251,7 @@ fn render_pending_steering(text: &str, width: usize, locale: LocaleContext) -> V
         .enumerate()
         .map(|(index, line)| {
             let (prefix, prefix_style) = if index == 0 {
-                ("❯ ", marker)
+                (crate::tui::glyphs::prompt_arrow(), marker)
             } else {
                 ("  ", style)
             };
@@ -2793,8 +2793,15 @@ mod tests {
         model.push_pending_steering("second".into());
         assert_eq!(model.pending_steering_count(), 2);
         let joined = plain(&mut model);
-        assert!(joined.contains("❯ first · queued"), "{joined:?}");
-        assert!(joined.contains("❯ second · queued"), "{joined:?}");
+        let arrow = crate::tui::glyphs::prompt_arrow();
+        assert!(
+            joined.contains(&format!("{arrow}first · queued")),
+            "{joined:?}"
+        );
+        assert!(
+            joined.contains(&format!("{arrow}second · queued")),
+            "{joined:?}"
+        );
 
         // LIFO 召回（INV-SV4 区侧半边）。
         assert_eq!(model.recall_pending_steering(), Some("second".to_owned()));
@@ -2816,7 +2823,8 @@ mod tests {
         assert_eq!(model.pending_steering_count(), 0);
         let joined = plain(&mut model);
         assert!(
-            joined.contains("❯ first") && !joined.contains("queued"),
+            joined.contains(&format!("{}first", crate::tui::glyphs::prompt_arrow()))
+                && !joined.contains("queued"),
             "the confirmed message renders as a regular user block: {joined:?}"
         );
 
@@ -2827,7 +2835,9 @@ mod tests {
             request_digest: None,
             receipt: None,
         });
-        assert!(plain(&mut model).contains("❯ direct"));
+        assert!(
+            plain(&mut model).contains(&format!("{}direct", crate::tui::glyphs::prompt_arrow()))
+        );
 
         // 丢弃（INV-SV5）。
         model.push_pending_steering("gone".into());
@@ -2865,11 +2875,15 @@ mod tests {
         );
         let joined = plain(&mut model);
         assert!(
-            joined.contains("❯ second · queued"),
+            joined.contains(&format!(
+                "{}second · queued",
+                crate::tui::glyphs::prompt_arrow()
+            )),
             "the pending echo survives the stale event: {joined:?}"
         );
         assert!(
-            joined.contains("❯ first") && !joined.contains("first · queued"),
+            joined.contains(&format!("{}first", crate::tui::glyphs::prompt_arrow()))
+                && !joined.contains("first · queued"),
             "the stale text still lands as a regular user item (journal 顺序权威): {joined:?}"
         );
     }
@@ -2912,7 +2926,13 @@ mod tests {
             joined.contains("working more"),
             "the open assistant still appends after the pending zone: {joined:?}"
         );
-        assert!(joined.contains("❯ queued · queued"), "{joined:?}");
+        assert!(
+            joined.contains(&format!(
+                "{}queued · queued",
+                crate::tui::glyphs::prompt_arrow()
+            )),
+            "{joined:?}"
+        );
     }
 
     /// G4 双面不变式：复制出口无行尾空白；用户块渲染满宽（视觉长条，
