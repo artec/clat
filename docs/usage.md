@@ -292,17 +292,18 @@ messages. Messages without a reliable timestamp have no time label.
 The main screen has three surfaces:
 
 - **Top bar** — one quiet row: branch, working directory, and the CLAT host
-  mark. A blank row separates it from the transcript. The model name and
-  permission mode stay on the composer border.
+  mark. A blank row separates it from the transcript.
 - **Conversation** — durable user and assistant messages, tool activity, and a
-  sub-cell scrollbar. Drag the right edge to scroll. Streaming responses use
+  sub-cell scrollbar at the terminal's right edge, outside the transcript.
+  Drag the scrollbar to scroll. Streaming responses use
   an animated marker. `Alt+↑` / `Alt+↓` (or `Alt+j` / `Alt+k`) focuses a
   block; the focused block shows `[⧉]` and `[↗]`. Enter or `[↗]` opens the
   block viewer (raw text, line numbers, copy). `c` or `[⧉]` copies the block
-  text. Markdown links and absolute file paths are OSC 8 hyperlinks. Fenced
+  text. Markdown links and file targets on tool cards use OSC 8 hyperlinks; relative targets resolve against the project directory. Fenced
   code uses editor syntax colors.
 - **Message input** — Unicode-aware editing, multiline input, queued steering,
-  attachment chips, and the active permission mode.
+  and attachment chips. The model name, thinking effort, and active permission
+  mode appear on the lower right border.
 - **Shortcuts** — a short, context-sensitive key list. A transient status
   replaces it until it expires. The right side still shows real wallet, cache,
   or context usage when that data exists.
@@ -333,10 +334,10 @@ The main screen has three surfaces:
 | `Ctrl+F` | find original user/agent body text in the loaded conversation window (query limit 256 characters); while a permission or question dock is open, toggle centered fullscreen review |
 | `Ctrl+G` (also `Alt+S`) | request one manual prompt suggestion when the utility policy allows it |
 | `Alt+↑` / `Alt+↓`, `Alt+j` / `Alt+k` | focus the next or previous conversation block |
-| `Enter` (block focused) | open the focused block in the block viewer |
+| `Enter`, `Space`, or `Alt+V` (block focused) | open the focused block in the block viewer |
 | `c` (block focused) | copy the focused block |
 | `Esc` (block focused or viewer open) | return focus to the composer; closing the viewer restores the transcript scroll position |
-| `r` / `n` (block viewer) | toggle raw text / line numbers |
+| `r` / `n` (block viewer) | toggle source text / line numbers; use the wheel or page keys to scroll |
 | `Alt+E` | edit the current composer draft in `$VISUAL` / `$EDITOR` (also `/editor`) |
 | `Alt+X` | expand a folded long-paste chip (`[Pasted #N · M lines]`) at the cursor back into editable text |
 | `Ctrl+U` | when the composer has text, delete to the start of the current line; when the composer is empty, idle, with no modal dialog open and a newer stable release is shown, exit the TUI and run the signed upgrade in the same terminal process |
@@ -2048,8 +2049,9 @@ are off by default. In Web/Desktop, use the add menu to request one next-message
 hint when the policy, session and idle state allow it. In the TUI,
 press **Ctrl+G** (Control, not Command, on macOS) or enter `/suggest`.
 This shortcut does not require configuring Option as Meta in the terminal;
-**Alt+S** remains a compatible alias. The composer border shows the faint shortcut,
-then a generating or ready state; **Ctrl+Y** adopts the preview. The hint is a
+**Alt+S** remains a compatible alias. The shortcuts row shows **Ctrl+G** when
+an idle composer can request a suggestion. The composer border shows the
+generating or ready state. **Ctrl+Y** adopts the preview. The hint is a
 preview only: it is never submitted or written to the session journal until you
 adopt it and send it as a normal prompt. In the TUI, **Esc** ignores it without
 changing your text. Generation does not lock editing, and each terminal allows

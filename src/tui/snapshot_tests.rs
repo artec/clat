@@ -5732,6 +5732,7 @@ fn next_turn_tui_keys_render_recall_and_automatic_dispatch() {
     std::fs::create_dir_all(&project_root).unwrap();
     let mut app =
         App::open_minimal(Project::new(&project_root), Some(storage_root.clone())).unwrap();
+    app.test_freeze_tick = true;
     let gate = Arc::new(crate::test_support::SteerGate::default());
     let application = app
         .bootstrap
@@ -6304,11 +6305,22 @@ fn focused_block_chrome_follows_height_and_skips_hidden_cards() {
     harness.draw_projection();
     harness.key_with_modifiers(KeyCode::Char('j'), KeyModifiers::ALT);
     harness.draw_projection();
-    assert_eq!(harness.app.layout.block_focus, Some(0));
+    let first_key = harness.app.layout.block_focus.expect("first focused");
     let first_y = harness.app.layout.copy_button.expect("first copy button").y;
     harness.key_with_modifiers(KeyCode::Char('j'), KeyModifiers::ALT);
     harness.draw_projection();
-    assert_eq!(harness.app.layout.block_focus, Some(2));
+    assert_ne!(harness.app.layout.block_focus, Some(first_key));
+    assert_eq!(
+        harness
+            .app
+            .conversation
+            .block_spans(76, ToolCardVisibility::Hidden)
+            .iter()
+            .find(|s| Some(s.key) == harness.app.layout.block_focus)
+            .unwrap()
+            .index,
+        2
+    );
     let second_y = harness
         .app
         .layout
@@ -6361,6 +6373,52 @@ fn copied_block_keeps_the_hidden_middle_without_chrome_glyphs() {
 }
 
 #[test]
+fn suggestion_shortcut_is_only_advertised_in_an_eligible_composer() {
+    let mut harness = harness_native("suggestion-shortcut", true);
+    harness.terminal = Terminal::new(TestBackend::new(160, 24)).unwrap();
+    let app = &mut harness.app;
+    let (sender, _receiver) = super::ui_event_channel();
+    app.event_sender = Some(sender);
+    let load_policy = |app: &mut App, enabled| {
+        app.handle_native_event(super::native::NativeEvent::Snapshot(
+            0,
+            0,
+            Ok(json!({
+                "builtin_availability": {"builtin.utility_model": {"enabled": true}},
+                "session": {"id": "hint-session"},
+                "suggestions_enabled": enabled
+            })),
+        ));
+    };
+    let terminal = &mut harness.terminal;
+    let mut paint = |app: &mut App| {
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = |y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        };
+        (row(app.input_area.y), row(buffer.area.bottom() - 1))
+    };
+    load_policy(app, false);
+    assert!(!paint(app).1.contains("Ctrl+G"));
+    load_policy(app, true);
+    let (border, shortcuts) = paint(app);
+    assert!(shortcuts.contains("Ctrl+G"));
+    assert!(!border.contains("Ctrl+G"));
+
+    app.layout.block_focus = Some(0);
+    assert!(!paint(app).1.contains("Ctrl+G"));
+    app.layout.block_focus = None;
+    app.native.as_mut().unwrap().online = false;
+    assert!(!paint(app).1.contains("Ctrl+G"));
+    app.native.as_mut().unwrap().online = true;
+    app.suggestions.begin(app.input.generation()).unwrap();
+    assert!(!paint(app).1.contains("Ctrl+G"));
+}
+
+#[test]
 fn scrollbar_uses_the_content_track_and_buttons_win() {
     let mut harness = Harness::trusted("scroll-track", 80, 24);
     for index in 0..40 {
@@ -6371,15 +6429,31 @@ fn scrollbar_uses_the_content_track_and_buttons_win() {
     let track = harness.app.layout.scroll_track.expect("track");
     assert!(track.area.y > harness.app.conversation_area.y);
     assert_eq!(track.visible, usize::from(track.area.height));
-    click(&mut harness, track.area.right() - 1, track.area.y + 1);
+    let right_edge = harness.terminal.backend().buffer().area.right() - 1;
+    let old_column = harness.app.conversation_area.right() - 1;
+    click(&mut harness, old_column, track.area.y + 1);
+    assert!(!harness.app.layout.scrollbar_drag);
+    click(&mut harness, right_edge, track.area.y + 1);
     assert!(harness.app.layout.scrollbar_drag);
+    assert!(harness.app.conversation_scroll_from_bottom > 0);
+    harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: right_edge,
+        row: track.area.bottom() - 1,
+        modifiers: KeyModifiers::NONE,
+    })));
+    assert_eq!(harness.app.conversation_scroll_from_bottom, 0);
     harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
-        column: track.area.right() - 1,
+        column: right_edge,
         row: track.area.y + 1,
         modifiers: KeyModifiers::NONE,
     })));
     assert!(!harness.app.layout.scrollbar_drag);
+    assert!(
+        (track.area.y..track.area.bottom())
+            .any(|row| { harness.terminal.backend().buffer()[(right_edge, row)].symbol() != " " })
+    );
     harness.key_with_modifiers(KeyCode::Char('j'), KeyModifiers::ALT);
     harness.draw_projection();
     let enlarge = harness.app.layout.enlarge_button.expect("enlarge");

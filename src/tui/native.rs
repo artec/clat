@@ -143,6 +143,7 @@ pub(super) struct NativeState {
     questions: questions::NativeQuestions,
     info_request: u64,
     pub(super) builtin_availability: Value,
+    pub(super) suggestions_enabled: bool,
     permissions: permissions::NativePermissions,
     /// CF7：run.cancel 在途标志（所在 run 的本地序号）——同一 run 取
     /// 消未结算期间重复 ESC 幂等跳过（C1）；真实终态/新 run 解除。
@@ -151,6 +152,12 @@ pub(super) struct NativeState {
     /// CF8（r4）：本连接内 RunStarted 帧递增的本地 run 序号，标识取
     /// 消请求的归属。
     pub(super) run_seq: u64,
+}
+
+impl NativeState {
+    pub(super) fn can_request_suggestion(&self) -> bool {
+        self.online && self.pending.is_none()
+    }
 }
 
 struct ShareRetry {
@@ -227,6 +234,7 @@ impl App {
             questions: questions::NativeQuestions::default(),
             info_request: 0,
             builtin_availability: Value::Null,
+            suggestions_enabled: false,
             permissions: Default::default(),
             cancel_inflight: None,
             run_seq: 0,
@@ -378,8 +386,7 @@ impl App {
         let (Some(native), Some(ui)) = (&self.native, self.event_sender.clone()) else {
             return;
         };
-        if native.pending.is_some() || !native.online || self.suggestions.pending() || self.running
-        {
+        if !native.can_request_suggestion() || self.suggestions.pending() || self.running {
             self.flash_message(UiMessage::new("tui.host_suggest_kept"));
             return;
         }
@@ -962,6 +969,7 @@ impl App {
         let previous_route = self.allowance_route();
         self.update_native_availability(&value);
         if let Some(native) = &mut self.native {
+            native.suggestions_enabled = value["suggestions_enabled"] == true;
             native.next_turn =
                 serde_json::from_value(value["next_turn_queue"].clone()).unwrap_or_default();
             native.permissions.plan = value["plan_mode_active"] == true;

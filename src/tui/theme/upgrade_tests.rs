@@ -68,9 +68,7 @@ fn theme_quantization_handles_truecolor_256_ansi16_and_no_color() {
                 indexed.diff_delete_emph,
                 indexed.path,
                 indexed.command,
-                indexed.fuzzy_accent,
-                indexed.syntax_keyword,
-                indexed.syntax_string
+                indexed.fuzzy_accent
             ]
             .into_iter()
             .chain(indexed.headings)

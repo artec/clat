@@ -34,8 +34,6 @@ pub(crate) struct Palette {
     pub command: Color,
     pub fuzzy_accent: Color,
     pub headings: [Color; 3],
-    pub syntax_keyword: Color,
-    pub syntax_string: Color,
 }
 
 const BG_BASE: [u32; 5] = [0x141414, 0xEEEEEE, 0x24283B, 0x232136, 0x030304];
@@ -70,8 +68,6 @@ const DIFF_DELETE_EMPH: [u32; 5] = [0x741B25, 0xEAAEB8, 0x851D25, 0x5B3040, 0x58
 const H1: [u32; 5] = [0x1ABC9C, 0x0A8E70, 0x1ABC9C, 0xE0DEF4, 0xE4E4E4];
 const H2: [u32; 5] = [0x7AA2F7, 0x2F64D2, 0x7AA2F7, 0x9CCFD8, 0xC4A7E7];
 const H3: [u32; 5] = [0xBB9AF7, 0x7D4BC6, 0xFF9E64, 0xC4A7E7, 0x9B7ECE];
-const SYNTAX_KEYWORD: [u32; 5] = [0xBB9AF7, 0x7D4BC6, 0xBB9AF7, 0x3E8FB0, 0x9B7ECE];
-const SYNTAX_STRING: [u32; 5] = [0x9ECE6A, 0x378E23, 0x9ECE6A, 0xF6C177, 0x50B48C];
 
 impl Palette {
     pub fn new(kind: ThemeMode, level: ColorLevel) -> Self {
@@ -105,8 +101,6 @@ impl Palette {
             diff_insert_emph: slot(DIFF_INSERT_EMPH, Color::Reset, i, level),
             diff_delete_bg: slot(DIFF_DELETE_BG, Color::Reset, i, level),
             diff_delete_emph: slot(DIFF_DELETE_EMPH, Color::Reset, i, level),
-            syntax_keyword: slot(SYNTAX_KEYWORD, Color::Magenta, i, level),
-            syntax_string: slot(SYNTAX_STRING, Color::Green, i, level),
             path: slot(
                 [0xE0AF68, 0x92551C, 0xFF9E64, 0xEA9A97, 0xE6A56A],
                 Color::Yellow,

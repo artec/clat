@@ -58,13 +58,25 @@ pub(in crate::tui) fn paint(
     enlargeable: bool,
     crop_top: bool,
     crop_bottom: bool,
+    pointer: Option<(u16, u16)>,
 ) -> SelectionChrome {
     let chrome = chrome_for(area, enlargeable && !crop_top);
     paint_outline(buffer, area, crop_top, crop_bottom);
     if !crop_top {
-        paint_label(buffer, chrome.copy, "[⧉]");
+        let hovered = |rect: Rect| pointer.is_some_and(|(x, y)| contains(rect, x, y));
+        paint_label(
+            buffer,
+            chrome.copy,
+            super::super::glyphs::choose("[⧉]", "[c]"),
+            hovered(chrome.copy),
+        );
         if let Some(rect) = chrome.enlarge {
-            paint_label(buffer, rect, "[↗]");
+            paint_label(
+                buffer,
+                rect,
+                super::super::glyphs::choose("[↗]", "[+]"),
+                hovered(rect),
+            );
         }
     }
     chrome
@@ -136,13 +148,22 @@ fn paint_corner(buffer: &mut Buffer, x: u16, y: u16, glyph: &str, style: ratatui
     buffer.set_span(x, y, &Span::styled(glyph, style), 1);
 }
 
-fn paint_label(buffer: &mut Buffer, rect: Rect, label: &str) {
-    buffer.set_span(
-        rect.x,
-        rect.y,
-        &Span::styled(label, theme::style(theme::Role::Bold)),
-        rect.width,
-    );
+fn paint_label(buffer: &mut Buffer, rect: Rect, label: &str, hovered: bool) {
+    let style = if hovered {
+        // 悬停提亮：无底色主题只加粗并下划线，避免破坏终端原生背景。
+        let p = theme::current();
+        let lit = ratatui::style::Style::default()
+            .fg(p.text_primary)
+            .add_modifier(ratatui::style::Modifier::BOLD);
+        if p.is_bandless() {
+            lit.add_modifier(ratatui::style::Modifier::UNDERLINED)
+        } else {
+            lit.bg(p.bg_hover)
+        }
+    } else {
+        theme::style(theme::Role::Bold)
+    };
+    buffer.set_span(rect.x, rect.y, &Span::styled(label, style), rect.width);
 }
 
 #[cfg(test)]
@@ -161,8 +182,6 @@ mod tests {
         let enlarge = chrome.enlarge.unwrap();
         assert_eq!(hit(chrome, enlarge.x, enlarge.y), Some(ChromeHit::Enlarge));
         let copied = "hello";
-        assert_eq!(copied, "hello");
-        assert!(!copied.contains('┃') && !copied.contains('⧉'));
         let mut viewer = Viewer::open(copied, 9);
         assert_eq!(
             viewer.on_key(crossterm::event::KeyCode::Esc),
@@ -177,11 +196,36 @@ mod tests {
             true,
             false,
             false,
+            None,
         );
-        let cell = buffer.cell((painted.copy.x, painted.copy.y)).unwrap();
-        assert_eq!(cell.symbol(), "[");
+        let copy_glyph = (0..3)
+            .map(|dx| {
+                buffer
+                    .cell((painted.copy.x + dx, painted.copy.y))
+                    .unwrap()
+                    .symbol()
+            })
+            .collect::<String>();
+        assert_eq!(copy_glyph, crate::tui::glyphs::choose("[⧉]", "[c]"));
+        let enlarge_rect = painted.enlarge.unwrap();
+        let enlarge_glyph = (0..3)
+            .map(|dx| {
+                buffer
+                    .cell((enlarge_rect.x + dx, enlarge_rect.y))
+                    .unwrap()
+                    .symbol()
+            })
+            .collect::<String>();
+        assert_eq!(enlarge_glyph, crate::tui::glyphs::choose("[↗]", "[+]"));
         let mut cropped = Buffer::empty(Rect::new(0, 0, 30, 6));
-        paint(&mut cropped, Rect::new(0, 1, 20, 3), true, true, false);
+        paint(
+            &mut cropped,
+            Rect::new(0, 1, 20, 3),
+            true,
+            true,
+            false,
+            None,
+        );
         let edge = cropped.cell((0, 1)).unwrap().symbol();
         assert_eq!(edge, crate::tui::glyphs::choose("┆", ":"));
         assert_ne!(edge, crate::tui::glyphs::choose("╭", "+"));

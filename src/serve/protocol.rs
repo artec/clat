@@ -1674,7 +1674,14 @@ fn dispatch_tasks(
 
 fn workbench_info(shared: &Arc<ServeShared>) -> Result<Value, RpcError> {
     let pending_inputs = super::inputs::snapshot(shared)?;
-    let snapshot = with_app(shared, |app| app.workbench_snapshot()).map_err(app_error)?;
+    let (snapshot, suggestions_enabled) = with_app(shared, |app| {
+        let snapshot = app.workbench_snapshot()?;
+        let suggestions_enabled = app
+            .utility_settings_view()
+            .is_ok_and(|settings| settings.suggestions_enabled);
+        Ok((snapshot, suggestions_enabled))
+    })
+    .map_err(app_error)?;
     let mut value = super::shapes::workbench_snapshot_json(
         &snapshot,
         shared.active_run_info(),
@@ -1684,6 +1691,7 @@ fn workbench_info(shared: &Arc<ServeShared>) -> Result<Value, RpcError> {
     value["next_turn_queue"] = super::next_turn::value(shared)["items"].clone();
     value["pending_inputs"] = pending_inputs;
     value["selection_generation"] = json!(shared.selection_generation());
+    value["suggestions_enabled"] = json!(suggestions_enabled);
     Ok(value)
 }
 

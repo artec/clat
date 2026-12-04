@@ -67,20 +67,14 @@ impl App {
         })
     }
     pub(super) fn suggestion_input_title(&self, title: &'static str) -> Line<'static> {
-        let mut spans = vec![Span::raw(format!(" {title} "))];
+        let mut spans = Vec::new();
+        if !title.is_empty() {
+            spans.push(Span::raw(format!(" {title} ")));
+        }
         if self.running || self.session_id.is_none() || self.dsh.is_some() {
             return Line::from(spans);
         }
-        if let Some(reason) = self.suggestion_unavailable() {
-            spans.push(Span::styled(
-                self.locale.render(&reason),
-                theme::style(theme::Role::Faint),
-            ));
-            return Line::from(spans);
-        }
-        let (label, role) = if self.suggestions.preview.is_some()
-            && self.suggestions.generation == self.input.generation()
-        {
+        let (label, role) = if self.has_current_suggestion() {
             (self.locale.text("tui.suggest_ready"), theme::Role::Success)
         } else if self.suggestions.pending() {
             (
@@ -88,11 +82,43 @@ impl App {
                 theme::Role::ModelAccent,
             )
         } else {
-            ("✦ Ctrl+G ", theme::Role::Faint)
+            return Line::from(spans);
         };
-        spans.push(Span::styled("· ", theme::style(theme::Role::Faint)));
+        let separator = if spans.is_empty() { " " } else { "· " };
+        spans.push(Span::styled(separator, theme::style(theme::Role::Faint)));
         spans.push(Span::styled(label, theme::style(role)));
         Line::from(spans)
+    }
+
+    pub(super) fn show_suggestion_shortcut(&self) -> bool {
+        self.session_id.is_some()
+            && self.dsh.is_none()
+            && self.event_sender.is_some()
+            && self.loading.is_none()
+            && !self.run_start_pending
+            && !self.input_area.is_empty()
+            && !self.discovery_modal_open()
+            && self.layout.viewer.is_none()
+            && self.workbench.is_none()
+            && !self.suggestions.pending()
+            && !self.has_current_suggestion()
+            && self.suggestion_controls_enabled()
+            && self.suggestion_unavailable().is_none()
+    }
+
+    fn suggestion_controls_enabled(&self) -> bool {
+        if let Some(native) = &self.native {
+            native.can_request_suggestion() && native.suggestions_enabled
+        } else {
+            self.application.as_ref().is_some_and(|app| {
+                app.utility_settings_view()
+                    .is_ok_and(|settings| settings.suggestions_enabled)
+            })
+        }
+    }
+
+    fn has_current_suggestion(&self) -> bool {
+        self.suggestions.preview.is_some() && self.suggestions.generation == self.input.generation()
     }
 
     pub(super) fn handle_suggestion_trigger_key(&mut self, key: KeyEvent) -> bool {
@@ -118,13 +144,7 @@ impl App {
         if (1..=super::layout_v2::SHORT_TERMINAL_ROWS).contains(&rows) {
             return 0;
         }
-        if self.suggestions.preview.is_some()
-            && self.suggestions.generation == self.input.generation()
-        {
-            3
-        } else {
-            0
-        }
+        if self.has_current_suggestion() { 3 } else { 0 }
     }
 
     pub(super) fn suggestion_lines(&self, width: usize) -> Vec<Line<'static>> {

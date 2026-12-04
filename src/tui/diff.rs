@@ -2,7 +2,7 @@
 //! 对齐行号槽与语义着色，保留控制字符显化（`^X`）与严格宽屏/窄屏折行。
 
 mod highlight;
-use super::{syntax::LexState, theme, wrap_text};
+use super::{syntax::SyntectHighlighter, theme, wrap_text};
 use clat_core::client_ports::presentation::LocaleContext;
 use ratatui::text::{Line, Span};
 
@@ -22,13 +22,24 @@ pub(crate) fn visible_text(text: &str) -> String {
 
 /// 渲染 `edit_file` 的旧/新代码对比：跨两段统一行号槽宽度并按增删角色着色。
 pub(crate) fn render_edit_diff(
-    _path: &str,
+    path: &str,
     old: &str,
     new: &str,
-    _width: usize,
+    width: usize,
     locale: LocaleContext,
 ) -> Vec<Line<'static>> {
-    similar_hunk_lines(&visible_text(old), &visible_text(new), locale)
+    edit_rows(path, old, new, width, locale, false)
+}
+
+// Approval must expose both complete arguments, including unchanged context.
+pub(crate) fn render_edit_review(
+    path: &str,
+    old: &str,
+    new: &str,
+    width: usize,
+    locale: LocaleContext,
+) -> Vec<Line<'static>> {
+    edit_rows(path, old, new, width, locale, true)
 }
 
 fn extension(path: &str) -> &str {
@@ -64,8 +75,8 @@ pub(crate) fn render_unified_diff(
         let mut old_no: Option<usize> = None;
         let mut new_no: Option<usize> = None;
         let changes = highlight::unified_changes(&raw_lines, &content);
-        let mut old = LexState::new("");
-        let mut new = LexState::new("");
+        let mut old = SyntectHighlighter::new("");
+        let mut new = SyntectHighlighter::new("");
         let mut lang = extension(path);
         for (i, raw) in raw_lines.iter().copied().enumerate() {
             if raw.starts_with("diff --git ") {
@@ -80,8 +91,8 @@ pub(crate) fn render_unified_diff(
             }
             if let Some((start, _)) = parse_hunk_header(raw) {
                 push_gap(&mut out, start, old_no, locale);
-                old = LexState::new(lang);
-                new = LexState::new(lang);
+                old = SyntectHighlighter::new(lang);
+                new = SyntectHighlighter::new(lang);
             }
             let numbered = content[i];
             let before = out.len();
@@ -97,9 +108,8 @@ pub(crate) fn render_unified_diff(
             if numbered
                 && let Some(sign) = raw.chars().next().filter(|c| matches!(c, '+' | '-' | ' '))
             {
-                use crate::tui::syntax::SyntaxHighlighter;
                 if sign == ' ' {
-                    old.highlight_line(&raw[1..]);
+                    old.ranges(&raw[1..]);
                 }
                 highlight::decorate(
                     &mut out[before..],
@@ -157,7 +167,7 @@ fn is_untracked_added_patch(lines: &[&str]) -> bool {
 fn render_untracked_added_patch(lines: &[&str], width: usize, lang: &str) -> Vec<Line<'static>> {
     let col_w = digit_width(lines.len()).max(2);
     let mut out = Vec::with_capacity(lines.len());
-    let mut lexer = LexState::new(lang);
+    let mut lexer = SyntectHighlighter::new(lang);
     for (idx, raw) in lines.iter().enumerate() {
         let start = out.len();
         let rest = raw.strip_prefix('+').unwrap_or(raw);
@@ -379,36 +389,157 @@ fn digit_width(value: usize) -> usize {
     value.max(1).to_string().len()
 }
 
-pub(crate) fn similar_hunk_lines(
+fn edit_rows(
+    path: &str,
     old: &str,
     new: &str,
+    width: usize,
     locale: LocaleContext,
+    review: bool,
 ) -> Vec<Line<'static>> {
+    let old = visible_text(old);
+    let new = visible_text(new);
+    let before = DiffSide::new(&old, extension(path));
+    let after = DiffSide::new(&new, extension(path));
+    let mut out = Vec::new();
+    if review {
+        for (side, sign, title) in [
+            (&before, '-', "tui.preview_old"),
+            (&after, '+', "tui.preview_new"),
+        ] {
+            out.push(Line::from(locale.text(title).to_owned()));
+            for index in 0..side.rows.len() {
+                side.emit(&mut out, index, sign, &[], width);
+            }
+        }
+        return out;
+    }
     let diff = similar::TextDiff::configure()
         .timeout(std::time::Duration::from_millis(200))
-        .diff_lines(old, new);
-    let old_lines = split_diff_lines(old);
-    let new_lines = split_diff_lines(new);
-    let mut out = Vec::new();
-    let mut previous = 0usize;
+        .diff_lines(&old, &new);
+    let mut previous = 0;
     for group in diff.grouped_ops(3) {
-        let start = group
-            .first()
-            .map(|op| op.old_range().start)
-            .unwrap_or(previous);
-        push_similar_gap(&mut out, start.saturating_sub(previous), locale);
-        push_similar_group(&mut out, &old_lines, &new_lines, &group);
-        previous = group.last().map(|op| op.old_range().end).unwrap_or(start);
+        if let Some(first) = group.first() {
+            push_similar_gap(
+                &mut out,
+                first.old_range().start.saturating_sub(previous),
+                locale,
+            );
+        }
+        for op in group {
+            previous = op.old_range().end;
+            for (side, other, range, other_range, sign) in [
+                (&before, &after, op.old_range(), op.new_range(), '-'),
+                (&after, &before, op.new_range(), op.old_range(), '+'),
+            ] {
+                let equal = op.tag() == similar::DiffTag::Equal;
+                if equal && sign == '+' {
+                    continue;
+                }
+                for (offset, index) in range.enumerate() {
+                    let marks =
+                        if op.tag() == similar::DiffTag::Replace && offset < other_range.len() {
+                            highlight::changed(
+                                side.rows[index],
+                                other.rows[other_range.start + offset],
+                                false,
+                            )
+                            .0
+                        } else {
+                            Vec::new()
+                        };
+                    side.emit(
+                        &mut out,
+                        index,
+                        if equal { ' ' } else { sign },
+                        &marks,
+                        width,
+                    );
+                }
+            }
+        }
     }
     out
 }
 
-fn split_diff_lines(text: &str) -> Vec<&str> {
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    if lines.last() == Some(&"") {
-        lines.pop();
+struct DiffSide<'a> {
+    rows: Vec<&'a str>,
+    syntax: Vec<Vec<Span<'static>>>,
+}
+impl<'a> DiffSide<'a> {
+    fn new(text: &'a str, lang: &str) -> Self {
+        let rows: Vec<_> = text.split_terminator('\n').collect();
+        let mut engine = super::syntax::SyntectHighlighter::new(lang);
+        let syntax = rows.iter().map(|row| engine.paint(row)).collect();
+        Self { rows, syntax }
     }
-    lines
+    fn emit(
+        &self,
+        out: &mut Vec<Line<'static>>,
+        index: usize,
+        sign: char,
+        marks: &[std::ops::Range<usize>],
+        width: usize,
+    ) {
+        use unicode_segmentation::UnicodeSegmentation;
+        use unicode_width::UnicodeWidthStr;
+        let number = index + 1;
+        let header = |first: bool| {
+            let gutter = if first {
+                format!("{number:>3} ")
+            } else {
+                " ".repeat(number.to_string().len().max(3) + 1)
+            };
+            vec![
+                Span::styled(gutter, theme::style(theme::Role::DiffGutter)),
+                Span::styled(
+                    if first {
+                        format!("{sign} ")
+                    } else {
+                        "  ".into()
+                    },
+                    similar_base(sign),
+                ),
+            ]
+        };
+        let mut spans = header(true);
+        let budget = width.saturating_sub(spans[0].width() + 2).max(1);
+        let mut col = 0;
+        let mut pos = 0;
+        let mut changes = marks.iter().peekable();
+        for token in &self.syntax[index] {
+            for g in token.content.graphemes(true) {
+                if col > 0 && col + g.width() > budget {
+                    out.push(Line::from(spans));
+                    spans = header(false);
+                    col = 0;
+                }
+                while changes.peek().is_some_and(|r| r.end <= pos) {
+                    changes.next();
+                }
+                let base = similar_base(sign);
+                let mut style = if sign == ' '
+                    || (!theme::current().is_bandless()
+                        && theme::level() != theme::ColorLevel::Basic)
+                {
+                    base.patch(token.style)
+                } else {
+                    base
+                };
+                if changes.peek().is_some_and(|r| r.contains(&pos)) {
+                    style = style.patch(similar_emphasis(sign));
+                }
+                if spans.len() > 2 && spans.last().is_some_and(|s| s.style == style) {
+                    spans.last_mut().unwrap().content.to_mut().push_str(g);
+                } else {
+                    spans.push(Span::styled(g.to_owned(), style));
+                }
+                col += g.width();
+                pos += g.len();
+            }
+        }
+        out.push(Line::from(spans));
+    }
 }
 
 fn push_similar_gap(out: &mut Vec<Line<'static>>, gap: usize, locale: LocaleContext) {
@@ -423,108 +554,6 @@ fn push_similar_gap(out: &mut Vec<Line<'static>>, gap: usize, locale: LocaleCont
         format!("  … {text}"),
         theme::style(theme::Role::Dim),
     )));
-}
-
-fn push_similar_group(
-    out: &mut Vec<Line<'static>>,
-    old_lines: &[&str],
-    new_lines: &[&str],
-    group: &[similar::DiffOp],
-) {
-    for op in group {
-        emit_similar_side(out, old_lines, new_lines, op, true);
-        emit_similar_side(out, old_lines, new_lines, op, false);
-    }
-}
-
-fn emit_similar_side(
-    out: &mut Vec<Line<'static>>,
-    old_lines: &[&str],
-    new_lines: &[&str],
-    op: &similar::DiffOp,
-    removed: bool,
-) {
-    let show = match op.tag() {
-        similar::DiffTag::Equal => removed,
-        similar::DiffTag::Delete => removed,
-        similar::DiffTag::Insert => !removed,
-        similar::DiffTag::Replace => true,
-    };
-    if !show {
-        return;
-    }
-    let range = if removed {
-        op.old_range()
-    } else {
-        op.new_range()
-    };
-    let source = if removed { old_lines } else { new_lines };
-    let other = if removed { new_lines } else { old_lines };
-    let other_range = if removed {
-        op.new_range()
-    } else {
-        op.old_range()
-    };
-    for (offset, line) in source.get(range.clone()).unwrap_or(&[]).iter().enumerate() {
-        let counterpart = other.get(other_range.start + offset).copied().unwrap_or("");
-        let (left, right) = highlight::changed(line, counterpart, false);
-        let marks = if removed { &left } else { &right };
-        let sign = if op.tag() == similar::DiffTag::Equal {
-            ' '
-        } else if removed {
-            '-'
-        } else {
-            '+'
-        };
-        push_similar_row(out, range.start + offset + 1, sign, line, marks);
-    }
-}
-
-fn push_similar_row(
-    out: &mut Vec<Line<'static>>,
-    number: usize,
-    sign: char,
-    body: &str,
-    changed: &[std::ops::Range<usize>],
-) {
-    let mut spans = vec![Span::styled(
-        format!("{number:>3} "),
-        theme::style(theme::Role::DiffGutter),
-    )];
-    spans.push(Span::styled(format!("{sign} "), similar_base(sign)));
-    push_marked_body(&mut spans, body, sign, changed);
-    out.push(Line::from(spans));
-}
-
-fn push_marked_body(
-    spans: &mut Vec<Span<'static>>,
-    body: &str,
-    sign: char,
-    changed: &[std::ops::Range<usize>],
-) {
-    if changed.is_empty() {
-        spans.push(Span::styled(body.to_owned(), similar_base(sign)));
-        return;
-    }
-    let mut cursor = 0usize;
-    for range in changed {
-        if range.start > cursor && range.start <= body.len() {
-            spans.push(Span::styled(
-                body[cursor..range.start].to_owned(),
-                similar_base(sign),
-            ));
-        }
-        let end = range.end.min(body.len());
-        let start = range.start.min(end);
-        spans.push(Span::styled(
-            body[start..end].to_owned(),
-            similar_emphasis(sign),
-        ));
-        cursor = end;
-    }
-    if cursor < body.len() {
-        spans.push(Span::styled(body[cursor..].to_owned(), similar_base(sign)));
-    }
 }
 
 fn similar_base(sign: char) -> ratatui::style::Style {
@@ -749,7 +778,7 @@ mod tests {
     fn similar_diff_separates_hunks_highlights_words_and_keeps_gutter_unshaded() {
         let old = format!("let x = foo(1);\n{}let y = cat(2);\n", "same\n".repeat(12));
         let new = format!("let x = bar(1);\n{}let y = dog(2);\n", "same\n".repeat(12));
-        let rows = similar_hunk_lines(&old, &new, LocaleContext::default());
+        let rows = render_edit_diff("a.rs", &old, &new, 80, LocaleContext::default());
         let gap = rows
             .iter()
             .find(|row| row.to_string().contains("unchanged lines"))
@@ -770,7 +799,7 @@ mod tests {
         assert_eq!(marked, "foo");
         let level = theme::level();
         theme::test_color_level(theme::ColorLevel::Basic);
-        let basic = similar_hunk_lines(&old, &new, LocaleContext::default());
+        let basic = render_edit_diff("a.rs", &old, &new, 80, LocaleContext::default());
         let bar = basic
             .iter()
             .find(|row| row.to_string().contains("bar"))

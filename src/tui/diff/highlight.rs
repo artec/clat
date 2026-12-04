@@ -1,5 +1,5 @@
 use super::*;
-use crate::tui::syntax::{LexState, SyntaxHighlighter, Token};
+use crate::tui::syntax::SyntectHighlighter;
 use ratatui::style::Modifier;
 use std::ops::Range;
 
@@ -67,11 +67,11 @@ pub(super) fn decorate(
     lines: &mut [Line<'static>],
     body: &str,
     prefix: usize,
-    lex: &mut LexState,
+    lex: &mut SyntectHighlighter,
     changed: &[Range<usize>],
     sign: char,
 ) {
-    let syntax = lex.highlight_line(body);
+    let syntax = lex.ranges(body);
     let mut pos = 0;
     let mut tokens = syntax.iter().peekable();
     let mut diff = changed.iter().peekable();
@@ -95,10 +95,12 @@ pub(super) fn decorate(
             while diff.peek().is_some_and(|r| r.end <= pos) {
                 diff.next();
             }
-            let token = tokens.peek().map_or(Token::Plain, |(t, _)| *t);
+            let token = tokens
+                .peek()
+                .map_or_else(ratatui::style::Style::default, |(t, _)| *t);
             let mut style = base;
             if !line_colors || sign == ' ' {
-                style = style.patch(token.style())
+                style = style.patch(token)
             }
             if diff.peek().is_some_and(|r| r.contains(&pos)) {
                 style = if line_colors {

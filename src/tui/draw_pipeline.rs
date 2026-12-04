@@ -74,15 +74,20 @@ pub(super) fn render_frame(
 }
 
 pub(super) fn finish_frame(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
+    let area = terminal.current_buffer_mut().area;
+    let resized = LAST_BUFFER.with_borrow(|slot| slot.as_ref().is_none_or(|b| b.area != area));
     let changed = remember_changed(terminal.current_buffer_mut());
     if changed {
         terminal.flush()?;
     }
     let term = std::env::var("TERM").unwrap_or_default();
     let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    let overlay =
-        super::osc8::drain_overlay(changed && super::osc8::link_output_allowed(tty, &term));
-    let cursor = take_cursor_bytes(changed);
+    let overlay = super::osc8::drain_overlay(
+        terminal.current_buffer_mut(),
+        resized,
+        super::osc8::link_output_allowed(tty, &term),
+    )?;
+    let cursor = take_cursor_bytes(changed || !overlay.is_empty());
     let tail = overlay_before_cursor(overlay, cursor);
     if !tail.is_empty() {
         std::io::stdout().write_all(&tail)?;
@@ -111,7 +116,9 @@ fn remember_changed(current: &Buffer) -> bool {
         let changed = slot.as_ref().is_none_or(|previous| {
             previous.area != current.area || previous.diff_iter(current).next().is_some()
         });
-        *slot = Some(current.clone());
+        if changed {
+            *slot = Some(current.clone());
+        }
         changed
     })
 }

@@ -33,7 +33,7 @@ fn capsules(context: ShortcutContext) -> &'static [Capsule] {
                 label: "tui.workbench",
             },
             Capsule {
-                key: "?",
+                key: "/help",
                 label: "tui.shortcut_help",
             },
         ],
@@ -74,12 +74,21 @@ fn capsules(context: ShortcutContext) -> &'static [Capsule] {
 
 pub(super) fn shortcuts_line(
     context: ShortcutContext,
+    suggest: bool,
     label: impl Fn(&str) -> String,
     width: usize,
 ) -> Line<'static> {
     let mut spans = Vec::new();
     let mut used = 0usize;
-    for (index, capsule) in capsules(context).iter().enumerate() {
+    let suggestion = (context == ShortcutContext::Composer && suggest).then_some(Capsule {
+        key: "Ctrl+G",
+        label: "tui.shortcut_suggest",
+    });
+    for (index, capsule) in capsules(context)
+        .iter()
+        .chain(suggestion.iter())
+        .enumerate()
+    {
         let text = label(capsule.label);
         let piece = format!("{} {}", capsule.key, text);
         let gap = if index == 0 { 0 } else { 2 };
@@ -109,6 +118,7 @@ pub(super) fn localized_label(
         "tui.shortcut_editor" => locale.text("tui.shortcut_editor").to_owned(),
         "tui.workbench" => locale.text("tui.workbench").to_owned(),
         "tui.shortcut_help" => locale.text("tui.shortcut_help").to_owned(),
+        "tui.shortcut_suggest" => locale.text("tui.shortcut_suggest").to_owned(),
         "tui.shortcut_enlarge" => locale.text("tui.shortcut_enlarge").to_owned(),
         "tui.shortcut_copy_block" => locale.text("tui.shortcut_copy_block").to_owned(),
         "tui.shortcut_next_block" => locale.text("tui.shortcut_next_block").to_owned(),
@@ -129,7 +139,7 @@ mod tests {
     }
 
     fn shortcuts_plain(context: ShortcutContext, width: usize) -> String {
-        shortcuts_line(context, identity, width)
+        shortcuts_line(context, false, identity, width)
             .spans
             .iter()
             .map(|span| span.content.as_ref())

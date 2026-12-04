@@ -840,8 +840,11 @@ fn try_parse_link(rest: &str, is_image: bool) -> Option<(usize, String, Style)> 
     if label.is_empty() {
         return None;
     }
-    let shown = super::osc8::stamp_link(label, &after_paren[..url_end]);
-    Some((consumed, shown, theme::style(theme::Role::Link)))
+    Some((
+        consumed,
+        label.to_owned(),
+        super::osc8::link_style(&after_paren[..url_end], theme::style(theme::Role::Link)),
+    ))
 }
 
 fn flush_plain(plain: &mut String, segments: &mut Vec<(String, Style)>, style: Style) {

@@ -44,14 +44,14 @@ impl App {
         if self.running || self.update_version.is_none() {
             return title;
         }
-        let needs_space = title
+        let separator = match title.spans.last() {
+            None => " ",
+            Some(span) if span.content.ends_with(' ') => "· ",
+            Some(_) => " · ",
+        };
+        title
             .spans
-            .last()
-            .is_some_and(|span| !span.content.ends_with(' '));
-        title.spans.push(Span::styled(
-            if needs_space { " · " } else { "· " },
-            theme::style(theme::Role::Faint),
-        ));
+            .push(Span::styled(separator, theme::style(theme::Role::Faint)));
         title.spans.push(Span::styled(
             self.locale.text("tui.upgrade_hint"),
             theme::style(theme::Role::Success),

@@ -18,7 +18,7 @@ pub(crate) fn tool_argument_lines_localized(
 ) -> Option<Vec<Line<'static>>> {
     let object = arguments.as_object()?;
     match tool.rsplit(":host:").next()? {
-        "edit_file" => edit_preview(object, width, locale),
+        "edit_file" => edit_preview(object, width, locale, true),
         "write_file" => write_preview(object, width, locale),
         "run_command" => command_preview(object, width, locale),
         _ => None,
@@ -31,10 +31,11 @@ fn push_header(lines: &mut Vec<Line<'static>>, title: String, width: usize, styl
         }
     }
 }
-fn edit_preview(
+pub(in crate::tui) fn edit_preview(
     object: &serde_json::Map<String, Value>,
     width: usize,
     locale: LocaleContext,
+    review: bool,
 ) -> Option<Vec<Line<'static>>> {
     let path = object.get("path")?.as_str()?;
     let old = object.get("old_str")?.as_str()?;
@@ -48,9 +49,12 @@ fn edit_preview(
             .fg(theme::current().path)
             .add_modifier(Modifier::BOLD),
     );
-    lines.extend(crate::tui::diff::render_edit_diff(
-        path, old, new, width, locale,
-    ));
+    let render = if review {
+        crate::tui::diff::render_edit_review
+    } else {
+        crate::tui::diff::render_edit_diff
+    };
+    lines.extend(render(path, old, new, width, locale));
     Some(lines)
 }
 fn write_preview(

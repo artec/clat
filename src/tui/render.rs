@@ -356,6 +356,7 @@ impl App {
 
     pub(super) fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
+        super::osc8::begin_frame();
         super::draw_pipeline::reset_cursor();
         super::layout_v2::note_frame_rows(area.height);
         let frame_compact =
@@ -1220,8 +1221,6 @@ impl App {
             self.draw_dsh_banner(frame, area);
             return;
         }
-        // 折行宽度比 inner 少一列：滚动条列专属（见
-        // conversation_wrap_width），宽字符字形不再铺进滚动条列。
         let inner_width = conversation_wrap_width(area);
         let total = self.conversation_total_lines(inner_width);
         let visible = content_area.height as usize;
@@ -1234,22 +1233,28 @@ impl App {
         let mut visible_lines =
             self.conversation
                 .visible_lines(start, visible, inner_width, self.card_visibility);
-        self.decorate_transcript(frame, content_area, start, &mut visible_lines);
+        self.decorate_transcript(start, &mut visible_lines);
         self.layout.body = content_area;
         self.draw_history_indicator(frame, inner);
-        frame.render_widget(
-            Paragraph::new(Text::from(visible_lines.clone())),
-            content_area,
-        );
-        self.paint_scroll_chrome(frame, content_area, total, visible, start);
+        let spans = self
+            .conversation
+            .block_spans(inner_width, self.card_visibility);
+        self.paint_viewport(frame, content_area, start, &visible_lines, &spans);
+        self.paint_rails(frame, content_area, start);
+        self.paint_scrollbar(frame, content_area, total, start);
         let pinned = self.draw_navigation(frame, content_area, start);
-        if !self.discovery_modal_open() && self.workbench.is_none() && self.layout.viewer.is_none()
+        self.paint_block_chrome(frame, content_area, start, pinned, &spans);
+        if !self.discovery_modal_open()
+            && self.workbench.is_none()
+            && self.layout.viewer.is_none()
+            && self.discovery.picker.is_none()
+            && !self.p1.file_picker.open
         {
-            super::osc8::queue_rows(
-                content_area.x,
-                content_area.y,
+            self.queue_transcript_links(
+                &spans,
+                content_area,
+                start,
                 &visible_lines,
-                content_area.width,
                 usize::from(pinned),
             );
         }
@@ -1258,44 +1263,118 @@ impl App {
         self.draw_dsh_banner(frame, area);
     }
 
-    fn paint_scroll_chrome(
-        &mut self,
-        frame: &mut Frame,
-        content: Rect,
-        total: usize,
-        visible: usize,
+    fn queue_transcript_links(
+        &self,
+        spans: &[super::scrollback::BlockSpan],
+        area: Rect,
         start: usize,
+        lines: &[Line<'static>],
+        skip: usize,
     ) {
+        for span in spans.iter().filter(|span| {
+            span.end > start && span.start < start + lines.len() && span.key & 1 == 0
+        }) {
+            self.conversation.queue_block_links(span, start, area, skip);
+            if let Some(row) = span.start.checked_sub(start).filter(|r| *r >= skip)
+                && let Some(path) = self.conversation.file_target(span.index)
+            {
+                super::osc8::queue_path(area, row, &lines[row], &self.project.root().join(path));
+            }
+        }
+    }
+
+    fn paint_viewport(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        start: usize,
+        lines: &[Line<'static>],
+        spans: &[super::scrollback::BlockSpan],
+    ) {
+        let mut offset = 0;
+        let mut entries = spans.iter().skip_while(|s| s.end <= start).peekable();
+        while offset < lines.len() {
+            let row = start + offset;
+            let span = entries.peek().copied().filter(|s| s.start <= row);
+            let next = span.map_or_else(
+                || entries.peek().map_or(start + lines.len(), |s| s.start),
+                |s| s.end,
+            );
+            let end = (next - start).min(lines.len());
+            let block = self.conversation.viewport_block(span, &lines[offset..end]);
+            let left = area.x.min(2);
+            let rect = Rect::new(
+                area.x - left,
+                area.y + offset as u16,
+                area.width + left,
+                (end - offset) as u16,
+            );
+            super::scrollback::paint_block(frame.buffer_mut(), rect, &block, 1);
+            if span.is_some() {
+                entries.next();
+            }
+            offset = end;
+        }
+    }
+
+    fn paint_scrollbar(&mut self, frame: &mut Frame, content: Rect, total: usize, start: usize) {
+        let area = Rect {
+            x: frame.area().right().saturating_sub(1),
+            width: u16::from(frame.area().width > 0),
+            ..content
+        };
+        let visible = usize::from(area.height);
         self.layout.scroll_track = Some(chrome::ScrollTrack {
-            area: content,
+            area,
             total,
             visible,
         });
         let max_start = total.saturating_sub(visible);
         super::subcell_scrollbar::paint(
             frame.buffer_mut(),
-            content,
+            area,
             total,
             visible,
             start,
             start == max_start,
         );
-        self.paint_block_chrome(frame, content, start);
     }
 
-    fn paint_block_chrome(&mut self, frame: &mut Frame, content: Rect, start: usize) {
+    fn paint_block_chrome(
+        &mut self,
+        frame: &mut Frame,
+        content: Rect,
+        start: usize,
+        pinned: u16,
+        spans: &[super::scrollback::BlockSpan],
+    ) {
         self.layout.block_hits.clear();
         self.layout.copy_button = None;
         self.layout.enlarge_button = None;
-        let width = conversation_wrap_width(content);
-        let spans = self.conversation.block_spans(width, self.card_visibility);
+        // 避开顶部 Sticky 区域，避免被遮挡块的首行按钮和热区抢占 Sticky 点击。
+        let Some((visible, visible_start)) = visible_chrome_window(content, start, pinned) else {
+            return;
+        };
         for span in spans {
-            let Some(clipped) = super::scrollback::clip_block(&span, content, start) else {
+            let Some(clipped) = super::scrollback::clip_block(span, visible, visible_start) else {
                 continue;
             };
-            self.layout.block_hits.push((span.index, clipped.rect));
-            if self.layout.block_focus == Some(span.index) {
-                self.paint_focused_block(frame, &clipped);
+            let mut hit = clipped.rect;
+            let gutter = hit.x.min(2);
+            hit.x -= gutter;
+            hit.width += gutter;
+            self.layout.block_hits.push((span.key, hit));
+            if self.layout.block_focus == Some(span.key) {
+                let outer = super::scrollback::HorizontalLayout::new(hit, 1)
+                    .selection_area()
+                    .intersection(frame.area());
+                self.paint_focused_block(
+                    frame,
+                    &super::scrollback::ClippedBlock {
+                        rect: outer,
+                        ..clipped
+                    },
+                );
             }
         }
     }
@@ -1311,6 +1390,7 @@ impl App {
             true,
             clipped.crop_top,
             clipped.crop_bottom,
+            self.layout.pointer,
         );
         if clipped.crop_top {
             return;
@@ -1319,13 +1399,7 @@ impl App {
         self.layout.enlarge_button = chrome.enlarge;
     }
 
-    fn decorate_transcript(
-        &mut self,
-        frame: &mut Frame,
-        content_area: Rect,
-        start: usize,
-        visible_lines: &mut [Line<'static>],
-    ) {
+    fn paint_rails(&mut self, frame: &mut Frame, content_area: Rect, start: usize) {
         let visible = content_area.height as usize;
         for (dy, span) in self.conversation.accent_rails(
             start,
@@ -1343,6 +1417,9 @@ impl App {
                 ),
             );
         }
+    }
+
+    fn decorate_transcript(&mut self, start: usize, visible_lines: &mut [Line<'static>]) {
         self.highlight_find_match(visible_lines, start);
         // 会话选区按内容行号高亮，滚动后依然正确。
         if let Some((from, to)) = self
@@ -1408,12 +1485,29 @@ impl App {
     }
 
     fn input_block(&self) -> Block<'static> {
-        // 标题只有两态：空闲 Message / 运行插话提示。loading 不进输入框
-        // 标题——头部状态与底部状态栏已在报 loading，第三处是画蛇添足
-        // （2026-08-19 用户反馈；输入禁用本身由 loading 门保证）。dsh 态
-        // 的运行提示无 "recalls queued" 段（INV-U3 例外②：无栈式召回）。
+        let title =
+            self.append_upgrade_title_hint(self.suggestion_input_title(self.input_notice()));
+        let mut block = Block::default().borders(Borders::ALL);
+        if !title.spans.is_empty() {
+            block = block.title_top(title);
+        }
+        let metadata = self.input_metadata();
+        if self.input.text().contains('\n') && self.input_area.width >= 60 {
+            let multiline = Line::from(format!(" {} ", self.locale.text("tui.composer_multiline")))
+                .style(theme::chrome_caption(self.composer_caption_focused()));
+            if multiline.width() + metadata.width() + 2 <= usize::from(self.input_area.width) {
+                block = block.title_bottom(multiline);
+            }
+        }
+        if !metadata.spans.is_empty() {
+            block = block.title_bottom(metadata.right_aligned());
+        }
+        self.composer_chrome(block)
+    }
+
+    fn input_notice(&self) -> &'static str {
         let local = self.application.as_ref().filter(|_| self.dsh.is_none());
-        let title = if local.is_some_and(|app| app.session_is_legacy_read_only()) {
+        if local.is_some_and(|app| app.session_is_legacy_read_only()) {
             self.locale.text("tui.conversation_read_only_legacy_update")
         } else if local.is_some_and(|app| app.session_is_read_only()) {
             self.locale.text("tui.conversation_read_only_v4_new")
@@ -1425,16 +1519,11 @@ impl App {
                     .text("tui.running_enter_steers_esc_recalls_queued_then_cancels")
             }
         } else {
-            self.locale.text("tui.message")
-        };
-        // 右上角档位（与左上角 Message 对称；DSH composer Access 徽标
-        // 对应物）。Full Access / danger-full-access 用警示黄——它是
-        // "不再有任何弹窗"的档位，颜色是唯一的风险暗示。local 直读
-        // application（单一数据源）；dsh 显示 preset 投影（journal 值 →
-        // web 端产品标签，§2.6）。
-        let mut block = Block::default()
-            .title(self.append_upgrade_title_hint(self.suggestion_input_title(title)))
-            .borders(Borders::ALL);
+            ""
+        }
+    }
+
+    fn input_metadata(&self) -> Line<'static> {
         let model = self
             .dsh
             .as_ref()
@@ -1453,29 +1542,34 @@ impl App {
             ));
         }
         if let Some(level) = effort {
+            let prefix = if badges.is_empty() { " " } else { "· " };
             badges.push(Span::styled(
-                format!("· {level} "),
+                format!("{prefix}{level} "),
                 theme::style(theme::Role::Dim),
             ));
         }
-        if !badges.is_empty() {
-            block = block.title_bottom(Line::from(badges));
+        if let Some(permission) = self.input_permission_badge() {
+            let style = permission.style;
+            badges.extend(permission.spans.into_iter().map(|mut span| {
+                span.style = style.patch(span.style);
+                span
+            }));
         }
-        self.composer_chrome(self.add_permission_badge(block))
+        Line::from(badges)
     }
-    fn add_permission_badge(&self, mut block: Block<'static>) -> Block<'static> {
+    fn input_permission_badge(&self) -> Option<Line<'static>> {
         if let Some(badge) = self.native_permission_badge() {
-            block = block.title_bottom(badge);
+            Some(badge)
         } else if let Some(dsh) = &self.dsh {
-            if let Some(preset) = &dsh.preset {
+            dsh.preset.as_ref().map(|preset| {
                 let style = if preset == "danger-full-access" {
                     theme::style(theme::Role::Warning)
                 } else {
                     theme::style(theme::Role::Faint)
                 };
                 let label = dsh_preset_label_localized(preset, self.locale);
-                block = block.title_bottom(Line::from(format!(" {label} ")).style(style));
-            }
+                Line::from(format!(" {label} ")).style(style)
+            })
         } else if let Some(application) = self.application.as_ref() {
             let mode = application.permission_mode();
             let style = if mode == PermissionMode::FullAccess {
@@ -1514,9 +1608,10 @@ impl App {
                 PermissionMode::FullAccess => "web.full_access",
             });
             spans.push(Span::styled(format!("{label} "), style));
-            block = block.title_bottom(Line::from(spans));
+            Some(Line::from(spans))
+        } else {
+            None
         }
-        block
     }
 
     pub(super) fn draw_input(&self, frame: &mut Frame, area: Rect) {
@@ -1667,8 +1762,11 @@ impl App {
             return Line::from(summary);
         }
         let locale = self.locale;
+        let context = self.shortcut_context();
         super::shortcuts_bar::shortcuts_line(
-            self.shortcut_context(),
+            context,
+            context == super::shortcuts_bar::ShortcutContext::Composer
+                && self.show_suggestion_shortcut(),
             move |key| super::shortcuts_bar::localized_label(locale, key),
             width,
         )
@@ -2194,5 +2292,69 @@ fn keep_range_in_view(scroll: usize, visible: usize, start: usize, end: usize) -
         }
     } else {
         scroll
+    }
+}
+
+/// 扣除顶部 Sticky 占用的行，返回允许绘制块边框、按钮与热区的可见窗口。
+fn visible_chrome_window(content: Rect, start: usize, pinned: u16) -> Option<(Rect, usize)> {
+    let height = content.height.saturating_sub(pinned);
+    (height > 0).then(|| {
+        (
+            Rect {
+                y: content.y.saturating_add(pinned),
+                height,
+                ..content
+            },
+            start.saturating_add(usize::from(pinned)),
+        )
+    })
+}
+
+#[cfg(test)]
+mod chrome_sticky_tests {
+    use super::*;
+    use crate::tui::scrollback::{BlockSpan, clip_block};
+
+    #[test]
+    fn sticky_header_crops_covered_block_top_and_hides_completely_covered_block() {
+        let content = Rect::new(2, 1, 60, 12);
+        let (visible, visible_start) = visible_chrome_window(content, 10, 2).unwrap();
+        assert_eq!(visible, Rect::new(2, 3, 60, 10));
+        assert_eq!(visible_start, 12);
+
+        // 首行落入 Sticky 区域（10..16）应标记 crop_top=true，从而隐藏并注销按钮热区。
+        let partial = BlockSpan {
+            index: 0,
+            count: 1,
+            key: 2,
+            start: 10,
+            end: 16,
+        };
+        let clipped = clip_block(&partial, visible, visible_start).unwrap();
+        assert!(clipped.crop_top);
+        assert_eq!(clipped.rect.y, 3);
+        assert_eq!(clipped.rect.height, 4);
+
+        // 完全被 Sticky 遮挡的块（10..12）应直接不可见。
+        let hidden = BlockSpan {
+            index: 1,
+            count: 1,
+            key: 4,
+            start: 10,
+            end: 12,
+        };
+        assert!(clip_block(&hidden, visible, visible_start).is_none());
+
+        // 紧邻 Sticky 下方的块（12..16）不应被裁顶，按钮正常显示在 y=3。
+        let below = BlockSpan {
+            index: 2,
+            count: 1,
+            key: 6,
+            start: 12,
+            end: 16,
+        };
+        let shown = clip_block(&below, visible, visible_start).unwrap();
+        assert!(!shown.crop_top);
+        assert_eq!(shown.rect.y, 3);
     }
 }

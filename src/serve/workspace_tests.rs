@@ -658,6 +658,8 @@ fn thinking_cycle_rpc_advances_host_state_and_rejects_client_supplied_levels() {
 #[test]
 fn model_rpc_keeps_keys_write_only_and_supports_profile_lifecycle() {
     let (handle, storage, project) = spawn_serve("model-settings", TestBehavior::Success);
+    let (_, info) = post(handle.addr, TEST_TOKEN, "workbench.info", "{}");
+    assert_eq!(info.unwrap()["suggestions_enabled"], false);
     let request = json!({"name":"web", "protocol":"open_ai_compatible",
         "model":"test-model", "endpoint":"https://example.invalid/v1",
         "request_path":"/chat/completions", "api_key":"fixture"});
@@ -669,6 +671,7 @@ fn model_rpc_keeps_keys_write_only_and_supports_profile_lifecycle() {
             json!({"naming_enabled":false,"suggestions_enabled":true,"profile":"web"}),
         ),
         ("model.utility.get", json!({})),
+        ("workbench.info", json!({})),
         ("model.settings.get", json!({})),
         ("model.profile.get", json!({"name":"web"})),
     ] {
@@ -685,6 +688,9 @@ fn model_rpc_keeps_keys_write_only_and_supports_profile_lifecycle() {
             assert_eq!(value["naming_enabled"], false);
             assert_eq!(value["suggestions_enabled"], true);
             assert_eq!(value["profile"], "web");
+        }
+        if method == "workbench.info" {
+            assert_eq!(value["suggestions_enabled"], true);
         }
     }
     let client =

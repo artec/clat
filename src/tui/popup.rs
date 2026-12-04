@@ -1,5 +1,6 @@
 mod arguments;
 use super::*;
+pub(super) use arguments::edit_preview;
 #[cfg(test)]
 pub(crate) use arguments::tool_argument_lines;
 pub(crate) use arguments::tool_argument_lines_localized;

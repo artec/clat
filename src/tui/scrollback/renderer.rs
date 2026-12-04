@@ -1,6 +1,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+#[cfg(test)]
 use ratatui::text::Line;
 
 use super::layout::HorizontalLayout;
@@ -42,29 +43,6 @@ pub(in crate::tui) fn paint_block(buffer: &mut Buffer, area: Rect, block: &Block
     }
 }
 
-pub(in crate::tui) fn copy_lines(text: &str) -> String {
-    plain_text(&[
-        BlockLine {
-            content: Line::from(""),
-            background: None,
-            bg_start_col: 0,
-            selectable: Selectable::default(),
-        },
-        BlockLine {
-            content: Line::from("┃"),
-            background: None,
-            bg_start_col: 0,
-            selectable: Selectable::None,
-        },
-        BlockLine {
-            content: Line::from(text.to_owned()),
-            background: None,
-            bg_start_col: 0,
-            selectable: Selectable::Spans(0..1),
-        },
-    ])
-}
-
 fn paint_accent(buffer: &mut Buffer, layout: &HorizontalLayout, animated: bool) {
     let style = accent_style(animated);
     for y in layout.accent.y..layout.accent.bottom() {
@@ -74,7 +52,7 @@ fn paint_accent(buffer: &mut Buffer, layout: &HorizontalLayout, animated: bool) 
         if let Some(fg) = style.fg {
             cell.set_fg(fg);
         }
-        cell.set_symbol("┃");
+        cell.set_symbol(super::super::glyphs::accent_bar());
     }
 }
 
@@ -107,45 +85,6 @@ fn paint_line(buffer: &mut Buffer, layout: &HorizontalLayout, y: u16, line: &Blo
         }
     }
     buffer.set_line(layout.content.x, y, &line.content, layout.content.width);
-}
-
-pub(super) fn plain_text(lines: &[BlockLine]) -> String {
-    let mut out = String::new();
-    for line in lines {
-        let Some(text) = selectable_text(line) else {
-            continue;
-        };
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(&text);
-    }
-    out
-}
-
-fn selectable_text(line: &BlockLine) -> Option<String> {
-    match &line.selectable {
-        Selectable::None => None,
-        Selectable::All => Some(line_string(&line.content)),
-        Selectable::Spans(range) => {
-            let text: String = line
-                .content
-                .spans
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| range.contains(index))
-                .map(|(_, span)| span.content.as_ref())
-                .collect();
-            Some(text)
-        }
-    }
-}
-
-fn line_string(line: &Line<'_>) -> String {
-    line.spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect()
 }
 
 pub(super) fn accent_style(animated: bool) -> Style {
@@ -206,9 +145,14 @@ mod tests {
         assert_eq!(accent, body);
         assert_eq!(body, stamp);
         assert_ne!(accent, Color::Reset);
-        let copied = plain_text(&block.lines);
+        let line = &block.lines[0];
+        let copied: String = line.content.spans
+            [line.selectable.range(line.content.spans.len()).unwrap()]
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
         assert_eq!(copied, "hello");
-        assert_eq!(copy_lines("hello"), "hello");
+
         assert!(!copied.contains('┃'));
         assert!(!copied.contains('◆'));
         assert!(!copied.contains('›'));

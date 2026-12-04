@@ -13,12 +13,12 @@ pub(in crate::tui) struct LayoutRects {
     pub pointer: Option<(u16, u16)>,
     pub branch_project: Option<PathBuf>,
     pub branch: Option<String>,
-    pub block_focus: Option<usize>,
+    pub block_focus: Option<u64>,
     pub viewer: Option<super::super::block_viewer::Viewer>,
     pub copy_button: Option<Rect>,
     pub enlarge_button: Option<Rect>,
     pub scrollbar_drag: bool,
-    pub block_hits: Vec<(usize, Rect)>,
+    pub block_hits: Vec<(u64, Rect)>,
     pub scroll_track: Option<ScrollTrack>,
 }
 
@@ -299,24 +299,12 @@ impl App {
                     .style(caption),
             );
         }
-        let hint = if self.input.text().contains('\n') {
-            self.locale.text("tui.composer_multiline")
-        } else {
-            self.locale.text("tui.composer_command_hint")
-        };
-        if self.input_area.width >= 60 {
-            block = block.title_bottom(
-                Line::from(format!(" {hint} "))
-                    .right_aligned()
-                    .style(caption),
-            )
-        }
         block
             .border_type(glyphs::border_type())
             .border_style(Style::default().fg(color))
     }
 
-    fn composer_caption_focused(&self) -> bool {
+    pub(super) fn composer_caption_focused(&self) -> bool {
         self.layout.block_focus.is_none() && self.layout.viewer.is_none()
     }
 }

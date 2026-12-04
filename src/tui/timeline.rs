@@ -158,6 +158,9 @@ impl App {
             self.handle_terminal_escape();
             return true;
         }
+        if self.viewer_active() {
+            return false;
+        }
         if centered_modal {
             return true;
         }

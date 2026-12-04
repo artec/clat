@@ -44,12 +44,14 @@ pub(super) fn offset_for_track_row(
     usize::from(row.min(track_rows.saturating_sub(1))) * max_offset / last
 }
 
+/// 轨道左侧额外 1 列作为宽容抓取区，细窄的 1 列滚动条更容易点中。
 pub(super) fn hit(area: Rect, x: u16, y: u16, content: usize, viewport: usize) -> bool {
-    if content <= viewport || area.height == 0 {
-        return false;
-    }
-    let zone = area.right().saturating_sub(2);
-    x >= zone && x < area.right() && y >= area.y && y < area.bottom()
+    let grab = Rect {
+        x: area.x.saturating_sub(1),
+        width: area.width + (area.x - area.x.saturating_sub(1)),
+        ..area
+    };
+    content > viewport && grab.contains((x, y).into())
 }
 
 pub(super) fn offset_from_row(area: Rect, row: u16, content: usize, viewport: usize) -> usize {
@@ -112,7 +114,7 @@ fn paint_row(buffer: &mut Buffer, at: (u16, u16), row: u16, span: (u32, u32), co
     }
     let from = overlap_start - row_start;
     let covered = overlap_end - overlap_start;
-    let (glyph, fg, bg) = if from == 0 {
+    let (glyph, fg, bg) = if from != 0 || covered == SUBCELL {
         (EIGHTHS[covered as usize], colors.thumb, colors.track)
     } else {
         (
@@ -156,9 +158,10 @@ mod tests {
         assert!(thumb.0 < thumb.1);
         assert!(thumb.1 <= u32::from(track) * SUBCELL);
         assert!(thumb_subs(4, 10, 0, 10).is_none());
-        let area = Rect::new(0, 4, 20, track);
+        let area = Rect::new(19, 4, 1, track);
         assert!(hit(area, 19, 4, content, viewport));
-        assert!(!hit(area, 10, 4, content, viewport));
+        assert!(hit(area, 18, 4, content, viewport));
+        assert!(!hit(area, 17, 4, content, viewport));
         assert!(!hit(area, 19, 4, 4, 10));
         assert_eq!(offset_from_row(area, 4, content, viewport), 0);
         assert_eq!(offset_from_row(area, 13, content, viewport), 70);

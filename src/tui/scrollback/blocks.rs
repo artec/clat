@@ -21,10 +21,10 @@ fn json_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// 截断态保留头 2 行、一行省略、尾 3 行。五行以内原样返回。
-pub(in crate::tui) fn execute_truncation(
-    lines: &[String],
-    hidden: impl Fn(usize) -> String,
-) -> Vec<String> {
+pub(in crate::tui) fn execute_truncation<T: Clone>(
+    lines: &[T],
+    hidden: impl Fn(usize) -> T,
+) -> Vec<T> {
     if lines.len() <= 5 {
         return lines.to_vec();
     }

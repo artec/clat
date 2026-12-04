@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 
 use crate::tui::popup;
 use crate::tui::theme;
@@ -13,9 +13,17 @@ pub(super) struct Viewer {
     text: String,
     scroll: usize,
     raw: bool,
+    markdown: bool,
+    cache: std::cell::RefCell<Option<ViewerRows>>,
     numbers: bool,
     saved: usize,
     viewport: std::cell::Cell<(u16, u16)>,
+}
+
+#[derive(Clone, Debug)]
+struct ViewerRows {
+    key: (u16, bool, bool, theme::ThemeMode, theme::ColorLevel),
+    rows: Vec<Line<'static>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -31,6 +39,8 @@ impl Viewer {
             text: text.into(),
             scroll: 0,
             raw: false,
+            markdown: true,
+            cache: Default::default(),
             numbers: false,
             saved,
             viewport: std::cell::Cell::new((0, 0)),
@@ -41,16 +51,25 @@ impl Viewer {
         self.viewport.set((width, height));
     }
 
+    #[cfg(test)]
     pub(super) fn scroll_offset(&self) -> usize {
         self.scroll
     }
 
     pub(super) fn scroll_by(&mut self, delta: isize) {
+        let limit = self.max_scroll();
+        self.scroll = self.scroll.min(limit);
         if delta < 0 {
             self.scroll = self.scroll.saturating_sub(delta.unsigned_abs());
         } else {
-            self.scroll = self.scroll.saturating_add(delta as usize);
+            self.scroll = self.scroll.saturating_add(delta as usize).min(limit);
         }
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.rows()
+            .len()
+            .saturating_sub(usize::from(self.viewport.get().1).max(1))
     }
 
     pub(super) fn on_key(&mut self, code: KeyCode) -> ViewerEvent {
@@ -66,19 +85,19 @@ impl Viewer {
             }
             KeyCode::Char('c') => ViewerEvent::Copied(self.text.clone()),
             KeyCode::Down | KeyCode::Char('j') => {
-                self.scroll = self.scroll.saturating_add(1);
+                self.scroll_by(1);
                 ViewerEvent::Ignored
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                self.scroll = self.scroll.saturating_sub(1);
+                self.scroll_by(-1);
                 ViewerEvent::Ignored
             }
             KeyCode::PageDown => {
-                self.scroll = self.scroll.saturating_add(8);
+                self.scroll_by(self.viewport.get().1.max(1) as isize);
                 ViewerEvent::Ignored
             }
             KeyCode::PageUp => {
-                self.scroll = self.scroll.saturating_sub(8);
+                self.scroll_by(-(self.viewport.get().1.max(1) as isize));
                 ViewerEvent::Ignored
             }
             KeyCode::Home => {
@@ -86,84 +105,106 @@ impl Viewer {
                 ViewerEvent::Ignored
             }
             KeyCode::End => {
-                self.scroll = usize::MAX;
+                self.scroll = self.max_scroll();
                 ViewerEvent::Ignored
             }
             _ => ViewerEvent::Ignored,
         }
     }
 
-    pub(super) fn visible_lines(&self) -> Vec<String> {
-        let rows = self.display_rows();
+    #[cfg(test)]
+    fn visible_lines(&self) -> Vec<String> {
+        self.page().iter().map(ToString::to_string).collect()
+    }
+
+    fn page(&self) -> Vec<Line<'static>> {
+        let rows = self.rows();
         let height = usize::from(self.viewport.get().1).max(1);
         let start = self.scroll.min(rows.len().saturating_sub(height));
-        rows.into_iter().skip(start).take(height).collect()
+        rows[start..rows.len().min(start + height)].to_vec()
     }
 
-    fn display_rows(&self) -> Vec<String> {
-        let width = usize::from(self.viewport.get().0);
-        let source = self.source_text(width);
-        let logical: Vec<String> = source.split('\n').map(str::to_owned).collect();
-        if width == 0 {
-            return numbered(&logical, self.numbers);
-        }
-        let mut rows = Vec::new();
-        for (index, line) in logical.iter().enumerate() {
-            let shown = if self.numbers {
-                format!("{:>4} {line}", index + 1)
+    fn rows(&self) -> std::cell::Ref<'_, Vec<Line<'static>>> {
+        let key = (
+            self.viewport.get().0,
+            self.raw,
+            self.numbers,
+            theme::current_mode(),
+            theme::level(),
+        );
+        if self
+            .cache
+            .borrow()
+            .as_ref()
+            .is_none_or(|cached| cached.key != key)
+        {
+            let width = usize::from(if key.0 == 0 { 80 } else { key.0 });
+            let source = if self.raw || !self.markdown {
+                self.text
+                    .split('\n')
+                    .map(|line| Line::from(line.to_owned()))
+                    .collect()
             } else {
-                line.clone()
+                super::markdown::render_markdown(&self.text, width)
             };
-            rows.extend(crate::tui::popup::wrap_text(&shown, width.max(1)));
-        }
-        rows
-    }
-
-    fn source_text(&self, width: usize) -> String {
-        if self.raw {
-            return self.text.clone();
-        }
-        let width = if width == 0 { 200 } else { width };
-        rendered_markdown(&self.text, width)
-    }
-}
-
-fn numbered(lines: &[String], numbers: bool) -> Vec<String> {
-    lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| {
-            if numbers {
-                format!("{:>4} {line}", index + 1)
-            } else {
-                line.clone()
+            let mut rows = Vec::new();
+            for (index, mut line) in source.into_iter().enumerate() {
+                if self.numbers {
+                    line.spans.insert(
+                        0,
+                        Span::styled(format!("{:>4} ", index + 1), theme::style(theme::Role::Dim)),
+                    );
+                }
+                rows.extend(wrap_line(line, width));
             }
-        })
-        .collect()
+            self.cache.replace(Some(ViewerRows { key, rows }));
+        }
+        std::cell::Ref::map(self.cache.borrow(), |slot| &slot.as_ref().unwrap().rows)
+    }
 }
 
-fn rendered_markdown(text: &str, width: usize) -> String {
-    super::markdown::render_markdown(text, width)
-        .into_iter()
-        .map(|line| {
-            line.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+fn wrap_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    if line.width() <= width {
+        return vec![line];
+    }
+    let mut result = Vec::new();
+    let mut row = Line::default().style(line.style);
+    let mut column = 0;
+    for span in line.spans {
+        for glyph in span.content.graphemes(true) {
+            if column > 0 && column + glyph.width() > width {
+                result.push(row);
+                row = Line::default().style(line.style);
+                column = 0;
+            }
+            if let Some(last) = row.spans.last_mut().filter(|s| s.style == span.style) {
+                last.content.to_mut().push_str(glyph);
+            } else {
+                row.spans.push(Span::styled(glyph.to_owned(), span.style));
+            }
+            column += glyph.width();
+        }
+    }
+    result.push(row);
+    result
 }
 
 impl super::App {
     pub(super) fn handle_block_chrome_key(&mut self, key: KeyEvent) -> bool {
-        if self.viewer_key(key) {
-            return true;
-        }
         self.block_focus_key(key)
     }
 
-    fn viewer_key(&mut self, key: KeyEvent) -> bool {
+    pub(super) fn viewer_active(&self) -> bool {
+        self.layout.viewer.is_some()
+            && !self.discovery_modal_open()
+            && self.workbench.is_none()
+            && self.language_picker.is_none()
+            && !self.trust_prompt
+    }
+
+    pub(super) fn viewer_key(&mut self, key: KeyEvent) -> bool {
         let Some(viewer) = self.layout.viewer.as_mut() else {
             return false;
         };
@@ -192,6 +233,11 @@ impl super::App {
         let focused = self.layout.block_focus.is_some();
         match key.code {
             KeyCode::Down | KeyCode::Char('j') if alt => self.nudge_block(1),
+            KeyCode::Up
+                if key.modifiers == KeyModifiers::CONTROL && self.input.text().is_empty() =>
+            {
+                self.nudge_block(-1)
+            }
             KeyCode::Up | KeyCode::Char('k') if alt => self.nudge_block(-1),
             KeyCode::Char('j') | KeyCode::Char('k') if focused && key.modifiers.is_empty() => {
                 self.nudge_block(if key.code == KeyCode::Char('j') {
@@ -201,7 +247,11 @@ impl super::App {
                 });
                 true
             }
-            KeyCode::Enter if focused && key.modifiers.is_empty() => {
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('v')
+                if focused
+                    && (key.modifiers.is_empty() && key.code != KeyCode::Char('v')
+                        || alt && key.code == KeyCode::Char('v')) =>
+            {
                 self.open_focused_block();
                 true
             }
@@ -224,10 +274,21 @@ impl super::App {
     fn nudge_block(&mut self, delta: isize) -> bool {
         let width = super::selection::conversation_wrap_width(self.conversation_area).max(1);
         let spans = self.conversation.block_spans(width, self.card_visibility);
-        let next = super::scrollback::next_focus(&spans, self.layout.block_focus, delta);
+        let current = self
+            .layout
+            .block_focus
+            .and_then(|key| spans.iter().position(|s| s.key == key));
+        let next = if spans.is_empty() {
+            None
+        } else {
+            let pos = current.map_or(if delta < 0 { spans.len() - 1 } else { 0 }, |i| {
+                i.saturating_add_signed(delta).min(spans.len() - 1)
+            });
+            Some(spans[pos].key)
+        };
         self.layout.block_focus = next;
         if let Some(index) = next
-            && let Some(span) = spans.iter().find(|span| span.index == index)
+            && let Some(span) = spans.iter().find(|span| span.key == index)
         {
             self.reveal_block(span);
         }
@@ -245,20 +306,35 @@ impl super::App {
         self.conversation_scroll_from_bottom = max_start.saturating_sub(start);
     }
 
+    fn focused_text(&mut self, key: u64) -> Option<String> {
+        let width = super::selection::conversation_wrap_width(self.conversation_area);
+        self.conversation
+            .block_spans(width, self.card_visibility)
+            .iter()
+            .find(|s| s.key == key)
+            .map(|s| self.conversation.span_plain(s))
+    }
+
     pub(super) fn open_focused_block(&mut self) {
         let Some(index) = self.layout.block_focus else {
             return;
         };
         let saved = self.conversation_scroll_from_bottom;
-        let text = self.conversation.block_plain(index);
-        self.layout.viewer = Some(Viewer::open(text, saved));
+        let Some(text) = self.focused_text(index) else {
+            return;
+        };
+        let mut viewer = Viewer::open(text, saved);
+        viewer.markdown = self.conversation.is_markdown_block(index);
+        self.layout.viewer = Some(viewer);
     }
 
     pub(super) fn copy_focused_block(&mut self) {
         let Some(index) = self.layout.block_focus else {
             return;
         };
-        let text = self.conversation.block_plain(index);
+        let Some(text) = self.focused_text(index) else {
+            return;
+        };
         self.copy_block_text(&text);
     }
 
@@ -279,6 +355,8 @@ impl super::App {
             return;
         };
         let rect = viewer_rect(area);
+        self.layout.modal(rect);
+        super::draw_pipeline::reset_cursor();
         let title = self.locale.text("tui.block_viewer_title");
         let hint = self.locale.text("tui.block_viewer_hint");
         let chunks = Layout::default()
@@ -288,13 +366,16 @@ impl super::App {
         frame.render_widget(ratatui::widgets::Clear, rect);
         frame.render_widget(popup::modal_block(title, false), rect);
         fill_viewer_surface(frame, chunks[0]);
-        viewer.note_viewport(chunks[0].width, chunks[0].height);
-        let lines: Vec<Line<'static>> = viewer
-            .visible_lines()
-            .into_iter()
-            .map(|row| Line::from(Span::raw(row)))
-            .collect();
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[0]);
+        viewer.note_viewport(chunks[0].width.saturating_sub(1), chunks[0].height);
+        frame.render_widget(Paragraph::new(viewer.page()), chunks[0]);
+        super::subcell_scrollbar::paint(
+            frame.buffer_mut(),
+            chunks[0],
+            viewer.rows().len(),
+            usize::from(chunks[0].height),
+            viewer.scroll.min(viewer.max_scroll()),
+            false,
+        );
         frame.render_widget(
             Line::from(hint)
                 .centered()
@@ -318,8 +399,12 @@ fn fill_viewer_surface(frame: &mut Frame, area: Rect) {
 }
 
 fn viewer_rect(area: Rect) -> Rect {
-    let width = (area.width * 9 / 10).max(8).min(area.width);
-    let height = (area.height * 9 / 10).max(4).min(area.height);
+    let width = ((u32::from(area.width) * 9 / 10) as u16)
+        .max(8)
+        .min(area.width);
+    let height = ((u32::from(area.height) * 9 / 10) as u16)
+        .max(4)
+        .min(area.height);
     Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + area.height.saturating_sub(height) / 2,
@@ -341,7 +426,7 @@ mod tests {
         assert_eq!(viewer.on_key(KeyCode::Down), ViewerEvent::Ignored);
         assert_eq!(viewer.scroll_offset(), 1);
         assert_eq!(viewer.on_key(KeyCode::PageDown), ViewerEvent::Ignored);
-        assert!(viewer.scroll >= 8);
+        assert_eq!(viewer.scroll, 2);
         let fresh = Viewer::open("alpha\nbeta\ngamma\ndelta", 12);
         fresh.note_viewport(20, 2);
         assert!(fresh.visible_lines().join("\n").contains("alpha"));
@@ -363,6 +448,8 @@ mod tests {
             tail.last().is_some_and(|row| row.contains("TAIL")),
             "{tail:?}"
         );
+        long.on_key(KeyCode::Up);
+        assert_ne!(long.visible_lines(), tail);
         match viewer.on_key(KeyCode::Char('c')) {
             ViewerEvent::Copied(text) => assert_eq!(text, "alpha\nbeta\ngamma\ndelta"),
             other => panic!("expected copy, got {other:?}"),

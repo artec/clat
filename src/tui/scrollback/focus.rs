@@ -4,6 +4,8 @@ use ratatui::layout::Rect;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::tui) struct BlockSpan {
     pub index: usize,
+    pub key: u64,
+    pub count: usize,
     pub start: usize,
     pub end: usize,
 }
@@ -41,36 +43,6 @@ pub(in crate::tui) fn clip_block(
     })
 }
 
-pub(in crate::tui) fn next_focus(
-    spans: &[BlockSpan],
-    current: Option<usize>,
-    delta: isize,
-) -> Option<usize> {
-    if spans.is_empty() {
-        return None;
-    }
-    let Some(current) = current else {
-        let index = if delta < 0 { spans.len() - 1 } else { 0 };
-        return Some(spans[index].index);
-    };
-    if let Some(pos) = spans.iter().position(|span| span.index == current) {
-        let next = (pos as isize + delta).clamp(0, spans.len() as isize - 1) as usize;
-        return Some(spans[next].index);
-    }
-    if delta < 0 {
-        spans
-            .iter()
-            .rev()
-            .find(|span| span.index < current)
-            .map(|span| span.index)
-    } else {
-        spans
-            .iter()
-            .find(|span| span.index > current)
-            .map(|span| span.index)
-    }
-}
-
 pub(in crate::tui) fn reveal_start(
     span_start: usize,
     span_end: usize,
@@ -97,16 +69,22 @@ mod tests {
         let spans = [
             BlockSpan {
                 index: 0,
+                key: 0,
+                count: 1,
                 start: 0,
                 end: 2,
             },
             BlockSpan {
                 index: 2,
+                key: 2,
+                count: 1,
                 start: 3,
                 end: 8,
             },
             BlockSpan {
                 index: 4,
+                key: 4,
+                count: 1,
                 start: 9,
                 end: 15,
             },
@@ -122,6 +100,8 @@ mod tests {
         assert!(!clipped[0].crop_top);
         let above = BlockSpan {
             index: 0,
+            key: 0,
+            count: 1,
             start: 0,
             end: 6,
         };
@@ -130,10 +110,6 @@ mod tests {
         assert!(!partial.crop_bottom);
         assert_eq!(partial.rect.y, content.y);
         assert_eq!(partial.rect.height, 2);
-        assert!(next_focus(&spans, None, 1) == Some(0));
-        assert_eq!(next_focus(&spans, Some(0), 1), Some(2));
-        assert_eq!(next_focus(&spans, Some(1), 1), Some(2));
-        assert_eq!(next_focus(&spans, None, -1), Some(4));
         assert_eq!(reveal_start(0, 4, 10, 5), 0);
         assert_eq!(reveal_start(20, 30, 0, 5), 25);
         assert_eq!(reveal_start(2, 4, 0, 10), 0);

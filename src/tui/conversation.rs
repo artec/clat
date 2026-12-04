@@ -18,7 +18,7 @@ use crate::tui::theme;
 use crate::tui::tool_argument_lines_localized;
 use crate::tui::wrap_text;
 use clat_core::client_ports::presentation::{LocaleContext, UiMessage};
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -92,6 +92,7 @@ pub(crate) enum ConversationItem {
 #[derive(Clone, Debug, Default)]
 struct ItemCache {
     identity: u64,
+    links: Vec<super::osc8::LinkRun>,
     replay_seq: Option<u64>,
     replay_turn: Option<u64>,
     replay_time_ms: Option<i64>,
@@ -135,10 +136,46 @@ pub(crate) enum ToolCardVisibility {
 pub(crate) const MAX_TOOL_OUTPUT_LINES: usize = 6;
 
 impl ConversationModel {
+    #[cfg(test)]
     pub(super) fn block_len(&self) -> usize {
         self.items.len()
     }
 
+    pub(super) fn queue_block_links(
+        &self,
+        span: &super::scrollback::BlockSpan,
+        view: usize,
+        area: ratatui::layout::Rect,
+        skip: usize,
+    ) {
+        super::osc8::queue_item(
+            &self.items[span.index].1.links,
+            span.start,
+            view,
+            area,
+            skip,
+        );
+    }
+
+    pub(super) fn file_target(&self, index: usize) -> Option<&std::path::Path> {
+        let ConversationItem::ToolCard {
+            tool, arguments, ..
+        } = &self.items.get(index)?.0
+        else {
+            return None;
+        };
+        if !matches!(
+            tool.rsplit(":host:").next()?,
+            "read_file" | "edit_file" | "write_file" | "list_files" | "list_dir"
+        ) {
+            return None;
+        }
+        arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty() && !p.chars().any(char::is_control))
+            .map(std::path::Path::new)
+    }
     pub(super) fn block_plain(&self, index: usize) -> String {
         let Some((item, _)) = self.items.get(index) else {
             return String::new();
@@ -157,7 +194,58 @@ impl ConversationModel {
                 ..
             } => tool_block_text(tool, arguments, state),
             ConversationItem::Followups { items, .. } => items.join("\n"),
-            ConversationItem::ProcessNotice { .. } => String::new(),
+            ConversationItem::ProcessNotice { message, .. } => self.locale.render(message),
+        }
+    }
+
+    pub(super) fn is_markdown_block(&self, key: u64) -> bool {
+        key & 1 == 0
+            && self.items.iter().any(|(item, cache)| {
+                cache.identity == key >> 1
+                    && matches!(
+                        item,
+                        ConversationItem::Assistant { .. } | ConversationItem::Compaction { .. }
+                    )
+            })
+    }
+    pub(super) fn span_plain(&self, span: &super::scrollback::BlockSpan) -> String {
+        (span.index..span.index + span.count)
+            .map(|i| self.block_plain(i))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub(super) fn viewport_block(
+        &self,
+        span: Option<&super::scrollback::BlockSpan>,
+        rows: &[Line<'static>],
+    ) -> super::scrollback::BlockOutput {
+        use super::scrollback::{BlockBackground, BlockLine, BlockOutput};
+        let item = span
+            .and_then(|s| self.items.get(s.index))
+            .map(|pair| &pair.0);
+        let background = match item {
+            Some(ConversationItem::User { .. }) => BlockBackground::Elevated,
+            Some(ConversationItem::ToolCard { tool, .. })
+                if tool.rsplit(":host:").next() == Some("run_command") =>
+            {
+                BlockBackground::Sunken
+            }
+            _ => BlockBackground::None,
+        };
+        let lines = rows
+            .iter()
+            .map(|row| BlockLine {
+                selectable: selectable_spans(row, item),
+                content: row.clone(),
+                background: None,
+                bg_start_col: 0,
+            })
+            .collect();
+        BlockOutput {
+            lines,
+            background,
+            ..Default::default()
         }
     }
 
@@ -178,6 +266,18 @@ impl ConversationModel {
             }
             spans.push(super::scrollback::BlockSpan {
                 index: slot_focus_index(slot),
+                key: match slot {
+                    grouping::DisplaySlot::Item { index } => self.items[*index].1.identity << 1,
+                    grouping::DisplaySlot::CollapsedGroup { anchor_id, .. }
+                    | grouping::DisplaySlot::ExpandedGroupHeader { anchor_id, .. } => {
+                        (anchor_id << 1) | 1
+                    }
+                },
+                count: match slot {
+                    grouping::DisplaySlot::Item { .. } => 1,
+                    grouping::DisplaySlot::CollapsedGroup { indices, .. }
+                    | grouping::DisplaySlot::ExpandedGroupHeader { indices, .. } => indices.len(),
+                },
                 start: row,
                 end: row + count,
             });
@@ -212,7 +312,20 @@ fn tool_block_text(tool: &str, arguments: &Value, state: &CardState) -> String {
     match state {
         CardState::Pending => target,
         CardState::Settled { output, .. } => {
-            let body = super::scrollback::plain_ansi(&value_display_text(output));
+            let body = match tool.rsplit(":host:").next().unwrap_or(tool) {
+                "run_command" => super::scrollback::plain_ansi(&command_output(output)),
+                "read_file" => output
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value_display_text(output)),
+                "search" if output["matches"].is_array() => search_rows(output, arguments)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => value_display_text(output),
+            };
             if body.is_empty() {
                 target
             } else {
@@ -985,14 +1098,16 @@ impl ConversationModel {
                         && cache.rendered_day != Some(now.date()))
             };
             if needs {
-                let mut rendered = render_item(
-                    &self.items[index].0,
-                    width,
-                    marker,
-                    self.reasoning_expanded,
-                    self.items[index].1.round_hide_reasoning,
-                    self.locale,
-                );
+                let (mut rendered, links) = super::osc8::capture(|| {
+                    render_item(
+                        &self.items[index].0,
+                        width,
+                        marker,
+                        self.reasoning_expanded,
+                        self.items[index].1.round_hide_reasoning,
+                        self.locale,
+                    )
+                });
                 if matches!(self.items[index].0, ConversationItem::User { .. }) {
                     timestamp::append(
                         &mut rendered,
@@ -1014,6 +1129,7 @@ impl ConversationModel {
                     rendered.push(header.line(self.locale));
                 }
                 let (_, cache) = &mut self.items[index];
+                cache.links = links;
                 cache.lines = rendered;
                 cache.width = Some(width);
                 cache.marker = marker;
@@ -1378,38 +1494,60 @@ fn copy_transcript_columns(
     from: usize,
     to: usize,
 ) -> String {
-    let tool = item.and_then(|item| match item {
-        ConversationItem::ToolCard { tool, .. } => tool.rsplit(":host:").next(),
-        _ => None,
-    });
-    let user = matches!(item, Some(ConversationItem::User { .. }));
-    let gutter = line.spans.first().filter(|span| {
-        tool == Some("edit_file")
-            && span.style == theme::style(theme::Role::DiffGutter)
-            && span.content.chars().all(|c| c.is_ascii_digit() || c == ' ')
-            && line
-                .spans
-                .get(1)
-                .is_some_and(|s| matches!(s.content.as_ref(), "- " | "+ " | "  "))
-    });
-    let decoration = gutter.or_else(|| {
-        line.spans
-            .first()
-            .filter(|s| tool.is_some() && s.content == super::glyphs::choose("◆", "♦"))
-    });
-    let start = decoration.map_or(0, Span::width);
-    let text: String = line
-        .spans
+    let selected = selectable_spans(line, item);
+    let Some(range) = selected.range(line.spans.len()) else {
+        return String::new();
+    };
+    let start = line.spans[..range.start].iter().map(Span::width).sum();
+    let text: String = line.spans[range]
         .iter()
-        .skip(usize::from(decoration.is_some()))
-        .take_while(|s| !(user && s.style == timestamp::style()))
-        .map(|s| s.content.as_ref())
+        .map(|span| span.content.as_ref())
         .collect();
     super::slice_by_columns(
         text.trim_end(),
         from.saturating_sub(start),
         to.saturating_sub(start),
     )
+}
+
+fn selectable_spans(
+    line: &Line<'_>,
+    item: Option<&ConversationItem>,
+) -> super::scrollback::Selectable {
+    use super::scrollback::Selectable;
+    let tool = item.and_then(|item| match item {
+        ConversationItem::ToolCard { tool, .. } => tool.rsplit(":host:").next(),
+        _ => None,
+    });
+    let user = matches!(item, Some(ConversationItem::User { .. }));
+    let gutter = line.spans.first().filter(|span| {
+        matches!(tool, Some("edit_file" | "read_file" | "search"))
+            && span.style == theme::style(theme::Role::DiffGutter)
+            && span.content.chars().all(|c| c.is_ascii_digit() || c == ' ')
+            && (tool != Some("edit_file")
+                || line
+                    .spans
+                    .get(1)
+                    .is_some_and(|s| matches!(s.content.as_ref(), "- " | "+ " | "  ")))
+    });
+    let decoration = gutter.or_else(|| {
+        line.spans
+            .first()
+            .filter(|s| tool.is_some() && s.content == super::glyphs::choose("◆", "♦"))
+    });
+    let start = usize::from(decoration.is_some());
+    let end = line
+        .spans
+        .iter()
+        .position(|s| user && s.style == timestamp::style())
+        .unwrap_or(line.spans.len());
+    if start >= end {
+        Selectable::None
+    } else if start == 0 && end == line.spans.len() {
+        Selectable::All
+    } else {
+        Selectable::Spans(start..end)
+    }
 }
 
 fn item_rows<'a>(
@@ -1791,9 +1929,19 @@ fn render_tool_card_localized(
 ) -> Vec<Line<'static>> {
     let mut lines = vec![tool_heading(tool, state, locale)];
     push_tool_target(lines.first_mut(), tool, arguments);
-    if let Some(argument_lines) = tool_argument_lines_localized(tool, arguments, width, locale) {
-        lines.extend(argument_lines);
+    let canonical = tool.rsplit(":host:").next().unwrap_or(tool);
+    let preview = if canonical == "run_command" && arguments["command"].is_string() {
+        None
+    } else if tool.rsplit(":host:").next() == Some("edit_file") {
+        arguments
+            .as_object()
+            .and_then(|args| super::popup::edit_preview(args, width, locale, false))
     } else {
+        tool_argument_lines_localized(tool, arguments, width, locale)
+    };
+    if let Some(argument_lines) = preview {
+        lines.extend(argument_lines);
+    } else if super::scrollback::tool_target(tool, &arguments.to_string()).is_none() {
         // 未知工具：参数 JSON 兜底（dim）。
         lines.push(Line::from(Span::styled(
             serde_json::to_string_pretty(arguments).unwrap_or_default(),
@@ -1823,7 +1971,7 @@ fn render_tool_card_localized(
                     theme::style(theme::Role::Error),
                 )));
             } else {
-                push_settled_text(&mut lines, tool, output, locale);
+                push_settled_text(&mut lines, tool, output, arguments);
             }
         }
         CardState::Denied { reason } => {
@@ -1850,21 +1998,103 @@ fn push_tool_target(line: Option<&mut Line<'static>>, tool: &str, arguments: &Va
     ));
 }
 
-fn push_settled_text(
-    lines: &mut Vec<Line<'static>>,
-    tool: &str,
-    output: &Value,
-    _locale: LocaleContext,
-) {
-    if tool != "run_command" {
-        let text = super::scrollback::plain_ansi(&value_display_text(output));
-        lines.push(Line::from(vec![
-            Span::styled("✓", theme::style(theme::Role::Success)),
-            Span::styled(format!(" {text}"), theme::style(theme::Role::Dim)),
-        ]));
-        return;
+fn command_output(output: &Value) -> String {
+    if !["stdout", "stderr", "pty"]
+        .iter()
+        .any(|key| output[*key].is_string())
+    {
+        return value_display_text(output);
     }
-    lines.extend(super::scrollback::ansi_lines(&value_display_text(output)));
+    let mut result = String::new();
+    for text in ["stdout", "stderr", "pty"]
+        .iter()
+        .filter_map(|key| output[*key].as_str())
+        .filter(|s| !s.is_empty())
+    {
+        if !result.is_empty() && !result.ends_with('\n') {
+            result.push('\n');
+        }
+        result.push_str(text);
+    }
+    result
+}
+
+fn search_rows(output: &Value, args: &Value) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    let mut last = None;
+    let query = args["query"].as_str().filter(|s| !s.is_empty());
+    for found in output["matches"].as_array().into_iter().flatten() {
+        let path = found["path"].as_str();
+        if path != last
+            && let Some(path) = path
+        {
+            rows.push(Line::styled(
+                super::diff::visible_text(path),
+                Style::default().fg(theme::current().path),
+            ));
+            last = Some(path);
+        }
+        let Some(text) = found["text"].as_str() else {
+            continue;
+        };
+        let text = super::diff::visible_text(text);
+        let mut spans = vec![Span::styled(
+            format!("{} ", found["line"].as_u64().unwrap_or(1)),
+            theme::style(theme::Role::DiffGutter),
+        )];
+        let mut cursor = 0;
+        if let Some(query) = query {
+            for (index, matched) in text.match_indices(query) {
+                spans.push(Span::raw(text[cursor..index].to_owned()));
+                spans.push(Span::styled(
+                    matched.to_owned(),
+                    Style::default()
+                        .fg(theme::current().fuzzy_accent)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                cursor = index + matched.len();
+            }
+        }
+        spans.push(Span::raw(text[cursor..].to_owned()));
+        rows.push(Line::from(spans));
+    }
+    rows
+}
+
+fn push_settled_text(lines: &mut Vec<Line<'static>>, tool: &str, output: &Value, args: &Value) {
+    match tool.rsplit(":host:").next().unwrap_or(tool) {
+        "run_command" => lines.extend(super::scrollback::ansi_lines(&command_output(output))),
+        "search" if output["matches"].is_array() => lines.extend(search_rows(output, args)),
+        "read_file" if output["content"].is_string() => {
+            let lang = args["path"]
+                .as_str()
+                .and_then(|p| std::path::Path::new(p).extension())
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("");
+            let mut engine = super::syntax::SyntectHighlighter::new(lang);
+            let first = output["start_line"].as_u64().unwrap_or(1);
+            for (i, row) in output["content"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .enumerate()
+            {
+                let mut spans = vec![Span::styled(
+                    format!("{:>3} ", first.saturating_add(i as u64)),
+                    theme::style(theme::Role::DiffGutter),
+                )];
+                spans.extend(engine.paint(&super::diff::visible_text(row)));
+                lines.push(Line::from(spans));
+            }
+        }
+        _ => {
+            let text = super::scrollback::plain_ansi(&value_display_text(output));
+            lines.push(Line::from(vec![
+                Span::styled("✓", theme::style(theme::Role::Success)),
+                Span::styled(format!(" {text}"), theme::style(theme::Role::Dim)),
+            ]));
+        }
+    }
 }
 
 fn value_display_text(value: &Value) -> String {
@@ -1912,7 +2142,7 @@ pub(super) fn extract_last_code_block(markdown: &str) -> Option<String> {
 }
 
 fn fold_cached_card(tool: &str, cache: &ItemCache, locale: LocaleContext) -> Vec<Line<'static>> {
-    if tool == "run_command" {
+    if tool.rsplit(":host:").next() == Some("run_command") {
         return fold_command_card(&cache.lines, locale);
     }
     let budget = MAX_TOOL_OUTPUT_LINES;
@@ -1940,14 +2170,12 @@ fn fold_command_card(lines: &[Line<'static>], locale: LocaleContext) -> Vec<Line
         return lines.to_vec();
     }
     let mut rows = vec![lines[0].clone()];
-    rows.extend(fold_with_marker(
-        body,
-        2,
-        3,
-        locale,
-        "tui.exec_lines_hidden",
-        body.len() - 5,
-    ));
+    rows.extend(super::scrollback::execute_truncation(body, |count| {
+        Line::styled(
+            locale.render(&UiMessage::new("tui.exec_lines_hidden").arg("count", count.to_string())),
+            theme::style(theme::Role::Dim),
+        )
+    }));
     rows
 }
 
@@ -3089,6 +3317,43 @@ mod tests {
     }
 
     #[test]
+    fn native_file_and_search_results_render_content_and_preserve_copy() {
+        let mut model = super::ConversationModel::new();
+        model.open_tool_card(
+            "read".into(),
+            "read_file".into(),
+            serde_json::json!({"path":"src/a.rs","max_bytes":42}),
+        );
+        model.settle_tool_card(
+            "read",
+            CardState::Settled {
+                output: serde_json::json!({"content":"let x = 1;\nlet y = 2;","start_line":23}),
+                is_error: false,
+            },
+        );
+        let lines = model.visible_lines(0, 64, 80, ToolCardVisibility::Expanded);
+        assert!(lines.iter().any(|l| l.to_string() == " 23 let x = 1;"));
+        assert_eq!(model.block_plain(0), "src/a.rs\nlet x = 1;\nlet y = 2;");
+        let mut search = super::ConversationModel::new();
+        search.open_tool_card(
+            "search".into(),
+            "search".into(),
+            serde_json::json!({"query":"needle"}),
+        );
+        search.settle_tool_card("search",CardState::Settled{output:serde_json::json!({"matches":[{"path":"a.rs","line":3,"text":"first needle"},{"path":"a.rs","line":4,"text":"next needle"}]}),is_error:false});
+        let rows = search.visible_lines(0, 64, 80, ToolCardVisibility::Expanded);
+        assert_eq!(rows.iter().filter(|r| r.to_string() == "a.rs").count(), 1);
+        let hit = rows
+            .iter()
+            .position(|r| r.to_string() == "4 next needle")
+            .unwrap();
+        assert_eq!(
+            search.row_selection_text(hit, 80, ToolCardVisibility::Expanded, 0, usize::MAX),
+            "next needle"
+        );
+    }
+
+    #[test]
     fn collapsed_command_hides_the_middle_while_plain_text_keeps_it() {
         use crate::{ModelEvent, RunEvent};
         let mut model = super::ConversationModel::new();
@@ -3113,7 +3378,7 @@ mod tests {
         model.settle_tool_card(
             "call-cmd",
             super::CardState::Settled {
-                output: serde_json::Value::String(output),
+                output: serde_json::json!({"stdout":output,"stderr":"native-stderr","exit_code":0}),
                 is_error: false,
             },
         );
@@ -3164,6 +3429,10 @@ mod tests {
             .map(|line| line.to_string())
             .collect::<Vec<_>>()
             .join("\n");
+        assert!(
+            folded_text.contains("unique-middle-1") && folded_text.contains("native-stderr"),
+            "{folded_text}"
+        );
         assert!(full_text.contains("unique-middle-4"), "{full_text}");
         let plain = model.block_plain(0);
         assert!(plain.contains("echo probe"), "{plain}");

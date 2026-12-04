@@ -32,7 +32,17 @@ pub(in crate::tui) struct BlockLine {
     pub selectable: Selectable,
 }
 
-#[derive(Clone, Debug)]
+impl Selectable {
+    pub(in crate::tui) fn range(&self, len: usize) -> Option<Range<usize>> {
+        match self {
+            Self::All => Some(0..len),
+            Self::Spans(r) => Some(r.clone()),
+            Self::None => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub(in crate::tui) struct BlockOutput {
     pub lines: Vec<BlockLine>,
     pub accent: Option<AccentStyle>,

@@ -49,12 +49,8 @@ fn content_rect(area: Rect) -> Rect {
     )
 }
 
-/// 会话文本的折行宽度：inner（边框内 `width - 2`）再为右侧滚动条列
-/// 预留 1 列——行尾宽字符（CJK/emoji 占 2 列）的字形不得铺进滚动条
-/// 列（ratatui diff 的 `to_skip` 会吞掉被字形覆盖的滚动条符号补发，
-/// 用户实测：纯 ASCII 行不遮挡，被遮挡的行必含非英文字符）。渲染与
-/// 选区复制必须共用本函数——复制旁路宽度会让拷出的行与显示的折行
-/// 错位（2026-08-19 审计发现的回归）。
+/// 会话文本的折行宽度，与块渲染共用右侧一列留白。渲染与
+/// 选区复制必须共用本函数，才能让选区里的折行和屏幕一致。
 pub(super) fn conversation_wrap_width(area: Rect) -> usize {
     area.width.saturating_sub(1).max(1) as usize
 }

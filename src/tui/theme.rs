@@ -245,7 +245,26 @@ pub(crate) fn blend(low: Color, high: Color, amount: f64) -> Color {
     )
 }
 
-/// 输入框标题与底边提示：聚焦时更清晰，焦点离开后退到 0.40。
+/// Carries a per-item link through span wrapping. The caller extracts this
+/// transient style before caching or rendering any terminal cell.
+pub(super) fn tag_link_span(style: Style, index: usize) -> Style {
+    style.underline_color(Color::Rgb(
+        (index >> 16) as u8,
+        (index >> 8) as u8,
+        index as u8,
+    ))
+}
+
+pub(super) fn link_span_tag(style: Style) -> Option<usize> {
+    match style.underline_color {
+        Some(Color::Rgb(r, g, b)) => {
+            Some((usize::from(r) << 16) | (usize::from(g) << 8) | usize::from(b))
+        }
+        _ => None,
+    }
+}
+
+/// 输入框标题与底边提示随焦点变化。
 pub(crate) fn chrome_caption(focused: bool) -> Style {
     let palette = current();
     if palette.is_bandless() {

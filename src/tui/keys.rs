@@ -309,7 +309,7 @@ impl App {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
             Event::Mouse(mouse) if self.chrome_mouse(mouse) => {}
-            Event::Paste(_) if self.theme_picker.is_some() => {}
+            Event::Paste(_) if self.theme_picker.is_some() || self.layout.viewer.is_some() => {}
             Event::Paste(text) => self.handle_paste(&text),
             // 帮助弹窗模态期间吞掉鼠标：后面无可选内容，避免选区高亮
             // 盖住对话框边框（同确权门的做法）。
@@ -376,6 +376,9 @@ impl App {
 
     fn handle_key(&mut self, key: KeyEvent) {
         if self.language_key(key) {
+            return;
+        }
+        if self.viewer_active() && self.viewer_key(key) {
             return;
         }
         // Preserve priority: global presentation/copy-exit, trust, selection,
@@ -1213,7 +1216,8 @@ impl App {
         if self.press_scrollbar(x, y) {
             return true;
         }
-        self.press_block_body(x, y)
+        let rail = self.press_block_body(x, y);
+        rail && x < self.conversation_area.x
     }
 
     fn press_block_buttons(&mut self, x: u16, y: u16) -> bool {
@@ -1255,7 +1259,7 @@ impl App {
             .layout
             .block_hits
             .iter()
-            .find(|(_, rect)| rect.contains(point))
+            .find(|(_, rect)| rect.contains(point) && (x < self.conversation_area.x || y == rect.y))
             .map(|(index, _)| *index)
         else {
             return false;
