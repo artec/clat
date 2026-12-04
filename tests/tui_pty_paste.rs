@@ -191,8 +191,9 @@ fn real_pty_bracketed_paste_keeps_paragraphs_on_separate_rows() {
     // 1) 等真实信任门渲染，按真实按键 'y' 授权。
     wait_for(&session, "Trust this project?", BOOT_WAIT, "trust prompt");
     pty_send(session.master, b"y");
-    // 2) 等确权挂载完成、Message 输入框出现。
-    wait_for(&session, "Message", BOOT_WAIT, "composer ready");
+    // 2) 等确权挂载完成、输入框下边框的权限档出现。
+    // 欢迎语会被光标定位拆开，不能当连续字节来等。
+    wait_for(&session, "Project Write", BOOT_WAIT, "composer ready");
 
     // 3) 终端粘贴字节（xterm/Terminal.app 在 bracketed paste 中把换行
     //    发为 \r）：三段文本 + 一个空行。

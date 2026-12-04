@@ -1,7 +1,7 @@
 use super::*;
 
 impl App {
-    pub(super) fn prepare_transcript_layout(&mut self, width: u16) {
+    pub(super) fn prepare_transcript_layout(&mut self) {
         self.layout.timeline.clear();
         self.layout.sticky = Rect::default();
         if self.conversation.is_empty() {
@@ -15,17 +15,6 @@ impl App {
                 self.appearance.compact,
                 super::layout_v2::frame_rows(),
             ));
-        if self.appearance.timeline
-            && width >= 72
-            && self
-                .conversation_area
-                .height
-                .saturating_sub(self.conversation_indicator_rows() as u16)
-                >= 5
-            && self.conversation.turn_anchors(self.card_visibility).len() > 1
-        {
-            self.conversation_area.width = self.conversation_area.width.saturating_sub(2);
-        }
     }
     pub(super) fn draw_navigation(&mut self, frame: &mut Frame, body: Rect, start: usize) -> u16 {
         if !self.appearance.timeline && !self.appearance.sticky {
@@ -43,7 +32,7 @@ impl App {
             && body.height >= 5
             && anchors.len() > 1
         {
-            self.draw_ticks(frame, body, active, &anchors);
+            self.draw_ticks(frame, start, active, &anchors);
         }
         let (row, prompt) = &anchors[active];
         if self.appearance.sticky
@@ -85,63 +74,46 @@ impl App {
     fn draw_ticks(
         &mut self,
         frame: &mut Frame,
-        body: Rect,
+        start: usize,
         active: usize,
         anchors: &[(usize, String)],
     ) {
-        let rail = Rect::new(self.conversation_area.right(), body.y, 2, body.height);
-        let room = usize::from(rail.height - 2);
-        let first = active
-            .saturating_sub(room / 2)
-            .min(anchors.len().saturating_sub(room));
-        let mut marks = vec![(0, active.saturating_sub(1), glyphs::choose("▴", "▲"))];
-        for (i, _) in anchors.iter().enumerate().skip(first).take(room) {
-            marks.push((
-                1 + (i - first) as u16,
-                i,
-                if i == active {
-                    glyphs::choose("━━", "══")
-                } else {
-                    " ─"
-                },
-            ));
-        }
-        marks.push((
-            rail.height - 1,
-            (active + 1).min(anchors.len() - 1),
-            glyphs::choose("▾", "▼"),
-        ));
-        for (dy, i, mark) in marks {
-            let hit = Rect::new(rail.x, rail.y + dy, 2, 1);
+        use super::subcell_scrollbar::{SUBCELL, thumb_subs};
+
+        let Some(track) = self.layout.scroll_track else {
+            return;
+        };
+        let rail = track.area;
+        let Some((thumb_start, thumb_end)) = thumb_subs(
+            track.total as u32,
+            track.visible as u32,
+            start as u32,
+            u32::from(rail.height),
+        ) else {
+            return;
+        };
+        let thumb_rows = thumb_start / SUBCELL..thumb_end.div_ceil(SUBCELL);
+        let max_start = track.total - track.visible;
+        let mut last_row = None;
+        for (i, (anchor, _)) in anchors.iter().enumerate() {
+            let row = (*anchor).min(max_start) * usize::from(rail.height - 1) / max_start;
+            if last_row == Some(row) || thumb_rows.contains(&(row as u32)) {
+                continue;
+            }
+            last_row = Some(row);
+            let hit = Rect::new(rail.x, rail.y + row as u16, rail.width, 1);
             let hover = self
                 .layout
                 .pointer
-                .is_some_and(|(x, y)| hit.contains((x, y).into()));
-            let p = theme::current();
-            frame.render_widget(
-                Span::styled(
-                    if hover && mark == " ─" {
-                        "──"
-                    } else {
-                        mark
-                    },
-                    if dy == 0 || dy == rail.height - 1 {
-                        if i != active {
-                            p.dim()
-                        } else {
-                            Style::default().fg(p.gray_dim)
-                        }
-                    } else if i == active {
-                        Style::default()
-                            .fg(p.accent_brand)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(if hover { p.text_primary } else { p.gray_dim })
-                    },
-                ),
-                hit,
-            );
-            self.layout.timeline.push((hit, anchors[i].0));
+                .is_some_and(|point| hit.contains(point.into()));
+            let palette = theme::current();
+            let style = if hover || i == active {
+                Style::default().fg(palette.accent_brand)
+            } else {
+                palette.dim()
+            };
+            frame.render_widget(Span::styled(glyphs::choose("·", "."), style), hit);
+            self.layout.timeline.push((hit, *anchor));
         }
     }
     pub(super) fn chrome_mouse(&mut self, mouse: MouseEvent) -> bool {
@@ -185,11 +157,15 @@ impl App {
         let target = if self.layout.sticky.contains(point.into()) {
             Some(self.layout.sticky_row)
         } else {
-            self.layout
+            let marker = self
+                .layout
                 .timeline
                 .iter()
-                .find(|(r, _)| r.contains(point.into()))
-                .map(|(_, row)| *row)
+                .find(|(r, _)| r.contains(point.into()));
+            if marker.is_some() {
+                self.layout.scrollbar_drag = true;
+            }
+            marker.map(|(_, row)| *row)
         };
         if let Some(row) = target {
             self.conversation_scroll_from_bottom = self

@@ -89,6 +89,17 @@ fn composer_rounded_border_embeds_session_title_and_status_badges() {
         bottom.contains("fixture-model") && bottom.contains("Project Write"),
         "{bottom}"
     );
+    let marker = glyphs::prompt_arrow().chars().next().unwrap().to_string();
+    assert_eq!(
+        b[(r.x + 1, r.y + 1)].symbol(),
+        " ",
+        "{marker} sits one column in"
+    );
+    assert_eq!(b[(r.x + 2, r.y + 1)].symbol(), marker);
+    assert_eq!(b[(r.right() - 2, r.y)].symbol(), "─");
+    assert_eq!(b[(r.right() - 2, r.bottom() - 1)].symbol(), "─");
+    assert_ne!(b[(r.right() - 3, r.y)].symbol(), "─");
+    assert_ne!(b[(r.right() - 3, r.bottom() - 1)].symbol(), "─");
 }
 
 #[test]
@@ -308,29 +319,25 @@ fn sticky_header_pins_active_turn_and_yields_to_next_turn() {
 }
 
 #[test]
-fn timeline_rail_windows_turns_and_jumps_on_click() {
+fn timeline_marks_share_the_scrollbar_and_jump_on_click() {
     let narrow = rounds("appearance-narrow-rail", 5, 60);
     assert!(narrow.app.layout.timeline.is_empty());
     for count in [5, 30] {
         let mut h = rounds("appearance-rail", count, 100);
-        let anchors = h.app.conversation.turn_anchors(h.app.card_visibility);
-        assert_eq!(anchors.len(), count);
-        scroll_to(&mut h, anchors[2].0 + 1);
-        let marks = h.app.layout.timeline.clone();
-        let tick = marks[1..marks.len() - 1]
+        let track = h.app.layout.scroll_track.expect("scrollbar with timeline");
+        let (tick, target) = h
+            .app
+            .layout
+            .timeline
             .iter()
-            .find(|(_, row)| *row == anchors[2].0)
-            .unwrap()
-            .0;
+            .copied()
+            .find(|(_, row)| *row > 0 && *row < track.total - track.visible)
+            .expect("visible timeline marker");
+        assert_eq!(tick.x, track.area.x);
         click(&mut h, tick);
         h.draw();
-        assert_eq!(h.app.conversation_start, anchors[2].0);
-        for (index, target) in [(0, 1), (marks.len() - 1, 2)] {
-            let button = h.app.layout.timeline[index].0;
-            click(&mut h, button);
-            h.draw();
-            assert_eq!(h.app.conversation_start, anchors[target].0);
-        }
+        assert_eq!(h.app.conversation_start, target);
+        assert!(h.app.layout.scrollbar_drag);
     }
 }
 

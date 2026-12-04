@@ -41,10 +41,11 @@ impl TextSelection {
 
 /// 组件边框内的内容区域。
 fn content_rect(area: Rect) -> Rect {
+    let inset = 1 + COMPOSER_PAD;
     Rect::new(
-        area.x + 1,
+        area.x + inset,
         area.y + 1,
-        area.width.saturating_sub(2),
+        area.width.saturating_sub(inset.saturating_mul(2)),
         area.height.saturating_sub(2),
     )
 }

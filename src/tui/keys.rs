@@ -329,7 +329,8 @@ impl App {
     /// None 表示可以无限挂起等待下一条消息。
     pub(super) fn next_repaint_deadline(&self) -> Option<Instant> {
         let now = Instant::now();
-        let mut deadline = self.status_until.filter(|until| *until > now);
+        // 到期后仍须唤醒一次，防止截止时刻落在绘制与等待之间。
+        let mut deadline = self.status_until;
         if let Some(at) = self.acp_deadline() {
             deadline = Some(deadline.map_or(at, |current| current.min(at)));
         }

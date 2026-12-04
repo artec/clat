@@ -242,8 +242,7 @@ impl App {
         // The title already carries the host connection marker. Keep the
         // resident status as the project directory and use this only as a
         // transient connection notice.
-        app.status = UiMessage::new("tui.native_connecting").english();
-        app.status_presentation = Some(Box::new(UiMessage::new("tui.native_connecting")));
+        app.flash_message(UiMessage::new("tui.native_connecting"));
         Ok(app)
     }
 
@@ -1066,7 +1065,7 @@ impl App {
             HostEvent::Run(event) => {
                 if let RunEvent::RunStarted { message, .. } = &event {
                     self.running = true;
-                    // CONT-1（C1）：新 run 开工即清上一 run 的常驻终态。
+                    // 新 run 开工即清上一 run 的终态记录。
                     self.terminal_status = None;
                     self.terminal_presentation = None;
                     // CF8（r4）：本地 run 序号推进——此后发起的取消请
@@ -1389,9 +1388,8 @@ impl App {
 
     /// CONT-1（C1/C2）：attached 腿的 settled 交代。completed/cancelled 时
     /// 经既有 `workflow.details` RPC 读 todo 投影：存在未完成项 → 转录
-    /// 诚实交代行（RunCompleted ≠ 业务目标已核验）+ 常驻终态带未完成数；
-    /// 读不到投影或无未完成项 → 常驻终态不带待办注记，不编造。failed 的
-    /// 原因已由 settled_outcome_notice 进转录，这里只设常驻终态。
+    /// 诚实交代行（RunCompleted ≠ 业务目标已核验），终态提示带未完成数。
+    /// 有实际投影才附待办注记。失败原因由 settled_outcome_notice 写入转录。
     fn apply_settled_accounting(&mut self, outcome_type: String) {
         let todos = match outcome_type.as_str() {
             "completed" | "cancelled" => self.native.as_ref().and_then(|native| {

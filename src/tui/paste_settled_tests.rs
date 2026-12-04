@@ -579,6 +579,9 @@ fn late_replayed_settlement_cannot_override_active_run() {
         harness.app.running,
         "a late replay of an already-settled prompt must not end the active run"
     );
+    // 顶栏、输入框和快捷键栏的留白占掉几行，80x24 会把更早的终态卡卷出视口。
+    harness.terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 48))
+        .expect("taller terminal");
     let projection = harness.draw_projection();
     let failure_cards = projection
         .lines()

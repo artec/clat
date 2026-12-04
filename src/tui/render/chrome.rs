@@ -267,13 +267,38 @@ impl App {
         ]
     }
     pub(in crate::tui) fn composer_chrome(&self, mut block: Block<'static>) -> Block<'static> {
+        let color = self.composer_border_color();
+        let caption = theme::chrome_caption(self.composer_caption_focused());
+        if let Some(title) = &self.session_title {
+            let shown =
+                truncate_display_width(title, self.input_area.width.saturating_sub(12) as usize);
+            block = block.title_top(
+                self.composer_edge_caption(Line::from(format!(" {shown} ")).style(caption)),
+            );
+        }
+        block
+            .padding(Padding::new(COMPOSER_PAD, COMPOSER_PAD, 0, 0))
+            .border_type(glyphs::border_type())
+            .border_style(Style::default().fg(color))
+    }
+
+    /// 右边框前留一列横线，使上下边框里的文字和 `❯` 的左边距一样，不贴角。
+    pub(super) fn composer_edge_caption(&self, mut line: Line<'static>) -> Line<'static> {
+        line.spans.push(Span::styled(
+            "─",
+            Style::default().fg(self.composer_border_color()),
+        ));
+        line.right_aligned()
+    }
+
+    fn composer_border_color(&self) -> ratatui::style::Color {
         let p = theme::current();
         let plan = self
             .application
             .as_ref()
             .is_some_and(|a| a.plan_mode_active())
             || self.native_plan_active();
-        let color = if plan {
+        if plan {
             p.accent_plan
         } else if self.current_permission_mode() == PermissionMode::FullAccess {
             p.accent_warning
@@ -288,20 +313,7 @@ impl App {
             p.prompt_border
         } else {
             p.prompt_border_active
-        };
-        let caption = theme::chrome_caption(self.composer_caption_focused());
-        if let Some(title) = &self.session_title {
-            let shown =
-                truncate_display_width(title, self.input_area.width.saturating_sub(12) as usize);
-            block = block.title_top(
-                Line::from(format!(" {shown} "))
-                    .right_aligned()
-                    .style(caption),
-            );
         }
-        block
-            .border_type(glyphs::border_type())
-            .border_style(Style::default().fg(color))
     }
 
     pub(super) fn composer_caption_focused(&self) -> bool {
@@ -379,21 +391,11 @@ impl App {
         let fraction = (used as f64 / total.max(1) as f64).clamp(0.0, 1.0);
         let mut spans = Vec::new();
 
-        let mut remaining = budget.saturating_sub(context.width());
         if !prefix.is_empty() {
-            remaining = remaining.saturating_sub(prefix.width() + 3);
             spans.push(Span::raw(prefix));
             spans.push(Span::styled(" · ", theme::style(theme::Role::Faint)));
         }
         let color = context_color(fraction);
-        if remaining >= 9 {
-            let n = (fraction * 8.0).round() as usize;
-            spans.push(Span::styled("█".repeat(n), Style::default().fg(color)));
-            spans.push(Span::styled(
-                format!("{} ", "░".repeat(8 - n)),
-                theme::style(theme::Role::Faint),
-            ));
-        }
         spans.push(Span::styled(context.clone(), Style::default().fg(color)));
         Line::from(spans)
     }

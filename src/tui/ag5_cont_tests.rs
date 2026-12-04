@@ -1,7 +1,6 @@
 //! AG-DOGFOOD-5（CONT-1）TUI 终态可信测试。
 //!
-//! C1：run 真实终态在状态栏常驻（瞬时提示过期后不再回落成平静的项目
-//! 目录），新 run 开工才清空——「4 秒提示消失」不得独自抹掉终态。
+//! C1：底栏限时显示真实终态，下一次 run 开工时清空终态记录。
 //! C2：`RunCompleted` 只说明本次 Run 终止；存在可观察的未完成待办时，
 //! 转录必须给出诚实交代（未完成数 + 未核验声明），不凭模型自述宣称任务
 //! 完成，也不引入自动完成评分。
@@ -72,12 +71,12 @@ fn drain_until_idle(harness: &mut Harness, events: &std::sync::mpsc::Receiver<Ui
 
 /// C1+C2（J1 TUI 腿）：带未尽工作的 Run 完成后——
 /// 1. 转录出现诚实交代行（2/4 未完成、not verified）；
-/// 2. 状态栏终态常驻且带未完成注记与续办提示；
-/// 3. 模拟瞬时提示过期后，状态栏仍显示终态而非项目目录；
+/// 2. 状态栏终态提示带未完成注记与续办提示；
+/// 3. 模拟提示过期后，底栏恢复快捷键；
 /// 4. 用户明确续办（"continue"）后新 run 清空旧终态，收口后终态无未完
 ///    成注记（全部完成时不编造未尽项）。
 #[test]
-fn ag5_completed_run_with_open_todos_gets_honest_accounting_and_persistent_terminal_status() {
+fn ag5_completed_run_with_open_todos_keeps_accounting_and_restores_shortcuts() {
     let (mut harness, events) = harness_with_script(
         "ag5-cont-joint",
         TestBehavior::Scripted(Arc::new(Ag5JointScript::new())),
@@ -117,7 +116,7 @@ fn ag5_completed_run_with_open_todos_gets_honest_accounting_and_persistent_termi
         "the controllable tool failure must stay visible as a humanized failed card with identifier: {projection}"
     );
 
-    // C1：终态常驻状态栏。
+    // C1：终态记录保留真实结果，底栏限时提示。
     let terminal = harness
         .app
         .terminal_status
@@ -132,12 +131,19 @@ fn ag5_completed_run_with_open_todos_gets_honest_accounting_and_persistent_termi
         "next step must be an explicit user decision: {terminal}"
     );
 
-    // C1 判别点：瞬时提示过期后回落到终态，而不是项目目录。
+    // 截止时刻已过也会触发重绘，底栏随后恢复快捷键。
     harness.app.status_until = Some(Instant::now() - Duration::from_secs(1));
-    let transient = harness.draw_projection();
     assert!(
-        transient.contains("todos unfinished"),
-        "expired transient hints must fall back to the terminal status, not the directory: {transient}"
+        harness
+            .app
+            .next_repaint_deadline()
+            .is_some_and(|deadline| deadline <= Instant::now())
+    );
+    let expired = harness.draw_projection();
+    let footer = expired.lines().rev().take(2).collect::<Vec<_>>().join("\n");
+    assert!(
+        footer.contains("^P") && !footer.contains("todos unfinished"),
+        "expired terminal status must restore the shortcut bar: {footer}"
     );
 
     // C3：用户明确续办 → 新 run 清空旧终态；收口后无未尽项注记。
@@ -163,7 +169,7 @@ fn ag5_completed_run_with_open_todos_gets_honest_accounting_and_persistent_termi
     );
 }
 
-/// 负控（C2/J2）：普通完成且无待办时不编造交代行；终态仍常驻。
+/// 负控（C2/J2）：普通完成且无待办时不编造交代行。
 #[test]
 fn ag5_plain_completed_run_keeps_terminal_status_without_fabricated_accounting() {
     let (mut harness, events) = harness_with_script("ag5-cont-plain", TestBehavior::Success);
@@ -185,7 +191,7 @@ fn ag5_plain_completed_run_keeps_terminal_status_without_fabricated_accounting()
     );
 }
 
-/// C1：失败终态同款常驻（原因同文本），且与工具失败可区分。
+/// C1：失败终态保留原因，且与工具失败可区分。
 #[test]
 fn ag5_failed_run_keeps_failure_reason_in_terminal_status() {
     let (mut harness, events) = harness_with_script("ag5-cont-failure", TestBehavior::Failure);

@@ -3931,11 +3931,11 @@ fn session_title_narrow_cjk_snapshot() {
     let projection = harness.draw_projection();
     let border = projection
         .lines()
-        .find(|line| line.contains("Message") && line.contains('中'))
+        .find(|line| line.contains('中') && line.contains('…'))
         .unwrap_or_else(|| {
             panic!(
-                "the CJK title overflowed and overwrote the Conversation label; \
-             the header truncation must be display-width aware"
+                "the CJK title overflowed the composer border without an ellipsis; \
+             truncation must be display-width aware\n{projection}"
             )
         });
     assert!(
@@ -6399,13 +6399,13 @@ fn suggestion_shortcut_is_only_advertised_in_an_eligible_composer() {
                 .map(|x| buffer[(x, y)].symbol())
                 .collect::<String>()
         };
-        (row(app.input_area.y), row(buffer.area.bottom() - 1))
+        (row(app.input_area.y), row(app.input_area.bottom() + 1))
     };
     load_policy(app, false);
     assert!(!paint(app).1.contains("Ctrl+G"));
     load_policy(app, true);
     let (border, shortcuts) = paint(app);
-    assert!(shortcuts.contains("Ctrl+G"));
+    assert!(shortcuts.contains("Ctrl+G"), "{shortcuts}");
     assert!(!border.contains("Ctrl+G"));
 
     app.layout.block_focus = Some(0);
@@ -6421,6 +6421,7 @@ fn suggestion_shortcut_is_only_advertised_in_an_eligible_composer() {
 #[test]
 fn scrollbar_uses_the_content_track_and_buttons_win() {
     let mut harness = Harness::trusted("scroll-track", 80, 24);
+    harness.app.appearance.timeline = false;
     for index in 0..40 {
         harness.app.conversation.push_user(format!("row {index}"));
     }

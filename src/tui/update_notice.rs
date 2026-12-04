@@ -170,7 +170,7 @@ mod tests {
         harness.app.session_id = None;
         let lines = render_lines(&mut harness.app, 100, 24);
         let composer_top = &lines[harness.app.input_area.y as usize];
-        assert!(composer_top.contains("· Ctrl+U 升级"));
+        assert!(composer_top.contains("Ctrl+U 升级"), "{composer_top}");
     }
 
     #[test]

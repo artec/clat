@@ -2,6 +2,13 @@ use super::*;
 mod ask;
 pub(super) mod chrome;
 
+/// 边框左右各 1 列，再加上 [`COMPOSER_PAD`]，然后去掉行首 `❯ `。
+fn composer_text_columns(width: u16) -> usize {
+    width
+        .saturating_sub(2 + COMPOSER_PAD * 2 + INPUT_MARKER_WIDTH as u16)
+        .max(1) as usize
+}
+
 /// 计算输入框视口顶部滚动行，确保光标行始终可见且不越界。
 pub(super) fn composer_viewport_scroll(
     total_rows: usize,
@@ -327,11 +334,7 @@ impl App {
     /// 输入框文本的可用宽度：内容区宽减去行首前缀（`❯ ` / 两个空格）。
     /// 换行、光标定位与鼠标选区映射统一使用该宽度。
     pub(super) fn input_text_width(&self) -> usize {
-        self.input_area
-            .width
-            .saturating_sub(2)
-            .saturating_sub(INPUT_MARKER_WIDTH as u16)
-            .max(1) as usize
+        composer_text_columns(self.input_area.width)
     }
 
     fn screen_layout(&self, area: Rect) -> super::layout_v2::ScreenLayout {
@@ -388,7 +391,7 @@ impl App {
         let screen = self.screen_layout(area);
         let dock_active = self.inline_dock_active();
         self.conversation_area = screen.scrollback;
-        self.prepare_transcript_layout(area.width);
+        self.prepare_transcript_layout();
         self.assign_dock_or_input(screen, dock_active);
         self.sync_find_anchor();
         self.draw_header(frame, screen.top);
@@ -503,10 +506,7 @@ impl App {
     }
 
     fn sync_input_scroll(&mut self, area: Rect) {
-        let width = area
-            .width
-            .saturating_sub(2 + INPUT_MARKER_WIDTH as u16)
-            .max(1) as usize;
+        let width = composer_text_columns(area.width);
         let total = self.input.line_count(width);
         let body = self.composer_body_rows(area);
         let (cursor_row, _) = self.input.cursor_position(width);
@@ -517,11 +517,7 @@ impl App {
         // The input box grows with the number of wrapped lines, up to
         // eight content rows, Claude Code style. 行首箭头前缀占 2 列，
         // 换行宽度随之收窄。
-        let input_width = area
-            .width
-            .saturating_sub(2)
-            .saturating_sub(INPUT_MARKER_WIDTH as u16)
-            .max(1) as usize;
+        let input_width = composer_text_columns(area.width);
         (self.input.line_count(input_width)
             + 2
             + self.composer_rail_rows()
@@ -581,7 +577,11 @@ impl App {
                     .saturating_sub(self.input_scroll)
                     .min(body_rows.saturating_sub(1));
                 let attachment_offset = self.composer_rail_rows();
-                let cursor_x = self.input_area.x + 1 + INPUT_MARKER_WIDTH as u16 + column as u16;
+                let cursor_x = self.input_area.x
+                    + 1
+                    + COMPOSER_PAD
+                    + INPUT_MARKER_WIDTH as u16
+                    + column as u16;
                 let cursor_y = self.input_area.y + 1 + (visible_row + attachment_offset) as u16;
                 frame.set_cursor_position((cursor_x, cursor_y));
                 super::draw_pipeline::note_cursor(cursor_x, cursor_y);
@@ -1241,7 +1241,12 @@ impl App {
             .block_spans(inner_width, self.card_visibility);
         self.paint_viewport(frame, content_area, start, &visible_lines, &spans);
         self.paint_rails(frame, content_area, start);
-        self.paint_scrollbar(frame, content_area, total, start);
+        if !self.viewer_active() {
+            self.paint_scrollbar(frame, content_area, total, start);
+        } else {
+            self.layout.scroll_track = None;
+            self.layout.scrollbar_drag = false;
+        }
         let pinned = self.draw_navigation(frame, content_area, start);
         self.paint_block_chrome(frame, content_area, start, pinned, &spans);
         if !self.discovery_modal_open()
@@ -1500,7 +1505,7 @@ impl App {
             }
         }
         if !metadata.spans.is_empty() {
-            block = block.title_bottom(metadata.right_aligned());
+            block = block.title_bottom(self.composer_edge_caption(metadata));
         }
         self.composer_chrome(block)
     }
@@ -1615,10 +1620,7 @@ impl App {
     }
 
     pub(super) fn draw_input(&self, frame: &mut Frame, area: Rect) {
-        let width = area
-            .width
-            .saturating_sub(2 + INPUT_MARKER_WIDTH as u16)
-            .max(1) as usize;
+        let width = composer_text_columns(area.width);
         let mut lines = self.composer_lines(area, width);
         let preview = self.suggestion_lines(width);
         if !preview.is_empty() {
@@ -1751,7 +1753,9 @@ impl App {
     }
 
     fn status_left(&self, width: usize) -> Line<'static> {
-        if self.status != self.default_status {
+        if self.loading.is_some()
+            || (self.status_until.is_some() && self.status != self.default_status)
+        {
             let mut line = Line::from(self.status.clone());
             if let Some(summary) = self.next_turn_summary() {
                 line.spans.push(Span::raw(format!(" · {summary}")));

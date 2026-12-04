@@ -128,14 +128,15 @@ const CONVERSATION_HISTORY_PAGE_MESSAGES: usize = 50;
 /// 输入框行首前缀（首行 `❯ `，续行两个空格）的显示宽度。文本换行、
 /// 光标定位与鼠标选区映射统一扣除该宽度，保持三者坐标一致。
 const INPUT_MARKER_WIDTH: usize = 2;
+/// 输入框边框内侧留白，左右各一列。与 Grok 输入框的 `block_pad_left/right = 2`
+/// 一致：边框占 1 列，再留 1 列，`❯` 和上下边框文字都不会贴边。
+const COMPOSER_PAD: u16 = 1;
 
 /// 思考动画的帧间隔：thinking 期间后台按时刻唤醒主循环换帧。
 const SPINNER_FRAME: Duration = Duration::from_millis(80);
 
-/// 瞬时提示（copied N chars、model switched 等）在状态栏停留的时长，
-/// 到期回落为默认的当前目录显示——与 Claude Code 等终端工具一致：
-/// 提示是瞬态的，目录才是常驻信息。
-const STATUS_TTL: Duration = Duration::from_secs(4);
+/// 瞬时提示在底栏停留的时长，到期恢复情境快捷键。
+const STATUS_TTL: Duration = Duration::from_secs(5);
 
 /// Frontend-owned copy of a native steering draft until the core confirms its
 /// durable claim with `SteeringApplied`. The core queue intentionally drops
@@ -491,9 +492,8 @@ struct App {
     status_presentation: Option<Box<UiMessage>>,
     /// 瞬时提示的过期时刻；None 表示当前 status 即常驻内容。
     status_until: Option<Instant>,
-    /// CONT-1（C1）：最近一次 run 的真实终态文本。run 结束后常驻状态栏
-    /// （瞬时提示过期后回落到这里而不是项目目录），直到下一次 run 开工
-    /// 才清空——「4 秒提示消失」不再独自把已完成/失败/取消抹回平静目录。
+    /// 最近一次 run 的真实终态，保留到下一次 run 开工。
+    /// 底栏仅在提示有效期内显示这条结果。
     terminal_status: Option<String>,
     terminal_presentation: Option<Box<UiMessage>>,
     editor: Option<ModelEditor>,
@@ -2343,22 +2343,26 @@ mod tests {
     #[test]
     fn mouse_coordinates_map_into_content_and_clamp_when_dragged_out() {
         let area = Rect::new(10, 20, 12, 6);
-        // 内容区为 (11,21) 起 10x4
+        // 边框再加一列内边距：内容区为 (12,21) 起 8x4。
         assert_eq!(
-            content_pos(area, 12, 22),
+            content_pos(area, 13, 22),
             Some(SelectionPos { row: 1, col: 1 })
         );
-        // 边框和外部不算内容区
-        assert_eq!(content_pos(area, 10, 22), None);
-        assert_eq!(content_pos(area, 11, 20), None);
-        // 拖出边界时钳制到内容区（内容 10x4，行数上限 8）
         assert_eq!(
-            clamped_pos(area, 8, 12, 22),
+            content_pos(area, 12, 22),
+            Some(SelectionPos { row: 1, col: 0 })
+        );
+        // 边框、内边距和外部都不算正文。
+        assert_eq!(content_pos(area, 10, 22), None);
+        assert_eq!(content_pos(area, 11, 22), None);
+        assert_eq!(content_pos(area, 12, 20), None);
+        assert_eq!(
+            clamped_pos(area, 8, 13, 22),
             SelectionPos { row: 1, col: 1 }
         );
         assert_eq!(
             clamped_pos(area, 8, 100, 100),
-            SelectionPos { row: 7, col: 10 }
+            SelectionPos { row: 7, col: 8 }
         );
     }
 

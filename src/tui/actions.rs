@@ -98,8 +98,7 @@ impl App {
         true
     }
 
-    /// 写入一条瞬时提示：显示 `STATUS_TTL` 后自动回落到常驻状态
-    /// （当前目录）。
+    /// 写入一条瞬时提示，`STATUS_TTL` 后释放底栏。
     pub(super) fn flash_message(&mut self, message: UiMessage) {
         self.flash_status(message);
     }
@@ -112,23 +111,17 @@ impl App {
         self.status_presentation = message.presentation;
         self.status_until = Some(Instant::now() + STATUS_TTL);
     }
-    /// CONT-1（C1）：记录 run 的真实终态为常驻状态。瞬时提示过期后回落
-    /// 到这里而不是项目目录，直到下一次 run 开工清空——终态不再随 4 秒
-    /// 提示一起消失，也不把任何仍在执行的 run 改称完成/失败。
+    /// 保留 run 的真实终态，同时把它作为限时提示显示。
     pub(super) fn set_terminal_status(
         &mut self,
         message: impl Into<clat_core::client_ports::presentation::PresentedText>,
     ) {
         let message = message.into();
-        let text = message.render(self.locale);
         self.terminal_presentation = message.presentation.clone();
-        self.status_presentation = message.presentation;
-        self.terminal_status = Some(text.clone());
-        self.status = text;
-        self.status_until = None;
+        self.flash_status(message);
+        self.terminal_status = Some(self.status.clone());
     }
-    /// draw 前调用：瞬时提示到期后回落为常驻状态。回落优先级：run 终态
-    /// （若有）> 默认常驻（当前目录）。
+    /// draw 前调用：释放过期提示，恢复底栏的常规内容。
     pub(super) fn expire_status(&mut self) {
         if status_expired(self.status_until, Instant::now()) {
             self.status = self

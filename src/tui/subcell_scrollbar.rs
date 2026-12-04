@@ -5,7 +5,7 @@ use ratatui::style::Style;
 
 use crate::tui::theme;
 
-const SUBCELL: u32 = 8;
+pub(super) const SUBCELL: u32 = 8;
 const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 pub(super) fn thumb_subs(

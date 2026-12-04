@@ -295,18 +295,23 @@ The main screen has three surfaces:
   mark. A blank row separates it from the transcript.
 - **Conversation** — durable user and assistant messages, tool activity, and a
   sub-cell scrollbar at the terminal's right edge, outside the transcript.
-  Drag the scrollbar to scroll. Streaming responses use
-  an animated marker. `Alt+↑` / `Alt+↓` (or `Alt+j` / `Alt+k`) focuses a
-  block; the focused block shows `[⧉]` and `[↗]`. Enter or `[↗]` opens the
-  block viewer (raw text, line numbers, copy). `c` or `[⧉]` copies the block
-  text. Markdown links and file targets on tool cards use OSC 8 hyperlinks; relative targets resolve against the project directory. Fenced
-  code uses editor syntax colors.
+  Drag the bar, or the column just to its left, to scroll. When enabled, the
+  turn timeline adds clickable dots to the same track. Streaming responses
+  use an animated marker. `Alt+↑` / `Alt+↓` (or `Alt+j` / `Alt+k`) focuses a
+  block; while one is focused, `j` / `k` move to the next or previous block.
+  The focused block shows `[⧉]` and `[↗]`, and a hovered button is highlighted.
+  Enter, Space, `Alt+V`, or `[↗]` opens the block viewer. Assistant and
+  compaction blocks render as Markdown there; `r` shows the source, and other
+  blocks open as source text. `n` toggles line numbers. The viewer has its own
+  scrollbar. `c` or `[⧉]` copies the source text. Markdown links and file
+  targets on tool cards use OSC 8 hyperlinks; relative targets resolve against
+  the project directory. Fenced code uses editor syntax colors.
 - **Message input** — Unicode-aware editing, multiline input, queued steering,
   and attachment chips. The model name, thinking effort, and active permission
   mode appear on the lower right border.
-- **Shortcuts** — a short, context-sensitive key list. A transient status
-  replaces it until it expires. The right side still shows real wallet, cache,
-  or context usage when that data exists.
+- **Shortcuts** — a short, context-sensitive key list. Status notices,
+  including run results, occupy this space for five seconds. The right side
+  shows wallet, cache, and numeric context usage as available.
 
 ### Keyboard
 
@@ -334,10 +339,13 @@ The main screen has three surfaces:
 | `Ctrl+F` | find original user/agent body text in the loaded conversation window (query limit 256 characters); while a permission or question dock is open, toggle centered fullscreen review |
 | `Ctrl+G` (also `Alt+S`) | request one manual prompt suggestion when the utility policy allows it |
 | `Alt+↑` / `Alt+↓`, `Alt+j` / `Alt+k` | focus the next or previous conversation block |
+| `j` / `k` (block focused) | move to the next or previous block |
+| `Ctrl+↑` (empty composer) | focus the previous conversation block |
 | `Enter`, `Space`, or `Alt+V` (block focused) | open the focused block in the block viewer |
-| `c` (block focused) | copy the focused block |
+| `c` (block focused) | copy the focused block's source text |
 | `Esc` (block focused or viewer open) | return focus to the composer; closing the viewer restores the transcript scroll position |
-| `r` / `n` (block viewer) | toggle source text / line numbers; use the wheel or page keys to scroll |
+| `r` / `n` (block viewer) | toggle source text / line numbers |
+| `j` / `k`, `↑` / `↓`, `PageUp` / `PageDown`, `Home` / `End` (block viewer) | scroll one line, one page, or to the top or bottom; drag the viewer's own scrollbar. `c` copies the source text |
 | `Alt+E` | edit the current composer draft in `$VISUAL` / `$EDITOR` (also `/editor`) |
 | `Alt+X` | expand a folded long-paste chip (`[Pasted #N · M lines]`) at the cursor back into editable text |
 | `Ctrl+U` | when the composer has text, delete to the start of the current line; when the composer is empty, idle, with no modal dialog open and a newer stable release is shown, exit the TUI and run the signed upgrade in the same terminal process |
@@ -348,6 +356,10 @@ The main screen has three surfaces:
 | `Cmd+X` / `Ctrl+Shift+X` | cut the input selection |
 | `Esc` | while a run is active: cancel it in the default host-attached TUI, or in `clat standalone` first recall the newest queued steering (if cancelled before any output, tool call, approval or question starts, the just-submitted prompt is returned to the composer without overwriting newer draft text); when idle, clear input |
 | `Ctrl+C` | copy an active selection; otherwise quit |
+
+While a block is focused, any other unmodified character clears that focus and
+is typed into the composer. Inside the block viewer, Ctrl and Alt chords are
+ignored; Esc closes the viewer.
 
 Input history is the **current session's committed prompts** in both standalone
 and attached (default host) mode. In host mode an accepted `prompt.send`
@@ -489,7 +501,9 @@ CLAT Night or CLAT Day for dark or light terminals, or Terminal to retain the
 terminal's own background. Tokyo Night, Rosé Pine and Oscura require truecolor.
 You can also select a theme directly, for example `/theme tokyo-night`. The
 terminal saves theme and compact-layout choices alongside your language in
-`~/.clat/ui/terminal.json`. `CLAT_TUI_THEME` overrides the saved startup choice.
+`~/.clat/ui/terminal.json`. A frame of 20 rows or fewer also uses the compact
+layout for that frame only; the saved preference stays unchanged, and a frame
+that has not been measured does not force compact. `CLAT_TUI_THEME` overrides the saved startup choice.
 With `NO_COLOR` set, emphasis uses text attributes. Auto also uses a bounded
 OSC 11 background probe and the terminal's `COLORFGBG` when available.
 
@@ -514,8 +528,9 @@ folder name when the session has none. The title is cleared when the TUI exits.
 
 The composer shows the session title and model or mode badges in its border.
 During a turn, click the stop control above the composer to invoke Esc. Scroll
-up in a long conversation to pin its current question. Click the pinned
-question or a turn on the right-hand timeline to jump to its beginning.
+up in a long conversation to pin its current question. Block buttons stay
+below that pinned row, so they do not take its clicks. Click the pinned
+question or a timeline dot on the scrollbar to jump to the start of a turn.
 Ctrl+P includes actions for themes, compact layout and the timeline.
 
 Long drafts beyond 14 visible lines scroll inside the composer viewport while
@@ -531,9 +546,11 @@ human-interaction cards stay visible; click any group or card (or press
 `Alt+O`) to expand or collapse it in place without jumping the viewport.
 Streaming assistant Markdown withholds incomplete trailing block prefixes and
 heals unclosed inline markers on the active tail line to prevent flicker, then
-renders exact standard Markdown once settled. `edit_file` permission previews
-and the read-only Git detail view (`F6`) render colored unified diffs with
-aligned line-number gutters, and TUI frames use DEC 2026 synchronized output to
+renders exact standard Markdown once settled. An `edit_file` permission review
+shows both complete arguments: the full old text, then the full new text, each
+with syntax colors and a line-number gutter. Settled edit cards and the
+read-only Git detail view (`F6`) render colored unified diffs with aligned
+line-number gutters. TUI frames use DEC 2026 synchronized output to
 reduce flicker on supporting terminals.
 
 `/vision-probe` (VP-1) is the only capability probe CLAT runs, and it never
@@ -925,7 +942,7 @@ Only the user-facing command/Application control plane can write it
 Lists show up to 64 entries with 1 KiB UTF-8 content previews and explicit
 omission markers; `show <id>` displays the full record. `/goal` (or `show`) and
 `/sub` (or `status`) use the same dialog family. Use arrow keys or PgUp/PgDn to
-scroll and Esc to close. Operation confirmations keep the four-second status
+scroll and Esc to close. Operation confirmations use the five-second status
 flash. With `clat exec --command`, these content queries print to stdout;
 the PWA presents them as multiline text notices.
 
@@ -1402,8 +1419,12 @@ Each write may idle for at most 15 seconds and the full response is capped at
 Assistant Markdown supports fenced code, inline code, emphasis, headings,
 lists, blockquotes, links, and horizontal rules. Unsupported syntax degrades
 to plain text; model output is never interpreted as terminal control input.
-Tool cards stay visually secondary: their status heading and successful output
-text are dim, only the successful checkmark is green, and failures remain red.
+Generic successful tool cards stay visually secondary: the status heading and
+output text are dim, only the checkmark is green, and failures remain red.
+Settled `read_file` rows use a line-number gutter and the same syntax colors
+as fenced code, chosen from the file extension. Settled `search` matches use a
+line-number gutter and highlight the query. `run_command` keeps ANSI colors
+from the command output.
 
 CLAT plays a focus-aware notification when an unattended run finishes or a
 permission/question dialog needs attention. This covers standalone, DSH, and
@@ -2049,8 +2070,12 @@ are off by default. In Web/Desktop, use the add menu to request one next-message
 hint when the policy, session and idle state allow it. In the TUI,
 press **Ctrl+G** (Control, not Command, on macOS) or enter `/suggest`.
 This shortcut does not require configuring Option as Meta in the terminal;
-**Alt+S** remains a compatible alias. The shortcuts row shows **Ctrl+G** when
-an idle composer can request a suggestion. The composer border shows the
+**Alt+S** remains a compatible alias. The shortcuts row shows **Ctrl+G** only
+for an eligible idle composer: suggestions are enabled, the utility model is
+available, the session is not DSH, no block is focused, the viewer and
+workbench are closed, and no suggestion is already pending or ready. In the
+attached TUI the host connection must also be up. The three-line preview is
+hidden when the terminal is 16 rows or shorter. The composer border shows the
 generating or ready state. **Ctrl+Y** adopts the preview. The hint is a
 preview only: it is never submitted or written to the session journal until you
 adopt it and send it as a normal prompt. In the TUI, **Esc** ignores it without

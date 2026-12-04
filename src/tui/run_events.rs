@@ -166,8 +166,7 @@ impl App {
                 self.conversation_scroll_from_bottom = 0;
                 self.run_handle = Some(started.handle);
                 self.running = true;
-                // CONT-1（C1）：新 run 开工即清上一 run 的常驻终态——旧
-                // 终态不得把新 run 的执行期误标成已完成/已失败。
+                // 新 run 开工即清上一 run 的终态记录。
                 self.terminal_status = None;
                 self.terminal_presentation = None;
                 if exit_after_start && let Some(handle) = &self.run_handle {
@@ -486,7 +485,7 @@ impl App {
         }
     }
 
-    /// CONT-1（C1/C2）：以真实终态设置常驻状态栏；存在可观察的未完成
+    /// 以真实终态设置底栏提示；存在可观察的未完成
     /// 待办时追加转录交代行（未完成数 + 未核验声明 + 续办提示），读不
     /// 到工作事实或全部完成时不编造。
     fn settle_run_terminal_status(&mut self, done: &crate::ApplicationRunDone) {
@@ -623,7 +622,7 @@ impl App {
                     }
                 }
                 self.settle_run_output(&done, was_user_cancel);
-                // CONT-1（C1/C2）：run 真实终态常驻状态栏 + 未完工作诚实
+                // run 真实终态提示 + 未完工作诚实
                 // 交代（RunCompleted ≠ 业务目标已核验完成）。
                 self.settle_run_terminal_status(&done);
             }
@@ -661,8 +660,7 @@ impl App {
                 self.conversation.push_turn_end_message(
                     UiMessage::new("tui.turn_error").arg("detail", failure.error.to_string()),
                 );
-                // CONT-1（C1）：失败原因常驻状态栏（同文本），不随 4 秒
-                // 提示消失；转录终态行与 RUNERR-1 词汇同源。
+                // 底栏限时提示失败原因，转录保留真实终态。
                 self.set_terminal_status(
                     UiMessage::new("tui.run_failed_status")
                         .arg("value1", (failure.turns).to_string())
