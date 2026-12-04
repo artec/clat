@@ -37,16 +37,16 @@ impl ConversationModel {
     ) -> Option<Span<'static>> {
         let p = theme::current();
         let grouping::DisplaySlot::Item { index } = slot else {
-            return Some(Span::styled(
-                glyphs::choose("❙", "|"),
-                Style::default().fg(p.gray_bright),
-            ));
+            return Some(Span::styled(glyphs::choose("❙", "|"), p.muted()));
         };
         let (item, cache) = &self.items[*index];
         let (color, animated) = match item {
             ConversationItem::User { .. } => {
+                if cache.round_header.is_some() && offset + 1 == cache.lines.len() {
+                    return None;
+                }
                 return Some(Span::styled(
-                    glyphs::accent_bar(),
+                    format!("{} ", glyphs::accent_bar()),
                     Style::default().bg(p.bg_light).fg(p.accent_user),
                 ));
             }
@@ -63,26 +63,30 @@ impl ConversationModel {
                 ..
             } if !text.trim().is_empty() && !cache.round_hide_reasoning => {
                 let line = cache.lines.get(offset)?;
-                if offset != 0 && !line.spans.first().is_some_and(|s| s.content == "  │ ") {
+                if offset != 0
+                    && !line.spans.first().is_some_and(|s| {
+                        s.content.is_empty() && s.style == theme::style(theme::Role::ThinkingGlyph)
+                    })
+                {
                     return None;
                 }
                 (p.accent_thinking, *reasoning_running)
             }
             _ => return None,
         };
-        let color = if animated {
-            theme::blend(
-                p.bg_base,
-                color,
-                0.6 + 0.4
-                    * ((tick as f64 * 0.15 + offset as f64 / 16.0) * std::f64::consts::TAU).cos(),
-            )
+        let wave =
+            0.6 + 0.4 * ((tick as f64 * 0.15 + offset as f64 / 16.0) * std::f64::consts::TAU).cos();
+        let style = if !animated {
+            Style::default().fg(color)
+        } else if p.is_bandless() {
+            Style::default().fg(color).add_modifier(if wave >= 0.6 {
+                Modifier::BOLD
+            } else {
+                Modifier::DIM
+            })
         } else {
-            color
+            Style::default().fg(theme::blend(p.bg_base, color, wave))
         };
-        Some(Span::styled(
-            glyphs::accent_bar(),
-            Style::default().fg(color),
-        ))
+        Some(Span::styled(format!("{} ", glyphs::accent_bar()), style))
     }
 }

@@ -1190,11 +1190,23 @@ impl ConversationModel {
     }
 
     /// 内容行纯文本（选区复制路径，G4：无行尾装饰）。
+    #[cfg(test)]
     pub(crate) fn row_plain_text(
         &mut self,
         row: usize,
         width: usize,
         visibility: ToolCardVisibility,
+    ) -> String {
+        self.row_selection_text(row, width, visibility, 0, usize::MAX)
+    }
+
+    pub(crate) fn row_selection_text(
+        &mut self,
+        row: usize,
+        width: usize,
+        visibility: ToolCardVisibility,
+        from: usize,
+        to: usize,
     ) -> String {
         self.ensure_rendered(width);
         if self.is_empty() {
@@ -1212,12 +1224,13 @@ impl ConversationModel {
             );
             for line in rows.as_slice() {
                 if current == row {
-                    let text: String = line
-                        .spans
-                        .iter()
-                        .map(|span| span.content.as_ref())
-                        .collect();
-                    return text.trim_end().to_owned();
+                    // Only numbered diff rows created by the tool preview have this
+                    // distinct gutter/sign pair. Keep column offsets in screen space.
+                    let item = match slot {
+                        grouping::DisplaySlot::Item { index } => Some(&self.items[*index].0),
+                        _ => None,
+                    };
+                    return copy_transcript_columns(line, item, from, to);
                 }
                 current += 1;
             }
@@ -1238,7 +1251,7 @@ impl ConversationModel {
                         .iter()
                         .map(|span| span.content.as_ref())
                         .collect();
-                    return text.trim_end().to_owned();
+                    return super::slice_by_columns(text.trim_end(), from, to);
                 }
                 current += 1;
             }
@@ -1268,6 +1281,46 @@ impl Rows<'_> {
             Self::Owned(lines) => lines,
         }
     }
+}
+
+fn copy_transcript_columns(
+    line: &Line<'_>,
+    item: Option<&ConversationItem>,
+    from: usize,
+    to: usize,
+) -> String {
+    let tool = item.and_then(|item| match item {
+        ConversationItem::ToolCard { tool, .. } => tool.rsplit(":host:").next(),
+        _ => None,
+    });
+    let user = matches!(item, Some(ConversationItem::User { .. }));
+    let gutter = line.spans.first().filter(|span| {
+        tool == Some("edit_file")
+            && span.style == theme::style(theme::Role::DiffGutter)
+            && span.content.chars().all(|c| c.is_ascii_digit() || c == ' ')
+            && line
+                .spans
+                .get(1)
+                .is_some_and(|s| matches!(s.content.as_ref(), "- " | "+ " | "  "))
+    });
+    let decoration = gutter.or_else(|| {
+        line.spans
+            .first()
+            .filter(|s| tool.is_some() && s.content == super::glyphs::choose("◆", "♦"))
+    });
+    let start = decoration.map_or(0, Span::width);
+    let text: String = line
+        .spans
+        .iter()
+        .skip(usize::from(decoration.is_some()))
+        .take_while(|s| !(user && s.style == timestamp::style()))
+        .map(|s| s.content.as_ref())
+        .collect();
+    super::slice_by_columns(
+        text.trim_end(),
+        from.saturating_sub(start),
+        to.saturating_sub(start),
+    )
 }
 
 fn item_rows<'a>(
@@ -1606,6 +1659,40 @@ fn render_tool_card(
 ) -> Vec<Line<'static>> {
     render_tool_card_localized(tool, arguments, state, width, LocaleContext::default())
 }
+fn tool_heading(tool: &str, state: &CardState, locale: LocaleContext) -> Line<'static> {
+    let role = match state {
+        CardState::Denied { .. } | CardState::Settled { is_error: true, .. } => theme::Role::Error,
+        CardState::Settled { .. } => theme::Role::Dim,
+        CardState::Pending => theme::Role::Dim,
+    };
+    let glyph = super::glyphs::choose("◆", "♦");
+    let heading = locale.render(
+        &UiMessage::new("tui.tool_heading")
+            .arg("glyph", glyph)
+            .arg_message("tool", super::localization::workflow_tool_name(tool)),
+    );
+    let style = theme::style(role);
+    let mut line = Line::from(vec![
+        Span::styled(glyph, style),
+        Span::styled(heading.trim_start_matches(glyph).to_owned(), style),
+    ]);
+    match state {
+        CardState::Settled {
+            is_error: false, ..
+        } => line.spans.push(Span::styled(
+            super::glyphs::choose(" ✓", " √"),
+            theme::style(theme::Role::Success),
+        )),
+        CardState::Denied { .. } | CardState::Settled { is_error: true, .. } => {
+            line.spans.push(Span::styled(
+                super::glyphs::choose(" ✗", " x"),
+                theme::style(theme::Role::Error),
+            ))
+        }
+        CardState::Pending => {}
+    }
+    line
+}
 fn render_tool_card_localized(
     tool: &str,
     arguments: &Value,
@@ -1613,23 +1700,7 @@ fn render_tool_card_localized(
     width: usize,
     locale: LocaleContext,
 ) -> Vec<Line<'static>> {
-    let (glyph, role) = match state {
-        CardState::Pending => ("○", theme::Role::Dim),
-        CardState::Settled {
-            is_error: false, ..
-        } => ("●", theme::Role::Dim),
-        CardState::Settled { is_error: true, .. } | CardState::Denied { .. } => {
-            ("✗", theme::Role::Error)
-        }
-    };
-    let mut lines = vec![Line::from(Span::styled(
-        locale.render(
-            &UiMessage::new("tui.tool_heading")
-                .arg("glyph", glyph)
-                .arg_message("tool", super::localization::workflow_tool_name(tool)),
-        ),
-        theme::style(role),
-    ))];
+    let mut lines = vec![tool_heading(tool, state, locale)];
     if let Some(argument_lines) = tool_argument_lines_localized(tool, arguments, width, locale) {
         lines.extend(argument_lines);
     } else {
@@ -1757,6 +1828,18 @@ fn card_display_lines(
             }
         }
     };
+    if cache.lines.len() > MAX_TOOL_OUTPUT_LINES
+        && let Some(title) = out.first_mut()
+    {
+        let chevron = if visibility == ToolCardVisibility::Expanded {
+            super::glyphs::choose(" ▾", " v")
+        } else {
+            super::glyphs::choose(" ›", " >")
+        };
+        title
+            .spans
+            .push(Span::styled(chevron, theme::current().dim()));
+    }
     if card_shows_identifier(tool, state, visibility) {
         out.push(Line::from(Span::styled(
             locale.render(&UiMessage::new("web.tool_action.identifier").arg("name", tool)),
@@ -1873,10 +1956,17 @@ fn render_assistant(
             locale,
         ));
         if reasoning_expanded {
-            for line in wrap_text(reasoning, width.saturating_sub(4).max(1)) {
+            for line in wrap_text(reasoning, width.max(1)) {
                 lines.push(Line::from(vec![
-                    Span::styled("  │ ", theme::style(theme::Role::ThinkingGlyph)),
-                    Span::styled(line, theme::style(theme::Role::Faint)),
+                    Span::styled("", theme::style(theme::Role::ThinkingGlyph)),
+                    Span::styled(
+                        line,
+                        theme::style(theme::Role::Faint).add_modifier(if super::glyphs::legacy() {
+                            Modifier::empty()
+                        } else {
+                            Modifier::ITALIC
+                        }),
+                    ),
                 ]));
             }
         }
@@ -2242,10 +2332,10 @@ mod tests {
 
         assert!(model.toggle_reasoning(), "first Ctrl+R expands reasoning");
         let expanded = plain(&mut model);
-        assert!(expanded.contains("│ first thought"), "{expanded:?}");
-        assert!(expanded.contains("│ latest thought"), "{expanded:?}");
+        assert!(expanded.contains("\nfirst thought"), "{expanded:?}");
+        assert!(expanded.contains("\nlatest thought"), "{expanded:?}");
         assert!(
-            expanded.contains("│ latest thought\n\n  final answer"),
+            expanded.contains("\nlatest thought\n\n  final answer"),
             "expanded reasoning and answer need one blank row: {expanded:?}"
         );
         assert!(
@@ -2253,7 +2343,7 @@ mod tests {
             "second Ctrl+R collapses reasoning"
         );
         let collapsed = plain(&mut model);
-        assert!(!collapsed.contains("│ latest thought"), "{collapsed:?}");
+        assert!(!collapsed.contains("\nlatest thought"), "{collapsed:?}");
     }
 
     #[test]
@@ -2800,11 +2890,11 @@ mod tests {
             "3 consecutive settled exploration tools must collapse into one group: {joined}"
         );
         assert!(
-            joined.contains("✗ Tool / Read a file") && joined.contains("Technical name: read_file"),
+            joined.contains("Tool / Read a file") && joined.contains("Technical name: read_file"),
             "failed read_file must stay ungrouped and expose technical id: {joined}"
         );
         assert!(
-            joined.contains("○ Tool / Search project files"),
+            joined.contains("Tool / Search project files"),
             "pending search must stay ungrouped: {joined}"
         );
 
@@ -2819,7 +2909,10 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(expanded_joined.contains("▾ Explored 3 steps"));
-        assert!(expanded_joined.contains("● Tool / Read a file"));
+        assert!(expanded_joined.contains(&format!(
+            "{} Tool / Read a file",
+            super::super::glyphs::choose("◆", "♦")
+        )));
 
         // 单独点击展开组内的第一张子卡（行 2，紧跟组头行 0 + 空行 1），该单卡独立展开并露出 Technical name。
         assert_eq!(model.toggle_tool_or_group_at_row(2, vis), Some(2));

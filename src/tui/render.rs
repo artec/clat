@@ -28,7 +28,10 @@ fn ask_custom_input_lines(buffer: &InputBuffer, inner_width: usize) -> Vec<Line<
     let text_width = inner_width.saturating_sub(INPUT_MARKER_WIDTH).max(1);
     if cursor == text.len() && UnicodeWidthStr::width(text) < text_width && !text.contains('\n') {
         return vec![Line::from(vec![
-            Span::styled("❯ ", theme::style(theme::Role::UserMarker)),
+            Span::styled(
+                glyphs::prompt_arrow(),
+                theme::style(theme::Role::UserMarker),
+            ),
             Span::raw(text.to_owned()),
             Span::styled("_", theme::style(theme::Role::Faint)),
         ])];
@@ -39,7 +42,10 @@ fn ask_custom_input_lines(buffer: &InputBuffer, inner_width: usize) -> Vec<Line<
         .enumerate()
         .map(|(index, row)| {
             let prefix = if index == 0 {
-                Span::styled("❯ ", theme::style(theme::Role::UserMarker))
+                Span::styled(
+                    glyphs::prompt_arrow(),
+                    theme::style(theme::Role::UserMarker),
+                )
             } else {
                 Span::raw("  ")
             };
@@ -84,7 +90,7 @@ impl App {
     /// Resolve presentation inputs before measuring or wrapping text.
     pub(super) fn render_version(&self) -> &'static str {
         #[cfg(test)]
-        if let Some(version) = self.test_render_version {
+        if let Some(version) = self.fixture.version {
             return version;
         }
         env!("CARGO_PKG_VERSION")
@@ -330,6 +336,7 @@ impl App {
 
     pub(super) fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
+        popup::COMPACT.set(self.appearance.compact);
         self.prepare_frame(frame);
         if self.language_picker.is_some() {
             self.draw_language(frame, area);
@@ -345,6 +352,7 @@ impl App {
             return;
         }
         self.conversation.set_locale(self.locale);
+        self.request_header_branch();
         let tick = self.animation_tick();
         // 流式 assistant 前缀的活动帧：run 进行中为 spinner（等待首
         // token / 长思考时转录区不再是一动不动的 ⏺），run 结束落定。
@@ -400,16 +408,19 @@ impl App {
     fn prepare_frame(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let palette = theme::current();
-        frame.render_widget(
-            Block::default().style(
-                Style::default()
-                    .fg(palette.text_primary)
-                    .bg(palette.bg_base),
-            ),
-            area,
-        );
+        if !palette.is_bandless() {
+            frame.render_widget(
+                Block::default().style(
+                    Style::default()
+                        .fg(palette.text_primary)
+                        .bg(palette.bg_base),
+                ),
+                area,
+            );
+        }
         self.layout.close.set(Rect::default());
         self.layout.tabs.clear();
+        self.layout.hover_rows.borrow_mut().clear();
         if let Some(picker) = self.session_picker.as_mut() {
             picker.locale = self.locale;
         }
@@ -518,7 +529,7 @@ impl App {
             let picker_area = centered_rect(84, height.max(6), area);
             self.layout.modal(picker_area);
             self.editor_area = Some(picker_area);
-            picker.draw(frame, picker_area);
+            picker.draw(frame, picker_area, &self.layout);
         } else if let Some(picker) = &self.picker {
             // 高度=内容精确高度（行 + 空行 + 说明/图例 + 双边框）：不设
             // max 兜底——此前 max(8) 把小列表（单模型二级/短档案列表）
@@ -545,7 +556,11 @@ impl App {
             self.editor_area = None;
             // 运行中也显示光标：输入框此时是 steering 编辑器；加载中
             // 输入被禁用，不显示光标（不暗示可输入）。
-            if self.input_area.width > 2 && self.input_area.height > 2 && self.loading.is_none() {
+            if self.input_area.width > 2
+                && self.input_area.height > 2
+                && self.loading.is_none()
+                && self.theme_picker.is_none()
+            {
                 let (row, column) = self.input.cursor_position(self.input_text_width());
                 let body_rows = self.composer_body_rows(self.input_area);
                 let visible_row = row
@@ -981,19 +996,8 @@ impl App {
         };
         let area = frame.area();
         let docked = !pending.fullscreen && dock_area.width > 0 && dock_area.height > 0;
-        let target_width = if docked {
-            dock_area.width
-        } else {
-            centered_rect(84, popup_height_cap(area), area).width
-        };
-        let argument_width = target_width
-            .saturating_sub(2 + 2 * POPUP_TEXT_PADDING + 2)
-            .max(1) as usize;
-        let max_dialog_height = if docked {
-            dock_area.height
-        } else {
-            popup_height_cap(area).min(area.height.saturating_sub(2))
-        };
+        let (argument_width, max_dialog_height) =
+            permission_review_dimensions(docked, dock_area, area);
         let title = permission_dialog_title(queue_total, locale);
         let mut lines = if docked {
             permission_dock_headers(&pending.request, locale)
@@ -1049,11 +1053,10 @@ impl App {
             let height = (lines.len() as u16 + 2).min(max_dialog_height);
             centered_rect(84, height.max(10), area)
         };
+        self.layout.modal(dialog);
         if !docked {
-            self.layout.modal(dialog);
             clear_popup_with_guards(frame, dialog);
         } else {
-            self.layout.modal(dialog);
             frame.render_widget(Clear, dialog);
         }
         let warning = matches!(pending.request.effect, crate::ToolEffect::Destructive)
@@ -1111,14 +1114,6 @@ impl App {
         // 数据源参数化（§2.1）：standalone 走 config 且保持裸 CLAT；
         // native/dsh 复用绿实心在线、红空心离线的唯一视觉语法。
         let connecting = self.dsh.is_none() && self.dsh_connect.is_some();
-        let loading = self.loading.is_some() || self.run_start_pending || connecting;
-        let state = self.locale.text(if loading {
-            "tui.header_loading"
-        } else if self.running {
-            "tui.header_running"
-        } else {
-            "tui.header_ready"
-        });
         let (prefix, second_line, model, level): (
             Vec<Span<'static>>,
             String,
@@ -1128,11 +1123,7 @@ impl App {
             let prefix = dsh_header_prefix(dsh);
             (
                 prefix,
-                self.locale
-                    .render(&UiMessage::new("tui.message_project_value").arg(
-                        "value1",
-                        (abbreviate_home(std::path::Path::new(dsh.cwd().as_str()))).to_string(),
-                    )),
+                abbreviate_home(std::path::Path::new(dsh.cwd().as_str())),
                 dsh.model_label.clone(),
                 // 档位段（档位接入 2026-08-23）：宿主 adapter 自有词汇的
                 // 展示名（efforts 表解析；无档位 → None 隐藏段）。
@@ -1144,10 +1135,7 @@ impl App {
                     Span::styled("CLAT", theme::style(theme::Role::Bold)),
                     Span::styled(" ○ dsh", theme::style(theme::Role::Error)),
                 ],
-                self.locale.render(
-                    &UiMessage::new("tui.message_project_value")
-                        .arg("value1", (self.project.root().display()).to_string()),
-                ),
+                abbreviate_home(self.project.root()),
                 "dsh web".to_owned(),
                 None,
             )
@@ -1179,19 +1167,9 @@ impl App {
                 ],
                 None => vec![Span::styled("CLAT", theme::style(theme::Role::Bold))],
             };
-            (
-                prefix,
-                self.locale.render(
-                    &UiMessage::new("tui.message_project_value")
-                        .arg("value1", (self.project.root().display()).to_string()),
-                ),
-                model,
-                level,
-            )
+            (prefix, abbreviate_home(self.project.root()), model, level)
         };
         let header = HeaderModel {
-            version: self.render_version(),
-            state,
             model: model.as_str(),
             level: level.as_deref(),
             image_input: self.dsh.is_none()
@@ -1244,14 +1222,6 @@ impl App {
         self.conversation_start = start;
         self.conversation_rows = total;
         // 每帧只克隆视口行（G3：O(viewport) 取代 O(历史) 全量 clone）。
-        let pinned = self.draw_navigation(frame, content_area, start);
-        let content_area = Rect::new(
-            content_area.x,
-            content_area.y + pinned,
-            content_area.width,
-            content_area.height.saturating_sub(pinned),
-        );
-        let visible = content_area.height as usize;
         let mut visible_lines =
             self.conversation
                 .visible_lines(start, visible, inner_width, self.card_visibility);
@@ -1278,6 +1248,9 @@ impl App {
             inner,
             &mut scrollbar_state,
         );
+        let pinned = self.draw_navigation(frame, content_area, start);
+        self.layout.body.y += pinned;
+        self.layout.body.height -= pinned;
         self.draw_dsh_banner(frame, area);
     }
 
@@ -1300,7 +1273,7 @@ impl App {
                 Rect::new(
                     content_area.x.saturating_sub(2),
                     content_area.y + dy as u16,
-                    1,
+                    2,
                     1,
                 ),
             );
@@ -1402,9 +1375,27 @@ impl App {
             .as_ref()
             .map(|d| d.model_label.as_str())
             .unwrap_or(&self.config.model);
-        block = block.title_bottom(
-            Line::from(format!(" {model} ")).style(theme::style(theme::Role::ModelAccent)),
-        );
+        let effort = if let Some(dsh) = &self.dsh {
+            dsh.effort_display()
+        } else {
+            self.display_thinking_level().map(str::to_owned)
+        };
+        let mut badges = Vec::new();
+        if !model.is_empty() {
+            badges.push(Span::styled(
+                format!(" {model} "),
+                theme::style(theme::Role::ModelAccent),
+            ));
+        }
+        if let Some(level) = effort {
+            badges.push(Span::styled(
+                format!("· {level} "),
+                theme::style(theme::Role::Dim),
+            ));
+        }
+        if !badges.is_empty() {
+            block = block.title_bottom(Line::from(badges));
+        }
         self.composer_chrome(self.add_permission_badge(block))
     }
     fn add_permission_badge(&self, mut block: Block<'static>) -> Block<'static> {
@@ -1452,7 +1443,12 @@ impl App {
                 ));
                 spans.push(Span::styled(" · ", theme::style(theme::Role::Faint)));
             }
-            spans.push(Span::styled(format!("{mode} "), style));
+            let label = self.locale.text(match mode {
+                PermissionMode::ReadOnly => "web.read_only",
+                PermissionMode::ProjectWrite => "web.project_write",
+                PermissionMode::FullAccess => "web.full_access",
+            });
+            spans.push(Span::styled(format!("{label} "), style));
             block = block.title_bottom(Line::from(spans));
         }
         block
@@ -1612,6 +1608,23 @@ pub(super) fn scrollbar_position(start: usize, max_start: usize, content_length:
     (start.saturating_mul(domain) / max_start).min(domain)
 }
 
+fn permission_review_dimensions(docked: bool, dock_area: Rect, area: Rect) -> (usize, u16) {
+    let target_width = if docked {
+        dock_area.width
+    } else {
+        centered_rect(84, popup_height_cap(area), area).width
+    };
+    let argument_width = target_width
+        .saturating_sub(2 + 2 * POPUP_TEXT_PADDING + 2)
+        .max(1) as usize;
+    let max_dialog_height = if docked {
+        dock_area.height
+    } else {
+        popup_height_cap(area).min(area.height.saturating_sub(2))
+    };
+    (argument_width, max_dialog_height)
+}
+
 fn permission_review_content(
     pending: &PendingPermission,
     argument_width: usize,
@@ -1673,8 +1686,12 @@ fn permission_headers(request: &PermissionRequest, locale: LocaleContext) -> Vec
     lines
 }
 
-fn custom_question_option(selected: bool, locale: LocaleContext) -> Line<'static> {
-    let marker = if selected { "● " } else { "○ " };
+fn custom_question_option(selected: bool, locale: LocaleContext, width: usize) -> Line<'static> {
+    let marker = if selected {
+        glyphs::choose("▏ ", "│ ")
+    } else {
+        "  "
+    };
     Line::from(vec![
         Span::styled(
             marker,
@@ -1685,10 +1702,18 @@ fn custom_question_option(selected: bool, locale: LocaleContext) -> Line<'static
             }),
         ),
         Span::styled(
-            locale.text("tui.type_a_custom_answer"),
+            popup::fit_display_width(
+                locale.text("tui.type_a_custom_answer"),
+                width.saturating_sub(2),
+            ),
             theme::style(theme::Role::Italic),
         ),
     ])
+    .style(if selected {
+        theme::current().selection()
+    } else {
+        Style::default()
+    })
 }
 
 fn dsh_header_prefix(dsh: &DshState) -> Vec<Span<'static>> {
@@ -1905,7 +1930,7 @@ fn build_ask_body_lines(
         if pending.question.allow_custom {
             let custom_start = lines.len();
             let selected = pending.selection == pending.question.options.len();
-            lines.push(custom_question_option(selected, locale));
+            lines.push(custom_question_option(selected, locale, inner_width));
             if selected {
                 focus = Some((custom_start, lines.len()));
             }

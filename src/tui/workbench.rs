@@ -472,13 +472,19 @@ impl App {
                     .skip(first)
                     .take(visible)
                     .map(|(index, round)| {
-                        let marker = if index == view.selection { "›" } else { " " };
                         let question = round.question.replace('\n', " ");
                         let answer = round.answer.replace('\n', " ");
                         let label = round.turn.map(|turn| turn.to_string()).unwrap_or_else(|| {
                             self.locale.text("tui.workbench_live_turn").to_owned()
                         });
-                        Line::from(format!("{marker} {label} · {question}  {answer}"))
+                        popup::selectable_line(
+                            vec![
+                                Span::styled(format!(" {label} · "), theme::current().dim()),
+                                Span::raw(question),
+                                Span::styled(format!("  {answer}"), theme::current().muted()),
+                            ],
+                            index == view.selection,
+                        )
                     })
                     .collect();
                 (self.locale.text("tui.workbench_rounds"), rows)
@@ -492,11 +498,11 @@ impl App {
                     .skip(first)
                     .take(visible)
                     .map(|(index, item)| {
-                        Line::from(format!(
-                            "{} {}",
-                            if index == view.selection { "›" } else { " " },
-                            item.text.replace('\n', " ")
-                        ))
+                        popup::selectable_row(
+                            &format!(" {}", item.text.replace('\n', " ")),
+                            "",
+                            index == view.selection,
+                        )
                     })
                     .collect();
                 (self.locale.text("tui.workbench_queue"), rows)
@@ -538,11 +544,10 @@ impl App {
             1,
             Line::from("─".repeat(inner.width as usize)).style(theme::style(theme::Role::Faint)),
         );
-        rows.push(
-            Line::from(self.locale.text("tui.workbench_tab_footer"))
-                .centered()
-                .style(theme::style(theme::Role::Dim)),
-        );
+        rows.push(popup::shortcut_footer(
+            self.locale.text("tui.workbench_tab_footer"),
+        ));
+        popup::hover_selectable(&mut rows, inner, &self.layout);
         self.layout.modal(popup);
         clear_popup_with_guards(frame, popup);
         frame.render_widget(Paragraph::new(rows).block(popup_block(title)), popup);

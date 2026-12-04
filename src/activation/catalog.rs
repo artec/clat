@@ -265,6 +265,9 @@ fn quota_console_provider(endpoint: &str) -> Option<&'static str> {
         || lower.contains("lkeap.cloud.tencent.com")
     {
         Some("tencent")
+    } else if lower.contains("volces.com/api/coding") {
+        // VA Coding Plan 数据面端点；额度读数在火山管控面（账号 AK/SK）。
+        Some("volcengine")
     } else {
         None
     }

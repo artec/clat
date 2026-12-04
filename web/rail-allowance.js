@@ -108,7 +108,7 @@ function projectRailAllowance(allowance){
   // QUOTA-2（2026-11-22 负责人裁定）：可授权未授权 → ring + ⚿ 态
   //（悬停禁用、点击发起授权）；provider 决定点击动作（浏览器设备码/密钥输入）。
   if(allowance?.status==='needs_auth'){
-    const provider=allowance.auth==='tencent'?'tencent':'qianwen';
+    const provider=['tencent','volcengine'].includes(allowance.auth)?allowance.auth:'qianwen';
     return {kind:'auth',provider,updated:allowance.updated_at};
   }
   if(allowance?.status!=='available')return null;
@@ -136,7 +136,7 @@ function paintRailAllowance(button,ring,mark,balance,allowance){
     ring.set(0);
     // 数字位放 ⚿（裁定：统一百分比圆圈，不发明新图标）。
     ring.element.children[1].textContent='⚿';
-    CLATI18n.attribute(button,'aria-label',()=>railText(allowance.provider==='tencent'?'auth_needed_key':'auth_needed'));
+    CLATI18n.attribute(button,'aria-label',()=>railText(['tencent','volcengine'].includes(allowance.provider)?'auth_needed_key':'auth_needed'));
     return;
   }
   const wallet=allowance.kind==='money';

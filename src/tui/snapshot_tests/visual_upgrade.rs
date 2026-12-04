@@ -92,6 +92,56 @@ fn composer_rounded_border_embeds_session_title_and_status_badges() {
 }
 
 #[test]
+fn limited_color_theme_picker_explains_restriction_and_restores_original() {
+    let mut h = Harness::trusted("appearance-low-color", 120, 30);
+    theme::test_color_level(theme::ColorLevel::Ansi256);
+    h.app.handle_local_presentation_command("/theme dark");
+    h.app.handle_local_presentation_command("/theme");
+    h.key(KeyCode::Down);
+    assert_eq!(theme::current_mode(), theme::ThemeMode::Light);
+    h.key(KeyCode::Down);
+    assert_eq!(theme::current_mode(), theme::ThemeMode::Dark);
+    assert!(
+        h.draw_projection()
+            .contains("requires a truecolor terminal")
+    );
+    theme::test_color_level(theme::ColorLevel::TrueColor);
+}
+#[test]
+fn composer_border_tracks_risk_and_armed_goal() {
+    let mut h = Harness::trusted("composer-risk-goal", 80, 24);
+    h.app
+        .application
+        .as_ref()
+        .unwrap()
+        .set_permission_mode(crate::PermissionMode::FullAccess)
+        .unwrap();
+    h.draw();
+    let r = h.app.input_area;
+    assert_eq!(
+        h.terminal.backend().buffer()[(r.x, r.y)].fg,
+        theme::current().accent_warning
+    );
+    let application = h.app.application.as_ref().unwrap();
+    application
+        .set_permission_mode(crate::PermissionMode::ProjectWrite)
+        .unwrap();
+    crate::test_support::configure_test_model(application);
+    application
+        .goal_create(
+            "complete the fixture",
+            crate::goal::GoalAcceptance::User,
+            Default::default(),
+            true,
+        )
+        .unwrap();
+    h.draw();
+    assert_eq!(
+        h.terminal.backend().buffer()[(r.x, r.y)].fg,
+        theme::current().accent_success
+    );
+}
+#[test]
 fn compact_mode_reclaims_vertical_rows_and_persists() {
     let mut h = Harness::trusted("appearance-compact", 80, 24);
     h.draw();
@@ -109,7 +159,7 @@ fn compact_mode_reclaims_vertical_rows_and_persists() {
 fn pasted_chip_renders_with_paste_badge_style_and_preserves_cursor_mapping() {
     let mut h = Harness::trusted("appearance-paste", 80, 24);
     let source = (0..10)
-        .map(|i| format!("line {i}"))
+        .map(|i| format!("粘贴第 {i} 行"))
         .collect::<Vec<_>>()
         .join("\n");
     h.app.input.insert_str("ab");
@@ -195,7 +245,7 @@ fn matched(h: &Harness, query: &str) -> bool {
         let hits = (0..b.area.width)
             .filter_map(|x| {
                 let c = &b[(x, y)];
-                (c.fg == theme::current().accent_user && c.modifier.contains(Modifier::BOLD))
+                (c.fg == theme::current().fuzzy_accent && c.modifier.contains(Modifier::BOLD))
                     .then(|| c.symbol())
             })
             .collect::<String>()
@@ -233,9 +283,19 @@ fn sticky_header_pins_active_turn_and_yields_to_next_turn() {
     let mut h = rounds("appearance-sticky", 2, 100);
     let anchors = h.app.conversation.turn_anchors(h.app.card_visibility);
     assert_eq!(anchors.len(), 2);
+    scroll_to(&mut h, anchors[0].0 + 1);
+    assert!(
+        h.app.layout.sticky.is_empty(),
+        "the first prompt line is still visible"
+    );
     scroll_to(&mut h, anchors[0].0 + 5);
     let pin = h.app.layout.sticky;
     assert_eq!(pin.height, 2);
+    let body = h.app.layout.body;
+    assert_eq!(
+        h.app.unclamped_conversation_row(body.x, body.y),
+        Some(h.app.conversation_start + 2)
+    );
     assert!(
         picker_row_text(h.terminal.backend().buffer(), pin.y, pin.x, pin.right())
             .contains("question 0")
@@ -305,6 +365,32 @@ fn conversation_accent_rail_and_copy_excludes_decorative_gutter() {
         assert!(!plain.contains(['┃', '❙', '◆']));
     }
     assert!(runs >= 3, "user, reasoning and tool each own a rail");
+}
+
+#[test]
+fn copying_numbered_edit_rows_preserves_screen_column_alignment() {
+    let mut model = crate::tui::conversation::ConversationModel::new();
+    model.open_tool_card(
+        "edit".into(),
+        "edit_file".into(),
+        json!({"path":"x.rs", "old_str":"let old = 12;", "new_str":"let new = 12;"}),
+    );
+    let mode = ToolCardVisibility::Expanded;
+    let rows = model.visible_lines(0, 40, 80, mode);
+    let (row, line) = rows
+        .iter()
+        .enumerate()
+        .find_map(|(i, l)| {
+            let text = l.to_string();
+            text.contains("- let old").then_some((i, text))
+        })
+        .expect("expanded edit shows the removed line");
+    let start = line.find("old").unwrap();
+    assert_eq!(model.row_plain_text(row, 80, mode), "- let old = 12;");
+    assert_eq!(
+        model.row_selection_text(row, 80, mode, start, start + 3),
+        "old"
+    );
 }
 
 #[test]

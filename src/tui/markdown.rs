@@ -231,7 +231,10 @@ fn render_table(rows: &[String], width: usize) -> Option<Vec<Line<'static>>> {
     let header = split_table_row(&rows[0]);
     let aligns = parse_delimiter(&split_table_row(&rows[1]))?;
     let columns = header.len();
-    if columns == 0 || aligns.len() != columns {
+    if columns == 0
+        || aligns.len() != columns
+        || columns.saturating_mul(4).saturating_add(1) > width
+    {
         return None;
     }
     let body: Vec<Vec<String>> = rows[2..]
@@ -279,65 +282,21 @@ fn render_table(rows: &[String], width: usize) -> Option<Vec<Line<'static>>> {
         if widths[widest] <= 1 {
             break;
         }
-        widths[widest] -= 1;
+        // Compress very long cells in one step until they reach the next column.
+        let next = widths
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != widest)
+            .map(|(_, w)| *w)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        widths[widest] -= (total(&widths) - width).min(widths[widest].saturating_sub(next).max(1));
     }
 
-    let row_line =
-        |plain_cells: &[String], raw_cells: &[String], is_header: bool| -> Line<'static> {
-            let mut spans = vec![Span::raw("  ")];
-            for column in 0..columns {
-                let w = widths[column];
-                let plain_width = UnicodeWidthStr::width(plain_cells[column].as_str());
-                let truncated = plain_width > w;
-                let text = if truncated {
-                    // 截断加省略号：留 1 列给 …，按列截断（截断单元格退化为
-                    // 纯文本，内联样式不保留——仅溢出场景）。
-                    let mut kept = String::new();
-                    let mut used = 0usize;
-                    for ch in plain_cells[column].chars() {
-                        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
-                        if used + cw > w.saturating_sub(1) {
-                            break;
-                        }
-                        kept.push(ch);
-                        used += cw;
-                    }
-                    format!("{kept}…")
-                } else {
-                    plain_cells[column].clone()
-                };
-                let text_width = UnicodeWidthStr::width(text.as_str());
-                let pad = w.saturating_sub(text_width);
-                let (left_pad, right_pad) = match aligns[column] {
-                    ColumnAlign::Left => (0, pad),
-                    ColumnAlign::Center => (pad / 2, pad - pad / 2),
-                    ColumnAlign::Right => (pad, 0),
-                };
-                if left_pad > 0 {
-                    spans.push(Span::raw(" ".repeat(left_pad)));
-                }
-                if is_header {
-                    spans.push(Span::styled(text, theme::style(theme::Role::Bold)));
-                } else if truncated {
-                    spans.push(Span::raw(text));
-                } else {
-                    let inline = parse_inline(&raw_cells[column]);
-                    spans.extend(
-                        inline
-                            .into_iter()
-                            .map(|(text, style)| Span::styled(text, style)),
-                    );
-                }
-                if right_pad > 0 {
-                    spans.push(Span::raw(" ".repeat(right_pad)));
-                }
-                if column + 1 < columns {
-                    spans.push(Span::styled(" │ ", theme::style(theme::Role::Faint)));
-                }
-            }
-            spans.push(Span::raw("  "));
-            Line::from(spans)
-        };
+    let row_line = |plain: &[String], raw: &[String], header: bool| {
+        table_row(plain, raw, &widths, &aligns, header)
+    };
 
     let mut out = vec![row_line(&header_plain, &header, true)];
     let separator = format!(
@@ -356,6 +315,59 @@ fn render_table(rows: &[String], width: usize) -> Option<Vec<Line<'static>>> {
         out.push(row_line(plain_row, raw_row, false));
     }
     Some(out)
+}
+
+fn table_row(
+    plain_cells: &[String],
+    raw_cells: &[String],
+    widths: &[usize],
+    aligns: &[ColumnAlign],
+    is_header: bool,
+) -> Line<'static> {
+    let columns = widths.len();
+    let mut spans = vec![Span::raw("  ")];
+    for column in 0..columns {
+        let w = widths[column];
+        let plain_width = UnicodeWidthStr::width(plain_cells[column].as_str());
+        let truncated = plain_width > w;
+        let text = if truncated {
+            // 截断加省略号：留 1 列给 …，按列截断（截断单元格退化为
+            // 纯文本，内联样式不保留——仅溢出场景）。
+            super::popup::truncate_display_width(&plain_cells[column], w)
+        } else {
+            plain_cells[column].clone()
+        };
+        let text_width = UnicodeWidthStr::width(text.as_str());
+        let pad = w.saturating_sub(text_width);
+        let (left_pad, right_pad) = match aligns[column] {
+            ColumnAlign::Left => (0, pad),
+            ColumnAlign::Center => (pad / 2, pad - pad / 2),
+            ColumnAlign::Right => (pad, 0),
+        };
+        if left_pad > 0 {
+            spans.push(Span::raw(" ".repeat(left_pad)));
+        }
+        if is_header {
+            spans.push(Span::styled(text, theme::style(theme::Role::Bold)));
+        } else if truncated {
+            spans.push(Span::raw(text));
+        } else {
+            let inline = parse_inline(&raw_cells[column]);
+            spans.extend(
+                inline
+                    .into_iter()
+                    .map(|(text, style)| Span::styled(text, style)),
+            );
+        }
+        if right_pad > 0 {
+            spans.push(Span::raw(" ".repeat(right_pad)));
+        }
+        if column + 1 < columns {
+            spans.push(Span::styled(" │ ", theme::style(theme::Role::Faint)));
+        }
+    }
+    spans.push(Span::raw("  "));
+    Line::from(spans)
 }
 
 /// Renders a fenced code block as a solid, softly highlighted rectangle:
@@ -500,10 +512,10 @@ fn push_heading(lines: &mut Vec<Line<'static>>, text: &str, width: usize, level:
         2 => theme::style(theme::Role::Heading),
         3 => theme::style(theme::Role::HeadingTertiary),
         4 => theme::style(theme::Role::HeadingSubtle),
-        5 => Style::default()
-            .fg(theme::current().gray_bright)
+        5 => theme::current()
+            .muted()
             .add_modifier(ratatui::style::Modifier::BOLD),
-        _ => Style::default().fg(theme::current().gray),
+        _ => theme::current().dim(),
     };
     let segments: Vec<(String, Style)> = parse_inline(text)
         .into_iter()

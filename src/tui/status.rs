@@ -17,7 +17,12 @@ pub(super) fn animation_tick_for(elapsed: Duration) -> u64 {
 
 /// 当前 spinner 帧字形（阶段行专用）。
 pub(super) fn spinner_frame(tick: u64) -> &'static str {
-    SPINNER_FRAMES[((tick / SPINNER_STEP_TICKS) % SPINNER_FRAMES.len() as u64) as usize]
+    let index = ((tick / SPINNER_STEP_TICKS) % SPINNER_FRAMES.len() as u64) as usize;
+    if glyphs::legacy() {
+        ["|", "/", "-", "\\"][index % 4]
+    } else {
+        SPINNER_FRAMES[index]
+    }
 }
 
 /// 会话区流式 assistant 前缀的"太阳"帧：四分圆旋转——保持圆形字形
@@ -147,7 +152,7 @@ pub(super) fn phase_line_localized(
     locale: super::LocaleContext,
 ) -> Line<'static> {
     let frame = spinner_frame(tick);
-    let base = theme::style(theme::Role::ThinkingGlyph);
+    let base = Style::default().fg(theme::current().accent_running);
 
     let mut spans = vec![
         Span::styled(frame, base.add_modifier(Modifier::BOLD)),
@@ -402,8 +407,6 @@ pub(super) fn fit_status_suffix(segments: &[String], budget: usize) -> String {
 /// 来自本地 ThinkingLevel 或 dsh 档位展示名（档位接入 2026-08-23），
 /// 退化规则与组内间距两模式逐字节一致）。
 pub(super) struct HeaderModel<'a> {
-    pub(super) version: &'a str,
-    pub(super) state: &'a str,
     pub(super) model: &'a str,
     pub(super) level: Option<&'a str>,
     /// VP-3：local 由当前 config 的能力方法注入；dsh 没有 CLAT 能力
@@ -411,68 +414,42 @@ pub(super) struct HeaderModel<'a> {
     pub(super) image_input: bool,
 }
 
-/// 标题栏首行在 "CLAT" 之后的内容，按可用显示宽度逐级退化（TUI-L02），
-/// 保证档位在窄终端仍可见：
-///
-/// 1. 完整：` v0.5.1  ready  ·  {model} · {thinking} · {level}`
-/// 2. 紧凑：` v0.5.1 ready · {model} · {level}`（压缩间距、省略
-///    "Thinking · " 文案）
-/// 3. 最小：` v0.5.1 ready · {thinking} · {level}`（省略模型名）
-///
-/// 模型+思考+强度是一个整体：组内分隔符统一窄间距 ` · `，与主分段
-/// 的宽间距 `  ·  ` 区分。无档位（未配置 / 非 DeepSeek/GLM / 手工
-/// 关闭 / dsh 模式）时各层级不含档位片段；三级都放不下交由终端截断。
-/// 返回带样式的段序列：模型名段走 `Role::ModelAccent`（D-2 闪光点 b，
-/// local 与 dsh 同色），其余为原色。
+/// The level stays visible on narrow terminals. On wide terminals the model
+/// and its image capability form one unit, followed by the thinking level.
 pub(super) fn compose_header_rest_localized(
     header: &HeaderModel<'_>,
     width: usize,
     locale: LocaleContext,
 ) -> Vec<Span<'static>> {
-    let HeaderModel {
-        version,
-        state,
-        model,
-        level,
-        image_input,
-    } = header;
-    let model = if *image_input {
-        format!("{model} ⧉")
-    } else {
-        (*model).to_owned()
-    };
-    let thinking = locale.text("tui.header_thinking");
-    let full_prefix = format!(" v{version}  {state}  ·  ");
-    let full_suffix = level
-        .map(|level| format!(" · {thinking} · {level}"))
+    let icon = if header.image_input { " ⧉" } else { "" };
+    let model = format!("{}{icon}", header.model);
+    let full = header
+        .level
+        .map(|level| format!(" · {} · {level}", locale.text("tui.header_thinking")))
         .unwrap_or_default();
-    if spans_width(&full_prefix, &model, &full_suffix) <= width {
-        return styled_spans(full_prefix, &model, full_suffix);
+    let short = header
+        .level
+        .map(|level| format!(" · {level}"))
+        .unwrap_or_default();
+    for suffix in [full, short] {
+        if model.width() + suffix.width() <= width {
+            return vec![
+                Span::styled(model, super::theme::style(super::theme::Role::ModelAccent)),
+                Span::styled(suffix, super::theme::style(super::theme::Role::Dim)),
+            ];
+        }
     }
-    let compact_prefix = format!(" v{version} {state} · ");
-    let compact_suffix = level.map(|level| format!(" · {level}")).unwrap_or_default();
-    if spans_width(&compact_prefix, &model, &compact_suffix) <= width {
-        return styled_spans(compact_prefix, &model, compact_suffix);
-    }
-    vec![Span::raw(match level {
-        Some(level) => format!(" v{version} {state} · {thinking} · {level}"),
-        None => format!(" v{version} {state}"),
-    })]
-}
-
-fn spans_width(prefix: &str, model: &str, suffix: &str) -> usize {
-    UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(model) + UnicodeWidthStr::width(suffix)
-}
-
-fn styled_spans(prefix: String, model: &str, suffix: String) -> Vec<Span<'static>> {
-    vec![
-        Span::raw(prefix),
-        Span::styled(
-            model.to_owned(),
+    if let Some(level) = header.level {
+        vec![Span::styled(
+            super::truncate_display_width(level, width),
+            super::theme::style(super::theme::Role::Dim),
+        )]
+    } else {
+        vec![Span::styled(
+            super::truncate_display_width(&model, width),
             super::theme::style(super::theme::Role::ModelAccent),
-        ),
-        Span::raw(suffix),
-    ]
+        )]
+    }
 }
 
 /// 瞬时提示是否已到期：无过期时刻（常驻状态）视为未到期。

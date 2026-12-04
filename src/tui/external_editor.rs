@@ -126,7 +126,7 @@ pub(in crate::tui) fn resume_terminal_modes(terminal: &mut DefaultTerminal) -> i
     let mut out = stdout();
     execute!(out, EnterAlternateScreen)?;
     enable_raw_mode()?;
-    out.write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h")?;
+    out.write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")?;
     out.flush()?;
     execute!(out, EnableBracketedPaste)?;
     let _ = execute!(

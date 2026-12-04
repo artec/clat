@@ -17,20 +17,17 @@ pub(crate) fn tool_argument_lines_localized(
     locale: LocaleContext,
 ) -> Option<Vec<Line<'static>>> {
     let object = arguments.as_object()?;
-    match tool {
+    match tool.rsplit(":host:").next()? {
         "edit_file" => edit_preview(object, width, locale),
         "write_file" => write_preview(object, width, locale),
         "run_command" => command_preview(object, width, locale),
         _ => None,
     }
 }
-fn push_header(lines: &mut Vec<Line<'static>>, title: String, width: usize) {
+fn push_header(lines: &mut Vec<Line<'static>>, title: String, width: usize, style: Style) {
     for logical in crate::tui::diff::visible_text(&title).split('\n') {
         for wrapped in wrap_text(logical, width.saturating_sub(2)) {
-            lines.push(Line::from(Span::styled(
-                format!("  {wrapped}"),
-                theme::style(theme::Role::Bold),
-            )));
+            lines.push(Line::from(Span::styled(format!("  {wrapped}"), style)));
         }
     }
 }
@@ -47,6 +44,9 @@ fn edit_preview(
         &mut lines,
         locale.render(&UiMessage::new("tui.preview_edit").arg("path", path)),
         width,
+        Style::default()
+            .fg(theme::current().path)
+            .add_modifier(Modifier::BOLD),
     );
     lines.extend(crate::tui::diff::render_edit_diff(
         path, old, new, width, locale,
@@ -69,6 +69,9 @@ fn write_preview(
                 .arg("bytes", content.len()),
         ),
         width,
+        Style::default()
+            .fg(theme::current().path)
+            .add_modifier(Modifier::BOLD),
     );
     for logical in crate::tui::diff::visible_text(content).split('\n') {
         for wrapped in wrap_text(logical, width.saturating_sub(2)) {
@@ -96,7 +99,12 @@ fn command_preview(
         .and_then(Value::as_str)
         .unwrap_or("auto");
     let mut lines = Vec::new();
-    push_header(&mut lines, format!("$ {command}"), width);
+    push_header(
+        &mut lines,
+        format!("$ {command}"),
+        width,
+        Style::default().fg(theme::current().command),
+    );
     let metadata = locale.render(
         &UiMessage::new("tui.preview_command")
             .arg("timeout", timeout)

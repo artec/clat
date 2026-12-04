@@ -112,6 +112,13 @@ impl App {
                 }
             }
             UiEvent::Terminal(event) => self.handle_terminal_event(event),
+            UiEvent::HeaderBranch(project, branch) => {
+                if self.project.root() == project
+                    && self.layout.branch_project.as_ref() == Some(&project)
+                {
+                    self.layout.branch = branch;
+                }
+            }
             UiEvent::Worker(message) => self.handle_worker_message(message),
             UiEvent::Dsh(event) => self.handle_dsh_event(event),
             UiEvent::Application(event) => self.handle_application_event(event),
@@ -257,7 +264,10 @@ impl App {
         // 任何交互语义（无按键/鼠标语义可借道）。
         match event {
             Event::FocusGained => self.focused = Some(true),
-            Event::FocusLost => self.focused = Some(false),
+            Event::FocusLost => {
+                self.focused = Some(false);
+                self.layout.pointer = None;
+            }
             _ => {}
         }
         if self.trust_prompt {
@@ -330,7 +340,9 @@ impl App {
             let at = now + Duration::from_millis(84);
             deadline = Some(deadline.map_or(at, |d| d.min(at)));
         }
-        if self.phases.phase.is_some() {
+        if (self.phases.phase.is_some() || self.running)
+            && theme::level() != theme::ColorLevel::None
+        {
             let frame = now + SPINNER_FRAME;
             deadline = Some(deadline.map_or(frame, |current| current.min(frame)));
         }
@@ -707,18 +719,26 @@ impl App {
         }
     }
 
+    pub(super) fn cancel_active_turn(&mut self) {
+        if self.native.is_some() {
+            self.cancel_native();
+        } else if self.dsh.is_some() {
+            self.cancel_dsh();
+        } else if let Some(handle) = &self.run_handle {
+            handle.cancel();
+            self.cancel_requested = true;
+            self.flash_message(UiMessage::new("tui.cancelling_progress"));
+        }
+    }
+
     fn handle_composer_esc(&mut self) {
         if self.running {
             if self.dsh.is_some() {
                 self.cancel_dsh();
                 return;
             }
-            if !self.recall_local_steering()
-                && let Some(handle) = &self.run_handle
-            {
-                handle.cancel();
-                self.cancel_requested = true;
-                self.flash_message(UiMessage::new("tui.cancelling_progress"));
+            if !self.recall_local_steering() {
+                self.cancel_active_turn();
             }
         } else if let Some(handle) = self
             .compact_handle
@@ -1088,6 +1108,11 @@ impl App {
             self.apply_editor_action(action);
             return;
         }
+        if (self.discovery_modal_open() && !self.inline_dock_active())
+            || self.language_picker.is_some()
+        {
+            return;
+        }
         // The wheel always scrolls the conversation, wherever the pointer
         // is: terminals report wheel positions unreliably, and a scoped
         // check would swallow the event.
@@ -1171,12 +1196,7 @@ impl App {
     /// 按下位置落在哪个组件的内容区内，返回对应的选区类型和内容坐标。
     fn selection_target(&self, x: u16, y: u16) -> Option<(SelectionKind, SelectionPos)> {
         if let Some(pos) = selection::rect_pos(self.layout.body, x, y) {
-            let indicator_rows = 0;
-            if pos.row < indicator_rows {
-                return None;
-            }
-            // 视口内的行号加上滚动偏移才是内容行号。
-            let row = (self.conversation_start + pos.row - indicator_rows)
+            let row = (self.conversation_start + usize::from(self.layout.sticky.height) + pos.row)
                 .min(self.conversation_rows.saturating_sub(1));
             Some((
                 SelectionKind::Conversation,
@@ -1211,8 +1231,9 @@ impl App {
                         .min(area.height.saturating_sub(1) as usize),
                     col: usize::from(x.saturating_sub(area.x)).min(area.width as usize),
                 };
-                let row = (self.conversation_start + pos.row)
-                    .min(self.conversation_rows.saturating_sub(1));
+                let row =
+                    (self.conversation_start + usize::from(self.layout.sticky.height) + pos.row)
+                        .min(self.conversation_rows.saturating_sub(1));
                 SelectionPos { row, col: pos.col }
             }
             SelectionKind::Input => {
@@ -1269,16 +1290,12 @@ impl App {
 
     /// 将屏幕坐标换算为未钳制的会话内容行号；落在内容区下方空白处或空会话时返回 `None`，
     /// 防止单击空白处误触最后一张工具卡展开/折叠。
-    fn unclamped_conversation_row(&self, x: u16, y: u16) -> Option<usize> {
+    pub(super) fn unclamped_conversation_row(&self, x: u16, y: u16) -> Option<usize> {
         if self.conversation.is_empty() || self.conversation_rows == 0 {
             return None;
         }
         let pos = selection::rect_pos(self.layout.body, x, y)?;
-        let indicator_rows = 0;
-        if pos.row < indicator_rows {
-            return None;
-        }
-        let raw_row = self.conversation_start + pos.row - indicator_rows;
+        let raw_row = self.conversation_start + usize::from(self.layout.sticky.height) + pos.row;
         (raw_row < self.conversation_rows).then_some(raw_row)
     }
 
@@ -1299,12 +1316,15 @@ impl App {
                 let total = self.conversation_total_lines(width);
                 let last = to.row.min(total.saturating_sub(1));
                 for row in from.row..=last {
-                    let text = self
-                        .conversation
-                        .row_plain_text(row, width, self.card_visibility);
                     let start = if row == from.row { from.col } else { 0 };
                     let end = if row == to.row { to.col } else { usize::MAX };
-                    pieces.push(slice_by_columns(&text, start, end));
+                    pieces.push(self.conversation.row_selection_text(
+                        row,
+                        width,
+                        self.card_visibility,
+                        start,
+                        end,
+                    ));
                 }
             }
             SelectionKind::Input => {

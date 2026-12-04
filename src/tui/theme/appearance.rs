@@ -31,8 +31,8 @@ impl Default for Appearance {
     }
 }
 impl Appearance {
-    pub fn load() -> Self {
-        let path = terminal_preferences_path().ok();
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let path = path.or_else(|| terminal_preferences_path().ok());
         let mut prefs = Self::read(path);
         if let Some(pref) = std::env::var("CLAT_TUI_THEME")
             .ok()
@@ -86,9 +86,12 @@ impl Appearance {
         let Some(ui) = ui else { return };
         let (tx, rx) = std::sync::mpsc::channel();
         self.watcher = Some(tx);
+        let mut last = Some(detected_mode());
         std::thread::spawn(move || {
-            let mut last = None;
-            loop {
+            while matches!(
+                rx.recv_timeout(Duration::from_secs(5)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
                 let mode = system_mode();
                 if mode != last
                     && let Some(kind) = mode
@@ -97,18 +100,12 @@ impl Appearance {
                     break;
                 }
                 last = mode;
-                if !matches!(
-                    rx.recv_timeout(Duration::from_secs(5)),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                ) {
-                    break;
-                }
             }
         });
     }
 }
 #[cfg(any(target_os = "macos", windows))]
-fn system_mode() -> Option<ThemeMode> {
+pub(in crate::tui) fn system_mode() -> Option<ThemeMode> {
     use std::process::{Command, Stdio};
     #[cfg(target_os = "macos")]
     let (bin, args) = (
@@ -156,7 +153,7 @@ fn system_mode() -> Option<ThemeMode> {
     )
 }
 #[cfg(not(any(target_os = "macos", windows)))]
-fn system_mode() -> Option<ThemeMode> {
+pub(in crate::tui) fn system_mode() -> Option<ThemeMode> {
     if let Ok(t) = std::env::var("GTK_THEME") {
         return Some(if t.to_lowercase().contains("dark") {
             ThemeMode::Dark
@@ -164,10 +161,7 @@ fn system_mode() -> Option<ThemeMode> {
             ThemeMode::Light
         });
     }
-    std::env::var("COLORFGBG")
-        .ok()
-        .as_deref()
-        .and_then(mode_from_colorfgbg)
+    None
 }
 
 pub fn cursor_sequence(kind: ThemeMode, depth: ColorLevel) -> Option<String> {
@@ -179,20 +173,20 @@ pub fn cursor_sequence(kind: ThemeMode, depth: ColorLevel) -> Option<String> {
     };
     Some(format!("\x1b]12;#{r:02x}{g:02x}{b:02x}\x1b\\"))
 }
-thread_local! {static CURSOR_SET:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+static CURSOR_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn reset_cursor() {
-    if CURSOR_SET.replace(false) {
+    if CURSOR_SET.swap(false, std::sync::atomic::Ordering::AcqRel) {
         let _ = std::io::stdout().lock().write_all(b"\x1b]112\x1b\\");
         let _ = std::io::stdout().flush();
     }
 }
 pub fn emit_cursor() {
-    if !std::io::stdout().is_terminal() {
+    if cfg!(test) || !std::io::stdout().is_terminal() {
         return;
     }
     if let Some(seq) = cursor_sequence(current_mode(), level()) {
         let mut out = std::io::stdout().lock();
-        CURSOR_SET.set(true);
+        CURSOR_SET.store(true, std::sync::atomic::Ordering::Release);
         let _ = out.write_all(seq.as_bytes());
         let _ = out.flush();
     } else {

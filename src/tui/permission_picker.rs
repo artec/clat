@@ -167,6 +167,27 @@ impl PermissionPicker {
         }
     }
 
+    fn mode_line(
+        &self,
+        mode: PermissionMode,
+        current: PermissionMode,
+        width: usize,
+        label_width: usize,
+        selected: bool,
+    ) -> Line<'static> {
+        let row = format!(
+            "{:<width$}{}",
+            self.label(mode),
+            self.description(mode),
+            width = label_width,
+        );
+        let row = crate::tui::picker_row(&row, mode == current, width);
+        if selected {
+            crate::tui::popup::selectable_row(row.strip_prefix(' ').unwrap_or(&row), "", true)
+        } else {
+            Line::from(row)
+        }
+    }
     pub(crate) fn draw(&self, frame: &mut Frame, area: Rect, current: PermissionMode) -> Rect {
         // 行预算与弹框实际内宽一致（popup_inner_width 与 centered_rect
         // 的宽度钳制同源，见 popup_width_matches_centered_rect 锁）——
@@ -210,19 +231,13 @@ impl PermissionPicker {
                 // 五轮微调（2026-09-04）：前导空格交给 `picker_row`
                 //（` ✓ 名称`）——名称恒定第 3 列，✓ 不顶左缘、与名称
                 // 恰隔一空格。
-                let row = format!(
-                    "{:<width$}{}",
-                    self.label(*mode),
-                    self.description(*mode),
-                    width = label_width,
-                );
-                let row = crate::tui::picker_row(&row, *mode == current, width);
-                let line = if index == self.selected {
-                    Line::from(Span::styled(row, theme::style(theme::Role::Selected)))
-                } else {
-                    Line::from(row)
-                };
-                lines.push(line);
+                lines.push(self.mode_line(
+                    *mode,
+                    current,
+                    width,
+                    label_width,
+                    index == self.selected,
+                ));
             }
             lines.push(Line::from(""));
             // 脚注键位说明用 Faint 灰（同上，弹窗脚注样式统一）。

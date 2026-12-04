@@ -26,9 +26,9 @@ impl Token {
             } else {
                 Modifier::ITALIC | Modifier::DIM
             }),
-            String => s.fg(p.accent_success),
+            String => s.fg(p.syntax_string),
             Number => s.fg(p.accent_warning),
-            Keyword => s.fg(p.accent_thinking).add_modifier(Modifier::BOLD),
+            Keyword => s.fg(p.syntax_keyword).add_modifier(Modifier::BOLD),
             Type => s.fg(p.accent_model),
             Macro => s.fg(p.accent_plan),
             Function => s.fg(p.accent_brand),
@@ -111,11 +111,19 @@ impl LexState {
         {
             return (Token::Comment, s.len());
         }
+        if lang == "rust" && s.starts_with('\'') {
+            return rust_apostrophe(s);
+        }
+        if lang == "rust" && (s.starts_with("#[") || s.starts_with("#![")) {
+            return (Token::Macro, s.find(']').map_or(s.len(), |n| n + 1));
+        }
         if let Some((open, end, kind, escape)) = self.delimiter(s) {
             if let Some(length) = closing(&s[open..], &end, escape) {
                 return (kind, open + length);
             }
-            self.end = Some((end, kind, escape));
+            if open > 1 || (end == "`" && matches!(lang, "js" | "go")) {
+                self.end = Some((end, kind, escape));
+            }
             return (kind, s.len());
         }
         let ch = s.chars().next().unwrap();
@@ -165,6 +173,34 @@ impl LexState {
         (token, ch.len_utf8())
     }
 }
+fn rust_apostrophe(s: &str) -> (Token, usize) {
+    let rest = &s[1..];
+    let char_len = match rest.as_bytes() {
+        [b'\\', b'x', a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit() => Some(4),
+        [b'\\', b'u', b'{', ..] => rest
+            .find('}')
+            .filter(|end| {
+                let digits = &rest[3..*end];
+                !digits.is_empty()
+                    && digits.len() <= 6
+                    && digits.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .map(|end| end + 1),
+        [b'\\', b'n' | b't' | b'r' | b'0' | b'\\' | b'\'' | b'"', ..] => Some(2),
+        _ => rest
+            .chars()
+            .next()
+            .filter(|c| !matches!(c, '\'' | '\\'))
+            .map(char::len_utf8),
+    };
+    if let Some(len) = char_len
+        && rest.as_bytes().get(len) == Some(&b'\'')
+    {
+        return (Token::String, len + 2);
+    }
+    let name = rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+    (Token::Type, s.len() - name.len())
+}
 const TYPES: &[&str] = &[
     "bool", "char", "double", "f32", "f64", "float", "i32", "i64", "int", "long", "number", "str",
     "string", "u32", "u64", "usize", "void",
@@ -200,6 +236,9 @@ fn is_keyword(s: &str, lang: &str) -> bool {
     } else {
         s.to_owned()
     };
+    if matches!(lang, "json" | "toml" | "yaml" | "html" | "css" | "diff") {
+        return extra.split_ascii_whitespace().any(|k| k == word);
+    }
     extra
         .split_ascii_whitespace()
         .chain(
@@ -251,6 +290,34 @@ impl SyntaxHighlighter for LexState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rust_lifetimes_and_unclosed_single_line_strings_do_not_spill() {
+        let mut lexer = LexState::new("rust");
+        let line = "fn borrow<'a>(a: &'a str) -> &'static str";
+        let tokens = lexer.highlight_line(line);
+        assert!(
+            tokens
+                .iter()
+                .any(|(t, r)| *t == Token::Type && &line[r.clone()] == "'static")
+        );
+        assert_eq!(lexer.highlight_line("let a = 1;")[0].0, Token::Keyword);
+        for literal in ["'é'", r"'\n'", r"'\x41'", r"'\u{1F600}'"] {
+            assert_eq!(
+                lexer.highlight_line(literal),
+                [(Token::String, 0..literal.len())]
+            );
+        }
+        for (lang, broken) in [
+            ("rust", "\"abc"),
+            ("yaml", "it's"),
+            ("html", "don't"),
+            ("diff", "it's"),
+        ] {
+            let mut lexer = LexState::new(lang);
+            lexer.highlight_line(broken);
+            assert_ne!(lexer.highlight_line("next")[0].0, Token::String);
+        }
+    }
     #[test]
     fn syntax_highlighter_preserves_exact_utf8_bytes_across_languages_and_multiline_comments() {
         for lang in [

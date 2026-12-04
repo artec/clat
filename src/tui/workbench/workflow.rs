@@ -115,11 +115,14 @@ impl App {
             .skip(first)
             .take(visible)
             .map(|(i, entry)| {
-                Line::from(format!(
-                    "{} {}",
-                    if i == view.selection { "›" } else { " " },
-                    entry.title
-                ))
+                let (name, status) = entry.title.rsplit_once(" · ").unwrap_or((&entry.title, ""));
+                popup::selectable_line(
+                    vec![
+                        Span::raw(format!(" {name}")),
+                        Span::styled(format!(" · {status}"), theme::current().muted()),
+                    ],
+                    i == view.selection,
+                )
             })
             .collect()
     }

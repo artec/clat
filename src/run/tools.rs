@@ -106,6 +106,10 @@ impl Run<'_> {
                 "REVIEW_SHELL_PROBES",
                 "Review the shell evidence already collected before running more inspections. If evidence is still missing, target the specific file, range, or fact you need.",
             ),
+            EvidenceDecision::Quiet => (
+                "QUIET_COMMAND_POLL",
+                "This command is still running and this poll added no output. Waiting longer is fine when the command needs the time. If you already have enough to answer, stop polling and answer. Do not start another copy of the same command.",
+            ),
             _ => return output,
         };
         let correction = serde_json::json!({"code":code, "message":message});

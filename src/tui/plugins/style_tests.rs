@@ -47,7 +47,7 @@ impl Fixture {
         }
     }
     fn draw(&mut self) {
-        self.app.test_render_version = Some(crate::tui::snapshot_tests::SNAPSHOT_VERSION);
+        self.app.fixture.version = Some(crate::tui::snapshot_tests::SNAPSHOT_VERSION);
         self.terminal.draw(|frame| self.app.draw(frame)).unwrap();
     }
     fn snapshot(&mut self, name: &str) {
@@ -82,7 +82,7 @@ impl Fixture {
                     .then_some((x, y))
                 })
             })
-            .expect("yellow popup border");
+            .expect("themed popup border");
         let bottom = (y + 1..buffer.area.height)
             .find(|row| matches!(buffer[(x, *row)].symbol(), "└" | "╰"))
             .unwrap();

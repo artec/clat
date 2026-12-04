@@ -155,6 +155,7 @@ button:disabled { cursor: default; opacity: .45; }
 .primary:hover:not(:disabled), .send-button:hover:not(:disabled) { filter: brightness(.92); }
 .ghost { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text-soft); }
 .icon-button { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 18px; }
+.ghost[hidden], .icon-button[hidden] { display: none; }
 .icon-button:hover { color: var(--text); border-color: var(--line); background: var(--surface-raised); }
 
 /* Three-column application frame */

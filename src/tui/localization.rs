@@ -180,23 +180,21 @@ impl App {
             "简体中文",
             "繁體中文",
         ];
-        let lines = names
+        let mut lines = names
             .iter()
             .enumerate()
             .map(|(index, name)| {
-                Line::from(format!(
-                    "{} {name}",
-                    if self.language_picker == Some(index) {
-                        "❯"
-                    } else {
-                        " "
-                    }
-                ))
+                super::popup::selectable_row(
+                    &format!(" {name}"),
+                    "",
+                    self.language_picker == Some(index),
+                )
             })
             .collect::<Vec<_>>();
         let rect = centered_rect(65, 8.min(popup_height_cap(area)), area);
+        super::popup::hover_selectable(&mut lines, popup_block("").inner(rect), &self.layout);
         self.layout.modal(rect);
-        frame.render_widget(Clear, rect);
+        clear_popup_with_guards(frame, rect);
         frame.render_widget(
             Paragraph::new(lines).block(popup_block(self.locale.text("common.language"))),
             rect,

@@ -81,6 +81,10 @@ pub(super) fn decorate(
     let mut tokens = syntax.iter().peekable();
     let mut diff = changed.iter().peekable();
     let p = theme::current();
+    let line_colors = theme::level() == theme::ColorLevel::Basic
+        || p.is_bandless()
+        || p.diff_insert_emph == p.diff_insert_bg
+        || p.diff_delete_emph == p.diff_delete_bg;
     for line in lines {
         if line.spans.len() != 2 {
             return;
@@ -98,11 +102,11 @@ pub(super) fn decorate(
             }
             let token = tokens.peek().map_or(Token::Plain, |(t, _)| *t);
             let mut style = base;
-            if p.bg_visual != p.bg_base || sign == ' ' {
+            if !line_colors || sign == ' ' {
                 style = style.patch(token.style())
             }
             if diff.peek().is_some_and(|r| r.contains(&pos)) {
-                style = if p.bg_base == p.bg_light {
+                style = if line_colors {
                     style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
                 } else {
                     style.bg(if sign == '-' {
@@ -125,20 +129,20 @@ pub(super) fn decorate(
         }
     }
 }
-pub(super) fn unified_changes(lines: &[&str]) -> Vec<Vec<Range<usize>>> {
+pub(super) fn unified_changes(lines: &[&str], content: &[bool]) -> Vec<Vec<Range<usize>>> {
     let mut result = vec![vec![]; lines.len()];
     let mut i = 0;
     while i < lines.len() {
-        if !lines[i].starts_with('-') || is_file_header(lines[i]) {
+        if !content[i] || !lines[i].starts_with('-') {
             i += 1;
             continue;
         }
         let start = i;
-        while i < lines.len() && lines[i].starts_with('-') && !is_file_header(lines[i]) {
+        while i < lines.len() && content[i] && lines[i].starts_with('-') {
             i += 1
         }
         let middle = i;
-        while i < lines.len() && lines[i].starts_with('+') && !is_file_header(lines[i]) {
+        while i < lines.len() && content[i] && lines[i].starts_with('+') {
             i += 1
         }
         for n in 0..(middle - start).min(i - middle) {

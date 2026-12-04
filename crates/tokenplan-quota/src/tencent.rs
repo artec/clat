@@ -49,8 +49,14 @@ fn hex(bytes: &[u8]) -> String {
 
 /// UTC `YYYY-MM-DD` for the epoch second (TC3 scopes start from the date).
 fn utc_date(timestamp_secs: u64) -> String {
-    let days = timestamp_secs / 86_400;
-    // Civil-from-days (Howard Hinnant's algorithm); 1970-01-01 = day 0.
+    let (year, month, day) = civil_from_days(timestamp_secs / 86_400);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Civil date for a Unix day number (Howard Hinnant's algorithm);
+/// 1970-01-01 = day 0. Shared by the TC3 date scope and the Volcengine
+/// signer's `X-Date`.
+pub(crate) fn civil_from_days(days: u64) -> (i64, u32, u32) {
     let z = days as i64 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -61,7 +67,7 @@ fn utc_date(timestamp_secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}")
+    (y, m as u32, d as u32)
 }
 
 /// The TC3-HMAC-SHA256 `Authorization` header for a POST JSON cloud API call.

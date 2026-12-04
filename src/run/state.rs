@@ -12,7 +12,9 @@ pub(super) struct StepState {
 /// A bounded evidence ledger, not a tool-turn quota. Exact repeats get a few
 /// model-facing corrections then a hard stop; approximate investigate churn
 /// (shell read-probe streaks) only reminds. True mutations and clear progress
-/// signals reset the fuse. Live polling is excluded.
+/// signals reset the fuse. Human and job waits stay exempt. A still-running
+/// command that adds no output bytes is reminded once after two minutes of
+/// yielded waiting and stopped only after twenty.
 #[derive(Default)]
 pub(super) struct EvidenceTracker {
     exact_stamps: StampWindow,
@@ -29,6 +31,11 @@ pub(super) struct EvidenceTracker {
     shell_read_streak: u32,
     /// Exact no-new hits that already produced `Correct` in this fuse window.
     exact_corrections: u32,
+    /// Consecutive yielded wait of one still-running command with no new bytes.
+    quiet_session: Option<u64>,
+    quiet_bytes: u64,
+    quiet_wait_ms: u64,
+    quiet_reminded: bool,
 }
 
 #[derive(Default)]
@@ -74,10 +81,21 @@ const MAX_SHELL_READ_STREAK: u32 = 8;
 /// Two hints matches DSH's soft multi-nudge spirit while keeping a hard fuse.
 const MAX_EXACT_CORRECTIONS: u32 = 2;
 
+/// Yielded silence before the one reminder. Two minutes: four 30s polls stay
+/// quiet, and the fifth reminds once. Later polls stay silent so the model
+/// can keep waiting.
+const QUIET_POLL_REMIND_MS: u64 = 120_000;
+
+/// Hard stop after twenty minutes of consecutive yielded silence on one
+/// session. Poll count is not the bound: a 250ms yield must not cut off a compile.
+const QUIET_POLL_STALL_MS: u64 = 1_200_000;
+
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum EvidenceDecision {
     Fresh,
     Advise,
+    /// A still-running command poll that added no output bytes.
+    Quiet,
     Correct,
     Stalled,
 }
@@ -90,6 +108,10 @@ impl EvidenceTracker {
         output: &serde_json::Value,
         effect: crate::ToolEffect,
     ) -> EvidenceDecision {
+        if let Some(decision) = self.observe_quiet_command(name, arguments, output) {
+            return decision;
+        }
+        self.reset_quiet_poll();
         if is_live_observation(name) {
             return EvidenceDecision::Fresh;
         }
@@ -230,8 +252,11 @@ impl EvidenceTracker {
     /// A claimed human input re-arms the correction fuse only: repeated
     /// evidence still corrects on its next occurrence, but the escalation to
     /// Stalled must not cross a fresh user message. The seen ledger stays.
+    /// The quiet-wait budget restarts too, so one interjection is not a stop.
     pub(super) fn note_user_input(&mut self) {
         self.exact_corrections = 0;
+        self.quiet_wait_ms = 0;
+        self.quiet_reminded = false;
     }
 
     pub(super) fn clear(&mut self) {
@@ -243,7 +268,85 @@ impl EvidenceTracker {
         self.read_path_order.clear();
         self.shell_read_streak = 0;
         self.exact_corrections = 0;
+        self.reset_quiet_poll();
     }
+
+    /// `Some` when this call is a command-session poll. A finished
+    /// `write_stdin` is fresh and clears the wait. A finished exec still
+    /// falls through so its output can be judged as command evidence.
+    fn observe_quiet_command(
+        &mut self,
+        name: &str,
+        arguments: &serde_json::Value,
+        output: &serde_json::Value,
+    ) -> Option<EvidenceDecision> {
+        let watched = name == "write_stdin" || is_command_probe(name);
+        if !watched {
+            return None;
+        }
+        if output.get("running") != Some(&serde_json::Value::Bool(true)) {
+            self.reset_quiet_poll();
+            return (name == "write_stdin").then_some(EvidenceDecision::Fresh);
+        }
+        let session = output
+            .get("session_id")
+            .and_then(serde_json::Value::as_u64)
+            .or_else(|| {
+                arguments
+                    .get("session_id")
+                    .and_then(serde_json::Value::as_u64)
+            });
+        let bytes = poll_output_bytes(output);
+        let yield_ms = quiet_yield_ms(name, arguments);
+        Some(self.note_quiet_poll(session, bytes, yield_ms))
+    }
+
+    fn note_quiet_poll(
+        &mut self,
+        session: Option<u64>,
+        bytes: u64,
+        yield_ms: u64,
+    ) -> EvidenceDecision {
+        if self.quiet_session == session && bytes <= self.quiet_bytes {
+            self.quiet_wait_ms = self.quiet_wait_ms.saturating_add(yield_ms);
+        } else {
+            self.quiet_session = session;
+            self.quiet_bytes = bytes;
+            self.quiet_wait_ms = yield_ms;
+            self.quiet_reminded = false;
+        }
+        if self.quiet_wait_ms > QUIET_POLL_STALL_MS {
+            EvidenceDecision::Stalled
+        } else if self.quiet_wait_ms > QUIET_POLL_REMIND_MS && !self.quiet_reminded {
+            self.quiet_reminded = true;
+            EvidenceDecision::Quiet
+        } else {
+            EvidenceDecision::Fresh
+        }
+    }
+
+    fn reset_quiet_poll(&mut self) {
+        self.quiet_session = None;
+        self.quiet_bytes = 0;
+        self.quiet_wait_ms = 0;
+        self.quiet_reminded = false;
+    }
+}
+
+fn quiet_yield_ms(name: &str, arguments: &serde_json::Value) -> u64 {
+    let fallback = if name == "write_stdin" { 250 } else { 10_000 };
+    arguments
+        .get("yield_time_ms")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(fallback)
+        .clamp(250, 30_000)
+}
+
+fn poll_output_bytes(output: &serde_json::Value) -> u64 {
+    ["stdout_bytes", "stderr_bytes", "pty_bytes"]
+        .into_iter()
+        .filter_map(|key| output.get(key).and_then(serde_json::Value::as_u64))
+        .fold(0, u64::saturating_add)
 }
 
 /// Fresh observations that count as real progress reset the exact-repeat fuse.
@@ -285,7 +388,7 @@ fn invalidates_evidence(effect: crate::ToolEffect) -> bool {
 fn is_live_observation(name: &str) -> bool {
     matches!(
         name,
-        "ui_wait" | "write_stdin" | "job_output" | "job_list" | "terminal_snapshot" | "ask_user"
+        "ui_wait" | "job_output" | "job_list" | "terminal_snapshot" | "ask_user"
     ) || name.ends_with("_wait")
         || name.ends_with("_poll")
 }
@@ -629,6 +732,179 @@ mod evidence_tests {
                     "job_output",
                     &args,
                     &json!({"running":true}),
+                    crate::ToolEffect::Read
+                ),
+                EvidenceDecision::Fresh
+            );
+        }
+    }
+
+    #[test]
+    fn quiet_command_polls_remind_once_and_stall_only_after_a_long_wait() {
+        fn poll(
+            tracker: &mut EvidenceTracker,
+            name: &str,
+            session: u64,
+            stdout: u64,
+            stderr: u64,
+            yield_ms: u64,
+        ) -> EvidenceDecision {
+            tracker.observe(
+                name,
+                &json!({"session_id": session, "yield_time_ms": yield_ms, "chars": ""}),
+                &json!({
+                    "session_id": session,
+                    "running": true,
+                    "stdout_bytes": stdout,
+                    "stderr_bytes": stderr,
+                    "pty_bytes": 0
+                }),
+                crate::ToolEffect::Execute,
+            )
+        }
+
+        let mut tracker = EvidenceTracker::default();
+        for n in 1..=40 {
+            let decision = poll(&mut tracker, "write_stdin", 12, 0, 0, 30_000);
+            let expected = if n == 5 {
+                EvidenceDecision::Quiet
+            } else {
+                EvidenceDecision::Fresh
+            };
+            assert_eq!(decision, expected, "30s poll {n}");
+        }
+        assert_eq!(
+            poll(&mut tracker, "write_stdin", 12, 0, 0, 30_000),
+            EvidenceDecision::Stalled
+        );
+
+        let mut tracker = EvidenceTracker::default();
+        for _ in 0..4 {
+            assert_eq!(
+                poll(&mut tracker, "write_stdin", 12, 0, 0, 30_000),
+                EvidenceDecision::Fresh
+            );
+        }
+        assert_eq!(
+            poll(&mut tracker, "write_stdin", 14, 0, 0, 30_000),
+            EvidenceDecision::Fresh,
+            "a different session does not inherit the quiet wait"
+        );
+        for _ in 0..4 {
+            assert_eq!(
+                poll(&mut tracker, "write_stdin", 12, 0, 0, 30_000),
+                EvidenceDecision::Fresh
+            );
+        }
+        assert_eq!(
+            poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+            EvidenceDecision::Fresh,
+            "new stdout reopens the quiet budget"
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+                EvidenceDecision::Fresh
+            );
+        }
+        tracker.observe(
+            "search",
+            &json!({"query": "enough"}),
+            &json!({"matches": [{"line": 1}]}),
+            crate::ToolEffect::Read,
+        );
+        assert_eq!(
+            poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+            EvidenceDecision::Fresh,
+            "other work clears the quiet wait"
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+                EvidenceDecision::Fresh
+            );
+        }
+        assert_eq!(
+            poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+            EvidenceDecision::Quiet
+        );
+        tracker.note_user_input();
+        for _ in 0..4 {
+            assert_eq!(
+                poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+                EvidenceDecision::Fresh,
+                "a user message restarts the quiet budget"
+            );
+        }
+        assert_eq!(
+            tracker.observe(
+                "write_stdin",
+                &json!({"session_id": 12}),
+                &json!({"session_id": 12, "running": false, "stdout_bytes": 8}),
+                crate::ToolEffect::Execute,
+            ),
+            EvidenceDecision::Fresh
+        );
+        assert_eq!(
+            poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+            EvidenceDecision::Fresh,
+            "process exit clears the quiet wait"
+        );
+        for _ in 0..20 {
+            assert_eq!(
+                tracker.observe(
+                    "write_stdin",
+                    &json!({"session_id": 12, "chars": ""}),
+                    &json!({
+                        "session_id": 12,
+                        "running": true,
+                        "stdout_bytes": 0,
+                        "stderr_bytes": 0,
+                        "pty_bytes": 0
+                    }),
+                    crate::ToolEffect::Execute,
+                ),
+                EvidenceDecision::Fresh,
+                "the 250ms default does not remind a short burst"
+            );
+        }
+        assert_eq!(
+            poll(&mut tracker, "write_stdin", 12, 0, 0, 9_000_000),
+            EvidenceDecision::Fresh,
+            "one poll cannot spend more than the 30s yield cap"
+        );
+        assert_eq!(
+            poll(&mut tracker, "exec_command", 16, 0, 0, 10_000),
+            EvidenceDecision::Fresh
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                poll(&mut tracker, "write_stdin", 16, 0, 0, 30_000),
+                EvidenceDecision::Fresh
+            );
+        }
+        assert_eq!(
+            poll(&mut tracker, "write_stdin", 16, 0, 0, 30_000),
+            EvidenceDecision::Quiet,
+            "exec and later polls share one session clock"
+        );
+        for _ in 0..4 {
+            assert_eq!(
+                poll(&mut tracker, "write_stdin", 18, 0, 0, 30_000),
+                EvidenceDecision::Fresh
+            );
+        }
+        assert_eq!(
+            poll(&mut tracker, "write_stdin", 18, 0, 4, 30_000),
+            EvidenceDecision::Fresh,
+            "stderr growth is new output"
+        );
+        for _ in 0..5 {
+            assert_eq!(
+                tracker.observe(
+                    "ask_user",
+                    &json!({}),
+                    &json!({"answer": "wait"}),
                     crate::ToolEffect::Read
                 ),
                 EvidenceDecision::Fresh

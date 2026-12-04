@@ -83,6 +83,7 @@ pub mod pkce;
 pub mod quota;
 pub mod tencent;
 pub mod transport;
+pub mod volcengine;
 
 pub use bailian::{
     CONSOLE_ORIGIN_DOMESTIC, ConsoleCallback, ConsoleCallbackCancel, ConsoleCallbackWait,
@@ -99,6 +100,7 @@ pub use tencent::{
     TokenHubClient, beijing_time_to_epoch_ms,
 };
 pub use transport::{HttpRequest, HttpResponse, HttpTransport, Method, UreqTransport};
+pub use volcengine::{VolcArkClient, VolcCredential, VolcUsageWindow};
 
 #[cfg(test)]
 mod tests {

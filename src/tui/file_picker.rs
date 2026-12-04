@@ -265,10 +265,10 @@ impl App {
             }
         }
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            self.locale.text("tui.file_picker_footer").to_owned(),
-            theme::style(theme::Role::Dim),
-        )));
+        lines.push(popup::shortcut_footer(
+            self.locale.text("tui.file_picker_footer"),
+        ));
+        popup::hover_selectable(&mut lines, inner, &self.layout);
         frame.render_widget(Paragraph::new(lines), inner);
     }
 }

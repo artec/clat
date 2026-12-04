@@ -15,11 +15,22 @@ use crate::tui::popup::{centered_rect, clear_popup_with_guards, popup_block, pop
 /// - 连续精确子串命中获得高基础分（前缀命中再加分）；
 /// - 否则按子序列匹配：连续命中、词首/分隔符后命中加分，长跨度轻微扣分。
 pub(super) fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
+    fuzzy_match(haystack, query).map(|(score, _)| score)
+}
+
+pub(super) fn fuzzy_match(haystack: &str, query: &str) -> Option<(i32, Vec<usize>)> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
-        return Some(0);
+        return Some((0, Vec::new()));
     }
-    let h = haystack.to_lowercase();
+    let mut h = String::new();
+    let mut source = Vec::new();
+    for (offset, ch) in haystack.char_indices() {
+        for lower in ch.to_lowercase() {
+            source.push(offset);
+            h.push(lower);
+        }
+    }
     if let Some(pos) = h.find(&q) {
         let prefix_bonus = if pos == 0 { 120 } else { 0 };
         let boundary_bonus = if pos > 0 && is_word_sep(h.as_bytes()[pos - 1]) {
@@ -28,11 +39,18 @@ pub(super) fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
             0
         };
         let len_penalty = (h.chars().count() as i32).min(120) / 4;
-        return Some(10_000 + prefix_bonus + boundary_bonus - pos as i32 - len_penalty);
+        let start = h[..pos].chars().count();
+        let mut hits = source[start..start + q.chars().count()].to_vec();
+        hits.dedup();
+        return Some((
+            10_000 + prefix_bonus + boundary_bonus - pos as i32 - len_penalty,
+            hits,
+        ));
     }
     let h_chars: Vec<char> = h.chars().collect();
     let mut hi = 0usize;
     let mut score = 100i32;
+    let mut hits = Vec::new();
     let mut consecutive = 0i32;
     let mut prev_match: Option<usize> = None;
     for qc in q.chars() {
@@ -46,6 +64,7 @@ pub(super) fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
             hi += 1;
         }
         let pos = found?;
+        hits.push(source[pos]);
         if prev_match.is_some_and(|p| p + 1 == pos) {
             consecutive += 1;
             score += 24 + consecutive * 6;
@@ -61,7 +80,8 @@ pub(super) fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
         prev_match = Some(pos);
     }
     score -= (h_chars.len() as i32).min(120) / 4;
-    Some(score.min(5_000))
+    hits.dedup();
+    Some((score.min(5_000), hits))
 }
 
 fn is_word_sep(b: u8) -> bool {
@@ -648,7 +668,8 @@ impl App {
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
 
-        let lines = build_palette_lines(palette, &filtered, inner, self.locale);
+        let mut lines = build_palette_lines(palette, &filtered, inner, self.locale);
+        popup::hover_selectable(&mut lines, inner, &self.layout);
         frame.render_widget(Paragraph::new(lines), inner);
         if inner.width > 3 && inner.height > 1 {
             let col = UnicodeWidthStr::width(&palette.query.text()[..palette.query.cursor()]);
@@ -668,7 +689,10 @@ fn palette_prompt_line(query_text: &str, locale: LocaleContext) -> Line<'static>
         Span::raw(query_text.to_owned())
     };
     Line::from(vec![
-        Span::styled("› ", theme::style(theme::Role::Warning)),
+        Span::styled(
+            glyphs::choose("› ", "> "),
+            theme::style(theme::Role::Warning),
+        ),
         body,
     ])
 }
@@ -732,10 +756,7 @@ fn build_palette_lines(
     while lines.len() < inner.height.saturating_sub(1) as usize {
         lines.push(Line::from(""));
     }
-    lines.push(Line::from(Span::styled(
-        locale.text("tui.palette_footer").to_owned(),
-        theme::style(theme::Role::Dim),
-    )));
+    lines.push(popup::shortcut_footer(locale.text("tui.palette_footer")));
     lines
 }
 

@@ -792,7 +792,7 @@ impl InputBuffer {
         let mut pos = 0;
         let mut spans = Vec::new();
         let p = super::theme::current();
-        let style = if p.bg_light == p.bg_base {
+        let style = if p.bg_dark == p.bg_base {
             Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
             Style::default().fg(p.accent_user).bg(p.bg_dark)

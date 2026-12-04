@@ -110,8 +110,10 @@ fn ag5_completed_run_with_open_todos_gets_honest_accounting_and_persistent_termi
     );
     // 工具失败卡仍在（可控制失败 ≠ run 失败）——主标题走人性化标签、详情保留原技术名。
     assert!(
-        projection.contains("✗ Tool / Edit files")
-            && projection.contains("Technical name: edit_file"),
+        projection.contains(&format!(
+            "Tool / Edit files{}",
+            super::glyphs::choose(" ✗", " x")
+        )) && projection.contains("Technical name: edit_file"),
         "the controllable tool failure must stay visible as a humanized failed card with identifier: {projection}"
     );
 

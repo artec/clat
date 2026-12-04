@@ -90,6 +90,8 @@ fn console_host(provider: &str, host: &str) -> bool {
             host,
             "tokenhub.tencentmaas.com" | "api.lkeap.cloud.tencent.com" | "lkeap.cloud.tencent.com"
         ),
+        // VA Coding Plan 数据面（ark.<region>.volces.com/api/coding）。
+        "volcengine" => host.starts_with("ark.") && host.ends_with(".volces.com"),
         _ => false,
     }
 }

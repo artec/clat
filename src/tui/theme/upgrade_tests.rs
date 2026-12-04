@@ -25,7 +25,57 @@ fn theme_quantization_handles_truecolor_256_ansi16_and_no_color() {
     assert_eq!(quantize(c, ColorLevel::Ansi256), Color::Indexed(244));
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         let p = Palette::new(mode, ColorLevel::Basic);
-        assert_ne!(p.bg_light, p.bg_base);
+        for surface in [
+            p.bg_light,
+            p.bg_dark,
+            p.bg_hover,
+            p.bg_visual,
+            p.bg_highlight,
+        ] {
+            assert_ne!(surface, p.bg_base);
+        }
+        assert_ne!(p.prompt_border, p.prompt_border_active);
+        let indexed = Palette::new(mode, ColorLevel::Ansi256);
+        assert!(
+            [
+                indexed.bg_base,
+                indexed.bg_dark,
+                indexed.bg_light,
+                indexed.bg_highlight,
+                indexed.bg_hover,
+                indexed.bg_visual,
+                indexed.text_primary,
+                indexed.text_secondary,
+                indexed.gray_bright,
+                indexed.gray,
+                indexed.gray_dim,
+                indexed.prompt_border,
+                indexed.prompt_border_active,
+                indexed.modal_border,
+                indexed.accent_brand,
+                indexed.accent_brand_high,
+                indexed.accent_user,
+                indexed.accent_thinking,
+                indexed.accent_running,
+                indexed.accent_success,
+                indexed.accent_warning,
+                indexed.accent_error,
+                indexed.accent_plan,
+                indexed.accent_model,
+                indexed.diff_insert_bg,
+                indexed.diff_insert_emph,
+                indexed.diff_delete_bg,
+                indexed.diff_delete_emph,
+                indexed.path,
+                indexed.command,
+                indexed.fuzzy_accent,
+                indexed.syntax_keyword,
+                indexed.syntax_string
+            ]
+            .into_iter()
+            .chain(indexed.headings)
+            .all(|c| matches!(c, Color::Indexed(_)))
+        );
         assert_eq!(
             Palette::new(mode, ColorLevel::None).accent_brand,
             Color::Reset

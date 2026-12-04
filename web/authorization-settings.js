@@ -73,7 +73,23 @@ function authorizationQuota(row, view) {
   }
 }
 
-function tencentCredentialForm(save, close) {
+/// Console providers whose authorization is a pasted account key pair
+/// (cloud Access Key style) rather than a browser login.
+const KEY_PROVIDERS = {
+  tencent: {
+    fields: ['tencent_secret_id', 'tencent_secret_key'],
+    rpc: 'quota.tencent.key',
+    params: values => ({ secret_id: values[0], secret_key: values[1] }),
+  },
+  volcengine: {
+    fields: ['volcengine_access_key', 'volcengine_secret_key'],
+    rpc: 'quota.volcengine.key',
+    params: values => ({ access_key_id: values[0], secret_access_key: values[1] }),
+  },
+};
+
+function keyCredentialForm(provider, save, close) {
+  const config = KEY_PROVIDERS[provider];
   const form = el('form', 'authorization-credentials');
   form.hidden = true;
   form.autocomplete = 'off';
@@ -89,7 +105,7 @@ function tencentCredentialForm(save, close) {
     form.append(label);
     return input;
   }
-  const id = field('tencent_secret_id'), key = field('tencent_secret_key');
+  const inputs = config.fields.map(field);
   const submit = authorizationButton('save_key', null, null, true);
   submit.type = 'submit';
   const cancel = authorizationButton('cancel', close);
@@ -98,9 +114,9 @@ function tencentCredentialForm(save, close) {
   form.append(actions);
   form.onsubmit = event => {
     event.preventDefault();
-    void save({ secret_id: id.value, secret_key: key.value });
+    void save(config.params(inputs.map(input => input.value)));
   };
-  return { form, id, submit, cancel };
+  return { form, first: inputs[0], submit, cancel };
 }
 
 function installAuthorizationSettings() {
@@ -109,7 +125,8 @@ function installAuthorizationSettings() {
   const qianwen = authorizationCard('qianwen', 'sparkles');
   const bailian = authorizationCard('bailian', 'alibaba-cloud');
   const tencent = authorizationCard('tencent', 'cloud');
-  const cards = { qianwen, bailian, tencent };
+  const volcengine = authorizationCard('volcengine', 'flame');
+  const cards = { qianwen, bailian, tencent, volcengine };
   let snapshot = null, timer, epoch = 0, request = 0, mutating = false, refreshing = false;
   const loginUrls = { qianwen: null, bailian: null };
   const errors = {};
@@ -117,16 +134,21 @@ function installAuthorizationSettings() {
   const active = () => context.isActive() && pageIsOpen(page) && !panel.hidden
     && (!mobile.matches || page.dataset.detail === 'true');
 
-  function closeTencentForm(restoreFocus = false) {
-    credential.form.reset();
-    credential.form.hidden = true;
+  function closeKeyForm(provider, restoreFocus = false) {
+    const entry = cards[provider];
+    entry.credential.form.reset();
+    entry.credential.form.hidden = true;
     paint();
-    if (restoreFocus) tencent.primary.focus();
+    if (restoreFocus) entry.primary.focus();
   }
 
-  const credential = tencentCredentialForm(
-    saveTencentKey, () => closeTencentForm(true),
-  );
+  for (const provider of Object.keys(KEY_PROVIDERS)) {
+    const entry = cards[provider];
+    entry.credential = keyCredentialForm(
+      provider, params => saveKey(provider, params), () => closeKeyForm(provider, true),
+    );
+    entry.card.append(entry.credential.form);
+  }
   const refreshAll = authorizationButton('refresh_all', () => void refresh(true), 'refresh');
   const toolbar = el('div', 'authorization-toolbar');
   const feedback = el('p', 'authorization-message');
@@ -139,23 +161,24 @@ function installAuthorizationSettings() {
     row.open = authorizationButton('open_login', () => void openLogin(provider), 'open', true);
     row.cancel = authorizationButton('cancel_login', () => void cancelLogin(provider));
   }
-  tencent.primary = authorizationButton('add_key', showTencentForm, null, true);
+  for (const provider of Object.keys(KEY_PROVIDERS)) {
+    cards[provider].primary = authorizationButton('add_key', () => showKeyForm(provider), null, true);
+  }
   for (const [provider, row] of Object.entries(cards)) {
     row.remove = authorizationButton('remove', () => void remove(provider), 'trash');
     row.actions.append(row.remove, row.primary);
   }
   qianwen.actions.append(qianwen.cancel, qianwen.open);
   bailian.actions.append(bailian.cancel, bailian.open);
-  tencent.card.append(credential.form);
   panel.append(toolbar, ...Object.values(cards).map(row => row.card));
 
-  function showTencentForm() {
+  function showKeyForm(provider) {
     if (!active() || mutating) return;
-    delete errors.tencent;
+    delete errors[provider];
     panel.querySelector('.secret-cleared-note')?.remove();
-    credential.form.hidden = false;
+    cards[provider].credential.form.hidden = false;
     paint();
-    credential.id.focus();
+    cards[provider].credential.first.focus();
   }
 
   function label(button, key) {
@@ -164,20 +187,21 @@ function installAuthorizationSettings() {
 
   function paintCard(provider, row) {
     const view = snapshot?.providers.find(item => item.provider === provider);
-    const phase = provider === 'tencent' ? null : provider === 'qianwen' ? snapshot?.qianwen_login : snapshot?.bailian_login;
+    const keyed = Boolean(KEY_PROVIDERS[provider]);
+    const phase = keyed ? null : provider === 'qianwen' ? snapshot?.qianwen_login : snapshot?.bailian_login;
     const waiting = phase === 'starting' || phase === 'pending';
     const configured = Boolean(view?.configured);
     const key = !view ? 'loading' : waiting ? 'awaiting_approval'
       : !configured ? 'disconnected' : view.allowance?.status === 'needs_auth' ? 'reauthorize'
-        : provider === 'tencent' ? 'key_saved' : 'connected';
+        : keyed ? 'key_saved' : 'connected';
     row.state.dataset.state = key;
     CLATI18n.bind(row.state, 'textContent', () => view || !errors.refresh ? authorizationText(key) : '');
     authorizationQuota(row.quota, view);
-    row.remove.hidden = !configured || waiting || (provider === 'tencent' && !credential.form.hidden);
-    row.primary.hidden = provider === 'tencent' ? !credential.form.hidden : Boolean(waiting && loginUrls[provider]);
+    row.remove.hidden = !configured || waiting || (keyed && !row.credential.form.hidden);
+    row.primary.hidden = keyed ? !row.credential.form.hidden : Boolean(waiting && loginUrls[provider]);
     row.primary.disabled = mutating || !view || phase === 'starting';
     row.remove.disabled = mutating;
-    if (provider === 'tencent') {
+    if (keyed) {
       label(row.primary, configured ? 'replace_key' : 'add_key');
     } else {
       label(row.primary, waiting ? 'continue_login' : configured ? 'sign_in_again' : 'sign_in');
@@ -197,7 +221,10 @@ function installAuthorizationSettings() {
 
   function paint() {
     refreshAll.disabled = refreshing || mutating || Boolean(snapshot?.providers.some(row => row.refreshing));
-    credential.submit.disabled = credential.cancel.disabled = mutating;
+    for (const provider of Object.keys(KEY_PROVIDERS)) {
+      const credential = cards[provider].credential;
+      credential.submit.disabled = credential.cancel.disabled = mutating;
+    }
     for (const [provider, row] of Object.entries(cards)) paintCard(provider, row);
     feedback.dataset.error = String(Boolean(errors.refresh));
     CLATI18n.bind(feedback, 'textContent', () => errors.refresh ? authorizationText(errors.refresh) : '');
@@ -282,13 +309,13 @@ function installAuthorizationSettings() {
     if (active() && epoch === started) cards[provider].primary.focus();
   }
 
-  async function saveTencentKey(params) {
+  async function saveKey(provider, params) {
     const started = epoch;
-    await mutate('tencent', 'save_failed', async current => {
-      await rpc('quota.tencent.key', params);
-      if (current()) closeTencentForm();
+    await mutate(provider, 'save_failed', async current => {
+      await rpc(KEY_PROVIDERS[provider].rpc, params);
+      if (current()) closeKeyForm(provider);
     });
-    if (active() && epoch === started && credential.form.hidden) tencent.primary.focus();
+    if (active() && epoch === started && cards[provider].credential.form.hidden) cards[provider].primary.focus();
   }
 
   async function remove(provider) {
@@ -307,8 +334,10 @@ function installAuthorizationSettings() {
     loginUrls.qianwen = null;
     loginUrls.bailian = null;
     refreshing = false;
-    credential.form.reset();
-    credential.form.hidden = true;
+    for (const provider of Object.keys(KEY_PROVIDERS)) {
+      cards[provider].credential.form.reset();
+      cards[provider].credential.form.hidden = true;
+    }
     for (const key of Object.keys(errors)) delete errors[key];
   }
 
@@ -328,7 +357,7 @@ function installAuthorizationSettings() {
     open(provider) {
       openSettings('authorizations');
       if (!active()) return;
-      if (provider === 'tencent') showTencentForm();
+      if (KEY_PROVIDERS[provider]) showKeyForm(provider);
       else if (provider === 'qianwen' || provider === 'bailian') void startLogin(provider);
     },
   };

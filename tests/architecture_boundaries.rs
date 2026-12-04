@@ -469,61 +469,45 @@ fn runtime_projection_vocabulary_has_one_catalog_home() {
     }
 }
 
-/// Frontend styles come from the theme module (phase-1 P0-2): the
-/// production prefix of the terminal frontend files must not mention
-/// `Color::` — every visual style routes through `tui_theme::style(Role)`.
-/// Test modules after the first `#[cfg(test)]` are exempt (they assert on
-/// concrete colors); the truecolor whitelist lives in `tui_theme.rs`.
+/// Production TUI and DSH modules own presentation, while literal colors belong to the theme.
 #[test]
 fn frontend_styles_come_from_the_theme_module() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for name in [
-        "src/tui.rs",
-        "src/tui/command_palette.rs",
-        "src/tui/glyphs.rs",
-        "src/tui/theme_picker.rs",
-        "src/tui/render/chrome.rs",
-        "src/tui/timeline.rs",
-        "src/tui/syntax.rs",
-        "src/tui/diff/highlight.rs",
-        "src/tui/conversation/rail.rs",
-        "src/tui/workbench/tabs.rs",
-        "src/tui/conversation/grouping.rs",
-        "src/tui/diff.rs",
-        "src/tui/external_editor.rs",
-        "src/tui/file_picker.rs",
-        "src/tui/markdown.rs",
-        "src/tui/markdown/streaming.rs",
-        "src/tui/model_editor.rs",
-        "src/tui/model_editor/picker.rs",
-        "src/tui/popup/arguments.rs",
-        "src/tui/render.rs",
-        "src/tui/session_picker.rs",
-        "src/tui/workbench/git.rs",
-        // D-2（INV-U1 撤豁免）：dsh 协议文件不渲染（天然绿），入清单
-        // 锁未来——任何新的渲染代码必须走 theme 角色。
-        "src/dsh/backend.rs",
-        "src/dsh/client.rs",
-        "src/dsh/connect.rs",
-        "src/dsh/files.rs",
-        "src/dsh/frames.rs",
-        "src/dsh/transcript.rs",
-        "src/dsh/ws.rs",
-    ] {
-        let source = fs::read_to_string(root.join(name))
-            .map(|s| s.replace("\r\n", "\n"))
-            .expect("read frontend source");
-        let production = source
-            .split("\n#[cfg(test)]\nmod ")
-            .next()
-            .unwrap_or("")
-            .split("\n#[cfg(all(test, feature = \"runtime-tests\"))]\nmod ")
-            .next()
-            .unwrap_or("");
-        assert!(
-            !production.contains("Color::"),
-            "{name} production code must use tui_theme roles, not raw Color::"
-        );
+    for path in rust_sources(root) {
+        let rel = path.strip_prefix(root).unwrap();
+        if !(rel == Path::new("src/tui.rs")
+            || rel.starts_with("src/tui")
+            || rel.starts_with("src/dsh"))
+            || rel == Path::new("src/tui/theme.rs")
+            || rel.starts_with("src/tui/theme")
+            || rel.components().any(|c| {
+                c.as_os_str().to_string_lossy().ends_with("tests")
+                    || c.as_os_str().to_string_lossy().ends_with("tests.rs")
+            })
+        {
+            continue;
+        }
+        let name = rel.display();
+        let source = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+        let mut lines = source.lines().enumerate().peekable();
+        while let Some((index, line)) = lines.next() {
+            if line.starts_with("#[cfg(")
+                && (line == "#[cfg(test)]" || line.starts_with("#[cfg(all(test,"))
+                && lines
+                    .peek()
+                    .is_some_and(|(_, next)| next.starts_with("mod ") && next.ends_with('{'))
+            {
+                // Rustfmt places the module's closing brace at column zero.
+                // Resume scanning afterwards, including production items below tests.
+                lines.by_ref().find(|(_, l)| *l == "}");
+                continue;
+            }
+            assert!(
+                !line.contains("Color::"),
+                "{name}:{} must use theme styles",
+                index + 1
+            );
+        }
     }
 }
 

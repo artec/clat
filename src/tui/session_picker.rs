@@ -190,9 +190,11 @@ impl SessionPicker {
                 {
                     return false;
                 }
-                format!("{} {}", session.title.as_deref().unwrap_or(""), session.id)
-                    .to_lowercase()
-                    .contains(&query)
+                super::command_palette::fuzzy_score(
+                    &format!("{} {}", session.title.as_deref().unwrap_or(""), session.id),
+                    &query,
+                )
+                .is_some()
             })
             .cloned()
             .collect();
@@ -212,9 +214,11 @@ impl SessionPicker {
                     .enumerate()
                     .filter(|(_, row)| {
                         row.workspace_path == path
-                            && format!("{} {}", row.display_title(), row.session_id)
-                                .to_lowercase()
-                                .contains(&query)
+                            && super::command_palette::fuzzy_score(
+                                &format!("{} {}", row.display_title(), row.session_id),
+                                &query,
+                            )
+                            .is_some()
                     })
                     .map(|(i, _)| i)
                     .collect();
@@ -466,7 +470,7 @@ impl SessionPicker {
         }
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect) {
+    pub fn draw(&self, frame: &mut Frame, area: Rect, layout: &super::render::chrome::LayoutRects) {
         crate::tui::clear_popup_with_guards(frame, area);
         let title = if self.share_only {
             self.locale.text("input.share_session")
@@ -491,6 +495,7 @@ impl SessionPicker {
         } else {
             self.draw_local(&mut lines, row_width);
         }
+        super::popup::hover_selectable(&mut lines, block.inner(area), layout);
         frame.render_widget(
             Paragraph::new(lines)
                 .block(block)
@@ -499,6 +504,29 @@ impl SessionPicker {
         );
     }
 
+    fn highlight_title(
+        &self,
+        rendered: &str,
+        prefix: &str,
+        title: &str,
+        index: usize,
+    ) -> Line<'static> {
+        let rest = rendered.strip_prefix(prefix).unwrap_or("");
+        let len = rest
+            .chars()
+            .zip(title.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum::<usize>();
+        let (label, suffix) = rest.split_at(len);
+        super::popup::selectable_label(
+            rendered.strip_suffix(rest).unwrap_or(rendered),
+            label,
+            suffix,
+            &self.filter,
+            index == self.selected,
+        )
+    }
     fn draw_local(&self, lines: &mut Vec<Line<'static>>, row_width: usize) {
         if self.sessions.is_empty() {
             lines.push(Line::from(if self.filter.is_empty() {
@@ -514,11 +542,6 @@ impl SessionPicker {
             )));
         } else {
             for (index, session) in self.sessions.iter().enumerate() {
-                let style = if index == self.selected {
-                    crate::tui::theme::style(crate::tui::theme::Role::Selected)
-                } else {
-                    Style::default()
-                };
                 let number = if index < 9 {
                     format!("{}", index + 1)
                 } else {
@@ -544,10 +567,23 @@ impl SessionPicker {
                         .arg("title", format!("{title:<32}"))
                         .arg("count", session.message_count),
                 );
-                lines.push(Line::from(Span::styled(
-                    crate::tui::numbered_picker_row(&number, &body, current, row_width),
-                    style,
-                )));
+                let rendered = crate::tui::numbered_picker_row(
+                    &number,
+                    &body,
+                    current,
+                    row_width.saturating_sub(1),
+                );
+                let prefix = format!(
+                    "{number} {} {}",
+                    if current { "✓" } else { " " },
+                    if session.pinned { "★ " } else { "" }
+                );
+                let title = session
+                    .title
+                    .as_deref()
+                    .unwrap_or(self.locale.text("tui.untitled"))
+                    .to_owned();
+                lines.push(self.highlight_title(&rendered, &prefix, &title, index));
             }
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
@@ -598,11 +634,6 @@ impl SessionPicker {
                 }
                 DshPickerRow::Session(row_index) => {
                     let row = &dsh.all_rows[*row_index];
-                    let style = if index == self.selected {
-                        crate::tui::theme::style(crate::tui::theme::Role::Selected)
-                    } else {
-                        Style::default()
-                    };
                     let number = if session_ordinal < 9 {
                         format!("{}", session_ordinal + 1)
                     } else {
@@ -616,10 +647,15 @@ impl SessionPicker {
                         row.display_title(),
                         format_activity(row.activity_ms)
                     );
-                    lines.push(Line::from(Span::styled(
-                        crate::tui::numbered_picker_row(&number, &body, current, row_width),
-                        style,
-                    )));
+                    let rendered = crate::tui::numbered_picker_row(
+                        &number,
+                        &body,
+                        current,
+                        row_width.saturating_sub(1),
+                    );
+                    let prefix = format!("{number} {} ", if current { "✓" } else { " " });
+                    let title = row.display_title().to_owned();
+                    lines.push(self.highlight_title(&rendered, &prefix, &title, index));
                 }
             }
         }
@@ -732,6 +768,46 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_filter_highlights_title_without_ordinal_or_message_count() {
+        let mut picker = SessionPicker::new(
+            vec![SessionSummary {
+                id: SessionId::new("one"),
+                title: Some("1 title".into()),
+                created_at_ms: 0,
+                last_activity_ms: 0,
+                message_count: 1,
+                turns: 1,
+                pinned: false,
+                archived: false,
+            }],
+            None,
+        );
+        picker.filter = "1".into();
+        let mut lines = vec![];
+        picker.draw_local(&mut lines, 80);
+        let line = lines
+            .iter()
+            .find(|l| l.to_string().contains("1 title"))
+            .unwrap();
+        let hits: Vec<_> = line
+            .spans
+            .iter()
+            .filter(|s| {
+                s.style.fg == Some(crate::tui::theme::current().fuzzy_accent)
+                    && s.style.add_modifier.contains(Modifier::BOLD)
+            })
+            .collect();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].content, "1");
+        assert!(
+            line.spans
+                .iter()
+                .take_while(|s| !std::ptr::eq(*s, hits[0]))
+                .any(|s| s.content.contains('1'))
+        );
+    }
+
     /// SL-U3：删除只布防于归档列表——活动列表 D 不布防（清布防后落
     /// 普通）；归档列表两次 D 才删除；其余键/F2 取消布防。
     #[test]

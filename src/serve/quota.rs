@@ -66,15 +66,15 @@ pub(crate) fn dispatch(
             Ok(json!({"removed": true}))
         }
         "quota.tencent.key" => {
-            let secret_id = params
-                .get("secret_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| RpcError::bad_request("secret_id required"))?;
-            let secret_key = params
-                .get("secret_key")
-                .and_then(Value::as_str)
-                .ok_or_else(|| RpcError::bad_request("secret_key required"))?;
+            let (secret_id, secret_key) = key_pair(params, "secret_id", "secret_key")?;
             app.console_set_tencent_key(secret_id, secret_key)
+                .map_err(failure)?;
+            Ok(json!({"saved": true}))
+        }
+        "quota.volcengine.key" => {
+            let (access_key_id, secret_access_key) =
+                key_pair(params, "access_key_id", "secret_access_key")?;
+            app.console_set_volcengine_key(access_key_id, secret_access_key)
                 .map_err(failure)?;
             Ok(json!({"saved": true}))
         }
@@ -84,6 +84,22 @@ pub(crate) fn dispatch(
 
 fn failure(error: crate::ApplicationError) -> RpcError {
     RpcError::bad_request(error.to_string())
+}
+
+/// 控制台 Key 落盘 RPC 的两字段提取（腾讯 SecretId/SecretKey、火山
+/// AccessKeyID/SecretAccessKey 同形）。
+fn key_pair<'a>(
+    params: &'a serde_json::Map<String, Value>,
+    first: &'static str,
+    second: &'static str,
+) -> Result<(&'a str, &'a str), RpcError> {
+    let read = |name: &'static str| {
+        params
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::bad_request(format!("{name} required")))
+    };
+    Ok((read(first)?, read(second)?))
 }
 
 fn login_provider(params: &serde_json::Map<String, Value>) -> Result<&str, RpcError> {

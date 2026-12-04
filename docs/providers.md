@@ -255,9 +255,11 @@ other way. The callback page itself is confirmed by a reply that repeats
 the reply and the browser tab hung open after authorizing, even though the
 token had already reached this machine).
 In Web and Desktop, open **Settings → Authorizations** to manage the Qianwen,
-Aliyun Bailian and Tencent quota credentials from any model or project. Start
+Aliyun Bailian, Tencent and Volcengine quota credentials from any model or
+project. Start
 or repeat the Qianwen or Aliyun Bailian browser authorization, save or replace
-the Tencent Cloud API key, and choose **Refresh all** to refresh the plan
+the Tencent Cloud API key or the Volcengine Access Key, and choose
+**Refresh all** to refresh the plan
 quotas. Removing an authorization
 deletes the Host's saved quota credential. Model API keys are managed in
 **Models**. Authorizations are shared across projects on the same Host.
@@ -660,20 +662,31 @@ API-key memory slot. All eight presets send CLAT's own identity User-Agent
 console's usage source attribution reads the request User-Agent, and CLAT
 identifies itself by its own name — no UA whitelist is enforced (verified
 2026-12-03: the official tool-config pages carry no UA item), and a custom
-User-Agent in Extra Headers still wins. The vendor is deliberately **not**
-registered in
-the five-hour-limit activation catalog: the plan does have 5-hour/weekly/
-monthly windows, but its quota query lives on Volcengine's control-plane
-API (`ark.cn-beijing.volcengineapi.com`), which only accepts account
-Access Key (AK/SK) HMAC-SHA256 request signing — the Coding Plan API key
-used for inference cannot read it (official [Base URL and
+User-Agent in Extra Headers still wins.
+
+Console-credential quota (2026-12-04, owner-approved): the plan's inference
+key cannot read quota — the usage query lives on Volcengine's control-plane
+OpenAPI and only accepts account Access Key (AK/SK) HMAC-SHA256 V4 request
+signing (official [Base URL and
 authentication](https://docs.volcengine.com/docs/ark/base-url-and-authentication)
-policy; the quota path of the data plane does not exist). This is the same
-"only account-level credentials can read quota" family as Tencent Hy, so
-wiring it would mean collecting AK/SK through **Settings →
-Authorizations** plus a Volcengine V4 signer — pending an owner decision;
-registering a target without a quota provider would produce a dead
-activation entry.
+policy). CLAT reads `GetCodingPlanUsage` on `open.volcengineapi.com`
+(service `ark`, region from the endpoint host), which reports the
+`session` (5-hour), weekly and monthly windows as used percentages with
+second-resolution reset timestamps. The rail quota icon offers the same
+key-glyph ring as Tencent Hy on this route: click it to open
+**Settings → Authorizations** and paste a Volcengine **Access Key ID /
+Secret Access Key** pair. Main-account keys come from the console's
+API 访问密钥 page (创建密钥); the safer sub-account flow (owner-verified
+2026-12-04) is 访问控制 → 创建用户 → 通过用户名创建 with access method
+**编程访问**, granting the **`ArkReadOnlyAccess`** policy, after which the
+sub-account's Access Key ID / Secret Access Key pair is available
+([official IAM doc](https://docs.volcengine.com/docs/iam/api-access-key-management?lang=zh)).
+The signer reproduces
+Volcengine's own SDK signatures (pinned against SDK-captured vectors). With
+a readable quota source the vendor is registered in the five-hour
+activation catalog (target `va-coding-plan`, light activation model
+`va-doubao-seed-2.1-lite`); the pair is stored locally encrypted like the
+Tencent key, and the same removal flow deletes it.
 
 **Terms-of-use note**: the plan overview states the allowance is valid
 only inside supported AI coding tools and that using the plan Base URL and
@@ -924,7 +937,7 @@ secondary sources are recorded rather than silently followed.
 | Hy Token Plan (`hy4`, `hy4-flash`) | TokenHub plan/calling guides (2026-11-04/11-07 updates) behind the [TokenHub console](https://console.cloud.tencent.com/tokenhub/tokenplan), plus the TC-0 live probe (`docs/research/tc0-probe/`) |
 | OpenCode Go (12 presets) | The gateway's own public `GET https://opencode.ai/inference/go/v1/models` — snapshots 2026-11-18 and 2026-11-19 (zero drift between them); [console docs](https://opencode.ai/docs/console/go) for policy |
 | MiniMax M Plan (2 presets) | MiniMax [M Plan overview](https://platform.minimax.cn/docs/m-plan/intro) + FAQ (tier check; quota-query method three `GET /v1/token_plan/remains` with response semantics cross-checked against the official CLI's `resolveQuotaCounts`/quota fixtures, 2026-12-04), the [Chat Completions API reference](https://platform.minimaxi.com/docs/api-reference/text-chat-openai.md) (effort enum, output ceilings, stream usage, `image_url`) and the tool-config pages for both entries (api.minimax.cn / api.minimax.io) — checked 2026-12-03/04 |
-| VA Coding Plan (8 presets) | Volcengine Ark [Coding Plan overview](https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview) (supported-models table), [feature release](https://docs.volcengine.com/docs/ark/coding-plan-personal-feature-release) (roster rotation, checked through the 2026-11-25 entry), the [deep-thinking guide](https://docs.volcengine.com/docs/ark/deep-thinking) (per-model effort tables) and the tool-config pages for the OpenAI-compatible base URL — all checked 2026-12-03 |
+| VA Coding Plan (8 presets) | Volcengine Ark [Coding Plan overview](https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview) (supported-models table), [feature release](https://docs.volcengine.com/docs/ark/coding-plan-personal-feature-release) (roster rotation, checked through the 2026-11-25 entry), the [deep-thinking guide](https://docs.volcengine.com/docs/ark/deep-thinking) (per-model effort tables), the tool-config pages for the OpenAI-compatible base URL, the [Base URL and authentication](https://docs.volcengine.com/docs/ark/base-url-and-authentication) page (control-plane AK/SK signing; quota wired 2026-12-04 through `GetCodingPlanUsage` with the V4 signer pinned against SDK-captured signatures) and the [IAM API key doc](https://docs.volcengine.com/docs/iam/api-access-key-management?lang=zh) (console key steps) — checked 2026-12-03/04 |
 
 Two cross-check databases confirm or challenge the pins and are consulted
 when a value changes:

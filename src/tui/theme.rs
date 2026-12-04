@@ -2,6 +2,11 @@ use ratatui::style::{Color, Modifier, Style};
 use std::io::IsTerminal;
 pub(crate) mod appearance;
 mod color_support;
+#[cfg(test)]
+pub(super) fn test_color_level(level: ColorLevel) {
+    color_support::TEST_LEVEL.set(level);
+    set_mode(current_mode());
+}
 mod palette;
 pub(crate) use color_support::{ColorLevel, level, quantize};
 pub(crate) use palette::Palette;
@@ -181,22 +186,23 @@ fn role_style(role: Role, p: Palette) -> Style {
             })
         }
         Selected => p.selection(),
-        UserBlock => {
-            s.fg(p.text_primary)
-                .bg(p.bg_light)
-                .add_modifier(if p.bg_light == Color::Reset {
-                    bold
-                } else {
-                    Modifier::empty()
-                })
-        }
+        UserBlock => s
+            .fg(p.text_primary)
+            .bg(p.bg_light)
+            .add_modifier(if p.is_bandless() {
+                bold
+            } else {
+                Modifier::empty()
+            }),
         UserMarker => s.fg(p.accent_user).bg(p.bg_light).add_modifier(bold),
         AssistantMarker | ListBullet | QuoteBar => s.fg(p.gray_bright),
         ScrollTrack => s.fg(p.bg_base),
         ScrollThumb => s.fg(p.gray_dim),
-        HeadingPrimary => s.fg(p.accent_model).add_modifier(bold),
-        Heading | AlertInfo => s.fg(p.accent_user).add_modifier(bold),
-        HeadingTertiary | AlertImportant => s.fg(p.accent_thinking).add_modifier(bold),
+        HeadingPrimary => s.fg(p.headings[0]).add_modifier(bold),
+        Heading => s.fg(p.headings[1]).add_modifier(bold),
+        HeadingTertiary => s.fg(p.headings[2]).add_modifier(bold),
+        AlertInfo => s.fg(p.accent_user).add_modifier(bold),
+        AlertImportant => s.fg(p.accent_thinking).add_modifier(bold),
         HeadingSubtle => s.fg(p.text_secondary).add_modifier(bold),
         QuoteText => s.fg(p.gray_bright).add_modifier(Modifier::ITALIC),
         Code => s.fg(p.text_secondary).bg(p.bg_dark),
@@ -220,6 +226,9 @@ fn role_style(role: Role, p: Palette) -> Style {
 /// 两个 RGB 颜色之间的线性插值（品牌 shimmer 专用，`amount` ∈ 0..=1，
 /// 不做钳制——与既有实现逐字节一致；非 RGB 输入返回低端色）。
 pub(crate) fn blend(low: Color, high: Color, amount: f64) -> Color {
+    if current().is_bandless() {
+        return if amount >= 0.5 { high } else { low };
+    }
     fn channel(a: u8, b: u8, amount: f64) -> u8 {
         (a as f64 + (b as f64 - a as f64) * amount).round() as u8
     }
@@ -372,26 +381,36 @@ pub(crate) fn resolve_theme_mode(
     ThemeMode::Dark
 }
 
-/// 在已切入 raw mode 且尚未启动输入读取线程前探测并应用终端主题，
-/// 返回生效主题模式及探测窗口内已从 stdin 读入的非响应用户输入字节。
-pub(crate) fn detect_and_apply_terminal_theme() -> (ThemeMode, Vec<u8>) {
-    let env_override = std::env::var("CLAT_TUI_THEME").ok();
+/// Auto prefers the system appearance and only probes OSC 11 if it is unknown.
+/// Replay any ordinary input read during the bounded probe.
+pub(crate) fn detect_terminal_background(preference: ThemePreference) -> Vec<u8> {
+    if let ThemePreference::Fixed(mode) = preference
+        && mode.supported()
+    {
+        let mode = appearance::system_mode().or_else(|| {
+            std::env::var("COLORFGBG")
+                .ok()
+                .as_deref()
+                .and_then(mode_from_colorfgbg)
+        });
+        if let Some(mode) = mode {
+            set_detected_mode(mode);
+        }
+        return Vec::new();
+    }
+    if let Some(mode) = appearance::system_mode() {
+        set_detected_mode(mode);
+        return Vec::new();
+    }
     let colorfgbg = std::env::var("COLORFGBG").ok();
-    let needs_probe = !matches!(
-        env_override.as_deref().and_then(parse_theme_preference),
-        Some(ThemePreference::Fixed(_))
-    );
-    let (probed, leftover) =
-        if needs_probe && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-            probe_osc11_background(std::time::Duration::from_millis(80))
-        } else {
-            (None, Vec::new())
-        };
+    let (probed, leftover) = if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        probe_osc11_background(std::time::Duration::from_millis(80))
+    } else {
+        (None, Vec::new())
+    };
     let detected = resolve_theme_mode(None, probed, colorfgbg.as_deref());
-    let active = resolve_theme_mode(env_override.as_deref(), probed, colorfgbg.as_deref());
     set_detected_mode(detected);
-    set_mode(active);
-    (active, leftover)
+    leftover
 }
 
 #[cfg(unix)]

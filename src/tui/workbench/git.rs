@@ -231,7 +231,13 @@ impl App {
         }
         if state.page == GitPage::Detail {
             let width = (area.width as usize * 84 / 100).saturating_sub(4).max(1);
-            let lines = crate::tui::diff::render_unified_diff(&state.detail, width, self.locale);
+            let path = state
+                .rows
+                .get(state.selection)
+                .filter(|_| state.detail_back == GitPage::Files)
+                .map_or("", |row| row.id.as_str());
+            let lines =
+                crate::tui::diff::render_unified_diff(&state.detail, width, self.locale, path);
             let start = state.offset.min(lines.len().saturating_sub(1));
             return lines.into_iter().skip(start).take(visible).collect();
         }
@@ -253,13 +259,31 @@ impl App {
             .skip(start)
             .take(visible)
             .map(|(i, label)| {
-                Line::from(format!(
-                    "{} {label}",
-                    if i == state.selection { "›" } else { " " }
-                ))
+                popup::selectable_line(git_row_spans(&label, state.page), i == state.selection)
             })
             .collect()
     }
+}
+
+fn git_row_spans(label: &str, page: GitPage) -> Vec<Span<'static>> {
+    let palette = theme::current();
+    if let Some((prefix, value)) = label.split_once(" · ") {
+        let styles = match page {
+            GitPage::Files => Some((
+                theme::style(theme::Role::Warning),
+                Style::default().fg(palette.path),
+            )),
+            GitPage::History => Some((palette.dim(), Style::default())),
+            _ => None,
+        };
+        if let Some((prefix_style, value_style)) = styles {
+            return vec![
+                Span::styled(format!(" {prefix} · "), prefix_style),
+                Span::styled(value.to_owned(), value_style),
+            ];
+        }
+    }
+    vec![Span::styled(format!(" {label}"), palette.muted())]
 }
 
 impl GitState {

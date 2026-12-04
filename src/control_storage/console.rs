@@ -26,6 +26,8 @@ struct ConsoleCredentialFile {
     tencent: Option<ConsoleCredentialRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bailian: Option<ConsoleCredentialRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    volcengine: Option<ConsoleCredentialRow>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -62,6 +64,7 @@ impl ControlStorage {
             "qianwen" => file.qianwen,
             "tencent" => file.tencent,
             "bailian" => file.bailian,
+            "volcengine" => file.volcengine,
             _ => None,
         })
     }
@@ -116,6 +119,7 @@ impl ControlStorage {
             "qianwen" => &mut file.qianwen,
             "tencent" => &mut file.tencent,
             "bailian" => &mut file.bailian,
+            "volcengine" => &mut file.volcengine,
             _ => return Err("unknown console credential provider".to_string()),
         };
         if !change(slot) {

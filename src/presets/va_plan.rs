@@ -49,6 +49,11 @@
 //! - utility 伴生统一 `va-doubao-seed-2.1-lite`（同端点同凭据槽的
 //!   官方轻档；负责人令的辅助模型）。
 //!
+//! 额度注记（2026-12-04 负责人令接入授权中心）：Coding Plan 推理 Key
+//! 读不了额度——用量查询在火山管控面 OpenAPI（`GetCodingPlanUsage`，
+//! 账号 AK/SK V4 签名，凭据存于 设置→授权，腾讯 Hy 同款模式）→ 已
+//! 登记 `vendor_has_five_hour_limit`（激活目标 `va-coding-plan`）。
+//!
 //! 使用条款注意（同 Hy Token Plan 的 Terms-of-use note 先例）：官方
 //! 套餐概览声明额度仅在支持的 AI 编程工具中生效，非支持场景使用套餐
 //! Base URL 与 API Key 可能被认定滥用。CLAT 是本地编码 Agent，与官方

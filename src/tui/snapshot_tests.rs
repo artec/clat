@@ -685,7 +685,7 @@ impl Harness {
     // Layout updates interaction state such as modal scroll bounds. Business
     // scenarios need this even when visual projection/golden checks are disabled.
     fn draw(&mut self) {
-        self.app.test_render_version = Some(SNAPSHOT_VERSION);
+        self.app.fixture.version = Some(SNAPSHOT_VERSION);
         self.app.expire_status();
         self.terminal
             .draw(|frame| self.app.draw(frame))
@@ -1900,7 +1900,7 @@ fn snapshot_version_is_fixed_before_layout() {
     assert_eq!(harness.app.render_version(), env!("CARGO_PKG_VERSION"));
     let expected = harness.draw_projection();
     for version in ["1.7.9", "1.7.10", "100.200.300-preview.123"] {
-        harness.app.test_render_version = Some(version);
+        harness.app.fixture.version = Some(version);
         assert_eq!(harness.app.render_version(), version);
         assert_eq!(harness.draw_projection(), expected, "version {version}");
     }
@@ -2854,7 +2854,7 @@ fn visual_snapshot_waiting_first_token_snapshot() {
         provider: "application-test".into(),
         model: "deterministic".into(),
     });
-    harness.app.test_run_elapsed = Some(Duration::from_secs(3));
+    harness.app.fixture.run_elapsed = Some(Duration::from_secs(3));
     harness.snapshot("phase-waiting");
 }
 
@@ -2877,8 +2877,8 @@ fn visual_snapshot_thinking_phase_snapshot() {
             delta: "hmm".into(),
         },
     });
-    harness.app.test_phase_elapsed = Some(Duration::from_secs(5));
-    harness.app.test_run_elapsed = Some(Duration::from_secs(8));
+    harness.app.fixture.phase_elapsed = Some(Duration::from_secs(5));
+    harness.app.fixture.run_elapsed = Some(Duration::from_secs(8));
     harness.snapshot("phase-thinking");
 }
 
@@ -2899,8 +2899,8 @@ fn visual_snapshot_responding_phase_snapshot() {
             delta: "answer".into(),
         },
     });
-    harness.app.test_phase_elapsed = Some(Duration::from_secs(42));
-    harness.app.test_run_elapsed = Some(Duration::from_secs(61));
+    harness.app.fixture.phase_elapsed = Some(Duration::from_secs(42));
+    harness.app.fixture.run_elapsed = Some(Duration::from_secs(61));
     harness.snapshot("phase-responding");
 }
 
@@ -2922,8 +2922,8 @@ fn visual_snapshot_executing_tools_phase_snapshot() {
             arguments: serde_json::json!({"path": "src/lib.rs"}),
         },
     });
-    harness.app.test_phase_elapsed = Some(Duration::from_secs(2));
-    harness.app.test_run_elapsed = Some(Duration::from_secs(65));
+    harness.app.fixture.phase_elapsed = Some(Duration::from_secs(2));
+    harness.app.fixture.run_elapsed = Some(Duration::from_secs(65));
     harness.snapshot("phase-executing");
 }
 
@@ -3187,8 +3187,8 @@ fn visual_snapshot_steering_badge_snapshot() {
         .app
         .conversation
         .push_pending_steering("改跑 clippy".into());
-    harness.app.test_phase_elapsed = Some(Duration::from_secs(3));
-    harness.app.test_run_elapsed = Some(Duration::from_secs(5));
+    harness.app.fixture.phase_elapsed = Some(Duration::from_secs(3));
+    harness.app.fixture.run_elapsed = Some(Duration::from_secs(5));
     harness.snapshot("steer-badge");
 }
 
@@ -4554,7 +4554,7 @@ fn attachment_steering_admission_handoff_keeps_active_run_live() {
     harness.app.event_sender = Some(sender);
     harness.type_text("start work");
     harness.key(KeyCode::Enter);
-    gate.wait_entered();
+    drive_to_steering_gate(&mut harness, &events, &gate);
     assert!(harness.app.running);
 
     let image = harness.project_root.join("steering-handoff.png");
@@ -4638,7 +4638,7 @@ fn cancelled_unclaimed_image_steering_restores_the_exact_retry_draft() {
     harness.app.event_sender = Some(sender);
     harness.type_text("start cancellable work");
     harness.key(KeyCode::Enter);
-    gate.wait_entered();
+    drive_to_steering_gate(&mut harness, &events, &gate);
 
     let first = harness.project_root.join("cancel-retry-first.png");
     let second = harness.project_root.join("cancel-retry-second.png");
@@ -5677,6 +5677,25 @@ fn dsh_steer_badge_snapshot() {
     harness.snapshot("dsh-steer-badge");
 }
 
+// The real event queue is bounded. Drive it as the frontend would while
+// waiting for the test provider to record its first model request.
+fn drive_to_steering_gate(
+    harness: &mut Harness,
+    events: &mpsc::Receiver<UiEvent>,
+    gate: &crate::test_support::SteerGate,
+) {
+    let deadline = std::time::Instant::now() + ADMISSION_WAIT;
+    while gate.request_efforts.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "model never started");
+        match events.recv_timeout(std::time::Duration::from_millis(10)) {
+            Ok(event) => harness.event(event),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("event queue disconnected"),
+        }
+    }
+    gate.wait_entered();
+}
+
 #[test]
 fn next_turn_tui_keys_render_recall_and_automatic_dispatch() {
     let (storage_root, project_root) = roots("next-turn-tui");
@@ -5698,16 +5717,16 @@ fn next_turn_tui_keys_render_recall_and_automatic_dispatch() {
     app.credentials = credentials;
     app.application = Some(application);
     app.trust_prompt = false;
-    let (sender, events) = super::ui_event_channel();
-    app.event_sender = Some(sender);
     let mut harness = Harness {
         app,
         terminal: Terminal::new(TestBackend::new(120, 30)).unwrap(),
         project_root,
         storage_root,
     };
+    let (sender, events) = super::ui_event_channel();
+    harness.app.event_sender = Some(sender);
     assert!(harness.app.start_run("first task".into(), Vec::new()));
-    gate.wait_entered();
+    drive_to_steering_gate(&mut harness, &events, &gate);
     let queued = "second task\n2\n3\n4\n5\n6\n7\n8";
     harness.event(UiEvent::Terminal(Event::Paste(queued.into())));
     assert_ne!(harness.app.input.text(), queued);

@@ -21,8 +21,17 @@ impl View {
         }
     }
 }
+impl Workbench {
+    fn tab_locked(&self) -> bool {
+        matches!(self.view, View::QueueDelete)
+            || (matches!(self.view, View::Operations) && self.operations.detail)
+    }
+}
 impl App {
     pub(in crate::tui) fn select_workbench_tab(&mut self, index: usize) {
+        if self.workbench.as_ref().is_some_and(|w| w.tab_locked()) {
+            return;
+        }
         if index >= 7 || (index > 0 && self.dsh.is_some()) {
             return;
         }
@@ -61,6 +70,9 @@ impl App {
             return false;
         };
         let count = if self.dsh.is_some() { 1 } else { 7 };
+        if view.tab_locked() {
+            return false;
+        }
         let current = view.view.tab();
         let list = match view.view {
             View::QueueDetail | View::QueueDelete | View::WorkflowDetail | View::Rewind => false,
@@ -104,7 +116,7 @@ impl App {
                         .fg(p.accent_brand)
                         .add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
                 } else {
-                    Style::default().fg(p.gray)
+                    p.dim()
                 },
             ));
         }

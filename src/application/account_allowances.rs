@@ -334,13 +334,20 @@ mod tests {
             .unwrap()
         };
         let mut rows = [
-            "opencode", "tencent", "qianwen", "kimi", "glm", "deepseek", "minimax",
+            "opencode",
+            "tencent",
+            "qianwen",
+            "kimi",
+            "glm",
+            "deepseek",
+            "minimax",
+            "volcengine",
         ]
         .map(vendor);
         rows.sort();
-        // Only vendors wired to a quota endpoint can produce allowance rows;
-        // VA Coding Plan and MiniMax M Plan expose none, so the expected
-        // order is the quota-wired subsequence of the model catalog.
+        // Every catalog vendor is quota-wired (direct key or console
+        // credential); the fixture above must enumerate one provider per
+        // vendor, and the sorted rows follow the catalog order.
         let mut expected: Vec<&'static str> = Vec::new();
         for preset in crate::presets::MODEL_PRESETS {
             let quota_wired = console_provider(preset.endpoint)

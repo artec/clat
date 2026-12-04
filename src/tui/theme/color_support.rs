@@ -48,7 +48,9 @@ fn detected_level() -> ColorLevel {
             ColorLevel::Ansi256
         } else if term == "dumb" {
             ColorLevel::None
-        } else if cfg!(windows) || !std::io::stdout().is_terminal() {
+        } else if (cfg!(windows) && !crate::tui::glyphs::legacy())
+            || !std::io::stdout().is_terminal()
+        {
             ColorLevel::TrueColor
         } else {
             ColorLevel::Basic

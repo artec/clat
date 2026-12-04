@@ -30,6 +30,12 @@ pub(crate) struct Palette {
     pub diff_insert_emph: Color,
     pub diff_delete_bg: Color,
     pub diff_delete_emph: Color,
+    pub path: Color,
+    pub command: Color,
+    pub fuzzy_accent: Color,
+    pub headings: [Color; 3],
+    pub syntax_keyword: Color,
+    pub syntax_string: Color,
 }
 
 const BG_BASE: [u32; 5] = [0x141414, 0xEEEEEE, 0x24283B, 0x232136, 0x030304];
@@ -60,6 +66,12 @@ const DIFF_INSERT_BG: [u32; 5] = [0x0E3316, 0xDAF2DC, 0x0F4114, 0x192D37, 0x0A23
 const DIFF_INSERT_EMPH: [u32; 5] = [0x1C5C2A, 0xB2E3B6, 0x1D6826, 0x284A5A, 0x16463C];
 const DIFF_DELETE_BG: [u32; 5] = [0x420E14, 0xF5DADE, 0x550F14, 0x371E28, 0x2D0F19];
 const DIFF_DELETE_EMPH: [u32; 5] = [0x741B25, 0xEAAEB8, 0x851D25, 0x5B3040, 0x581D31];
+
+const H1: [u32; 5] = [0x1ABC9C, 0x0A8E70, 0x1ABC9C, 0xE0DEF4, 0xE4E4E4];
+const H2: [u32; 5] = [0x7AA2F7, 0x2F64D2, 0x7AA2F7, 0x9CCFD8, 0xC4A7E7];
+const H3: [u32; 5] = [0xBB9AF7, 0x7D4BC6, 0xFF9E64, 0xC4A7E7, 0x9B7ECE];
+const SYNTAX_KEYWORD: [u32; 5] = [0xBB9AF7, 0x7D4BC6, 0xBB9AF7, 0x3E8FB0, 0x9B7ECE];
+const SYNTAX_STRING: [u32; 5] = [0x9ECE6A, 0x378E23, 0x9ECE6A, 0xF6C177, 0x50B48C];
 
 impl Palette {
     pub fn new(kind: ThemeMode, level: ColorLevel) -> Self {
@@ -93,7 +105,27 @@ impl Palette {
             diff_insert_emph: slot(DIFF_INSERT_EMPH, Color::Reset, i, level),
             diff_delete_bg: slot(DIFF_DELETE_BG, Color::Reset, i, level),
             diff_delete_emph: slot(DIFF_DELETE_EMPH, Color::Reset, i, level),
+            syntax_keyword: slot(SYNTAX_KEYWORD, Color::Magenta, i, level),
+            syntax_string: slot(SYNTAX_STRING, Color::Green, i, level),
+            path: slot(
+                [0xE0AF68, 0x92551C, 0xFF9E64, 0xEA9A97, 0xE6A56A],
+                Color::Yellow,
+                i,
+                level,
+            ),
+            command: slot(ACCENT_PLAN, Color::Yellow, i, level),
+            fuzzy_accent: slot(
+                [0x7AA2F7, 0x2F64D2, 0x7DCFFF, 0xF6C177, 0xC4A7E7],
+                Color::Cyan,
+                i,
+                level,
+            ),
+            headings: [H1, H2, H3].map(|colors| slot(colors, Color::Reset, i, level)),
         };
+        palette.adjust_contrast(level, kind);
+        palette
+    }
+    fn adjust_contrast(&mut self, level: ColorLevel, kind: ThemeMode) {
         #[cfg(windows)]
         if matches!(level, ColorLevel::TrueColor | ColorLevel::Ansi256)
             && kind != ThemeMode::Terminal
@@ -112,22 +144,44 @@ impl Palette {
                 };
                 quantize(Color::Rgb(shift(r), shift(g), shift(b)), level)
             };
-            palette.bg_light = boost(palette.bg_light, 28);
-            palette.prompt_border = boost(palette.prompt_border, 40);
-            palette.prompt_border_active = boost(palette.prompt_border_active, 60);
+            self.bg_light = boost(self.bg_light, 28);
+            self.prompt_border = boost(self.prompt_border, 40);
+            self.prompt_border_active = boost(self.prompt_border_active, 60);
         }
         if level == ColorLevel::Basic && kind != ThemeMode::Terminal {
             let light = kind == ThemeMode::Light;
-            palette.bg_base = if light { Color::White } else { Color::Black };
-            palette.bg_light = if light { Color::Gray } else { Color::DarkGray };
-            palette.bg_visual = palette.bg_light;
-            palette.text_primary = if light { Color::Black } else { Color::White };
-            palette.prompt_border = if light { Color::DarkGray } else { Color::Gray };
+            self.bg_base = if light { Color::White } else { Color::Black };
+            self.bg_light = if light { Color::Gray } else { Color::DarkGray };
+            self.bg_visual = self.bg_light;
+            self.bg_dark = self.bg_light;
+            self.bg_hover = self.bg_light;
+            self.bg_highlight = self.bg_light;
+            self.prompt_border_active = if light { Color::Black } else { Color::White };
+            self.modal_border = if light { Color::DarkGray } else { Color::Gray };
+            self.diff_insert_bg = Color::Reset;
+            self.diff_insert_emph = Color::Reset;
+            self.diff_delete_bg = Color::Reset;
+            self.diff_delete_emph = Color::Reset;
+            self.text_primary = if light { Color::Black } else { Color::White };
+            self.prompt_border = if light { Color::DarkGray } else { Color::Gray };
         }
-        palette
+    }
+    pub fn is_bandless(self) -> bool {
+        self.bg_visual == Color::Reset
+    }
+    pub fn muted(self) -> Style {
+        let base = Style::default().fg(self.gray_bright);
+        if self.is_bandless() {
+            base.add_modifier(Modifier::DIM)
+        } else {
+            base
+        }
+    }
+    pub fn dim(self) -> Style {
+        self.muted().fg(self.gray)
     }
     pub fn selection(self) -> Style {
-        if self.bg_visual == Color::Reset {
+        if self.is_bandless() {
             Style::default().add_modifier(Modifier::REVERSED)
         } else {
             Style::default()

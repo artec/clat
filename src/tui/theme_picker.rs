@@ -9,6 +9,11 @@ pub(super) struct ThemePicker {
 
 impl App {
     pub(super) fn open_theme_picker(&mut self) {
+        if self.appearance.preference != ThemePreference::Auto
+            && let Some(mode) = theme::appearance::system_mode()
+        {
+            theme::set_detected_mode(mode);
+        }
         self.theme_picker = Some(ThemePicker {
             original: theme::current_mode(),
             selected: match self.appearance.preference {
@@ -39,6 +44,7 @@ impl App {
                 if let ThemePreference::Fixed(k) = pref
                     && !k.supported()
                 {
+                    self.preview_mode(picker.original);
                     return true;
                 }
                 self.preview_mode(self.appearance.resolve(pref));
@@ -90,6 +96,36 @@ impl App {
             Err(detail) => self.flash_message(UiMessage::new("common.error").arg("detail", detail)),
         }
     }
+    fn add_swatches(
+        &self,
+        spans: &mut Vec<Span<'static>>,
+        rect: Rect,
+        pref: ThemePreference,
+        p: theme::Palette,
+    ) {
+        if rect.width >= 54 {
+            let native = matches!(pref, ThemePreference::Fixed(ThemeMode::Terminal));
+            let used = spans.iter().map(Span::width).sum::<usize>();
+            let inner = popup_block("").inner(rect).width as usize;
+            if used + 10 <= inner {
+                spans.push(Span::raw(" ".repeat(inner - used - 10)));
+                if native {
+                    spans.push(Span::raw(self.locale.text("tui.theme_native_swatch")));
+                } else {
+                    spans.extend(
+                        [
+                            p.bg_light,
+                            p.accent_brand,
+                            p.accent_thinking,
+                            p.accent_success,
+                            p.accent_warning,
+                        ]
+                        .map(|c| Span::styled(glyphs::choose("■ ", "# "), Style::default().fg(c))),
+                    );
+                }
+            }
+        }
+    }
     pub(super) fn draw_theme_picker(&self, frame: &mut Frame, area: Rect) {
         let Some(picker) = self.theme_picker else {
             return;
@@ -110,39 +146,36 @@ impl App {
                 },
                 theme::level(),
             );
-            let description = if i == 0 {
+            let unavailable = matches!(pref, ThemePreference::Fixed(k) if !k.supported());
+            let restriction = self
+                .locale
+                .render(&UiMessage::new("tui.theme_requires_truecolor").arg("name", name));
+            let description = if unavailable {
+                restriction.as_str()
+            } else if i == 0 {
                 self.locale.text(kind.label_key())
             } else {
                 self.locale.text(DESCRIPTIONS[i - 1])
             };
             let mut spans = vec![
-                Span::raw(if i == picker.selected {
-                    glyphs::selection_bar()
-                } else {
-                    " "
-                }),
+                Span::styled(
+                    if i == picker.selected {
+                        glyphs::selection_bar()
+                    } else {
+                        " "
+                    },
+                    Style::default().fg(theme::current().accent_brand),
+                ),
                 Span::raw(if self.appearance.preference == pref {
-                    " ✓ "
+                    glyphs::choose(" ✓ ", " √ ")
                 } else {
                     "   "
                 }),
                 Span::raw(name),
                 Span::raw("  "),
-                Span::styled(description, theme::style(theme::Role::Dim)),
+                Span::styled(description.to_owned(), theme::style(theme::Role::Dim)),
             ];
-            if rect.width >= 54 {
-                spans.push(Span::raw("  "));
-                spans.extend(
-                    [
-                        p.bg_light,
-                        p.accent_brand,
-                        p.accent_thinking,
-                        p.accent_success,
-                        p.accent_warning,
-                    ]
-                    .map(|c| Span::styled("■ ", Style::default().fg(c))),
-                );
-            }
+            self.add_swatches(&mut spans, rect, pref, p);
             let line = Line::from(spans);
             rows.push(if i == picker.selected {
                 line.style(theme::current().selection())
@@ -150,9 +183,12 @@ impl App {
                 line
             });
         }
-        rows.push(Line::from(self.locale.text("tui.theme_picker_footer")).centered());
+        rows.push(popup::shortcut_footer(
+            self.locale.text("tui.theme_picker_footer"),
+        ));
+        popup::hover_selectable(&mut rows, popup_block("").inner(rect), &self.layout);
         self.layout.modal(rect);
-        frame.render_widget(Clear, rect);
+        clear_popup_with_guards(frame, rect);
         frame.render_widget(
             Paragraph::new(rows).block(popup_block(self.locale.text("tui.theme_picker_title"))),
             rect,

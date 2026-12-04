@@ -170,9 +170,10 @@ pub(super) fn draw_welcome(
         return;
     }
     let logo = logo::animated(time);
-    if area.width < 90 || area.height < 16 {
+    if frame.area().width < 90 || area.height < 16 {
         let rect = Rect::new(area.x, area.y + (area.height - 9) / 2, area.width, 9);
         let mut lines = logo;
+        lines.push(Line::default());
         lines.push(Line::from(format!(
             "CLAT v{version} · {}",
             locale.text("tui.runtime_tagline")

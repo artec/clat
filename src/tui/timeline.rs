@@ -4,14 +4,21 @@ impl App {
     pub(super) fn prepare_transcript_layout(&mut self, width: u16) {
         self.layout.timeline.clear();
         self.layout.sticky = Rect::default();
+        if self.conversation.is_empty() {
+            return;
+        }
         let gutter = self.conversation_area.width.min(2);
         self.conversation_area.x += gutter;
         self.conversation_area.width -= gutter;
         self.conversation.set_compact(self.appearance.compact);
         if self.appearance.timeline
             && width >= 72
-            && self.conversation_area.height >= 5
-            && self.conversation.has_multiple_turns()
+            && self
+                .conversation_area
+                .height
+                .saturating_sub(self.conversation_indicator_rows() as u16)
+                >= 5
+            && self.conversation.turn_anchors(self.card_visibility).len() > 1
         {
             self.conversation_area.width = self.conversation_area.width.saturating_sub(2);
         }
@@ -38,29 +45,33 @@ impl App {
         if self.appearance.sticky
             && self.conversation_scroll_from_bottom > 0
             && body.height >= 10
-            && *row < start
+            && start > *row + usize::from(!self.appearance.compact)
             && anchors
                 .get(active + 1)
                 .is_none_or(|(next, _)| *next > start + 2)
         {
-            self.layout.sticky = Rect::new(body.x, body.y, body.width, 2);
-            self.layout.sticky_row = *row;
-            let text = truncate_display_width(prompt, body.width.saturating_sub(7) as usize);
-            frame.render_widget(
-                Line::from(format!(
-                    "{} {}{text} ↑",
-                    glyphs::accent_bar(),
-                    glyphs::prompt_arrow()
-                ))
-                .style(theme::style(theme::Role::UserBlock)),
-                Rect { height: 1, ..body },
+            let strip = Rect::new(
+                body.x.saturating_sub(2),
+                body.y,
+                body.width.saturating_add(1),
+                2,
             );
+            self.layout.sticky = strip;
+            self.layout.sticky_row = *row;
+            let p = theme::current();
+            let width = usize::from(strip.width);
+            let text = format!(" {}{}", glyphs::prompt_arrow(), prompt);
+            let text = popup::fit_display_width(&text, width.saturating_sub(2));
+            let line = Line::from(vec![
+                Span::styled(glyphs::accent_bar(), Style::default().fg(p.accent_user)),
+                Span::raw(text),
+                Span::raw("↑"),
+            ])
+            .style(theme::style(theme::Role::UserBlock));
+            frame.render_widget(line, Rect { height: 1, ..strip });
             frame.render_widget(
-                Span::styled(
-                    "─".repeat(body.width as usize),
-                    theme::style(theme::Role::Faint),
-                ),
-                Rect::new(body.x, body.y + 1, body.width, 1),
+                Span::styled("─".repeat(width), p.dim()),
+                Rect::new(strip.x, strip.y + 1, strip.width, 1),
             );
             2
         } else {
@@ -110,13 +121,19 @@ impl App {
                     } else {
                         mark
                     },
-                    Style::default().fg(if hover {
-                        p.text_primary
+                    if dy == 0 || dy == rail.height - 1 {
+                        if i != active {
+                            p.dim()
+                        } else {
+                            Style::default().fg(p.gray_dim)
+                        }
                     } else if i == active {
-                        p.accent_brand
+                        Style::default()
+                            .fg(p.accent_brand)
+                            .add_modifier(Modifier::BOLD)
                     } else {
-                        p.gray_dim
-                    }),
+                        Style::default().fg(if hover { p.text_primary } else { p.gray_dim })
+                    },
                 ),
                 hit,
             );
@@ -125,16 +142,23 @@ impl App {
     }
     pub(super) fn chrome_mouse(&mut self, mouse: MouseEvent) -> bool {
         let point = (mouse.column, mouse.row);
-        self.layout.pointer = Some(point);
+        if mouse.kind == MouseEventKind::Moved {
+            self.layout.pointer = Some(point);
+        }
+        let centered_modal = (self.discovery_modal_open() && !self.inline_dock_active())
+            || self.language_picker.is_some();
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
-            return self.theme_picker.is_some() && !self.inline_dock_active();
+            return centered_modal;
         }
         if self.layout.close.get().contains(point.into()) {
             self.handle_terminal_escape();
             return true;
         }
-        if self.discovery_modal_open() || self.language_picker.is_some() {
-            return self.theme_picker.is_some();
+        if centered_modal {
+            return true;
+        }
+        if self.discovery.picker.is_some() || self.p1.file_picker.open {
+            return false;
         }
         if self.workbench.is_some() {
             if let Some((_, i)) = self
@@ -148,7 +172,7 @@ impl App {
             return true;
         }
         if self.layout.stop.contains(point.into()) && self.running {
-            self.handle_terminal_escape();
+            self.cancel_active_turn();
             return true;
         }
         let target = if self.layout.sticky.contains(point.into()) {

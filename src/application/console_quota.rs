@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokenplan_quota::{
-    Platform, QuotaClient, Session, Tc3Credential, TokenHubClient, UreqTransport,
+    Platform, QuotaClient, Session, Tc3Credential, TokenHubClient, UreqTransport, VolcArkClient,
 };
 use uuid::Uuid;
 
@@ -53,6 +53,16 @@ struct BailianCredential {
 struct TencentCredential {
     secret_id: String,
     secret_key: String,
+}
+
+/// 火山引擎账号 Access Key（加密 blob 的明文形状）。额度查询走火山
+/// 管控面 OpenAPI（V4 签名），Coding Plan 推理 Key 读不了——与腾讯
+/// Hy 同属「仅账号级凭据可读」一类（负责人令 2026-12-04 接入授权
+/// 中心）。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct VolcengineCredential {
+    access_key_id: String,
+    secret_access_key: String,
 }
 
 fn seal(plain: &str) -> Result<String, ApplicationError> {
@@ -98,6 +108,10 @@ pub(super) fn console_provider(endpoint: &str) -> Option<&'static str> {
     } else if endpoint.contains("token-plan") && endpoint.contains("maas.aliyuncs.com") {
         // 百炼 Token Plan 入口（ap-southeast-1 与 cn-beijing 变体同判）。
         Some("bailian")
+    } else if endpoint.contains("volces.com/api/coding") {
+        // VA Coding Plan 数据面端点（ark.<region>.volces.com/api/coding）；
+        // 额度读数在火山管控面（账号 AK/SK，V4 签名）。
+        Some("volcengine")
     } else {
         None
     }
@@ -107,7 +121,7 @@ mod callback_flow;
 mod device_flow;
 mod login_flow;
 
-const PROVIDERS: [&str; 3] = ["qianwen", "tencent", "bailian"];
+const PROVIDERS: [&str; 4] = ["qianwen", "tencent", "bailian", "volcengine"];
 type Subscribers = Arc<Mutex<Vec<mpsc::Sender<ApplicationEvent>>>>;
 type CacheKey = (PathBuf, &'static str);
 
@@ -160,6 +174,7 @@ impl TrustedProjectApplication {
             "qianwen" => login_flow::DEVICE.remove(&self.control)?,
             "tencent" => remove_credential(&self.control, "tencent")?,
             "bailian" => login_flow::CALLBACK.remove(&self.control)?,
+            "volcengine" => remove_credential(&self.control, "volcengine")?,
             _ => return Err(ApplicationError::new("unknown console credential provider")),
         }
         self.emit_console_authorization_changed();
@@ -206,6 +221,51 @@ impl TrustedProjectApplication {
             )
             .map_err(ApplicationError::new)?;
         invalidate_cache(&self.control, "tencent");
+        self.emit_console_authorization_changed();
+        Ok(())
+    }
+
+    /// 火山引擎账号 Access Key 落盘（遮羞布加密）并失效缓存。腾讯
+    /// Key 同款入口与校验（负责人令 2026-12-04 接入授权中心）。
+    pub fn console_set_volcengine_key(
+        &self,
+        access_key_id: &str,
+        secret_access_key: &str,
+    ) -> Result<(), ApplicationError> {
+        let (access_key_id, secret_access_key) = (access_key_id.trim(), secret_access_key.trim());
+        if access_key_id.is_empty() || secret_access_key.is_empty() {
+            return Err(ApplicationError::new(
+                "access key id and secret are both required",
+            ));
+        }
+        if access_key_id.len() > 256 || secret_access_key.len() > 256 {
+            return Err(ApplicationError::new("access key id or secret is too long"));
+        }
+        if access_key_id.chars().any(char::is_control)
+            || secret_access_key.chars().any(char::is_control)
+        {
+            return Err(ApplicationError::new(
+                "access key id or secret has invalid characters",
+            ));
+        }
+        let blob = seal(
+            &serde_json::to_string(&VolcengineCredential {
+                access_key_id: access_key_id.into(),
+                secret_access_key: secret_access_key.into(),
+            })
+            .map_err(|_| ApplicationError::new("console credential encoding failed"))?,
+        )?;
+        self.control
+            .write_console_credential(
+                "volcengine",
+                &ConsoleCredentialRow {
+                    client_id: None,
+                    blob,
+                    updated_at: None,
+                },
+            )
+            .map_err(ApplicationError::new)?;
+        invalidate_cache(&self.control, "volcengine");
         self.emit_console_authorization_changed();
         Ok(())
     }
@@ -360,6 +420,7 @@ fn fetch_once(control: &ControlStorage, provider: &str) -> ProviderAllowance {
         "qianwen" => qianwen_allowance(control),
         "tencent" => tencent_allowance(control),
         "bailian" => bailian_allowance(control),
+        "volcengine" => volcengine_allowance(control),
         _ => ProviderAllowance::state("unsupported"),
     }
 }
@@ -526,6 +587,50 @@ fn tencent_allowance(control: &ControlStorage) -> ProviderAllowance {
                 }],
             }
         }
+        Ok(_) => ProviderAllowance::state("failed"),
+        Err(_) => ProviderAllowance::state("failed"),
+    }
+}
+
+/// 火山方舟 Coding Plan 额度：`GetCodingPlanUsage`（管控面 OpenAPI，
+/// V4 签名）报 `session`/`weekly`/`monthly` 三窗的已用百分比与重置秒。
+/// 剩余 = 100 − 已用；窗口换算 session→5h、weekly→168h、monthly→720h。
+fn volcengine_allowance(control: &ControlStorage) -> ProviderAllowance {
+    let Some(row) = control.read_console_credential("volcengine").ok().flatten() else {
+        return needs_auth("volcengine");
+    };
+    let bytes = match unseal(&row.blob) {
+        Ok(bytes) => bytes,
+        Err(_) => return needs_auth("volcengine"),
+    };
+    let credential = match serde_json::from_slice::<VolcengineCredential>(&bytes) {
+        Ok(credential) => credential,
+        Err(_) => return needs_auth("volcengine"),
+    };
+    let transport = UreqTransport::new(FETCH_TIMEOUT);
+    let client = VolcArkClient::new(
+        &transport,
+        tokenplan_quota::VolcCredential {
+            access_key_id: credential.access_key_id,
+            secret_access_key: credential.secret_access_key,
+        },
+    );
+    match client.coding_plan_usage() {
+        Ok(windows) if !windows.is_empty() => ProviderAllowance {
+            status: "available".into(),
+            updated_at: None,
+            auth: None,
+            items: windows
+                .into_iter()
+                .map(|window| AllowanceItem {
+                    kind: "quota".into(),
+                    value: format!("{:.1}", (100.0 - window.used_percent).clamp(0.0, 100.0)),
+                    unit: Some("%".into()),
+                    reset_at: window.reset_at_ms,
+                    window_hours: Some(window.window_hours),
+                })
+                .collect(),
+        },
         Ok(_) => ProviderAllowance::state("failed"),
         Err(_) => ProviderAllowance::state("failed"),
     }

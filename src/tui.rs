@@ -248,8 +248,8 @@ fn run_frontend(mut app: App) -> io::Result<TuiExit> {
     let focus_result = enable_terminal_modes()?;
     // 在输入读取线程启动前完成限时 OSC 11 背景探测，避免与 event::read 争抢字节；
     // 探测窗口内已到达的用户输入字节随 startup_input 按原顺序重放到事件队列。
-    let (_, startup_input) = theme::detect_and_apply_terminal_theme();
-    app.appearance = theme::appearance::Appearance::load();
+    app.appearance = theme::appearance::Appearance::load(app.appearance.path.take());
+    let startup_input = theme::detect_terminal_background(app.appearance.preference);
     app.preview_mode(app.appearance.resolve(app.appearance.preference));
     let (result, close_error) = {
         let run_result = app.run(&mut terminal, startup_input);
@@ -293,6 +293,7 @@ fn enable_terminal_modes() -> io::Result<io::Result<()>> {
     // 不覆盖下面手动启用的鼠标模式、bracketed paste、同步输出和 kitty 键盘增强。
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        theme::appearance::reset_cursor();
         let _ = execute!(
             stdout(),
             EndSynchronizedUpdate,
@@ -305,10 +306,10 @@ fn enable_terminal_modes() -> io::Result<io::Result<()>> {
         let _ = stdout().flush();
         default_hook(info);
     }));
-    // 启用 SGR 鼠标点击/拖拽/滚轮上报，不开启 1003 全移动上报。
+    // 启用 SGR 鼠标点击/拖拽/滚轮上报及移动上报。
     let mut out = stdout();
     if let Err(error) = out
-        .write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h")
+        .write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")
         .and_then(|_| out.flush())
     {
         ratatui::restore();
@@ -416,6 +417,14 @@ impl Default for P1UiState {
             external_editor_runner: external_editor::run_system_external_editor,
         }
     }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct RenderFixture {
+    version: Option<&'static str>,
+    phase_elapsed: Option<Duration>,
+    run_elapsed: Option<Duration>,
 }
 
 struct App {
@@ -618,14 +627,8 @@ struct App {
     /// 快照测试确定性钩子：冻结动画帧号，同一输入序列永远同一画面。
     #[cfg(test)]
     test_freeze_tick: bool,
-    /// Snapshot-only version injection, applied before layout.
     #[cfg(test)]
-    test_render_version: Option<&'static str>,
-    /// 快照测试确定性钩子：阶段/run 计时固定值（Instant 不可移植构造）。
-    #[cfg(test)]
-    test_phase_elapsed: Option<Duration>,
-    #[cfg(test)]
-    test_run_elapsed: Option<Duration>,
+    fixture: RenderFixture,
     /// 提醒铃模式（构造期从环境变量解析一次；见 [`BellMode`]）。
     bell: BellMode,
     /// 终端焦点三态（B-1 前后台感知，DECSET 1004）：`Some(true)` = 收
@@ -833,11 +836,7 @@ impl App {
             #[cfg(test)]
             test_freeze_tick: false,
             #[cfg(test)]
-            test_render_version: None,
-            #[cfg(test)]
-            test_phase_elapsed: None,
-            #[cfg(test)]
-            test_run_elapsed: None,
+            fixture: RenderFixture::default(),
             bell: app_bell(),
             focused: None,
             dsh: None,
@@ -1136,6 +1135,19 @@ impl App {
         }
     }
 
+    fn unchanged_hover(&mut self, event: &UiEvent, deadline: Option<Instant>) -> bool {
+        if let UiEvent::Terminal(Event::Mouse(mouse)) = event
+            && mouse.kind == MouseEventKind::Moved
+        {
+            let next = Some((mouse.column, mouse.row));
+            let changed = self.layout.hover_hit(next) != self.layout.hover_hit(self.layout.pointer);
+            self.layout.pointer = next;
+            if !changed && deadline.is_none_or(|d| d > Instant::now()) {
+                return true;
+            }
+        }
+        false
+    }
     fn run(&mut self, terminal: &mut DefaultTerminal, startup_input: Vec<u8>) -> io::Result<()> {
         // 统一事件通道：主循环从此只与消息打交道。
         let (event_sender, events) = ui_event_channel();
@@ -1171,6 +1183,9 @@ impl App {
             };
             match received {
                 Ok(event) => {
+                    if self.unchanged_hover(&event, deadline) {
+                        continue;
+                    }
                     self.handle_ui_event(event);
                     // 批量收割全部已就绪事件并合并成一帧绘制。不能用
                     // `while let Terminal = try_recv()`：模式不匹配也会
@@ -1246,7 +1261,8 @@ impl App {
     /// 阶段耗时；测试可注入固定值（见 `test_phase_elapsed`）。
     #[cfg(test)]
     fn phase_elapsed(&self) -> Option<Duration> {
-        self.test_phase_elapsed
+        self.fixture
+            .phase_elapsed
             .or_else(|| self.phases.phase_started.map(|since| since.elapsed()))
     }
 
@@ -1275,7 +1291,8 @@ impl App {
     /// run 总耗时；测试可注入固定值（见 `test_run_elapsed`）。
     #[cfg(test)]
     fn run_elapsed(&self) -> Option<Duration> {
-        self.test_run_elapsed
+        self.fixture
+            .run_elapsed
             .or_else(|| self.phases.run_started.map(|since| since.elapsed()))
     }
 
@@ -1959,11 +1976,11 @@ mod tests {
     #[test]
     fn phase_line_searchlight_sweeps_at_a_constant_per_character_dwell() {
         let at_start = phase_line(0, Phase::WaitingFirstToken, None, None, 0, false);
-        // The spinner frame itself rotates and keeps the brand blue.
-        assert_eq!(at_start.spans[0].content, SPINNER_FRAMES[0]);
+        // The moving indicator uses the current theme's running accent.
+        assert_eq!(at_start.spans[0].content, spinner_frame(0));
         assert_eq!(
             at_start.spans[0].style.fg,
-            Some(theme::current().accent_brand)
+            Some(theme::current().accent_running)
         );
         // 标签是逐字 span（探照灯按字符打亮），拼接还原原文。
         let joined: String = at_start.spans[2..2 + "Waiting first token".chars().count()]
@@ -2461,99 +2478,32 @@ mod tests {
         assert_eq!(format_tokens(2_000_000), "2M");
     }
 
-    /// INV-C + TUI-L02：标题栏首行按宽度三级退化，档位优先于模型名
-    /// 保留；无档位时各层级不含档位片段。模型+思考+强度是一体：
-    /// 组内分隔符统一窄间距（模型↔Thinking 与 Thinking↔强度一致），
-    /// 与主分段宽间距区分。模型名段带 `Role::ModelAccent`（D-2 闪光点
-    /// b：两模式同色的主题蓝），其余段原色。
     #[test]
     fn header_rest_degrades_by_width_keeping_the_level_visible() {
-        fn header<'a>(
-            version: &'a str,
-            state: &'a str,
-            model: &'a str,
-            level: Option<&'a str>,
-            image_input: bool,
-        ) -> HeaderModel<'a> {
-            HeaderModel {
-                version,
-                state,
-                model,
-                level,
-                image_input,
-            }
+        let mut header = HeaderModel {
+            model: "DeepSeek Flash",
+            level: Some("High"),
+            image_input: true,
+        };
+        let content = |header: &HeaderModel, width| {
+            Line::from(compose_header_rest(header, width)).to_string()
+        };
+        let full = "DeepSeek Flash ⧉ · Thinking · High";
+        let compact = "DeepSeek Flash ⧉ · High";
+        assert_eq!(content(&header, full.width()), full);
+        assert_eq!(content(&header, full.width() - 1), compact);
+        assert_eq!(content(&header, compact.width()), compact);
+        assert_eq!(content(&header, compact.width() - 1), "High");
+        assert_eq!(
+            compose_header_rest(&header, 80)[0].style,
+            theme::style(theme::Role::ModelAccent)
+        );
+        header.image_input = false;
+        header.level = None;
+        assert_eq!(content(&header, 80), header.model);
+        for width in 1..header.model.width() {
+            assert!(content(&header, width).width() <= width);
         }
-        fn text(spans: Vec<Span<'static>>) -> String {
-            spans
-                .into_iter()
-                .map(|span| span.content.to_string())
-                .collect()
-        }
-        let levelled = header("0.5.1", "ready", "DeepSeek V4.0 Flash", Some("High"), false);
-        let full = " v0.5.1  ready  ·  DeepSeek V4.0 Flash · Thinking · High";
-        let full_spans = compose_header_rest(&levelled, 200);
-        assert_eq!(text(full_spans.clone()), full);
-        // 模型名段是唯一的着色段（ModelAccent），前后为原色段。
-        let styled: Vec<&Span<'static>> = full_spans
-            .iter()
-            .filter(|span| span.style.fg.is_some())
-            .collect();
-        assert_eq!(styled.len(), 1, "{full_spans:?}");
-        assert_eq!(styled[0].content, "DeepSeek V4.0 Flash");
-        assert_eq!(
-            styled[0].style.fg,
-            theme::style(theme::Role::ModelAccent).fg
-        );
-        // 宽度恰好：完整。
-        let fit = UnicodeWidthStr::width(full);
-        assert_eq!(text(compose_header_rest(&levelled, fit)), full);
-        // 差一列 → 紧凑（保留模型与档位、省略 "Thinking · " 文案）。
-        let compact = " v0.5.1 ready · DeepSeek V4.0 Flash · High";
-        assert_eq!(text(compose_header_rest(&levelled, fit - 1)), compact);
-        // 紧凑也放不下 → 最小（省略模型名，档位仍在）。
-        let compact_fit = UnicodeWidthStr::width(compact);
-        assert_eq!(
-            text(compose_header_rest(&levelled, compact_fit - 1)),
-            " v0.5.1 ready · Thinking · High"
-        );
-        // 60 列终端（预算 60-7=53）：紧凑。紧凑层级宽 42 列：预算 42
-        // 仍完整，41（48 列终端）即降到最小——档位保留、模型名省略。
-        assert_eq!(text(compose_header_rest(&levelled, 53)), compact);
-        assert_eq!(text(compose_header_rest(&levelled, 42)), compact);
-        assert_eq!(
-            text(compose_header_rest(&levelled, 41)),
-            " v0.5.1 ready · Thinking · High"
-        );
-        assert_eq!(
-            text(compose_header_rest(&levelled, 40)),
-            " v0.5.1 ready · Thinking · High"
-        );
-        // 无档位（未配置 / 其它厂商 / 手工 disabled 由调用方归为 None /
-        // dsh 模式恒 None）：各层级不出现档位片段，最小层级只剩版本与
-        // 状态。
-        let unlevelled = header("0.5.1", "ready", "DeepSeek V4.0 Flash", None, false);
-        assert_eq!(
-            text(compose_header_rest(&unlevelled, 200)),
-            " v0.5.1  ready  ·  DeepSeek V4.0 Flash"
-        );
-        assert_eq!(
-            text(compose_header_rest(&unlevelled, 35)),
-            " v0.5.1 ready · DeepSeek V4.0 Flash"
-        );
-        assert_eq!(text(compose_header_rest(&unlevelled, 34)), " v0.5.1 ready");
-
-        // VP-3：能力符号属于模型名段并参与宽度退化。恰好能放无符号
-        // 完整态的预算，不足以放多出的 ` ⧉`，必须降到紧凑态；dsh 由
-        // 调用方传 false，继续走上面的无符号路径。
-        let vision = header("0.5.1", "ready", "Vision", Some("High"), true);
-        let vision_full = " v0.5.1  ready  ·  Vision ⧉ · Thinking · High";
-        assert_eq!(text(compose_header_rest(&vision, 200)), vision_full);
-        let without_icon_fit =
-            UnicodeWidthStr::width(" v0.5.1  ready  ·  Vision · Thinking · High");
-        assert_eq!(
-            text(compose_header_rest(&vision, without_icon_fit)),
-            " v0.5.1 ready · Vision ⧉ · High"
-        );
     }
 
     /// TUI-L02：窄终端下右侧遥测按优先级让位（Context 先弃，Cache 次

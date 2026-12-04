@@ -313,7 +313,7 @@ The main screen has three surfaces:
 | `↑` / `↓` | move across multiline or wrapped draft lines; at the top/bottom edge, recall input history or scroll the conversation |
 | `PageUp` / `PageDown` | scroll the conversation |
 | `Shift+Tab` | cycle the active vendor's reasoning level |
-| `F6` | open the workbench for loaded conversation turns, the next-turn queue, cached plan allowance, plans and goals, read-only Git, and operation history; in the turn list, Enter jumps to the start of the selected turn |
+| `F6` | open the workbench for loaded conversation turns, the next-turn queue, cached plan allowance, plans and goals, read-only Git, and operation history; in list views, switch tabs with Tab, the left/right arrows, 1–7, or a click on the tab bar. In the turn list, Enter jumps to the start of the selected turn |
 | `F7` | expand or collapse the completed turn in the conversation viewport |
 | `F9` | expand or collapse the first compaction disclosure in the conversation viewport |
 | `F8` | select an available automatic next-step suggestion; Enter adds it to the draft without sending; when none is available, show a status message |
@@ -2077,14 +2077,12 @@ closure revokes final publication, including diagnostic writes from late replies
 Under **Settings → Companion** (alongside **Model handoff**), **Model activation** lets
 the shared Host keep 5-hour quota windows started for selected built-in vendors that
 carry a 5-hour rolling/periodic window (currently GLM Coding Plan, Kimi Coding Plan,
-OpenCode Go and MiniMax M Plan — MiniMax since 2026-12-04 through the official
-`GET /v1/token_plan/remains` quota endpoint, with one target per cn/io entry; DeepSeek
-is balance-based, while Qwen Token Plan and Hy Token Plan are monthly plans; VA Coding
-Plan also has 5-hour/weekly windows, but its quota query is a Volcengine control-plane
-API that requires account Access Key (AK/SK) signing — the Coding Plan API key cannot
-read it — so it stays out of activation until the owner decides whether to collect
-AK/SK credentials for it; future 5-hour vendors with a quota endpoint
-appear automatically).
+OpenCode Go, MiniMax M Plan and VA Coding Plan — MiniMax since 2026-12-04 through the
+official `GET /v1/token_plan/remains` quota endpoint, with one target per cn/io entry,
+and VA the same day through the Volcengine control-plane `GetCodingPlanUsage` after the
+owner approved collecting account Access Keys in **Settings → Authorizations**; DeepSeek
+is balance-based, while Qwen Token Plan and Hy Token Plan are monthly plans; future
+5-hour vendors with a quota endpoint appear automatically).
 
 You configure two choices:
 

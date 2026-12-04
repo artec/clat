@@ -797,18 +797,20 @@ pub fn presets_by_vendor(vendor: &str) -> Vec<&'static ModelPreset> {
 /// 具备五小时限额窗口的内置厂商清单（唯一元数据源）。
 /// GLM Coding Plan、Kimi Coding Plan、OpenCode Go、MiniMax M Plan
 /// （2026-12-04 起经 `GET /v1/token_plan/remains` 接入可读额度来源，
-/// M Plan FAQ 方式三）具备五小时窗口且可读额度；DeepSeek 为余额制，
-/// Qwen/Hy 为月额度，不在此列。VA Coding Plan 虽有五小时/周窗口，但
-/// 其额度查询属火山引擎管控面 API，要求火山引擎账号 AK/SK V4 签名
-/// 鉴权——Coding Plan 专属 API Key 读不了（官方 Base URL 及鉴权文档
-/// 口径），与腾讯 Hy 同属「仅账号级凭据可读」一类；是否收 AK/SK 进
-/// 授权中心待负责人裁定，登记前先不在此列（避免永久
-/// quota_ready=false 的死激活目标）。登记后通过
-/// [`cheapest_vendor_preset`] 自动解析该厂商最轻量的伴生/flash 激活模型。
+/// M Plan FAQ 方式三）具备五小时窗口且可读额度；VA Coding Plan
+/// （2026-12-04 负责人令接入授权中心）经火山管控面
+/// `GetCodingPlanUsage`（账号 AK/SK V4 签名，凭据存于授权中心）读数，
+/// 同日登记；DeepSeek 为余额制，Qwen/Hy 为月额度，不在此列。
+/// 登记后通过 [`cheapest_vendor_preset`] 自动解析该厂商最轻量的
+/// 伴生/flash 激活模型。
 pub fn vendor_has_five_hour_limit(vendor: &str) -> bool {
     matches!(
         vendor,
-        "GLM Coding Plan" | "Kimi Coding Plan" | "OpenCode Go" | "MiniMax M Plan"
+        "GLM Coding Plan"
+            | "Kimi Coding Plan"
+            | "OpenCode Go"
+            | "MiniMax M Plan"
+            | "VA Coding Plan"
     )
 }
 

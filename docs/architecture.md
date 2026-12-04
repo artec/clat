@@ -727,9 +727,15 @@ snapshot, and capability guidance.
    for that file version. Cursor and byte-offset pages use the exact
    request/result fingerprint, so successive segments of one long line
    remain distinct, and failed or empty reads add no line coverage.
-   Dynamic wait/poll tools are exempt. File writes, destructive actions, UI
-   actions and session-local mutations invalidate old evidence. Process
-   probes (`exec_command` / `run_command`) do **not** clear the ledger.
+   Human and job waits (`ask_user`, `ui_wait`, `job_output`, `job_list`,
+   `terminal_snapshot`) stay exempt. A still-running `exec_command`,
+   `run_command`, or `write_stdin` that adds no stdout, stderr, or pty bytes
+   is reminded once after two minutes of consecutive yielded waiting on that
+   session, and stopped only after twenty minutes. Polls in between stay
+   silent. The clock is the sum of `yield_time_ms` (250–30000), so a short
+   yield cannot cut off a compile by polling often. File writes, destructive
+   actions, UI actions and session-local mutations invalidate old evidence.
+   Process probes (`exec_command` / `run_command`) do **not** clear the ledger.
    Progress that resets the exact-correction fuse: reading a previously
    unseen file path or version, seeing a new cursor or byte-offset page,
    `web_fetch` / `web_search`, non-shell verification

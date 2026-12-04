@@ -114,54 +114,62 @@ fn push_numbered_block(
     }
 }
 
+fn header_extension(raw: &str) -> Option<&str> {
+    let path = raw
+        .strip_prefix("+++ ")
+        .or_else(|| raw.strip_prefix("--- "))?
+        .split_whitespace()
+        .next()?;
+    Some(extension(path)).filter(|s| !s.is_empty())
+}
 /// 渲染 Git Unified Diff：自动识别标准 unified diff 与未跟踪新文件的全 `+` 补丁，
 /// 统一旧/新双列行号槽宽度并按语义角色着色；其余普通文本回落为纯折行。
 pub(crate) fn render_unified_diff(
     text: &str,
     width: usize,
     locale: LocaleContext,
+    path: &str,
 ) -> Vec<Line<'static>> {
     let normalized = visible_text(text);
     if looks_like_unified_diff(&normalized) {
         let raw_lines: Vec<&str> = normalized.split('\n').collect();
-        let max_line = scan_max_unified_line(&raw_lines);
+        let content = hunk_content(&raw_lines);
+        let max_line = scan_max_unified_line(&raw_lines, &content);
         let col_w = digit_width(max_line).max(2);
         let mut out = Vec::new();
         let mut old_no: Option<usize> = None;
         let mut new_no: Option<usize> = None;
-        let changes = highlight::unified_changes(&raw_lines);
+        let changes = highlight::unified_changes(&raw_lines, &content);
         let mut old = LexState::new("");
         let mut new = LexState::new("");
-        let mut lang = "";
+        let mut lang = extension(path);
         for (i, raw) in raw_lines.iter().copied().enumerate() {
             if raw.starts_with("diff --git ") {
                 old_no = None;
                 new_no = None;
                 lang = extension(raw.split_whitespace().last().unwrap_or(""));
             }
-            if let Some(path) = raw.strip_prefix("+++ ") {
-                lang = extension(path)
+            if !content[i]
+                && let Some(ext) = header_extension(raw)
+            {
+                lang = ext;
             }
             if let Some((start, _)) = parse_hunk_header(raw) {
-                if let Some(gap) = old_no
-                    .and_then(|end| start.checked_sub(end))
-                    .filter(|gap| *gap > 0)
-                {
-                    let msg = clat_core::client_ports::presentation::UiMessage::new(
-                        "tui.diff_unchanged_lines",
-                    )
-                    .arg("count", gap);
-                    out.push(Line::from(Span::styled(
-                        format!("  … {}", locale.render(&msg)),
-                        theme::style(theme::Role::Dim),
-                    )));
-                }
+                push_gap(&mut out, start, old_no, locale);
                 old = LexState::new(lang);
                 new = LexState::new(lang);
             }
-            let numbered = old_no.is_some() && !is_file_header(raw);
+            let numbered = content[i];
             let before = out.len();
-            render_unified_line(&mut out, raw, &mut old_no, &mut new_no, col_w, width);
+            render_unified_line(
+                &mut out,
+                raw,
+                &mut old_no,
+                &mut new_no,
+                col_w,
+                width,
+                numbered,
+            );
             if numbered
                 && let Some(sign) = raw.chars().next().filter(|c| matches!(c, '+' | '-' | ' '))
             {
@@ -183,12 +191,31 @@ pub(crate) fn render_unified_diff(
     }
     let trimmed_lines = strip_trailing_empty_line(&normalized);
     if is_untracked_added_patch(&trimmed_lines) {
-        return render_untracked_added_patch(&trimmed_lines, width);
+        return render_untracked_added_patch(&trimmed_lines, width, extension(path));
     }
     wrap_text(&normalized, width.max(1))
         .into_iter()
         .map(Line::from)
         .collect()
+}
+
+fn push_gap(
+    out: &mut Vec<Line<'static>>,
+    start: usize,
+    old_no: Option<usize>,
+    locale: LocaleContext,
+) {
+    if let Some(gap) = old_no
+        .and_then(|end| start.checked_sub(end))
+        .filter(|gap| *gap > 0)
+    {
+        let msg = clat_core::client_ports::presentation::UiMessage::new("tui.diff_unchanged_lines")
+            .arg("count", gap);
+        out.push(Line::from(Span::styled(
+            format!("  … {}", locale.render(&msg)),
+            theme::style(theme::Role::Dim),
+        )));
+    }
 }
 
 fn strip_trailing_empty_line(text: &str) -> Vec<&str> {
@@ -203,10 +230,12 @@ fn is_untracked_added_patch(lines: &[&str]) -> bool {
     !lines.is_empty() && lines.iter().all(|line| line.starts_with('+'))
 }
 
-fn render_untracked_added_patch(lines: &[&str], width: usize) -> Vec<Line<'static>> {
+fn render_untracked_added_patch(lines: &[&str], width: usize, lang: &str) -> Vec<Line<'static>> {
     let col_w = digit_width(lines.len()).max(2);
     let mut out = Vec::with_capacity(lines.len());
+    let mut lexer = LexState::new(lang);
     for (idx, raw) in lines.iter().enumerate() {
+        let start = out.len();
         let rest = raw.strip_prefix('+').unwrap_or(raw);
         push_dual_gutter_line(
             &mut out,
@@ -218,6 +247,7 @@ fn render_untracked_added_patch(lines: &[&str], width: usize) -> Vec<Line<'stati
             col_w,
             width,
         );
+        highlight::decorate(&mut out[start..], rest, 1, &mut lexer, &[], '+');
     }
     out
 }
@@ -229,6 +259,7 @@ fn render_unified_line(
     new_no: &mut Option<usize>,
     col_w: usize,
     width: usize,
+    content: bool,
 ) {
     if let Some((old_start, new_start)) = parse_hunk_header(raw) {
         *old_no = Some(old_start);
@@ -236,7 +267,7 @@ fn render_unified_line(
         push_styled_wrapped(out, raw, theme::Role::DiffHunk, width);
         return;
     }
-    if is_file_header(raw) {
+    if !content && is_file_header(raw) {
         let role = if raw.starts_with("diff --git ") {
             theme::Role::Bold
         } else {
@@ -316,19 +347,59 @@ fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
     Some((old_start, new_start))
 }
 
-fn scan_max_unified_line(lines: &[&str]) -> usize {
+// Hunk lengths distinguish file metadata from source starting with "-- " or "++ ".
+fn hunk_content(lines: &[&str]) -> Vec<bool> {
+    let mut remaining = (0usize, 0usize);
+    lines
+        .iter()
+        .map(|line| {
+            if let Some(spec) = line
+                .strip_prefix("@@ -")
+                .and_then(|s| s.split_once(" @@"))
+                .map(|v| v.0)
+                && let Some((old, new)) = spec.split_once(" +")
+            {
+                let count = |r: &str| {
+                    r.split_once(',')
+                        .map_or(Some(1), |(_, n)| n.parse().ok())
+                        .unwrap_or(0)
+                };
+                remaining = (count(old), count(new));
+                return false;
+            }
+            match line.as_bytes().first() {
+                Some(b'-') if remaining.0 > 0 => remaining.0 -= 1,
+                Some(b'+') if remaining.1 > 0 => remaining.1 -= 1,
+                Some(b' ') if remaining.0 > 0 && remaining.1 > 0 => {
+                    remaining.0 -= 1;
+                    remaining.1 -= 1
+                }
+                Some(b'\\') => return false,
+                _ => {
+                    remaining = (0, 0);
+                    return false;
+                }
+            }
+            true
+        })
+        .collect()
+}
+
+fn scan_max_unified_line(lines: &[&str], content: &[bool]) -> usize {
     let mut max_no = 1usize;
     let mut old_no = 0usize;
     let mut new_no = 0usize;
-    for line in lines {
+    for (line, numbered) in lines.iter().zip(content) {
         if let Some((o, n)) = parse_hunk_header(line) {
             old_no = o;
             new_no = n;
             max_no = max_no.max(old_no).max(new_no);
-        } else if line.starts_with('-') && !line.starts_with("--- ") {
+        } else if !numbered {
+            continue;
+        } else if line.starts_with('-') {
             max_no = max_no.max(old_no);
             old_no = old_no.saturating_add(1);
-        } else if line.starts_with('+') && !line.starts_with("+++ ") {
+        } else if line.starts_with('+') {
             max_no = max_no.max(new_no);
             new_no = new_no.saturating_add(1);
         } else if line.starts_with(' ') {
@@ -389,6 +460,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn file_markers_in_hunk_are_numbered_source_lines() {
+        let patch = "--- a/file.rs\n+++ b/file.rs\n@@ -8,2 +8,2 @@\n--- old\n+++ new\n context";
+        let rows = render_unified_diff(patch, 80, LocaleContext::default(), "");
+        assert!(rows.iter().any(|row| row.to_string() == " 8    --- old"));
+        assert!(rows.iter().any(|row| row.to_string() == "    8 +++ new"));
+        assert!(rows.iter().any(|row| row.to_string() == " 9  9  context"));
+    }
+
+    #[test]
     fn diff_intraline_emphasis_marks_only_changed_tokens_without_dropping_text() {
         let old = "let x = foo(1);";
         let new = "let x = bar(1);";
@@ -396,7 +476,7 @@ mod tests {
         let p = theme::current();
         for lines in [
             render_edit_diff("a.rs", old, new, 80, LocaleContext::default()),
-            render_unified_diff(&patch, 80, LocaleContext::default()),
+            render_unified_diff(&patch, 80, LocaleContext::default(), ""),
         ] {
             for (body, word, bg, emphasis) in [
                 (old, "foo", p.diff_delete_bg, p.diff_delete_emph),
@@ -426,7 +506,7 @@ mod tests {
     #[test]
     fn diff_multi_hunk_renders_unchanged_line_gap_summary() {
         let patch = "@@ -1 +1 @@\n-old\n+new\n@@ -17 +17 @@\n next";
-        let rows = render_unified_diff(patch, 80, LocaleContext::default());
+        let rows = render_unified_diff(patch, 80, LocaleContext::default(), "");
         let gap = rows
             .iter()
             .position(|r| r.to_string().contains("15 unchanged lines"))
@@ -485,7 +565,7 @@ mod tests {
             "+added1\n",
             "+added2\n",
         );
-        let lines = render_unified_diff(patch, 80, LocaleContext::default());
+        let lines = render_unified_diff(patch, 80, LocaleContext::default(), "");
         // 第二个 hunk 达到三位数行号（100），首个 hunk 也应按 3 列对齐。
         let first_del = lines
             .iter()
@@ -518,7 +598,8 @@ mod tests {
 
     #[test]
     fn non_diff_detail_falls_back_to_plain_wrapping() {
-        let lines = render_unified_diff("commit abcdef\n\nFix bug", 40, LocaleContext::default());
+        let lines =
+            render_unified_diff("commit abcdef\n\nFix bug", 40, LocaleContext::default(), "");
         assert_eq!(lines[0].to_string(), "commit abcdef");
         assert_eq!(lines[2].to_string(), "Fix bug");
     }
@@ -526,7 +607,7 @@ mod tests {
     #[test]
     fn untracked_plus_only_patch_renders_line_numbers_and_added_style() {
         let patch = "+fn alpha() {}\n+fn beta() {}\n++++literal pluses\n";
-        let lines = render_unified_diff(patch, 80, LocaleContext::default());
+        let lines = render_unified_diff(patch, 80, LocaleContext::default(), "");
         assert_eq!(lines.len(), 3);
         assert!(lines[0].to_string().starts_with("    1 +fn alpha() {}"));
         assert!(lines[1].to_string().starts_with("    2 +fn beta() {}"));

@@ -28,6 +28,10 @@ fn label(time_ms: i64, now: &jiff::Zoned, locale: LocaleContext) -> Option<Strin
     Some(locale.render(&UiMessage::new(key).arg("count", count)))
 }
 
+pub(super) fn style() -> ratatui::style::Style {
+    theme::style(theme::Role::Faint).bg(theme::current().bg_light)
+}
+
 pub(super) fn append(
     lines: &mut Vec<Line<'static>>,
     width: usize,
@@ -52,16 +56,13 @@ pub(super) fn append(
         .unwrap_or(0);
     if padding > label_width + 1 {
         first.spans.last_mut().unwrap().content = " ".repeat(padding - label_width - 1).into();
-        first.spans.push(Span::styled(
-            format!("{text} "),
-            theme::style(theme::Role::Faint),
-        ));
+        first.spans.push(Span::styled(format!("{text} "), style()));
     } else {
         lines.insert(
             0,
             Line::from(Span::styled(
                 format!("{}{text}", " ".repeat(width - label_width)),
-                theme::style(theme::Role::Faint),
+                style(),
             )),
         );
     }

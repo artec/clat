@@ -8,7 +8,7 @@ pub(super) struct OperationsState {
     request: String,
     loading: bool,
     failed: bool,
-    detail: bool,
+    pub(super) detail: bool,
     rows: Vec<Value>,
     turns: Vec<u64>,
     turn: Option<u64>,
@@ -261,11 +261,23 @@ impl App {
             } else {
                 String::new()
             };
-            lines.push(Line::from(format!(
-                "{} {label} · {} · {status}{warning}",
-                if i == state.selection { "›" } else { " " },
-                row["target"].as_str().unwrap_or("")
-            )));
+            let status_style = match row["status"].as_str() {
+                Some("succeeded") => theme::style(theme::Role::Success),
+                Some("failed") => theme::style(theme::Role::Error),
+                _ => theme::style(theme::Role::Warning),
+            };
+            lines.push(popup::selectable_line(
+                vec![
+                    Span::raw(format!(" {label} · ")),
+                    Span::styled(
+                        row["target"].as_str().unwrap_or("").to_owned(),
+                        Style::default().fg(theme::current().path),
+                    ),
+                    Span::styled(format!(" · {status}"), status_style),
+                    Span::styled(warning, theme::style(theme::Role::Error)),
+                ],
+                i == state.selection,
+            ));
         }
         if state.rows.is_empty() {
             lines.push(Line::from(self.locale.text("view.no_operations")));

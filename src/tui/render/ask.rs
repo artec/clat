@@ -14,7 +14,11 @@ pub(super) fn option_lines_with_selection_range(
     for (index, option) in question.options.iter().enumerate() {
         let start = lines.len();
         let selected = index == selection;
-        let marker = if selected { "● " } else { "○ " };
+        let marker = if selected {
+            glyphs::choose("▏ ", "│ ")
+        } else {
+            "  "
+        };
         let mut spans = vec![Span::styled(
             marker,
             theme::style(if selected {
@@ -31,7 +35,12 @@ pub(super) fn option_lines_with_selection_range(
         } else {
             Span::raw(question.option_text(index, locale))
         });
-        lines.push(Line::from(spans));
+        let row = Line::from(spans);
+        lines.push(if selected {
+            row.style(theme::current().selection())
+        } else {
+            row
+        });
         if let Some(description) = &option.description {
             for wrapped in wrap_text(description, width.saturating_sub(2)) {
                 lines.push(Line::from(Span::styled(

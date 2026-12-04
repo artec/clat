@@ -532,7 +532,7 @@ impl App {
         });
     }
 
-    fn cancel_native(&mut self) {
+    pub(super) fn cancel_native(&mut self) {
         // CANCEL-1（C1）：取消请求是异步 RPC，事件回流要等宿主真正停
         // 止；UI 反馈不得绑定在往返完成上——按键即刻亮"取消中"（flash
         // + phase 行），宿主终态事件到达后由 finish 侧提示覆盖。

@@ -5,10 +5,8 @@
 //! 内核 tty 行规程（raw 模式）→ crossterm 事件解析（`Event::Paste`）→
 //! TUI 生产管线，断言草稿渲染把段落放在**不同的物理行**。
 //!
-//! 判别面不解析 ANSI：比较字节流中两段文本之间是否出现行/游标控制
-//! 转义。pre-fix（未归一化）：`\r` 以零宽字符进入行缓冲，段落塌进
-//! 同一渲染行，两段文本之间没有任何转义；post-fix：段落分行，中间
-//! 必有游标定位序列。
+//! ratatui 可以把同一行文字拆成多次输出。按各段独有标记前的绝对游标定位
+//! 读取物理行号，同时验证两个段间换行与中间的空行。
 //!
 //! GUI 桌面终端（Terminal.app/iTerm2 等）的真实 Cmd+V 剪贴板粘贴不在
 //! 自动化范围内（需要实体剪贴板与人工按键），见执行报告的 NOT_RUN
@@ -154,11 +152,23 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// 最后一次出现（渲染差分可能多次写同一文本，取最新一次）。
-fn find_last(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .rposition(|window| window == needle)
+/// Crossterm positions changed cell runs with CUP. An SGR change or a
+/// horizontal move on the same row cannot satisfy the paragraph assertion.
+fn marker_row(bytes: &[u8], marker: &str) -> Option<usize> {
+    let end = find(bytes, marker.as_bytes())?;
+    let prefix = &bytes[..end];
+    prefix.windows(2).enumerate().rev().find_map(|(i, start)| {
+        if start != b"\x1b[" {
+            return None;
+        }
+        let sequence = &prefix[i + 2..];
+        let n = sequence.iter().position(|b| (0x40..=0x7e).contains(b))?;
+        if sequence[n] != b'H' {
+            return None;
+        }
+        let params = std::str::from_utf8(&sequence[..n]).ok()?;
+        params.split(';').next()?.parse().ok()
+    })
 }
 
 /// 真实 PTY + 真实二进制 + bracketed-paste 字节：段落必须落在不同物理行。
@@ -188,43 +198,32 @@ fn real_pty_bracketed_paste_keeps_paragraphs_on_separate_rows() {
     //    发为 \r）：三段文本 + 一个空行。
     pty_send(
         session.master,
-        b"\x1b[200~AG4 pty first\rsecond paragraph\r\rthird tail\x1b[201~",
+        "\x1b[200~①AG4 pty first\r②second paragraph\r\r③third tail\x1b[201~".as_bytes(),
     );
 
-    // 4) 等渲染回流，然后按"段落是否分行"判别。ratatui 以 run 为单位
-    //    写单元（同行相邻词间也可能有游标移动），因此锚定每个段落的
-    //    末词，断言两段之间的字节间隙里出现**行/游标控制转义**：
-    //    post-fix 段落落行不同物理行，间隙必有 ESC；pre-fix `\r` 零宽
-    //    入行、段落塌进同一渲染行，间隙只有裸 \r、没有 ESC。
     let start = Instant::now();
-    let (first_at, second_at, third_at) = loop {
+    let buffer = loop {
         let buffer = session.output.lock().expect("pty output").clone();
         if let (Some(first), Some(second), Some(third)) = (
-            find_last(&buffer, b"first"),
-            find_last(&buffer, b"second paragraph"),
-            find_last(&buffer, b"third"),
+            marker_row(&buffer, "①"),
+            marker_row(&buffer, "②"),
+            marker_row(&buffer, "③"),
         ) {
-            break (first, second, third);
+            assert_eq!(second, first + 1, "first paragraph break");
+            assert_eq!(
+                third,
+                second + 2,
+                "empty paragraph between second and third"
+            );
+            break buffer;
         }
         assert!(
-            Instant::now() - start < RENDER_WAIT,
-            "pasted paragraphs never rendered: {:?}",
+            start.elapsed() < RENDER_WAIT,
+            "missing pasted paragraph markers; PTY tail: {:?}",
             String::from_utf8_lossy(&buffer[buffer.len().saturating_sub(2000)..])
         );
         std::thread::sleep(Duration::from_millis(50));
     };
-
-    let buffer = session.output.lock().expect("pty output").clone();
-    let first_to_second = &buffer[first_at + b"first".len()..second_at];
-    assert!(
-        first_to_second.contains(&0x1b),
-        "paragraph one and two must land on separate physical rows; raw gap: {first_to_second:?}"
-    );
-    let second_to_third = &buffer[second_at + b"second paragraph".len()..third_at];
-    assert!(
-        second_to_third.contains(&0x1b),
-        "paragraph two and three must land on separate physical rows; raw gap: {second_to_third:?}"
-    );
     // 顺带钉住提交安全：粘贴本身绝不能触发发送（无 run 启动迹象）。
     assert!(
         find(&buffer, b"turn 1").is_none(),

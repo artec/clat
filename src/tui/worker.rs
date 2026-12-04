@@ -39,6 +39,7 @@ pub(crate) enum UiEvent {
         result: Result<serde_json::Value, String>,
     },
     Terminal(crossterm::event::Event),
+    HeaderBranch(std::path::PathBuf, Option<String>),
     Worker(WorkerMessage),
     Application(ApplicationEvent),
     Native(super::native::NativeEvent),

@@ -329,6 +329,44 @@ impl ModelPicker {
             .collect()
     }
 
+    fn footer_text(&self) -> String {
+        let footer = if self.custom_list {
+            self.locale.text("tui.picker_custom_keys")
+        } else if self.dsh.is_some() {
+            match self.dsh_group {
+                None => self.locale.text("tui.picker_group_keys"),
+                // 高亮模型有档位表才提示 ⇧Tab（无档位模型不可达）。
+                Some(_) => {
+                    let has_efforts = match self.rows().get(self.selected) {
+                        Some(PickerRow::DshModel(group, model)) => self
+                            .dsh
+                            .as_ref()
+                            .and_then(|dsh| dsh.groups.get(*group))
+                            .and_then(|group| group.models.get(*model))
+                            .is_some_and(|model| !model.efforts.is_empty()),
+                        _ => false,
+                    };
+                    if has_efforts {
+                        self.locale.text("tui.picker_effort_keys")
+                    } else {
+                        self.locale.text("tui.select_enter_confirm_esc_back")
+                    }
+                }
+            }
+        } else {
+            match self.vendor {
+                None => self.locale.text("tui.picker_group_keys"),
+                Some(_) => self.preset_footer(),
+            }
+        };
+        // VP-3：能力图例只留此处（local 形态说明行行尾；dsh 不猜能力
+        // 不显示）。
+        let mut footer = footer.to_owned();
+        if self.dsh.is_none() {
+            footer.push_str(self.locale.text("tui.images_legend"));
+        }
+        footer
+    }
     fn preset_footer(&self) -> &'static str {
         if self.remote {
             self.locale.text("tui.select_enter_confirm_e_key_esc_back")
@@ -728,46 +766,24 @@ impl ModelPicker {
             )));
         }
         lines.push(Line::from(""));
+        let active_row = self.selected;
         frame.render_widget(
             Paragraph::new(lines).wrap(Wrap { trim: false }),
             content_area,
         );
 
-        let footer = if self.custom_list {
-            self.locale.text("tui.picker_custom_keys")
-        } else if self.dsh.is_some() {
-            match self.dsh_group {
-                None => self.locale.text("tui.picker_group_keys"),
-                // 高亮模型有档位表才提示 ⇧Tab（无档位模型不可达）。
-                Some(_) => {
-                    let has_efforts = match self.rows().get(self.selected) {
-                        Some(PickerRow::DshModel(group, model)) => self
-                            .dsh
-                            .as_ref()
-                            .and_then(|dsh| dsh.groups.get(*group))
-                            .and_then(|group| group.models.get(*model))
-                            .is_some_and(|model| !model.efforts.is_empty()),
-                        _ => false,
-                    };
-                    if has_efforts {
-                        self.locale.text("tui.picker_effort_keys")
-                    } else {
-                        self.locale.text("tui.select_enter_confirm_esc_back")
-                    }
-                }
-            }
-        } else {
-            match self.vendor {
-                None => self.locale.text("tui.picker_group_keys"),
-                Some(_) => self.preset_footer(),
-            }
-        };
-        // VP-3：能力图例只留此处（local 形态说明行行尾；dsh 不猜能力
-        // 不显示）。
-        let mut footer = footer.to_owned();
-        if self.dsh.is_none() {
-            footer.push_str(self.locale.text("tui.images_legend"));
+        if active_row < usize::from(content_area.height) && content_area.x > area.x + 1 {
+            frame.render_widget(
+                Span::styled(
+                    crate::tui::glyphs::selection_bar(),
+                    crate::tui::theme::current()
+                        .selection()
+                        .fg(crate::tui::theme::current().accent_brand),
+                ),
+                Rect::new(content_area.x - 1, content_area.y + active_row as u16, 1, 1),
+            );
         }
+        let footer = self.footer_text();
         frame.render_widget(
             Paragraph::new(vec![Line::from(Span::styled(
                 footer,
