@@ -97,6 +97,7 @@ mod popup;
 mod render;
 mod run_events;
 mod selection;
+mod session_status;
 mod status;
 mod suggestion;
 mod update_notice;
@@ -258,6 +259,7 @@ fn run_frontend(mut app: App) -> io::Result<TuiExit> {
         (run_result, app.take_close_error())
     };
     theme::appearance::reset_cursor();
+    session_status::clear();
     let _ = execute!(stdout(), EndSynchronizedUpdate);
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     let paste_result = execute!(stdout(), DisableBracketedPaste);
@@ -284,8 +286,18 @@ fn run_frontend(mut app: App) -> io::Result<TuiExit> {
 fn draw_synchronized(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     let _ = execute!(stdout(), BeginSynchronizedUpdate);
     let result = terminal.draw(|frame| app.draw(frame));
+    publish_session_status(app);
     let _ = execute!(stdout(), EndSynchronizedUpdate);
     result.map(|_| ())
+}
+
+fn publish_session_status(app: &App) {
+    let activity = app.session_activity();
+    session_status::publish(
+        activity,
+        &session_status::detail(app.locale, activity),
+        &app.tab_title(),
+    );
 }
 
 fn enable_terminal_modes() -> io::Result<io::Result<()>> {
@@ -294,6 +306,7 @@ fn enable_terminal_modes() -> io::Result<io::Result<()>> {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         theme::appearance::reset_cursor();
+        session_status::clear();
         let _ = execute!(
             stdout(),
             EndSynchronizedUpdate,
@@ -1148,6 +1161,19 @@ impl App {
         }
         false
     }
+    fn session_activity(&self) -> session_status::Activity {
+        session_status::activity(session_status::Signals {
+            trust: self.trust_prompt,
+            permission: self.pending_permission.is_some() || !self.p1.queued_permissions.is_empty(),
+            question: self.pending_ask_user.is_some(),
+            working: self.running
+                || self.run_start_pending
+                || self.workflow_starting
+                || self.compact_handle.is_some()
+                || self.dsh.as_ref().is_some_and(|dsh| !dsh.connected),
+        })
+    }
+
     fn run(&mut self, terminal: &mut DefaultTerminal, startup_input: Vec<u8>) -> io::Result<()> {
         // 统一事件通道：主循环从此只与消息打交道。
         let (event_sender, events) = ui_event_channel();

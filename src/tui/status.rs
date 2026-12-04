@@ -56,6 +56,16 @@ impl Phase {
             Self::ExecutingTools => "Executing tools",
         }
     }
+
+    /// 终端标签上的阶段文案，与状态行同一套目录键。
+    pub(super) fn tab_key(self) -> &'static str {
+        match self {
+            Self::WaitingFirstToken => "tui.waiting_first_token",
+            Self::Thinking => "tui.thinking_536",
+            Self::Responding => "tui.responding",
+            Self::ExecutingTools => "tui.executing_tools",
+        }
+    }
 }
 
 /// 阶段与双时钟的纯状态机（G6 可直接单测）。
@@ -498,4 +508,20 @@ pub(super) fn status_suffix_segments(
 #[cfg(test)]
 pub(super) fn compose_header_rest(header: &HeaderModel<'_>, width: usize) -> Vec<Span<'static>> {
     compose_header_rest_localized(header, width, LocaleContext::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_tab_key_matches_the_status_line_catalog() {
+        assert_eq!(
+            Phase::WaitingFirstToken.tab_key(),
+            "tui.waiting_first_token"
+        );
+        assert_eq!(Phase::Thinking.tab_key(), "tui.thinking_536");
+        assert_eq!(Phase::Responding.tab_key(), "tui.responding");
+        assert_eq!(Phase::ExecutingTools.tab_key(), "tui.executing_tools");
+    }
 }

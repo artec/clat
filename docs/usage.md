@@ -478,6 +478,25 @@ terminal saves theme and compact-layout choices alongside your language in
 With `NO_COLOR` set, emphasis uses text attributes. Auto also uses a bounded
 OSC 11 background probe and the terminal's `COLORFGBG` when available.
 
+While the TUI is open it reports session status to the terminal. A running
+turn, compact, or a DSH connection that is not up yet is `working`. A
+permission prompt, a question, a plan review, or the project trust prompt is
+`waiting`. The prompt with nothing in flight is `idle`. iTerm2 shows that on
+the tab subtitle and colored dot through OSC 21337, so its Session Status
+tool and Cockpit can sort sessions with their default priority. The same
+state is also sent as OSC 7501 for terminals that understand program status.
+The three status words stay in English; the optional detail line follows the
+interface language. The report is cleared when the TUI exits. Inside tmux or
+screen, only OSC 7501 is sent.
+
+The tab and window title follow the session through OSC 0. iTerm2 uses that
+icon title as the session name, which is the tab label above the status
+subtitle. While a turn is in a phase, the title leads with the same spinner
+and phase label as the status line, in the interface language, for example
+`⠋ - Thinking… - <session>`. Compaction uses the same spinner with its own
+label. With nothing in flight, the title is the session title, or the project
+folder name when the session has none. The title is cleared when the TUI exits.
+
 The composer shows the session title and model or mode badges in its border.
 During a turn, click the stop control above the composer to invoke Esc. Scroll
 up in a long conversation to pin its current question. Click the pinned
