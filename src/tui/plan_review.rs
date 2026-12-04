@@ -535,7 +535,7 @@ impl App {
         };
         let area = frame.area();
         let dialog = centered_rect(78, 22.min(popup_height_cap(area)), area);
-        let width = dialog.width.saturating_sub(2 + 2 * POPUP_TEXT_PADDING) as usize;
+        let width = dialog.width.saturating_sub(2 + 2 * modal_h_pad()) as usize;
         let visible = (dialog.height as usize).saturating_sub(7);
         let wrapped = wrap_text(&plan.text, width.max(1));
         let offset = plan

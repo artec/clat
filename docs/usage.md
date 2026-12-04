@@ -291,12 +291,21 @@ messages. Messages without a reliable timestamp have no time label.
 
 The main screen has three surfaces:
 
+- **Top bar** — one quiet row: branch, working directory, and the CLAT host
+  mark. A blank row separates it from the transcript. The model name and
+  permission mode stay on the composer border.
 - **Conversation** — durable user and assistant messages, tool activity, and a
-  scrollbar. Streaming responses use an animated marker.
+  sub-cell scrollbar. Drag the right edge to scroll. Streaming responses use
+  an animated marker. `Alt+↑` / `Alt+↓` (or `Alt+j` / `Alt+k`) focuses a
+  block; the focused block shows `[⧉]` and `[↗]`. Enter or `[↗]` opens the
+  block viewer (raw text, line numbers, copy). `c` or `[⧉]` copies the block
+  text. Markdown links and absolute file paths are OSC 8 hyperlinks. Fenced
+  code uses editor syntax colors.
 - **Message input** — Unicode-aware editing, multiline input, queued steering,
   attachment chips, and the active permission mode.
-- **Status** — current model/tool activity and available usage, cache, context,
-  balance, or quota telemetry.
+- **Shortcuts** — a short, context-sensitive key list. A transient status
+  replaces it until it expires. The right side still shows real wallet, cache,
+  or context usage when that data exists.
 
 ### Keyboard
 
@@ -323,6 +332,11 @@ The main screen has three surfaces:
 | `Ctrl+P` | open the global fuzzy Command Palette (commands, quick actions/settings, and recent sessions) |
 | `Ctrl+F` | find original user/agent body text in the loaded conversation window (query limit 256 characters); while a permission or question dock is open, toggle centered fullscreen review |
 | `Ctrl+G` (also `Alt+S`) | request one manual prompt suggestion when the utility policy allows it |
+| `Alt+↑` / `Alt+↓`, `Alt+j` / `Alt+k` | focus the next or previous conversation block |
+| `Enter` (block focused) | open the focused block in the block viewer |
+| `c` (block focused) | copy the focused block |
+| `Esc` (block focused or viewer open) | return focus to the composer; closing the viewer restores the transcript scroll position |
+| `r` / `n` (block viewer) | toggle raw text / line numbers |
 | `Alt+E` | edit the current composer draft in `$VISUAL` / `$EDITOR` (also `/editor`) |
 | `Alt+X` | expand a folded long-paste chip (`[Pasted #N · M lines]`) at the cursor back into editable text |
 | `Ctrl+U` | when the composer has text, delete to the start of the current line; when the composer is empty, idle, with no modal dialog open and a newer stable release is shown, exit the TUI and run the signed upgrade in the same terminal process |

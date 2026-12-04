@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Tokyo Night palette values follow enkia/tokyo-night (MIT). Scope selection is CLAT's. -->
+<plist version="1.0">
+<dict>
+  <key>name</key>
+  <string>CLAT Tokyo Night</string>
+  <key>settings</key>
+  <array>
+    <dict>
+      <key>settings</key>
+      <dict>
+        <key>background</key><string>#1A1B26</string>
+        <key>foreground</key><string>#C0CAF5</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>comment</string>
+      <key>settings</key><dict><key>foreground</key><string>#565F89</string><key>fontStyle</key><string>italic</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>string, string.quoted</string>
+      <key>settings</key><dict><key>foreground</key><string>#9ECE6A</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>constant.numeric, constant.language, constant.character</string>
+      <key>settings</key><dict><key>foreground</key><string>#FF9E64</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>keyword, storage, storage.modifier</string>
+      <key>settings</key><dict><key>foreground</key><string>#BB9AF7</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>storage.modifier.lifetime, entity.name.lifetime, punctuation.definition.lifetime</string>
+      <key>settings</key><dict><key>foreground</key><string>#BB9AF7</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>entity.name.function, support.function</string>
+      <key>settings</key><dict><key>foreground</key><string>#7AA2F7</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>entity.name.type, support.type, storage.type</string>
+      <key>settings</key><dict><key>foreground</key><string>#2AC3DE</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>keyword.operator</string>
+      <key>settings</key><dict><key>foreground</key><string>#89DDFF</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>variable, variable.other</string>
+      <key>settings</key><dict><key>foreground</key><string>#C0CAF5</string></dict>
+    </dict>
+  </array>
+</dict>
+</plist>

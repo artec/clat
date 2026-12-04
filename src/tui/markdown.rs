@@ -385,16 +385,13 @@ fn flush_code_block(lines: &mut Vec<Line<'static>>, code: &[String], lang: &str,
         )));
     }
     let style = theme::style(theme::Role::Code);
-    use super::syntax::{LexState, SyntaxHighlighter};
-    let mut lexer = LexState::new(if code.len() > 4096 { "" } else { lang });
-    for line in code {
+    let painted = super::syntax::paint_cached_fence(lang, code);
+    for (line, mut spans) in code.iter().zip(painted) {
         let used = UnicodeWidthStr::width(line.as_str());
         let padding = " ".repeat(width.saturating_sub(used));
-        let mut spans = lexer
-            .highlight_line(line)
-            .into_iter()
-            .map(|(kind, r)| Span::styled(line[r].to_owned(), style.patch(kind.style())))
-            .collect::<Vec<_>>();
+        if spans.is_empty() {
+            spans.push(Span::styled(line.clone(), style));
+        }
         spans.push(Span::styled(padding, style));
         lines.push(Line::from(spans));
     }
@@ -843,7 +840,8 @@ fn try_parse_link(rest: &str, is_image: bool) -> Option<(usize, String, Style)> 
     if label.is_empty() {
         return None;
     }
-    Some((consumed, label.to_owned(), theme::style(theme::Role::Link)))
+    let shown = super::osc8::stamp_link(label, &after_paren[..url_end]);
+    Some((consumed, shown, theme::style(theme::Role::Link)))
 }
 
 fn flush_plain(plain: &mut String, segments: &mut Vec<(String, Style)>, style: Style) {

@@ -245,6 +245,82 @@ pub(crate) fn blend(low: Color, high: Color, amount: f64) -> Color {
     )
 }
 
+/// 输入框标题与底边提示：聚焦时更清晰，焦点离开后退到 0.40。
+pub(crate) fn chrome_caption(focused: bool) -> Style {
+    let palette = current();
+    if palette.is_bandless() {
+        return palette.muted();
+    }
+    let amount = if focused { 0.65 } else { 0.40 };
+    Style::default().fg(blend(palette.bg_base, palette.text_secondary, amount))
+}
+
+/// syntect 前景进入终端色深的唯一入口。不设置背景。
+pub(crate) fn syntax_style(r: u8, g: u8, b: u8, bold: bool, italic: bool) -> Style {
+    let mut style = Style::default();
+    if bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if italic {
+        style = style.add_modifier(Modifier::ITALIC);
+    }
+    if level() == ColorLevel::None {
+        return style;
+    }
+    if current().is_bandless() {
+        return bandless_syntax(r, g, b, style);
+    }
+    style.fg(quantize(Color::Rgb(r, g, b), level()))
+}
+
+/// SGR 前景进入当前调色板。调用方不写 `Color`。
+pub(crate) fn ansi_sgr(bold: bool, fg: Option<u8>) -> Style {
+    let palette = current();
+    let color = match fg {
+        Some(31 | 91) => palette.accent_error,
+        Some(32 | 92) => palette.accent_success,
+        Some(33 | 93) => palette.accent_warning,
+        Some(34 | 94) => palette.accent_plan,
+        Some(35 | 95) => palette.accent_thinking,
+        Some(36 | 96) => palette.accent_running,
+        _ => palette.text_primary,
+    };
+    let mut style = Style::default().fg(color);
+    if bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    style
+}
+
+fn bandless_syntax(r: u8, g: u8, b: u8, style: Style) -> Style {
+    if r.max(g).max(b) - r.min(g).min(b) < 28 {
+        return style.fg(Color::Reset).add_modifier(Modifier::DIM);
+    }
+    style.fg(ansi16_syntax(r, g, b))
+}
+
+fn ansi16_syntax(r: u8, g: u8, b: u8) -> Color {
+    let light = detected_mode() == ThemeMode::Light;
+    let pick = |dark: Color, bright: Color| if light { dark } else { bright };
+    if r > 80 && g > 80 && b < 80 {
+        return pick(Color::Yellow, Color::LightYellow);
+    }
+    if r > 80 && b > 80 && g < 80 {
+        return pick(Color::Magenta, Color::LightMagenta);
+    }
+    if g > 80 && b > 80 && r < 80 {
+        return pick(Color::Cyan, Color::LightCyan);
+    }
+    if r >= g && r >= b {
+        return pick(Color::Red, Color::LightRed);
+    }
+    if g >= b {
+        pick(Color::Green, Color::LightGreen)
+    } else {
+        pick(Color::Blue, Color::LightBlue)
+    }
+}
+
 /// 解析 `/theme` 或 `CLAT_TUI_THEME` 偏好值。
 pub(crate) fn parse_theme_preference(raw: &str) -> Option<ThemePreference> {
     match raw.trim().to_ascii_lowercase().as_str() {

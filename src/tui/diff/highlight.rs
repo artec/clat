@@ -24,7 +24,7 @@ fn words(s: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// Work is bounded before constructing the LCS matrix. Ranges refer to the input bytes.
+/// Work is bounded before `similar` builds the word diff. Ranges refer to the input bytes.
 pub(super) fn changed(
     a: &str,
     b: &str,
@@ -35,37 +35,32 @@ pub(super) fn changed(
     }
     let left = words(a);
     let right = words(b);
-    let stride = right.len() + 1;
-    let mut lcs = vec![0u16; (left.len() + 1) * stride];
-    for i in (0..left.len()).rev() {
-        for j in (0..right.len()).rev() {
-            lcs[i * stride + j] = if a[left[i].clone()] == b[right[j].clone()] {
-                1 + lcs[(i + 1) * stride + j + 1]
-            } else {
-                lcs[(i + 1) * stride + j].max(lcs[i * stride + j + 1])
-            };
-        }
-    }
-    if require_similarity && usize::from(lcs[0]) * 5 < left.len().max(right.len()) * 2 {
-        return Default::default();
-    }
-    let (mut i, mut j) = (0, 0);
+    let left_words: Vec<&str> = left.iter().map(|range| &a[range.clone()]).collect();
+    let right_words: Vec<&str> = right.iter().map(|range| &b[range.clone()]).collect();
+    let diff = similar::TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(200))
+        .diff_slices(&left_words, &right_words);
     let mut removed = Vec::new();
     let mut added = Vec::new();
-    while i < left.len() && j < right.len() {
-        if a[left[i].clone()] == b[right[j].clone()] {
-            i += 1;
-            j += 1
-        } else if lcs[(i + 1) * stride + j] >= lcs[i * stride + j + 1] {
-            removed.push(left[i].clone());
-            i += 1
-        } else {
-            added.push(right[j].clone());
-            j += 1
+    let mut equal = 0usize;
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Equal => equal += 1,
+            similar::ChangeTag::Delete => {
+                if let Some(index) = change.old_index() {
+                    removed.push(left[index].clone());
+                }
+            }
+            similar::ChangeTag::Insert => {
+                if let Some(index) = change.new_index() {
+                    added.push(right[index].clone());
+                }
+            }
         }
     }
-    removed.extend_from_slice(&left[i..]);
-    added.extend_from_slice(&right[j..]);
+    if require_similarity && equal * 5 < left.len().max(right.len()) * 2 {
+        return Default::default();
+    }
     (removed, added)
 }
 pub(super) fn decorate(

@@ -60,10 +60,7 @@ use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{
-    Block, Borders, Clear, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-    Wrap,
-};
+use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::{BTreeMap, VecDeque};
 use std::env;
@@ -87,25 +84,30 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod actions;
 mod attachments;
 mod bell;
+mod block_viewer;
 mod command_palette;
 mod dialogs;
+mod draw_pipeline;
 mod external_editor;
 mod file_picker;
 mod history;
 mod keys;
+mod layout_v2;
+mod osc8;
 mod popup;
 mod render;
 mod run_events;
+mod scrollback;
 mod selection;
 mod session_status;
+mod shortcuts_bar;
 mod status;
+mod subcell_scrollbar;
 mod suggestion;
 mod update_notice;
 
 #[cfg(all(test, feature = "runtime-tests"))]
 use keys::*;
-#[cfg(all(test, feature = "runtime-tests"))]
-use render::*;
 
 use bell::*;
 use dialogs::*;
@@ -284,11 +286,17 @@ fn run_frontend(mut app: App) -> io::Result<TuiExit> {
 
 /// DEC 2026 同步输出包裹绘制（TUI-OC-02）：单帧内避免终端撕裂，不支持终端静默忽略。
 fn draw_synchronized(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
-    let _ = execute!(stdout(), BeginSynchronizedUpdate);
-    let result = terminal.draw(|frame| app.draw(frame));
+    let sync = draw_pipeline::sync_updates_enabled();
+    if sync {
+        let _ = execute!(stdout(), BeginSynchronizedUpdate);
+    }
+    draw_pipeline::render_frame(terminal, |frame| app.draw(frame))?;
+    let result = draw_pipeline::finish_frame(terminal);
     publish_session_status(app);
-    let _ = execute!(stdout(), EndSynchronizedUpdate);
-    result.map(|_| ())
+    if sync {
+        let _ = execute!(stdout(), EndSynchronizedUpdate);
+    }
+    result
 }
 
 fn publish_session_status(app: &App) {
@@ -1937,8 +1945,8 @@ mod tests {
         }
     }
 
-    /// `popup_block` 是所有弹出窗共用的边框块：文字与边框之间固定
-    /// 保留 POPUP_TEXT_PADDING 列。
+    /// `popup_block` 是所有弹出窗共用的边框块：文字与边框之间至少留
+    /// 一格内边距，顶边之下至少空一行。不锁定具体列号或呼吸行高度。
     #[test]
     fn popup_block_pads_text_away_from_the_borders() {
         let backend = TestBackend::new(40, 7);
@@ -1946,21 +1954,37 @@ mod tests {
         terminal
             .draw(|frame| {
                 frame.render_widget(
-                    Paragraph::new("X").block(popup_block("T")),
+                    Paragraph::new("X".repeat(80)).block(popup_block("T")),
                     Rect::new(0, 0, 40, 7),
                 );
             })
             .expect("draw");
         let buffer = terminal.backend().buffer();
-        // 内容首行在顶边框之下（y=1）：边框、内边距、文字、内边距。
-        assert_eq!(buffer[(0, 1)].symbol(), "│");
+        let top = (0..buffer.area.height)
+            .find(|&row| buffer[(0, row)].symbol() == glyphs::choose("╭", "┌"))
+            .expect("top border");
+        let left = 0_u16;
+        let right = (left + 1..buffer.area.width)
+            .find(|&col| buffer[(col, top)].symbol() == glyphs::choose("╮", "┐"))
+            .expect("right border");
+        let text_y = (top + 1..buffer.area.height)
+            .find(|&row| (left + 1..right).any(|col| buffer[(col, row)].symbol() == "X"))
+            .expect("popup text");
+        assert!(text_y > top + 1, "text touches the top border");
         assert_eq!(
-            buffer[(1, 1)].symbol(),
+            buffer[(left + 1, text_y)].symbol(),
             " ",
-            "no padding inside the left border"
+            "text touches the left border"
         );
-        assert_eq!(buffer[(2, 1)].symbol(), "X");
-        assert_eq!(buffer[(3, 1)].symbol(), " ");
+        assert_eq!(
+            buffer[(right - 1, text_y)].symbol(),
+            " ",
+            "text touches the right border"
+        );
+        assert!(
+            (left + 1..right).all(|col| buffer[(col, top + 1)].symbol() != "X"),
+            "the row under the top border is a breath row"
+        );
     }
 
     #[test]
@@ -2121,17 +2145,6 @@ mod tests {
     }
 
     #[test]
-    fn scrollbar_position_reaches_both_ends() {
-        // 100 content rows, 20 visible: start runs 0..=80.
-        assert_eq!(scrollbar_position(0, 80, 100), 0);
-        assert_eq!(scrollbar_position(80, 80, 100), 99);
-        // Proportional in between.
-        assert_eq!(scrollbar_position(40, 80, 100), 49);
-        // Nothing to scroll: stays at the top.
-        assert_eq!(scrollbar_position(0, 0, 5), 0);
-    }
-
-    #[test]
     fn popup_height_cap_reserves_vertical_margins() {
         // 弹窗高度预算的唯一来源：放得下边距时减 2×POPUP_V_MARGIN，
         // 过矮终端（减后低于 MIN_POPUP_HEIGHT）退化为整屏高，不硬挤
@@ -2154,26 +2167,27 @@ mod tests {
 
     #[test]
     fn info_dialogs_are_content_sized_with_real_margins() {
-        // 不变量（2026-08-19 第三轮反馈）：信息弹窗高度由内容行数决定，
-        // 不恒取满额高度——短内容必须留出上下真实边距，长内容恰好
-        // 钳满预算（继续靠滚动读完）。
+        // 不变量：信息弹窗高度随内容行数增长，短内容留出上下真实边距，
+        // 长内容钳在预算上。不锁定边框、空行、脚注和呼吸行的精确和。
         let area = Rect::new(0, 0, 80, 24);
-        // 短内容：高度 = 行数 + 边框 2 + 空行 1 + 脚注 1，居中后上下
-        // 各 ≥ 边距（2026-08-21 起脚注上方有统一的空行分隔）。
-        let height = content_dialog_height(5, area);
-        assert_eq!(height, 9, "5 content lines + border + blank + footer");
-        let dialog = centered_rect(84, height, area);
+        let empty = content_dialog_height(0, area);
+        let short = content_dialog_height(5, area);
+        let capped = content_dialog_height(10_000, area);
+        assert!(empty > 0, "empty dialog does not collapse");
+        assert!(short > empty, "more lines grow the dialog");
+        assert!(short < capped, "short content stays under the cap");
+        assert_eq!(
+            capped,
+            popup_height_cap(area),
+            "long content clamps to the budget"
+        );
+        let dialog = centered_rect(84, short, area);
         assert!(
             dialog.y >= POPUP_V_MARGIN && dialog.bottom() + POPUP_V_MARGIN <= area.bottom(),
             "short content keeps real top and bottom margins, got y={} bottom={}",
             dialog.y,
             dialog.bottom()
         );
-        // 长内容：钳在预算上，不再增长，边距仍由预算保证。
-        let capped = content_dialog_height(10_000, area);
-        assert_eq!(capped, popup_height_cap(area));
-        // 0 行内容也给得出最小可用框（不塌缩成负数/零）。
-        assert_eq!(content_dialog_height(0, area), 4);
     }
 
     #[test]

@@ -114,6 +114,10 @@ impl App {
     }
 
     pub(super) fn suggestion_rows(&self) -> usize {
+        let rows = super::layout_v2::frame_rows();
+        if (1..=super::layout_v2::SHORT_TERMINAL_ROWS).contains(&rows) {
+            return 0;
+        }
         if self.suggestions.preview.is_some()
             && self.suggestions.generation == self.input.generation()
         {
@@ -196,5 +200,29 @@ impl App {
             return true;
         }
         false
+    }
+}
+
+#[cfg(all(test, feature = "runtime-tests"))]
+mod tests {
+    #[test]
+    fn short_frames_hide_the_suggestion_preview_without_writing_the_preference() {
+        let text = "parity-suggestion-preview";
+        let mut short = super::super::snapshot_tests::Harness::trusted("suggest-short", 80, 16);
+        short.app.suggestions.preview = Some(text.into());
+        short.app.suggestions.generation = short.app.input.generation();
+        let hidden = short.draw_projection();
+        assert!(!hidden.contains(text), "{hidden}");
+        assert!(!short.app.appearance.compact);
+        assert_eq!(short.app.suggestion_rows(), 0);
+
+        let mut tall = super::super::snapshot_tests::Harness::trusted("suggest-tall", 80, 40);
+        tall.app.suggestions.preview = Some(text.into());
+        tall.app.suggestions.generation = tall.app.input.generation();
+        let shown = tall.draw_projection();
+        assert!(shown.contains(text), "{shown}");
+        assert!(!tall.app.appearance.compact);
+        assert_eq!(tall.app.suggestion_rows(), 3);
+        super::super::layout_v2::note_frame_rows(0);
     }
 }

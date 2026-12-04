@@ -675,6 +675,7 @@ impl App {
             let col = UnicodeWidthStr::width(&palette.query.text()[..palette.query.cursor()]);
             let cursor_x = inner.x + 2 + (col as u16).min(inner.width.saturating_sub(3));
             frame.set_cursor_position((cursor_x, inner.y));
+            super::draw_pipeline::note_cursor(cursor_x, inner.y);
         }
     }
 }

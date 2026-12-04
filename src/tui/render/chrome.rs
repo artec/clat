@@ -13,6 +13,20 @@ pub(in crate::tui) struct LayoutRects {
     pub pointer: Option<(u16, u16)>,
     pub branch_project: Option<PathBuf>,
     pub branch: Option<String>,
+    pub block_focus: Option<usize>,
+    pub viewer: Option<super::super::block_viewer::Viewer>,
+    pub copy_button: Option<Rect>,
+    pub enlarge_button: Option<Rect>,
+    pub scrollbar_drag: bool,
+    pub block_hits: Vec<(usize, Rect)>,
+    pub scroll_track: Option<ScrollTrack>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::tui) struct ScrollTrack {
+    pub area: Rect,
+    pub total: usize,
+    pub visible: usize,
 }
 impl LayoutRects {
     pub(in crate::tui) fn hover_hit(&self, point: Option<(u16, u16)>) -> Option<Rect> {
@@ -185,10 +199,13 @@ impl App {
                 .fg(p.accent_brand)
                 .add_modifier(Modifier::BOLD)
         }
-        let inner = area.inner(Margin::new(1, 0));
+        let inner = area;
         let width = usize::from(inner.width);
-        let right_budget = width.saturating_sub(left.iter().map(Span::width).sum::<usize>() + 4);
-        let right = self.header_status(header, width, right_budget);
+        let brand = left;
+        let mut left = Vec::new();
+        let right_budget = width.saturating_sub(4);
+        let mut right = brand;
+        right.extend(self.header_status(header, width, right_budget));
         let right_w = right
             .iter()
             .map(Span::width)
@@ -228,56 +245,26 @@ impl App {
                 1.min(inner.height),
             ),
         );
-        if area.height > 1 {
-            frame.render_widget(
-                Span::styled(
-                    "─".repeat(area.width as usize),
-                    Style::default().fg(p.prompt_border),
-                ),
-                Rect::new(area.x, area.y + 1, area.width, 1),
-            )
-        }
     }
     fn header_status(
         &self,
-        header: &HeaderModel<'_>,
+        _header: &HeaderModel<'_>,
         width: usize,
         right_budget: usize,
     ) -> Vec<Span<'static>> {
-        let mode = self.current_permission_mode();
-        let permission = self.locale.text(match mode {
-            PermissionMode::ReadOnly => "web.read_only",
-            PermissionMode::ProjectWrite => "web.project_write",
-            PermissionMode::FullAccess => "web.full_access",
-        });
-        let update = self.update_version.as_ref().map(|v| {
-            self.locale
-                .render(&UiMessage::new("tui.update_available").arg("version", v.as_str()))
-        });
-        let budget = right_budget.min(width * 2 / 3);
-        let update = update.filter(|text| text.width() + 6 <= budget);
-        let available = budget.saturating_sub(update.as_ref().map_or(0, |u| u.width() + 3));
-        let show_mode = width >= 68 && available >= permission.width() + 6;
-        let mut right = compose_header_rest_localized(
-            header,
-            available.saturating_sub(if show_mode { permission.width() + 3 } else { 0 }),
-            self.locale,
-        );
-        if show_mode {
-            let style = if mode == PermissionMode::FullAccess {
-                theme::style(theme::Role::Warning).add_modifier(Modifier::BOLD)
-            } else {
-                theme::style(theme::Role::Dim)
-            };
-            right.push(Span::styled(format!(" · {permission}"), style));
+        let Some(version) = self.update_version.as_ref() else {
+            return Vec::new();
+        };
+        let update = self
+            .locale
+            .render(&UiMessage::new("tui.update_available").arg("version", version.as_str()));
+        if update.width() + 2 > right_budget.min(width / 2) {
+            return Vec::new();
         }
-        if let Some(update) = update {
-            if !right.is_empty() {
-                right.insert(0, Span::styled(" · ", theme::current().dim()));
-            }
-            right.insert(0, Span::styled(update, theme::style(theme::Role::Success)));
-        }
-        right
+        vec![
+            Span::styled(" ", theme::current().dim()),
+            Span::styled(update, theme::style(theme::Role::Success)),
+        ]
     }
     pub(in crate::tui) fn composer_chrome(&self, mut block: Block<'static>) -> Block<'static> {
         let p = theme::current();
@@ -302,13 +289,14 @@ impl App {
         } else {
             p.prompt_border_active
         };
+        let caption = theme::chrome_caption(self.composer_caption_focused());
         if let Some(title) = &self.session_title {
             let shown =
                 truncate_display_width(title, self.input_area.width.saturating_sub(12) as usize);
             block = block.title_top(
                 Line::from(format!(" {shown} "))
                     .right_aligned()
-                    .style(theme::style(theme::Role::Dim)),
+                    .style(caption),
             );
         }
         let hint = if self.input.text().contains('\n') {
@@ -320,12 +308,16 @@ impl App {
             block = block.title_bottom(
                 Line::from(format!(" {hint} "))
                     .right_aligned()
-                    .style(theme::style(theme::Role::Faint)),
+                    .style(caption),
             )
         }
         block
             .border_type(glyphs::border_type())
             .border_style(Style::default().fg(color))
+    }
+
+    fn composer_caption_focused(&self) -> bool {
+        self.layout.block_focus.is_none() && self.layout.viewer.is_none()
     }
 }
 

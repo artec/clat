@@ -831,6 +831,81 @@ fn feishu_binding_rpc_keeps_the_secret_out_of_status() {
     std::fs::remove_dir_all(project_root).ok();
 }
 
+/// 2026-12-04 回归：`quota.volcengine.key` 写进了 quota.rs 的 dispatch，
+/// 却漏登 serve 的 RPC_METHODS 注册表——HTTP `/api/` 层按注册表放行，
+/// 实测返回 `unknown RPC method`（授权卡表现为「无法保存密钥」）。
+/// 注册表与 dispatch 必须同步；本测试在注册表修复前红。
+#[test]
+fn quota_console_key_rpcs_are_registered_and_save_encrypted() {
+    for method in ["quota.tencent.key", "quota.volcengine.key"] {
+        assert!(
+            protocol::RPC_METHODS.contains(&method),
+            "{method} missing from RPC_METHODS"
+        );
+    }
+    let (storage_root, project_root, project) = setup("serve-volcengine-key-rpc");
+    prepare_storage(&project, &storage_root, TestBehavior::Success);
+    let application = BootstrapApplication::open(project, storage_root.clone())
+        .unwrap()
+        .with_permission_modes()
+        .into_trusted_with_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Success,
+        }))
+        .unwrap();
+    let shared = Arc::new(ServeShared::new(
+        Arc::new(Mutex::new(application)),
+        "unit".into(),
+        0,
+    ));
+    // 缺字段 → bad-request（字段校验先于落盘）。
+    assert_eq!(
+        protocol::dispatch("quota.volcengine.key", &serde_json::json!({}), &shared)
+            .unwrap_err()
+            .code,
+        ErrorCode::BadRequest
+    );
+    let saved = protocol::dispatch(
+        "quota.volcengine.key",
+        &serde_json::json!({
+            "access_key_id": "AKLTtest0123456789",
+            "secret_access_key": "dGVzdC1zZWNyZXQ="
+        }),
+        &shared,
+    )
+    .unwrap();
+    assert_eq!(saved["saved"], true);
+    let text = std::fs::read_to_string(storage_root.join("console-credentials.json")).unwrap();
+    assert!(
+        !text.contains("AKLTtest0123456789"),
+        "access key id must not be plaintext"
+    );
+    assert!(
+        !text.contains("dGVzdC1zZWNyZXQ="),
+        "secret access key must not be plaintext"
+    );
+    assert!(
+        text.contains("volcengine"),
+        "row is filed under the volcengine provider"
+    );
+    // 授权卡同链路的移除也可达。
+    let removed = protocol::dispatch(
+        "quota.authorizations.remove",
+        &serde_json::json!({"provider": "volcengine"}),
+        &shared,
+    )
+    .unwrap();
+    assert_eq!(removed["removed"], true);
+    let shared = Arc::try_unwrap(shared).ok().expect("sole shared owner");
+    let application = Arc::try_unwrap(shared.app)
+        .ok()
+        .expect("sole application owner")
+        .into_inner()
+        .unwrap();
+    application.close().unwrap();
+    std::fs::remove_dir_all(storage_root).ok();
+    std::fs::remove_dir_all(project_root).ok();
+}
+
 #[test]
 fn feishu_connection_switch_starts_and_stops_inside_the_running_host() {
     let (storage_root, project_root, project) = setup("serve-feishu-switch");

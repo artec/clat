@@ -47,10 +47,11 @@ impl App {
     pub(super) fn find_cursor(&self, frame: &mut Frame) {
         if let Some(find) = &self.discovery.find {
             let column = 7 + unicode_width::UnicodeWidthStr::width(find.query.text());
-            frame.set_cursor_position((
-                self.input_area.x + (column as u16).min(self.input_area.width.saturating_sub(2)),
-                self.input_area.y.saturating_sub(4),
-            ));
+            let cursor_x =
+                self.input_area.x + (column as u16).min(self.input_area.width.saturating_sub(2));
+            let cursor_y = self.input_area.y.saturating_sub(4);
+            frame.set_cursor_position((cursor_x, cursor_y));
+            super::draw_pipeline::note_cursor(cursor_x, cursor_y);
         }
     }
 

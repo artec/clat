@@ -134,6 +134,95 @@ pub(crate) enum ToolCardVisibility {
 /// 折叠预览的行预算（phase-1 P1-4 默认 6 行；配置文件化后置）。
 pub(crate) const MAX_TOOL_OUTPUT_LINES: usize = 6;
 
+impl ConversationModel {
+    pub(super) fn block_len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(super) fn block_plain(&self, index: usize) -> String {
+        let Some((item, _)) = self.items.get(index) else {
+            return String::new();
+        };
+        match item {
+            ConversationItem::User { text }
+            | ConversationItem::Compaction { text, .. }
+            | ConversationItem::TurnEnd { text, .. } => text.clone(),
+            ConversationItem::Assistant {
+                text, reasoning, ..
+            } => assistant_plain(text, reasoning),
+            ConversationItem::ToolCard {
+                tool,
+                arguments,
+                state,
+                ..
+            } => tool_block_text(tool, arguments, state),
+            ConversationItem::Followups { items, .. } => items.join("\n"),
+            ConversationItem::ProcessNotice { .. } => String::new(),
+        }
+    }
+
+    pub(in crate::tui) fn block_spans(
+        &mut self,
+        width: usize,
+        visibility: ToolCardVisibility,
+    ) -> Vec<super::scrollback::BlockSpan> {
+        self.ensure_rendered(width);
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
+        let mut spans = Vec::new();
+        let mut row = 0usize;
+        for slot in &slots {
+            let count =
+                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
+            if count == 0 {
+                continue;
+            }
+            spans.push(super::scrollback::BlockSpan {
+                index: slot_focus_index(slot),
+                start: row,
+                end: row + count,
+            });
+            row += count + 1;
+        }
+        spans
+    }
+}
+
+fn slot_focus_index(slot: &grouping::DisplaySlot) -> usize {
+    match slot {
+        grouping::DisplaySlot::Item { index } => *index,
+        grouping::DisplaySlot::CollapsedGroup { indices, .. }
+        | grouping::DisplaySlot::ExpandedGroupHeader { indices, .. } => indices.start,
+    }
+}
+
+fn assistant_plain(text: &str, reasoning: &Option<String>) -> String {
+    let reasoning = reasoning.clone().filter(|value| !value.trim().is_empty());
+    if text.trim().is_empty() {
+        reasoning.unwrap_or_default()
+    } else if let Some(reasoning) = reasoning {
+        format!("{text}\n{reasoning}")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn tool_block_text(tool: &str, arguments: &Value, state: &CardState) -> String {
+    let raw = serde_json::to_string(arguments).unwrap_or_default();
+    let target = super::scrollback::tool_target(tool, &raw).unwrap_or_else(|| tool.to_owned());
+    match state {
+        CardState::Pending => target,
+        CardState::Settled { output, .. } => {
+            let body = super::scrollback::plain_ansi(&value_display_text(output));
+            if body.is_empty() {
+                target
+            } else {
+                format!("{target}\n{body}")
+            }
+        }
+        CardState::Denied { reason } => format!("{target}\n{reason}"),
+    }
+}
+
 impl ToolCardVisibility {
     pub(crate) fn presentation(self) -> clat_core::client_ports::presentation::UiMessage {
         clat_core::client_ports::presentation::UiMessage::new(match self {
@@ -1701,6 +1790,7 @@ fn render_tool_card_localized(
     locale: LocaleContext,
 ) -> Vec<Line<'static>> {
     let mut lines = vec![tool_heading(tool, state, locale)];
+    push_tool_target(lines.first_mut(), tool, arguments);
     if let Some(argument_lines) = tool_argument_lines_localized(tool, arguments, width, locale) {
         lines.extend(argument_lines);
     } else {
@@ -1733,13 +1823,7 @@ fn render_tool_card_localized(
                     theme::style(theme::Role::Error),
                 )));
             } else {
-                lines.push(Line::from(vec![
-                    Span::styled("✓", theme::style(theme::Role::Success)),
-                    Span::styled(
-                        format!(" {}", value_display_text(output)),
-                        theme::style(theme::Role::Dim),
-                    ),
-                ]));
+                push_settled_text(&mut lines, tool, output, locale);
             }
         }
         CardState::Denied { reason } => {
@@ -1750,6 +1834,37 @@ fn render_tool_card_localized(
         }
     }
     lines
+}
+
+fn push_tool_target(line: Option<&mut Line<'static>>, tool: &str, arguments: &Value) {
+    let Some(line) = line else {
+        return;
+    };
+    let raw = serde_json::to_string(arguments).unwrap_or_default();
+    let Some(target) = super::scrollback::tool_target(tool, &raw) else {
+        return;
+    };
+    line.spans.push(Span::styled(
+        format!(" {target}"),
+        theme::style(theme::Role::Dim),
+    ));
+}
+
+fn push_settled_text(
+    lines: &mut Vec<Line<'static>>,
+    tool: &str,
+    output: &Value,
+    _locale: LocaleContext,
+) {
+    if tool != "run_command" {
+        let text = super::scrollback::plain_ansi(&value_display_text(output));
+        lines.push(Line::from(vec![
+            Span::styled("✓", theme::style(theme::Role::Success)),
+            Span::styled(format!(" {text}"), theme::style(theme::Role::Dim)),
+        ]));
+        return;
+    }
+    lines.extend(super::scrollback::ansi_lines(&value_display_text(output)));
 }
 
 fn value_display_text(value: &Value) -> String {
@@ -1796,8 +1911,66 @@ pub(super) fn extract_last_code_block(markdown: &str) -> Option<String> {
     last_block.filter(|code| !code.is_empty())
 }
 
+fn fold_cached_card(tool: &str, cache: &ItemCache, locale: LocaleContext) -> Vec<Line<'static>> {
+    if tool == "run_command" {
+        return fold_command_card(&cache.lines, locale);
+    }
+    let budget = MAX_TOOL_OUTPUT_LINES;
+    if cache.lines.len() <= budget {
+        return cache.lines.clone();
+    }
+    let head = budget.div_ceil(2);
+    let tail = budget - head;
+    fold_with_marker(
+        &cache.lines,
+        head,
+        tail,
+        locale,
+        "tui.card_more",
+        cache.lines.len() - budget,
+    )
+}
+
+fn fold_command_card(lines: &[Line<'static>], locale: LocaleContext) -> Vec<Line<'static>> {
+    if lines.len() <= 1 {
+        return lines.to_vec();
+    }
+    let body = &lines[1..];
+    if body.len() <= 5 {
+        return lines.to_vec();
+    }
+    let mut rows = vec![lines[0].clone()];
+    rows.extend(fold_with_marker(
+        body,
+        2,
+        3,
+        locale,
+        "tui.exec_lines_hidden",
+        body.len() - 5,
+    ));
+    rows
+}
+
+fn fold_with_marker(
+    lines: &[Line<'static>],
+    head: usize,
+    tail: usize,
+    locale: LocaleContext,
+    key: &str,
+    hidden: usize,
+) -> Vec<Line<'static>> {
+    let mut rows = lines[..head].to_vec();
+    rows.push(Line::from(Span::styled(
+        locale.render(&UiMessage::new(key).arg("count", hidden.to_string())),
+        theme::style(theme::Role::Dim),
+    )));
+    rows.extend(lines[lines.len() - tail..].to_vec());
+    rows
+}
+
 /// 卡片在当前 visibility 下的展示行。折叠 = head/tail 各
 /// `MAX_TOOL_OUTPUT_LINES/2` + 计数标记；隐藏 = 0 行（G5）。
+/// `run_command` 只在折叠时按头 2 + 省略 + 尾 3 截断，缓存保留全文。
 /// 展开态及错误/拒绝态保留原始技术标识符（宪法：展开技术详情保留原名）。
 fn card_display_lines(
     tool: &str,
@@ -1809,24 +1982,7 @@ fn card_display_lines(
     let mut out = match visibility {
         ToolCardVisibility::Hidden => return Vec::new(),
         ToolCardVisibility::Expanded => cache.lines.clone(),
-        ToolCardVisibility::Collapsed => {
-            let budget = MAX_TOOL_OUTPUT_LINES;
-            if cache.lines.len() <= budget {
-                cache.lines.clone()
-            } else {
-                let head = budget.div_ceil(2);
-                let tail = budget - head;
-                let mut rows: Vec<Line<'static>> = cache.lines[..head].to_vec();
-                rows.push(Line::from(Span::styled(
-                    locale.render(
-                        &UiMessage::new("tui.card_more").arg("count", cache.lines.len() - budget),
-                    ),
-                    theme::style(theme::Role::Dim),
-                )));
-                rows.extend(cache.lines[cache.lines.len() - tail..].to_vec());
-                rows
-            }
-        }
+        ToolCardVisibility::Collapsed => fold_cached_card(tool, cache, locale),
     };
     if cache.lines.len() > MAX_TOOL_OUTPUT_LINES
         && let Some(title) = out.first_mut()
@@ -2930,5 +3086,123 @@ mod tests {
         // 再次点击组头（行 0）收回整组回 1 行。
         assert_eq!(model.toggle_tool_or_group_at_row(0, vis), Some(0));
         assert_eq!(model.total_lines(vis), total);
+    }
+
+    #[test]
+    fn collapsed_command_hides_the_middle_while_plain_text_keeps_it() {
+        use crate::{ModelEvent, RunEvent};
+        let mut model = super::ConversationModel::new();
+        let output = [
+            "\u{1b}[31mred-head\u{1b}[0m",
+            "unique-middle-1",
+            "unique-middle-2",
+            "unique-middle-4",
+            "unique-middle-5",
+            "unique-middle-6",
+            "unique-middle-7",
+            "unique-tail-8",
+            "unique-tail-9",
+            "unique-tail-10",
+        ]
+        .join("\n");
+        model.open_tool_card(
+            "call-cmd".into(),
+            "run_command".into(),
+            serde_json::json!({"command": "echo probe"}),
+        );
+        model.settle_tool_card(
+            "call-cmd",
+            super::CardState::Settled {
+                output: serde_json::Value::String(output),
+                is_error: false,
+            },
+        );
+        let collapsed = super::ToolCardVisibility::Collapsed;
+        let folded = model.visible_lines(0, 80, 80, collapsed);
+        model.ensure_rendered(80);
+        let total = model.total_lines(collapsed);
+        let folded_again = model.visible_lines(0, total + 5, 80, collapsed);
+        assert_eq!(
+            folded_again.len(),
+            total,
+            "folded rows must match the count"
+        );
+        let folded_text = folded
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !folded_text.contains("unique-middle-4"),
+            "collapsed card must hide the middle line: {folded_text}"
+        );
+        assert!(
+            folded_text.contains("unique-tail-10"),
+            "collapsed card must keep the tail: {folded_text}"
+        );
+        let expanded = super::ToolCardVisibility::Expanded;
+        let full = model.visible_lines(0, 80, 80, expanded);
+        let red = full
+            .iter()
+            .find(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.content.contains("red-head"))
+            })
+            .expect("expanded card keeps the colored line");
+        let span = red
+            .spans
+            .iter()
+            .find(|span| span.content.contains("red-head"))
+            .expect("colored span");
+        assert_eq!(
+            span.style.fg,
+            crate::tui::theme::ansi_sgr(false, Some(31)).fg
+        );
+        let full_text = full
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(full_text.contains("unique-middle-4"), "{full_text}");
+        let plain = model.block_plain(0);
+        assert!(plain.contains("echo probe"), "{plain}");
+        assert!(plain.contains("unique-middle-4"), "{plain}");
+        model.open_tool_card(
+            "call-deny".into(),
+            "run_command".into(),
+            serde_json::json!({"command": "rm probe"}),
+        );
+        model.settle_tool_card(
+            "call-deny",
+            super::CardState::Denied {
+                reason: "policy-blocked".into(),
+            },
+        );
+        let denied = model.block_plain(1);
+        assert!(
+            denied.contains("rm probe") && denied.contains("policy-blocked"),
+            "{denied}"
+        );
+        model.apply_run_event(&RunEvent::ModelRequested {
+            turn: 1,
+            provider: "p".into(),
+            model: "m".into(),
+        });
+        model.apply_run_event(&RunEvent::ModelStream {
+            turn: 1,
+            event: ModelEvent::ReasoningDelta {
+                delta: "only-thought".into(),
+            },
+        });
+        let assistant = model.block_len() - 1;
+        assert_eq!(model.block_plain(assistant), "only-thought");
+        model.apply_run_event(&RunEvent::ModelStream {
+            turn: 1,
+            event: ModelEvent::TextDelta {
+                delta: "said-this".into(),
+            },
+        });
+        assert_eq!(model.block_plain(assistant), "said-this\nonly-thought");
     }
 }

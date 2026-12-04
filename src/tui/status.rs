@@ -416,6 +416,7 @@ pub(super) fn fit_status_suffix(segments: &[String], budget: usize) -> String {
 /// 组合器——model 来自 config 预设名或 `DshState.model_label`，level
 /// 来自本地 ThinkingLevel 或 dsh 档位展示名（档位接入 2026-08-23），
 /// 退化规则与组内间距两模式逐字节一致）。
+#[allow(dead_code)] // 顶栏不再重复模型名；窄宽降级仍由标题测试锁定。
 pub(super) struct HeaderModel<'a> {
     pub(super) model: &'a str,
     pub(super) level: Option<&'a str>,
@@ -426,6 +427,7 @@ pub(super) struct HeaderModel<'a> {
 
 /// The level stays visible on narrow terminals. On wide terminals the model
 /// and its image capability form one unit, followed by the thinking level.
+#[allow(dead_code)] // 见 HeaderModel。
 pub(super) fn compose_header_rest_localized(
     header: &HeaderModel<'_>,
     width: usize,
@@ -506,6 +508,7 @@ pub(super) fn status_suffix_segments(
     )
 }
 #[cfg(test)]
+#[allow(dead_code)] // 见 HeaderModel。
 pub(super) fn compose_header_rest(header: &HeaderModel<'_>, width: usize) -> Vec<Span<'static>> {
     compose_header_rest_localized(header, width, LocaleContext::default())
 }

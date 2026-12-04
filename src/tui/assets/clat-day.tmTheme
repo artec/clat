@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>name</key>
+  <string>CLAT Day</string>
+  <key>settings</key>
+  <array>
+    <dict>
+      <key>settings</key>
+      <dict>
+        <key>background</key><string>#EEEEEE</string>
+        <key>foreground</key><string>#1C1C1C</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>comment</string>
+      <key>settings</key><dict><key>foreground</key><string>#6E6E6E</string><key>fontStyle</key><string>italic</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>string, string.quoted</string>
+      <key>settings</key><dict><key>foreground</key><string>#378E23</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>constant.numeric, constant.language, constant.character</string>
+      <key>settings</key><dict><key>foreground</key><string>#B15C00</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>keyword, storage, storage.modifier</string>
+      <key>settings</key><dict><key>foreground</key><string>#1D4ED8</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>storage.modifier.lifetime, entity.name.lifetime, punctuation.definition.lifetime</string>
+      <key>settings</key><dict><key>foreground</key><string>#7C3AED</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>entity.name.function, support.function</string>
+      <key>settings</key><dict><key>foreground</key><string>#0369A1</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>entity.name.type, support.type, storage.type</string>
+      <key>settings</key><dict><key>foreground</key><string>#0F766E</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>keyword.operator</string>
+      <key>settings</key><dict><key>foreground</key><string>#0369A1</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>variable, variable.other</string>
+      <key>settings</key><dict><key>foreground</key><string>#1C1C1C</string></dict>
+    </dict>
+  </array>
+</dict>
+</plist>

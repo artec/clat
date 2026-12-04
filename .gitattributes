@@ -35,6 +35,8 @@ web/help-center.js text eol=lf
 web/help-topics.js text eol=lf
 web/task-review.js text eol=lf
 
+# Syntax themes are include_bytes! text. Windows autocrlf must not rewrite them.
+src/tui/assets/*.tmTheme text eol=lf
 # Embedded plugin control asset uses LF on every platform.
 web/plugin-market.js text eol=lf
 # 2026-11-23 audit B-4: the embedded development workbench assets, the

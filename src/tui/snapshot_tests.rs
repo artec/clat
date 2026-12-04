@@ -227,6 +227,17 @@ impl Drop for Harness {
 thread_local! {
     static CLIPBOARD_BYTES: std::cell::RefCell<Vec<u8>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    static COPIED_TEXT: std::cell::RefCell<String> =
+        const { std::cell::RefCell::new(String::new()) };
+}
+
+fn reject_osc_clipboard(_: &[u8]) -> bool {
+    false
+}
+
+fn record_plain_clipboard(text: &str) -> bool {
+    COPIED_TEXT.with(|cell| *cell.borrow_mut() = text.to_owned());
+    true
 }
 
 fn recording_clipboard_sink(bytes: &[u8]) -> bool {
@@ -2709,6 +2720,25 @@ fn visual_snapshot_permission_dialog_snapshot() {
         decision_tx,
     }));
     harness.snapshot("permission-dialog");
+}
+
+#[test]
+fn parity_review_permission_preempts_block_viewer() {
+    let mut harness = Harness::trusted("viewer-permission", 80, 24);
+    harness.app.layout.viewer = Some(super::block_viewer::Viewer::open("viewer-sentinel", 0));
+    assert!(harness.project().contains("viewer-sentinel"));
+    let (decision_tx, _decision_rx) = mpsc::channel();
+    harness.event(UiEvent::Worker(WorkerMessage::PermissionRequest {
+        request: PermissionRequest {
+            tool: "write_file".into(),
+            effect: ToolEffect::Write,
+            reason: "review this write".into(),
+            arguments: json!({"path": "review.txt"}),
+            call_id: "viewer-permission".into(),
+        },
+        decision_tx,
+    }));
+    assert!(!harness.project().contains("viewer-sentinel"));
 }
 
 #[test]
@@ -6242,6 +6272,128 @@ fn p1_at_file_picker_replaces_only_mention_token_and_external_editor_roundtrips(
         harness.app.input.text(),
         "review @src/tui/markdown.rs#L1-L20 "
     );
+}
+
+fn click(harness: &mut Harness, column: u16, row: u16) {
+    harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })));
+}
+
+#[test]
+fn focused_block_chrome_follows_height_and_skips_hidden_cards() {
+    let mut harness = Harness::trusted("block-focus-move", 80, 24);
+    harness.app.card_visibility = ToolCardVisibility::Hidden;
+    harness.app.conversation.push_user("A".into());
+    harness.app.conversation.open_tool_card(
+        "call-read".into(),
+        "read_file".into(),
+        json!({"path": "src/lib.rs"}),
+    );
+    harness.app.conversation.settle_tool_card(
+        "call-read",
+        CardState::Settled {
+            output: json!("file body"),
+            is_error: false,
+        },
+    );
+    harness.app.conversation.push_user("C\nC\nC".into());
+    harness.draw_projection();
+    harness.key_with_modifiers(KeyCode::Char('j'), KeyModifiers::ALT);
+    harness.draw_projection();
+    assert_eq!(harness.app.layout.block_focus, Some(0));
+    let first_y = harness.app.layout.copy_button.expect("first copy button").y;
+    harness.key_with_modifiers(KeyCode::Char('j'), KeyModifiers::ALT);
+    harness.draw_projection();
+    assert_eq!(harness.app.layout.block_focus, Some(2));
+    let second_y = harness
+        .app
+        .layout
+        .copy_button
+        .expect("second copy button")
+        .y;
+    assert_ne!(first_y, second_y);
+}
+
+#[test]
+fn copied_block_keeps_the_hidden_middle_without_chrome_glyphs() {
+    let mut harness = Harness::trusted("block-copy-middle", 80, 24);
+    let output = [
+        "red-head",
+        "unique-middle-1",
+        "unique-middle-2",
+        "unique-middle-4",
+        "unique-middle-5",
+        "unique-middle-6",
+        "unique-middle-7",
+        "unique-tail-8",
+        "unique-tail-9",
+        "unique-tail-10",
+    ]
+    .join("\n");
+    harness.app.conversation.open_tool_card(
+        "call-cmd".into(),
+        "run_command".into(),
+        json!({"command": "echo probe"}),
+    );
+    harness.app.conversation.settle_tool_card(
+        "call-cmd",
+        CardState::Settled {
+            output: json!(output),
+            is_error: false,
+        },
+    );
+    harness.app.clipboard_writer = reject_osc_clipboard;
+    harness.app.system_clipboard_writer = record_plain_clipboard;
+    COPIED_TEXT.with(|cell| cell.borrow_mut().clear());
+    harness.draw_projection();
+    harness.key_with_modifiers(KeyCode::Char('j'), KeyModifiers::ALT);
+    harness.key(KeyCode::Char('c'));
+    let copied = COPIED_TEXT.with(|cell| cell.borrow().clone());
+    assert!(copied.contains("unique-middle-4"), "{copied}");
+    assert!(!copied.contains('◆') && !copied.contains('┃'), "{copied}");
+    harness.key(KeyCode::Enter);
+    let viewer = harness.draw_projection();
+    assert!(viewer.contains("unique-middle-4"), "{viewer}");
+}
+
+#[test]
+fn scrollbar_uses_the_content_track_and_buttons_win() {
+    let mut harness = Harness::trusted("scroll-track", 80, 24);
+    for index in 0..40 {
+        harness.app.conversation.push_user(format!("row {index}"));
+    }
+    harness.app.conversation_history_windowed = true;
+    harness.draw_projection();
+    let track = harness.app.layout.scroll_track.expect("track");
+    assert!(track.area.y > harness.app.conversation_area.y);
+    assert_eq!(track.visible, usize::from(track.area.height));
+    click(&mut harness, track.area.right() - 1, track.area.y + 1);
+    assert!(harness.app.layout.scrollbar_drag);
+    harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: track.area.right() - 1,
+        row: track.area.y + 1,
+        modifiers: KeyModifiers::NONE,
+    })));
+    assert!(!harness.app.layout.scrollbar_drag);
+    harness.key_with_modifiers(KeyCode::Char('j'), KeyModifiers::ALT);
+    harness.draw_projection();
+    let enlarge = harness.app.layout.enlarge_button.expect("enlarge");
+    click(&mut harness, enlarge.x + 2, enlarge.y);
+    assert!(harness.app.layout.viewer.is_some());
+    assert!(!harness.app.layout.scrollbar_drag);
+
+    let mut short = Harness::trusted("scroll-short", 80, 24);
+    short.app.conversation.push_user("only".into());
+    short.draw_projection();
+    let track = short.app.layout.scroll_track.expect("short track");
+    assert!(track.total <= track.visible);
+    click(&mut short, track.area.right() - 1, track.area.y);
+    assert!(!short.app.layout.scrollbar_drag);
 }
 
 // Visual baselines are explicitly opt-in, independent of --all-features.

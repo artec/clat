@@ -964,7 +964,7 @@ impl ModelEditor {
         let area = frame.area();
         let width = edit_popup_width(area);
         // 边框 2 列 + 弹窗内边距 2×POPUP_TEXT_PADDING 列后才是文本宽度。
-        let inner = width.saturating_sub(2 + 2 * crate::tui::POPUP_TEXT_PADDING) as usize;
+        let inner = width.saturating_sub(2 + 2 * crate::tui::modal_h_pad()) as usize;
         let popup_area = centered_rect_abs(area, width, 5);
         crate::tui::clear_popup_with_guards(frame, popup_area);
         let masked;
@@ -997,10 +997,10 @@ impl ModelEditor {
             popup_area,
         );
         // 光标跳过边框 1 列 + 内边距 POPUP_TEXT_PADDING 列。
-        frame.set_cursor_position((
-            popup_area.x + 1 + crate::tui::POPUP_TEXT_PADDING + shown_width,
-            popup_area.y + 1,
-        ));
+        let cursor_x = popup_area.x + 1 + crate::tui::modal_h_pad() + shown_width;
+        let cursor_y = popup_area.y + 1 + crate::tui::modal_v_pad();
+        frame.set_cursor_position((cursor_x, cursor_y));
+        super::draw_pipeline::note_cursor(cursor_x, cursor_y);
     }
 
     fn enter_selected(&mut self) -> EditorAction {

@@ -247,7 +247,8 @@ impl PermissionPicker {
             )));
             lines
         };
-        let height = (lines.len() as u16 + 2).min(crate::tui::popup_height_cap(area));
+        let height =
+            crate::tui::modal_outer_height(lines.len() as u16, crate::tui::popup_height_cap(area));
         let dialog = crate::tui::centered_rect(84, height.max(7), area);
         crate::tui::clear_popup_with_guards(frame, dialog);
         frame.render_widget(

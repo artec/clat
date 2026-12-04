@@ -574,7 +574,7 @@ pub(super) fn render_trust_dialog(
     // 文本按对话框 84% 宽的“最小合理终端”（约 80 列内宽）换行；
     // 更宽的终端留白更多，更窄的终端由 Paragraph 截断右侧。
     // 边框 2 列与弹窗内边距 2×POPUP_TEXT_PADDING 列先扣掉。
-    let inner_width = 84usize.saturating_sub(2 + 2 * POPUP_TEXT_PADDING as usize);
+    let inner_width = 84usize.saturating_sub(2 + 2 * usize::from(modal_h_pad()));
     let mut lines = vec![
         Line::from(Span::styled(
             locale.text("tui.trust_this_project"),
@@ -599,7 +599,7 @@ pub(super) fn render_trust_dialog(
         theme::style(theme::Role::Bold),
     )));
 
-    let height = (lines.len() as u16 + 2).min(popup_height_cap(area));
+    let height = modal_outer_height(lines.len() as u16, popup_height_cap(area));
     let dialog = centered_rect(84, height.max(10), area);
     clear_popup_with_guards(frame, dialog);
     frame.render_widget(

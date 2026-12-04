@@ -402,6 +402,9 @@ impl App {
         if self.handle_upgrade_key(key) {
             return;
         }
+        if self.handle_block_chrome_key(key) {
+            return;
+        }
         if key.code == KeyCode::F(7) && self.toggle_round_at_viewport() {
             return;
         }
@@ -1113,6 +1116,12 @@ impl App {
         {
             return;
         }
+        if !self.discovery_modal_open()
+            && self.workbench.is_none()
+            && self.route_block_mouse(&mouse)
+        {
+            return;
+        }
         // The wheel always scrolls the conversation, wherever the pointer
         // is: terminals report wheel positions unreliably, and a scoped
         // check would swallow the event.
@@ -1163,6 +1172,106 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn route_block_mouse(&mut self, mouse: &MouseEvent) -> bool {
+        if self.layout.viewer.is_some() {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => self.scroll_viewer(-3),
+                MouseEventKind::ScrollDown => self.scroll_viewer(3),
+                _ => {}
+            }
+            return true;
+        }
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.press_transcript_chrome(mouse.column, mouse.row)
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.layout.scrollbar_drag => {
+                self.scroll_from_track_row(mouse.row);
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let dragging = self.layout.scrollbar_drag;
+                self.layout.scrollbar_drag = false;
+                dragging
+            }
+            _ => false,
+        }
+    }
+
+    fn scroll_viewer(&mut self, delta: isize) {
+        if let Some(viewer) = self.layout.viewer.as_mut() {
+            viewer.scroll_by(delta);
+        }
+    }
+
+    fn press_transcript_chrome(&mut self, x: u16, y: u16) -> bool {
+        if self.press_block_buttons(x, y) {
+            return true;
+        }
+        if self.press_scrollbar(x, y) {
+            return true;
+        }
+        self.press_block_body(x, y)
+    }
+
+    fn press_block_buttons(&mut self, x: u16, y: u16) -> bool {
+        let Some(copy) = self.layout.copy_button else {
+            return false;
+        };
+        let chrome = super::scrollback::SelectionChrome {
+            copy,
+            enlarge: self.layout.enlarge_button,
+        };
+        match super::scrollback::hit(chrome, x, y) {
+            Some(super::scrollback::ChromeHit::Copy) => {
+                self.copy_focused_block();
+                true
+            }
+            Some(super::scrollback::ChromeHit::Enlarge) => {
+                self.open_focused_block();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn press_scrollbar(&mut self, x: u16, y: u16) -> bool {
+        let Some(track) = self.layout.scroll_track else {
+            return false;
+        };
+        if !super::subcell_scrollbar::hit(track.area, x, y, track.total, track.visible) {
+            return false;
+        }
+        self.layout.scrollbar_drag = true;
+        self.scroll_from_track_row(y);
+        true
+    }
+
+    fn press_block_body(&mut self, x: u16, y: u16) -> bool {
+        let point = (x, y).into();
+        let Some(index) = self
+            .layout
+            .block_hits
+            .iter()
+            .find(|(_, rect)| rect.contains(point))
+            .map(|(index, _)| *index)
+        else {
+            return false;
+        };
+        self.layout.block_focus = Some(index);
+        true
+    }
+
+    fn scroll_from_track_row(&mut self, row: u16) {
+        let Some(track) = self.layout.scroll_track else {
+            return;
+        };
+        let max_start = track.total.saturating_sub(track.visible);
+        let offset =
+            super::subcell_scrollbar::offset_from_row(track.area, row, track.total, track.visible);
+        self.conversation_scroll_from_bottom = max_start.saturating_sub(offset);
     }
 
     /// 鼠标指针落在底部审批 Inline Dock 内时，滚轮滚动审批参数；落在上方对话区则滚动对话。

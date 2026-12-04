@@ -170,9 +170,24 @@ const MIN_POPUP_HEIGHT: u16 = 6;
 /// 都放不下，保留百分比行为，不把对话框挤没。
 const MIN_POPUP_WIDTH: u16 = 16;
 
-/// 弹出窗内容的水平内边距（列）。文字与边框字符之间留空，不贴框；
-/// 手工换行/截断的宽度计算必须同步扣除 `2 × POPUP_TEXT_PADDING`。
+/// 紧凑态水平内边距。标准态见 [`modal_h_pad`]。
+/// 手工换行必须扣除 `2 × modal_h_pad()`，与 `modal_block` 的 padding 同源。
 pub(crate) const POPUP_TEXT_PADDING: u16 = 1;
+
+/// 弹窗水平内边距：标准 2 列，用户紧凑偏好为 1 列。不随自动矮屏改写偏好。
+pub(crate) fn modal_h_pad() -> u16 {
+    if COMPACT.get() {
+        POPUP_TEXT_PADDING
+    } else {
+        POPUP_TEXT_PADDING + 1
+    }
+}
+
+/// 弹窗顶部呼吸行。标准态 1 行，紧凑态 0。底边保持 0，避免既有
+/// “内容行 + 双边框”高度把脚注裁掉。
+pub(crate) fn modal_v_pad() -> u16 {
+    u16::from(!COMPACT.get())
+}
 
 /// 普通弹窗使用中性主题边框，风险确认通过 modal_block 显式指定。
 pub(crate) fn popup_block(title: &str) -> Block<'static> {
@@ -197,7 +212,7 @@ pub(crate) fn modal_block(title: &str, risk: bool) -> Block<'static> {
                 .add_modifier(Modifier::BOLD),
         )
         .border_style(warning)
-        .padding(Padding::horizontal(POPUP_TEXT_PADDING))
+        .padding(Padding::new(modal_h_pad(), modal_h_pad(), modal_v_pad(), 0))
 }
 
 /// 弹窗清屏垫边（wide-glyph guard，CP-3 收窄 2026-09-02）：Clear 范围
@@ -274,19 +289,32 @@ pub(crate) fn popup_width(percent_x: u16, area: Rect) -> u16 {
 /// 2×POPUP_TEXT_PADDING。内容折行宽度与实际渲染矩形必须同源，否则
 /// 预算行数与真实可放行数错位（权限弹窗分页曾因此翻不到底）。
 pub(crate) fn popup_inner_width(percent_x: u16, area: Rect) -> usize {
-    popup_width(percent_x, area).saturating_sub(2 + 2 * POPUP_TEXT_PADDING) as usize
+    popup_width(percent_x, area).saturating_sub(2 + 2 * modal_h_pad()) as usize
 }
 
-/// 内容驱动弹窗高度：内容行数 + 边框 2 行 + 空行 1 行 + 脚注 1 行，钳在
-/// [`popup_height_cap`] 预算内。短内容得到小框（上下留出真实边距），
-/// 长内容恰好贴满预算继续滚动（2026-08-19 第三轮反馈：/help 恒取满额
-/// 高度，内容再少也是整屏框、边距形同虚设）。空行（2026-08-21 统一）
-/// 与其余弹窗的"内容 → 空行 → 脚注"节奏一致，固定钉在脚注上方、
-/// 不随内容滚动。
+/// 内容驱动弹窗高度：内容行数 + 边框 2 行 + 空行 1 行 + 脚注 1 行 +
+/// 顶部呼吸行，钳在 [`popup_height_cap`] 预算内。短内容得到小框，
+/// 长内容贴满预算后继续滚动。呼吸行只加在外框上，内文行数保持不变。
 pub(crate) fn content_dialog_height(content_lines: usize, area: Rect) -> u16 {
-    (content_lines as u16)
-        .saturating_add(4)
-        .min(popup_height_cap(area))
+    modal_outer_height(
+        (content_lines as u16).saturating_add(2),
+        popup_height_cap(area),
+    )
+}
+
+/// 内文行数换成外框高度：边框 2 行 + 顶部呼吸行，再钳到 `cap`。
+pub(crate) fn modal_outer_height(inner_lines: u16, cap: u16) -> u16 {
+    inner_lines.saturating_add(2 + modal_v_pad()).min(cap)
+}
+
+/// 外框去掉边框和顶部呼吸行后，段落真正画得下的行数。
+pub(crate) fn modal_inner_rows(outer_height: u16) -> usize {
+    usize::from(outer_height.saturating_sub(2 + modal_v_pad()))
+}
+
+/// 再扣掉脚注前的空行和脚注本身。
+pub(crate) fn modal_body_rows(outer_height: u16) -> usize {
+    modal_inner_rows(outer_height).saturating_sub(2)
 }
 
 pub(crate) fn centered_rect(percent_x: u16, height: u16, area: Rect) -> Rect {
@@ -319,7 +347,7 @@ pub(super) fn permission_argument_width(area: Rect) -> usize {
     centered_rect(84, 1, area)
         .width
         .saturating_sub(2) // 边框
-        .saturating_sub(2 * POPUP_TEXT_PADDING) // 弹窗内边距
+        .saturating_sub(2 * modal_h_pad()) // 弹窗内边距
         .saturating_sub(4) as usize // 参数缩进/留白
 }
 
@@ -344,7 +372,11 @@ pub(crate) fn content_dialog_layout(
     );
     let outer = centered_rect(percent_x, height, area);
     let inner = popup_block("").inner(outer);
-    let footer_height = footer_lines.saturating_add(1).min(inner.height as usize) as u16;
+    let mut footer_height = footer_lines.saturating_add(1).min(inner.height as usize) as u16;
+    // 贴满高度预算时呼吸行会挤掉正文。至少留一行给可翻页内容。
+    if content_lines > 0 && inner.height > 0 && footer_height >= inner.height {
+        footer_height = inner.height - 1;
+    }
     let visible = inner.height.saturating_sub(footer_height);
     ContentDialogLayout {
         outer,

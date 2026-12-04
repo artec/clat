@@ -334,64 +334,65 @@ impl App {
             .max(1) as usize
     }
 
+    fn screen_layout(&self, area: Rect) -> super::layout_v2::ScreenLayout {
+        let compact = super::layout_v2::effective_compact(self.appearance.compact, area.height);
+        let hpad = if compact { 1 } else { 2 };
+        let inset = area.inner(Margin::new(hpad, 0));
+        let composer_rows = if self.inline_dock_active() {
+            self.inline_dock_rows(area)
+        } else {
+            self.composer_rows(inset)
+        };
+        let layout = super::layout_v2::ScreenLayout::compute(super::layout_v2::ScreenParams {
+            area,
+            user_compact: self.appearance.compact,
+            composer_rows: composer_rows as u16,
+            turn: self.running,
+            suggestions: self.suggestion_rows() as u16,
+        });
+        debug_assert!(layout.admitted_suggestions <= layout.composer.height.saturating_add(1));
+        layout
+    }
+
     pub(super) fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        popup::COMPACT.set(self.appearance.compact);
+        super::draw_pipeline::reset_cursor();
+        super::layout_v2::note_frame_rows(area.height);
+        let frame_compact =
+            super::layout_v2::effective_compact(self.appearance.compact, area.height);
+        popup::COMPACT.set(frame_compact);
+        let _restore_compact = RestoreCompact(self.appearance.compact);
         self.prepare_frame(frame);
         if self.language_picker.is_some() {
             self.draw_language(frame, area);
             self.layout.draw_close(frame);
             return;
         }
-        // 未确权：不渲染主界面（会话/输入框/状态栏全部不可见），
-        // 清屏后只画确权对话框——没有可滚动的层、没有可输入的框、
-        // 没有闪烁的光标，确权是唯一可能的交互。
+        // 未确权：不渲染主界面，清屏后只画确权对话框。
         if self.trust_prompt {
             frame.render_widget(Clear, area);
             render_trust_dialog(frame, area, self.project.root(), self.locale);
             return;
         }
+        self.paint_main(frame, area);
+    }
+
+    fn paint_main(&mut self, frame: &mut Frame, area: Rect) {
         self.conversation.set_locale(self.locale);
         self.request_header_branch();
         let tick = self.animation_tick();
-        // 流式 assistant 前缀的活动帧：run 进行中为 spinner（等待首
-        // token / 长思考时转录区不再是一动不动的 ⏺），run 结束落定。
-        // 太阳帧保持圆形与灰色，不与状态栏的蓝色盲文 spinner 重复。
         let streaming = self.running.then(|| marker_frame(tick));
         self.conversation.set_stream_marker(streaming);
-        // 瞬时提示到期回落为常驻状态（当前目录）。
         self.expire_status();
+        let screen = self.screen_layout(area);
         let dock_active = self.inline_dock_active();
-        let bottom_rows = if dock_active {
-            self.inline_dock_rows(area)
-        } else {
-            self.composer_rows(area.inner(Margin::new(u16::from(!self.appearance.compact), 0)))
-        };
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(if self.appearance.compact { 1 } else { 2 }),
-                Constraint::Min(1),
-                Constraint::Length(u16::from(self.running)),
-                Constraint::Length(bottom_rows as u16),
-                Constraint::Length(1),
-            ])
-            .split(area);
-        self.conversation_area =
-            chunks[1].inner(Margin::new(if self.appearance.compact { 1 } else { 2 }, 0));
+        self.conversation_area = screen.scrollback;
         self.prepare_transcript_layout(area.width);
-        if dock_active {
-            self.p1.dock_area = chunks[3];
-            self.input_area = Rect::default();
-        } else {
-            self.p1.dock_area = Rect::default();
-            self.input_area = chunks[3].inner(Margin::new(u16::from(!self.appearance.compact), 0));
-        }
+        self.assign_dock_or_input(screen, dock_active);
         self.sync_find_anchor();
-
-        self.draw_header(frame, chunks[0]);
+        self.draw_header(frame, screen.top);
         self.draw_conversation(frame, self.conversation_area);
-        self.draw_turn_status(frame, chunks[2], tick);
+        self.draw_turn_status(frame, screen.turn, tick);
         if !dock_active {
             self.sync_input_scroll(self.input_area);
             self.draw_input(frame, self.input_area);
@@ -399,10 +400,22 @@ impl App {
             self.draw_file_picker(frame);
         }
         self.draw_conversation_find(frame);
-        self.draw_status_bar(frame, chunks[4], tick);
-
+        self.draw_status_bar(frame, screen.shortcuts, tick);
         self.draw_modal_layer(frame, area);
+        if !self.discovery_modal_open() && self.workbench.is_none() {
+            self.paint_block_viewer(frame, area);
+        }
         self.layout.draw_close(frame);
+    }
+
+    fn assign_dock_or_input(&mut self, screen: super::layout_v2::ScreenLayout, dock_active: bool) {
+        if dock_active {
+            self.p1.dock_area = screen.composer;
+            self.input_area = Rect::default();
+        } else {
+            self.p1.dock_area = Rect::default();
+            self.input_area = screen.composer;
+        }
     }
 
     fn prepare_frame(&mut self, frame: &mut Frame) {
@@ -567,10 +580,10 @@ impl App {
                     .saturating_sub(self.input_scroll)
                     .min(body_rows.saturating_sub(1));
                 let attachment_offset = self.composer_rail_rows();
-                frame.set_cursor_position((
-                    self.input_area.x + 1 + INPUT_MARKER_WIDTH as u16 + column as u16,
-                    self.input_area.y + 1 + (visible_row + attachment_offset) as u16,
-                ));
+                let cursor_x = self.input_area.x + 1 + INPUT_MARKER_WIDTH as u16 + column as u16;
+                let cursor_y = self.input_area.y + 1 + (visible_row + attachment_offset) as u16;
+                frame.set_cursor_position((cursor_x, cursor_y));
+                super::draw_pipeline::note_cursor(cursor_x, cursor_y);
             }
         }
 
@@ -681,7 +694,7 @@ impl App {
         let lines = help_dialog_lines(inner_width, &commands, self.locale, self.dsh.is_some());
         let dialog = centered_rect(84, content_dialog_height(lines.len(), area), area);
         // 可视行数：内框（去边框）减空行与脚注各一行。
-        let visible = (dialog.height.saturating_sub(2 + 2)) as usize;
+        let visible = modal_body_rows(dialog.height);
         let max_scroll = lines.len().saturating_sub(visible);
         self.info_scroll_max = max_scroll;
         self.info_page = visible.max(1);
@@ -725,7 +738,7 @@ impl App {
         let view = self.mcp_view.clone().unwrap_or_default();
         let lines = mcp_dialog_lines(&view, inner_width, self.locale);
         let dialog = centered_rect(84, content_dialog_height(lines.len(), area), area);
-        let visible = (dialog.height.saturating_sub(2 + 2)) as usize;
+        let visible = modal_body_rows(dialog.height);
         let max_scroll = lines.len().saturating_sub(visible);
         self.info_scroll_max = max_scroll;
         self.info_page = visible.max(1);
@@ -766,7 +779,7 @@ impl App {
         };
         let lines = context_dialog_lines(view, inner_width, self.locale);
         let dialog = centered_rect(84, content_dialog_height(lines.len(), area), area);
-        let visible = (dialog.height.saturating_sub(2 + 2)) as usize;
+        let visible = modal_body_rows(dialog.height);
         let max_scroll = lines.len().saturating_sub(visible);
         self.info_scroll_max = max_scroll;
         self.info_page = visible.max(1);
@@ -825,7 +838,7 @@ impl App {
         let area = frame.area();
         let width = popup_inner_width(84, area);
         let dialog = centered_rect(84, content_dialog_height(usize::MAX, area), area);
-        let visible = (dialog.height.saturating_sub(4) as usize).max(1);
+        let visible = modal_body_rows(dialog.height).max(1);
         let requested = self
             .info_dialog
             .as_ref()
@@ -882,7 +895,7 @@ impl App {
     ) {
         let area = frame.area();
         let dialog = centered_rect(84, content_dialog_height(lines.len(), area), area);
-        let visible = (dialog.height.saturating_sub(2 + 2)) as usize;
+        let visible = modal_body_rows(dialog.height);
         let max_scroll = lines.len().saturating_sub(visible);
         self.info_scroll_max = max_scroll;
         self.info_page = visible.max(1);
@@ -941,10 +954,16 @@ impl App {
         } else if pending.fullscreen {
             centered_rect(84, popup_height_cap(area), area)
         } else {
-            centered_rect(72, 12.min(popup_height_cap(area)), area)
+            centered_rect(
+                72,
+                12_u16
+                    .saturating_add(modal_v_pad())
+                    .min(popup_height_cap(area)),
+                area,
+            )
         };
-        let inner_width = dialog.width.saturating_sub(2 + 2 * POPUP_TEXT_PADDING) as usize;
-        let visible = (dialog.height as usize).saturating_sub(2);
+        let inner_width = dialog.width.saturating_sub(2 + 2 * modal_h_pad()) as usize;
+        let visible = modal_inner_rows(dialog.height);
         let (body_lines, focus_range) = build_ask_body_lines(pending, inner_width, locale);
         pending.selected_line = focus_range.map(|(start, _)| start);
         let body_visible = visible.saturating_sub(2).max(1);
@@ -1006,51 +1025,37 @@ impl App {
         };
         let (argument_lines, escalation_hint, escalation_rows, reject_rows) =
             permission_review_content(pending, argument_width, locale);
-        let reserved = lines.len() + 5 + escalation_rows + reject_rows;
-        let available = (max_dialog_height as usize).saturating_sub(reserved);
+        let available = (max_dialog_height as usize).saturating_sub(
+            lines.len()
+                + permission_chrome_rows(
+                    pending.fullscreen,
+                    argument_lines.len(),
+                    argument_width,
+                    locale,
+                )
+                + escalation_rows
+                + reject_rows,
+        );
         if available == 0 || argument_width < 8 {
-            pending.argument_page_size = 0;
-            pending.argument_line_count = argument_lines.len();
-            pending.reviewed_through = 0;
-            pending.reviewed_to_end = false;
-            pending.review_width = None;
+            seal_unreadable_permission(pending, argument_lines.len());
             self.layout.close.set(Rect::default());
             render_compact_permission_warning(frame, area, dock_area, docked, &title, locale);
             return;
         }
-        if pending
-            .review_width
-            .is_some_and(|prev| prev != argument_width)
-        {
-            pending.argument_scroll = 0;
-            pending.reviewed_through = 0;
-            pending.reviewed_to_end = false;
-        }
-        pending.review_width = Some(argument_width);
-        pending.argument_page_size = available;
-        pending.argument_line_count = argument_lines.len();
-        let max_scroll = argument_lines.len().saturating_sub(available);
-        pending.argument_scroll = pending.argument_scroll.min(max_scroll);
-        let start = pending.argument_scroll;
-        let shown = argument_lines.len().saturating_sub(start).min(available);
-        lines.extend(argument_lines.into_iter().skip(start).take(shown));
-        let end = start + shown;
-        pending.reviewed_through = advance_reviewed_through(pending.reviewed_through, start, end);
-        pending.reviewed_to_end = pending.reviewed_through >= pending.argument_line_count;
-        append_permission_footer(
-            &mut lines,
+        page_permission_arguments(
             pending,
-            start,
-            end,
+            &mut lines,
+            argument_lines,
             &escalation_hint,
             argument_width,
+            available,
             locale,
         );
 
         let dialog = if docked {
             dock_area
         } else {
-            let height = (lines.len() as u16 + 2).min(max_dialog_height);
+            let height = modal_outer_height(lines.len() as u16, max_dialog_height);
             centered_rect(84, height.max(10), area)
         };
         self.layout.modal(dialog);
@@ -1089,7 +1094,7 @@ impl App {
             self.locale.text("tui.enter_rename_esc_cancel"),
             theme::style(theme::Role::Faint),
         )));
-        let height = (lines.len() as u16 + 2).min(popup_height_cap(area));
+        let height = modal_outer_height(lines.len() as u16, popup_height_cap(area));
         // 高度 = 内容精确高度（输入行 + 空行 + 脚注 + 双边框）——旧的
         // `.max(6)` 最小高在单行输入时多出一行空行（2026-08-23 负责人
         // 报 bug）；多行输入随行数自然长高。
@@ -1102,12 +1107,12 @@ impl App {
         );
         // popup_block：边框 1 列 + 水平 padding 1 列。
         let (row, column) = dialog.buffer.cursor_position(inner_width);
-        let visible_rows = dialog_area.height.saturating_sub(2) as usize;
+        let visible_rows = modal_inner_rows(dialog_area.height);
         let row = row.min(visible_rows.saturating_sub(1));
-        frame.set_cursor_position((
-            dialog_area.x + 2 + column as u16,
-            dialog_area.y + 1 + row as u16,
-        ));
+        let cursor_x = dialog_area.x + 1 + modal_h_pad() + column as u16;
+        let cursor_y = dialog_area.y + 1 + modal_v_pad() + row as u16;
+        frame.set_cursor_position((cursor_x, cursor_y));
+        super::draw_pipeline::note_cursor(cursor_x, cursor_y);
     }
 
     pub(super) fn draw_header(&self, frame: &mut Frame, area: Rect) {
@@ -1199,6 +1204,10 @@ impl App {
         if self.conversation.is_empty() {
             self.conversation_start = 0;
             self.conversation_rows = 0;
+            self.layout.block_hits.clear();
+            self.layout.scroll_track = None;
+            self.layout.copy_button = None;
+            self.layout.enlarge_button = None;
             self.layout.body = content_area;
             self.draw_history_indicator(frame, inner);
             draw_welcome(
@@ -1228,30 +1237,86 @@ impl App {
         self.decorate_transcript(frame, content_area, start, &mut visible_lines);
         self.layout.body = content_area;
         self.draw_history_indicator(frame, inner);
-        frame.render_widget(Paragraph::new(Text::from(visible_lines)), content_area);
-
-        let mut scrollbar_state = ScrollbarState::new(total)
-            .position(scrollbar_position(start, max_start, total))
-            .viewport_content_length(visible);
-        frame.render_stateful_widget(
-            Scrollbar::new(ScrollbarOrientation::VerticalRight)
-                .thumb_symbol(glyphs::accent_bar())
-                .begin_symbol(None)
-                .end_symbol(None)
-                .track_symbol(None)
-                .style(theme::style(theme::Role::ScrollTrack))
-                .thumb_style(if start == max_start {
-                    theme::style(theme::Role::ScrollThumb)
-                } else {
-                    Style::default().fg(theme::current().gray_bright)
-                }),
-            inner,
-            &mut scrollbar_state,
+        frame.render_widget(
+            Paragraph::new(Text::from(visible_lines.clone())),
+            content_area,
         );
+        self.paint_scroll_chrome(frame, content_area, total, visible, start);
         let pinned = self.draw_navigation(frame, content_area, start);
+        if !self.discovery_modal_open() && self.workbench.is_none() && self.layout.viewer.is_none()
+        {
+            super::osc8::queue_rows(
+                content_area.x,
+                content_area.y,
+                &visible_lines,
+                content_area.width,
+                usize::from(pinned),
+            );
+        }
         self.layout.body.y += pinned;
         self.layout.body.height -= pinned;
         self.draw_dsh_banner(frame, area);
+    }
+
+    fn paint_scroll_chrome(
+        &mut self,
+        frame: &mut Frame,
+        content: Rect,
+        total: usize,
+        visible: usize,
+        start: usize,
+    ) {
+        self.layout.scroll_track = Some(chrome::ScrollTrack {
+            area: content,
+            total,
+            visible,
+        });
+        let max_start = total.saturating_sub(visible);
+        super::subcell_scrollbar::paint(
+            frame.buffer_mut(),
+            content,
+            total,
+            visible,
+            start,
+            start == max_start,
+        );
+        self.paint_block_chrome(frame, content, start);
+    }
+
+    fn paint_block_chrome(&mut self, frame: &mut Frame, content: Rect, start: usize) {
+        self.layout.block_hits.clear();
+        self.layout.copy_button = None;
+        self.layout.enlarge_button = None;
+        let width = conversation_wrap_width(content);
+        let spans = self.conversation.block_spans(width, self.card_visibility);
+        for span in spans {
+            let Some(clipped) = super::scrollback::clip_block(&span, content, start) else {
+                continue;
+            };
+            self.layout.block_hits.push((span.index, clipped.rect));
+            if self.layout.block_focus == Some(span.index) {
+                self.paint_focused_block(frame, &clipped);
+            }
+        }
+    }
+
+    fn paint_focused_block(
+        &mut self,
+        frame: &mut Frame,
+        clipped: &super::scrollback::ClippedBlock,
+    ) {
+        let chrome = super::scrollback::paint(
+            frame.buffer_mut(),
+            clipped.rect,
+            true,
+            clipped.crop_top,
+            clipped.crop_bottom,
+        );
+        if clipped.crop_top {
+            return;
+        }
+        self.layout.copy_button = Some(chrome.copy);
+        self.layout.enlarge_button = chrome.enlarge;
     }
 
     fn decorate_transcript(
@@ -1558,7 +1623,6 @@ impl App {
     }
 
     fn draw_status_bar(&self, frame: &mut Frame, area: Rect, _tick: u64) {
-        let bar = area.inner(Margin::new(1, 0));
         let segments = if self.dsh.is_some() {
             self.dsh_status_segments()
         } else if self.native.is_some() {
@@ -1572,40 +1636,213 @@ impl App {
                 self.locale,
             )
         };
-        let budget = bar.width.saturating_sub(MIN_STATUS_LEFT + 2) as usize;
+        let budget = area.width.saturating_sub(MIN_STATUS_LEFT + 2) as usize;
         let suffix = self.context_suffix(&segments, budget);
-        let mut status_line = Line::from(self.status.as_str());
-        if let Some(summary) = self.next_turn_summary() {
-            status_line.spans.push(Span::raw(format!(" · {summary}")));
-        }
         if suffix.spans.is_empty() {
-            frame.render_widget(Paragraph::new(status_line), bar);
+            frame.render_widget(Paragraph::new(self.status_left(area.width as usize)), area);
+            return;
+        }
+        let suffix_width = suffix.width() as u16;
+        let status_width = area.width.saturating_sub(suffix_width + 2);
+        let columns = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(status_width), Constraint::Min(0)])
+            .split(area);
+        frame.render_widget(
+            Paragraph::new(self.status_left(status_width as usize)).wrap(Wrap { trim: false }),
+            columns[0],
+        );
+        frame.render_widget(Paragraph::new(suffix).right_aligned(), columns[1]);
+    }
+
+    fn status_left(&self, width: usize) -> Line<'static> {
+        if self.status != self.default_status {
+            let mut line = Line::from(self.status.clone());
+            if let Some(summary) = self.next_turn_summary() {
+                line.spans.push(Span::raw(format!(" · {summary}")));
+            }
+            return line;
+        }
+        if let Some(summary) = self.next_turn_summary() {
+            return Line::from(summary);
+        }
+        let locale = self.locale;
+        super::shortcuts_bar::shortcuts_line(
+            self.shortcut_context(),
+            move |key| super::shortcuts_bar::localized_label(locale, key),
+            width,
+        )
+    }
+
+    fn shortcut_context(&self) -> super::shortcuts_bar::ShortcutContext {
+        if self.running {
+            super::shortcuts_bar::ShortcutContext::Running
+        } else if self.layout.block_focus.is_some() {
+            super::shortcuts_bar::ShortcutContext::Block
         } else {
-            let suffix_width = suffix.width() as u16;
-            let status_width = bar.width.saturating_sub(suffix_width + 2);
-            let columns = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Length(status_width), Constraint::Min(0)])
-                .split(bar);
-            frame.render_widget(
-                Paragraph::new(status_line).wrap(Wrap { trim: false }),
-                columns[0],
-            );
-            frame.render_widget(Paragraph::new(suffix).right_aligned(), columns[1]);
+            super::shortcuts_bar::ShortcutContext::Composer
         }
     }
 }
 
-/// Maps the first visible row (`start`, in 0..=max_start) to ratatui's
-/// scrollbar position domain 0..=content_length-1, where 0 puts the thumb
-/// at the very top and content_length-1 at the very bottom. Passing the
-/// raw row index leaves the thumb short of the bottom by one viewport.
-pub(super) fn scrollbar_position(start: usize, max_start: usize, content_length: usize) -> usize {
-    if max_start == 0 {
-        return 0;
+struct RestoreCompact(bool);
+
+impl Drop for RestoreCompact {
+    fn drop(&mut self) {
+        popup::COMPACT.set(self.0);
     }
-    let domain = content_length.saturating_sub(1);
-    (start.saturating_mul(domain) / max_start).min(domain)
+}
+
+fn page_permission_arguments(
+    pending: &mut PendingPermission,
+    lines: &mut Vec<Line<'static>>,
+    argument_lines: Vec<Line<'static>>,
+    escalation_hint: &str,
+    argument_width: usize,
+    available: usize,
+    locale: LocaleContext,
+) {
+    if pending
+        .review_width
+        .is_some_and(|prev| prev != argument_width)
+    {
+        pending.argument_scroll = 0;
+        pending.reviewed_through = 0;
+        pending.reviewed_to_end = false;
+    }
+    pending.review_width = Some(argument_width);
+    pending.argument_page_size = available;
+    pending.argument_line_count = argument_lines.len();
+    let max_scroll = argument_lines.len().saturating_sub(available);
+    pending.argument_scroll = pending.argument_scroll.min(max_scroll);
+    let start = pending.argument_scroll;
+    let shown = argument_lines.len().saturating_sub(start).min(available);
+    lines.extend(argument_lines.into_iter().skip(start).take(shown));
+    let end = start + shown;
+    pending.reviewed_through = advance_reviewed_through(pending.reviewed_through, start, end);
+    pending.reviewed_to_end = pending.reviewed_through >= pending.argument_line_count;
+    append_permission_footer(
+        lines,
+        pending,
+        start,
+        end,
+        escalation_hint,
+        argument_width,
+        locale,
+    );
+}
+
+fn seal_unreadable_permission(pending: &mut PendingPermission, argument_count: usize) {
+    pending.argument_page_size = 0;
+    pending.argument_line_count = argument_count;
+    pending.reviewed_through = 0;
+    pending.reviewed_to_end = false;
+    pending.review_width = None;
+}
+
+fn permission_chrome_rows(
+    fullscreen: bool,
+    argument_count: usize,
+    argument_width: usize,
+    locale: LocaleContext,
+) -> usize {
+    let width = permission_hint_width(argument_width);
+    let hint_extra =
+        permission_hint_rows(fullscreen, argument_count, argument_width, locale).saturating_sub(1);
+    let action_extra = permission_action_rows(locale, width).saturating_sub(1);
+    5 + hint_extra + action_extra + usize::from(modal_v_pad())
+}
+
+fn permission_hint_rows(
+    fullscreen: bool,
+    argument_count: usize,
+    argument_width: usize,
+    locale: LocaleContext,
+) -> usize {
+    let count = argument_count.max(1).to_string();
+    let progress = locale.render(
+        &UiMessage::new("tui.message_arguments_lines_value_value_of_value_pgup_pgdn_home_end")
+            .arg("value1", count.clone())
+            .arg("value2", count.clone())
+            .arg("value3", count),
+    );
+    let mode = if fullscreen {
+        locale.text("tui.permission_dock_hint")
+    } else {
+        locale.text("tui.permission_fullscreen_hint")
+    };
+    wrap_keeping_phrases(
+        &format!("{progress} · {mode}"),
+        permission_hint_width(argument_width),
+    )
+    .len()
+    .max(1)
+}
+
+fn permission_action_rows(locale: LocaleContext, width: usize) -> usize {
+    let allow = format!(
+        "{} · {}",
+        locale.text("tui.enter_y_allow_esc_n_deny"),
+        locale.text("tui.permission_reject_reason_hint"),
+    );
+    let review = format!(
+        "{} · {}",
+        locale.text("tui.review_through_the_final_line_to_enable_allow_esc_n_deny"),
+        locale.text("tui.permission_reject_reason_hint"),
+    );
+    wrap_keeping_phrases(&allow, width)
+        .len()
+        .max(wrap_keeping_phrases(&review, width).len())
+        .max(1)
+}
+
+fn permission_hint_width(argument_width: usize) -> usize {
+    argument_width.saturating_add(2).max(1)
+}
+
+/// 在 ` · ` 处折行，避免把 `Ctrl+F dock` 这类键位拆到两行。
+fn wrap_keeping_phrases(text: &str, width: usize) -> Vec<String> {
+    if width == 0 || UnicodeWidthStr::width(text) <= width {
+        return vec![text.to_owned()];
+    }
+    let mut rows = Vec::new();
+    let mut current = String::new();
+    for (index, phrase) in text.split(" · ").enumerate() {
+        let piece = if index == 0 {
+            phrase.to_owned()
+        } else {
+            format!(" · {phrase}")
+        };
+        let piece_width = UnicodeWidthStr::width(piece.as_str());
+        if current.is_empty() {
+            if piece_width <= width {
+                current = piece;
+            } else {
+                rows.extend(wrap_text(&piece, width));
+            }
+            continue;
+        }
+        let joined = UnicodeWidthStr::width(current.as_str()) + piece_width;
+        if joined <= width {
+            current.push_str(&piece);
+            continue;
+        }
+        rows.push(std::mem::take(&mut current));
+        let bare = piece.trim_start_matches(" · ");
+        if UnicodeWidthStr::width(bare) <= width {
+            current = bare.to_owned();
+        } else {
+            rows.extend(wrap_text(bare, width));
+        }
+    }
+    if !current.is_empty() {
+        rows.push(current);
+    }
+    if rows.is_empty() {
+        vec![text.to_owned()]
+    } else {
+        rows
+    }
 }
 
 fn permission_review_dimensions(docked: bool, dock_area: Rect, area: Rect) -> (usize, u16) {
@@ -1615,7 +1852,7 @@ fn permission_review_dimensions(docked: bool, dock_area: Rect, area: Rect) -> (u
         centered_rect(84, popup_height_cap(area), area).width
     };
     let argument_width = target_width
-        .saturating_sub(2 + 2 * POPUP_TEXT_PADDING + 2)
+        .saturating_sub(2 + 2 * modal_h_pad() + 2)
         .max(1) as usize;
     let max_dialog_height = if docked {
         dock_area.height
@@ -1835,7 +2072,7 @@ fn render_compact_permission_warning(
         dock_area
     } else {
         let max_h = popup_height_cap(area).min(area.height.saturating_sub(2));
-        centered_rect(84, (compact.len() as u16 + 2).min(max_h), area)
+        centered_rect(84, modal_outer_height(compact.len() as u16, max_h), area)
     };
     if !docked {
         clear_popup_with_guards(frame, dialog);
@@ -1868,10 +2105,12 @@ fn append_permission_footer(
             .arg("value2", end.to_string())
             .arg("value3", pending.argument_line_count.to_string()),
     );
-    lines.push(Line::from(Span::styled(
-        format!("{progress} · {mode_hint}"),
-        theme::style(theme::Role::Bold),
-    )));
+    let hint = format!("{progress} · {mode_hint}");
+    let style = theme::style(theme::Role::Bold);
+    let width = permission_hint_width(argument_width);
+    for row in wrap_keeping_phrases(&hint, width) {
+        lines.push(Line::from(Span::styled(row, style)));
+    }
     lines.push(Line::from(""));
     if let Some(buffer) = &pending.reject_input {
         lines.push(Line::from(Span::styled(
@@ -1895,11 +2134,14 @@ fn append_permission_footer(
     if pending.reviewed_to_end && !escalation_hint.is_empty() {
         actions = format!("{actions}\n{escalation_hint}");
     }
+    let width = permission_hint_width(argument_width);
     for action in actions.split('\n') {
-        lines.push(Line::from(Span::styled(
-            action.to_owned(),
-            theme::style(theme::Role::Bold),
-        )));
+        for row in wrap_keeping_phrases(action, width) {
+            lines.push(Line::from(Span::styled(
+                row,
+                theme::style(theme::Role::Bold),
+            )));
+        }
     }
 }
 

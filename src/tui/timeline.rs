@@ -10,7 +10,11 @@ impl App {
         let gutter = self.conversation_area.width.min(2);
         self.conversation_area.x += gutter;
         self.conversation_area.width -= gutter;
-        self.conversation.set_compact(self.appearance.compact);
+        self.conversation
+            .set_compact(super::layout_v2::effective_compact(
+                self.appearance.compact,
+                super::layout_v2::frame_rows(),
+            ));
         if self.appearance.timeline
             && width >= 72
             && self

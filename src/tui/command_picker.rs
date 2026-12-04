@@ -377,10 +377,7 @@ impl App {
             return;
         };
         // 内容区宽度：弹框与输入框等宽（几何契约），扣除边框与左右内边距。
-        let inner = self
-            .input_area
-            .width
-            .saturating_sub(2 + 2 * POPUP_TEXT_PADDING) as usize;
+        let inner = self.input_area.width.saturating_sub(2 + 2 * modal_h_pad()) as usize;
         // 渲染候选（≤5 条）为物理行，并记录选中条目与其分组头的行号——
         // R1-F2：折行后视口必须围绕选中条目，而不是按条目数取前 N 条。
         let (body, anchor_section_head, anchor) = picker_body(picker, inner, self.locale);
@@ -389,12 +386,13 @@ impl App {
         // 超宽时按同一宽度折行（窄屏不截断键位语义）。
         let footer = self.locale.text("tui.commands_keys");
         let footer_rows: Vec<String> = wrap_text(footer, inner.max(1));
-        let wanted = (body.len() + 2 + footer_rows.len() + 1) as u16; // 边框+正文+空行+footer
+        let chrome = 2 + usize::from(modal_v_pad());
+        let wanted = (body.len() + chrome + footer_rows.len() + 1) as u16;
         let height = wanted.min(self.input_area.y);
         if height < 3 {
             return;
         }
-        let avail = height as usize - 2; // 边框内行数
+        let avail = (height as usize).saturating_sub(chrome);
         // 空间不足时保 footer（可操作键位语义）优先于正文尾部。
         let with_separator = avail > footer_rows.len();
         let body_rows =

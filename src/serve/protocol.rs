@@ -174,6 +174,7 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "quota.authorizations.get",
     "quota.authorizations.remove",
     "quota.tencent.key",
+    "quota.volcengine.key",
     "model.overrides.set",
     "model.settings.get",
     "model.setup.get",
