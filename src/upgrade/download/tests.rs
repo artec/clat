@@ -182,6 +182,169 @@ fn zip_with_entries<const N: usize>(entries: [(&str, &str, u32); N]) -> Vec<u8> 
     zip
 }
 
+struct Reply {
+    status: u16,
+    content_range: Option<&'static str>,
+    content_length: usize,
+    body: &'static [u8],
+}
+
+fn resume_fixture(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "clat-resume-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn range_header(request: &str) -> Option<String> {
+    request.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("range")
+            .then(|| value.trim().to_owned())
+    })
+}
+
+fn serve(mut handler: impl FnMut(&str) -> Reply + Send + 'static) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            listener.set_nonblocking(true).unwrap();
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                Err(_) => return,
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                if stream.read_exact(&mut byte).is_err() {
+                    return;
+                }
+                request.push(byte[0]);
+            }
+            let reply = handler(&String::from_utf8_lossy(&request));
+            let mut head = format!(
+                "HTTP/1.1 {} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n",
+                reply.status, reply.content_length
+            );
+            if let Some(range) = reply.content_range {
+                head.push_str(&format!("Content-Range: {range}\r\n"));
+            }
+            head.push_str("\r\n");
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(reply.body);
+        }
+    });
+    format!("http://{address}/clat")
+}
+
+#[test]
+fn interrupted_upgrade_download_continues_from_bytes_already_received() {
+    let body: &'static [u8] = b"0123456789abcdefghij";
+    let ranges = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = ranges.clone();
+    let url = serve(move |request| {
+        let range = range_header(request);
+        recorded.lock().unwrap().push(range.clone());
+        if range.is_some() {
+            Reply {
+                status: 206,
+                content_range: Some("bytes 8-19/20"),
+                content_length: 12,
+                body: &body[8..],
+            }
+        } else {
+            Reply {
+                status: 200,
+                content_range: None,
+                content_length: body.len(),
+                body: &body[..8],
+            }
+        }
+    });
+    let dir = resume_fixture("continue");
+    let dest = dir.join("asset.partial");
+    let error = super::resume_into(&url, "clat-test", &dest, 1024).unwrap_err();
+    assert!(
+        error.contains("closed") || error.contains("read"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), &body[..8]);
+    super::resume_into(&url, "clat-test", &dest, 1024).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), body);
+    let seen = ranges.lock().unwrap().clone();
+    assert_eq!(seen[1].as_deref(), Some("bytes=8-"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ignored_range_replaces_the_saved_prefix() {
+    let body: &'static [u8] = b"HELLO";
+    let url = serve(move |_| Reply {
+        status: 200,
+        content_range: None,
+        content_length: body.len(),
+        body,
+    });
+    let dir = resume_fixture("replace");
+    let dest = dir.join("asset.partial");
+    fs::write(&dest, b"PREFIX-THAT-MUST-NOT-REMAIN").unwrap();
+    super::resume_into(&url, "clat-test", &dest, 1024).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), body);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rejected_range_downloads_the_asset_once_from_the_start() {
+    let body: &'static [u8] = b"fresh-bytes";
+    let ranges = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = ranges.clone();
+    let url = serve(move |request| {
+        let range = range_header(request);
+        recorded.lock().unwrap().push(range.clone());
+        if range.is_some() {
+            Reply {
+                status: 416,
+                content_range: None,
+                content_length: 0,
+                body: b"",
+            }
+        } else {
+            Reply {
+                status: 200,
+                content_range: None,
+                content_length: body.len(),
+                body,
+            }
+        }
+    });
+    let dir = resume_fixture("restart");
+    let dest = dir.join("asset.partial");
+    fs::write(&dest, b"stale").unwrap();
+    super::resume_into(&url, "clat-test", &dest, 1024).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), body);
+    let seen = ranges.lock().unwrap().clone();
+    assert_eq!(seen[0].as_deref(), Some("bytes=5-"));
+    assert_eq!(seen[1], None);
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[cfg(unix)]
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = u32::MAX;

@@ -2184,10 +2184,14 @@ mod tests {
             ("opencode-glm-5.3-flash", None),
             ("opencode-qwen4-max", Some("opencode-deepseek-v4.1-flash")),
             ("opencode-minimax-m3", Some("opencode-deepseek-v4.1-flash")),
-            // OC-Go 增补（2026-11-19）：Haiku / Luna 自身即轻量档（None）；
-            // Gemini Argon / Grok 4.7 为重量旗舰，伴生取既定同端点轻档。
-            ("opencode-claude-haiku-5-5", None),
-            ("opencode-gpt-6-luna", None),
+            // OC-Go 增补（2026-11-19；2026-12-05 负责人令改裁：Haiku /
+            // Luna 不再按"自身即轻档"豁免，伴生取既定同端点轻档）；
+            // Gemini Argon / Grok 4.7 为重量旗舰，伴生同。
+            (
+                "opencode-claude-haiku-5-5",
+                Some("opencode-deepseek-v4.1-flash"),
+            ),
+            ("opencode-gpt-6-luna", Some("opencode-deepseek-v4.1-flash")),
             (
                 "opencode-gemini-4-argon",
                 Some("opencode-deepseek-v4.1-flash"),

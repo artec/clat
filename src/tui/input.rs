@@ -204,6 +204,19 @@ impl InputBuffer {
         true
     }
 
+    pub(super) fn pasted_preview(&self) -> Option<(&str, usize)> {
+        let (index, _, _) = self.pasted_chip_at(self.cursor, true)?;
+        let block = &self.pasted_blocks[index];
+        Some((&block.content, block.lines))
+    }
+
+    pub(super) fn pasted_chip_id_at(&self, position: usize) -> Option<usize> {
+        self.pasted_blocks
+            .iter()
+            .find(|block| (block.start..block.end).contains(&position))
+            .map(|block| block.id)
+    }
+
     /// 只读视图（弹框预填/提交校验用；不改变光标与历史状态）。
     pub fn text(&self) -> &str {
         &self.text
@@ -580,17 +593,16 @@ impl InputBuffer {
     }
 
     fn pasted_chip_at(&self, pos: usize, inclusive_edges: bool) -> Option<(usize, usize, usize)> {
+        let mut previous = None;
         for (idx, block) in self.pasted_blocks.iter().enumerate() {
-            let hit = if inclusive_edges {
-                pos >= block.start && pos <= block.end
-            } else {
-                pos > block.start && pos < block.end
-            };
-            if hit {
+            if pos < block.end && (pos > block.start || inclusive_edges && pos == block.start) {
                 return Some((idx, block.start, block.end));
             }
+            if inclusive_edges && pos == block.end {
+                previous = Some((idx, block.start, block.end));
+            }
         }
-        None
+        previous
     }
 
     fn snapshot(&self) -> DraftSnapshot {

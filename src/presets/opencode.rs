@@ -197,11 +197,11 @@ pub(super) const OC_MINIMAX_M3: ModelPreset = opencode_preset(
 /// Claude Haiku 5.5（`claude-haiku-5-5`）：1M context / 128,000 输出；
 /// 视觉 jpeg/png/gif/webp/pdf（gif/webp/pdf 在 CLAT 图片策略白名单
 /// 外，按 OFFICIAL_VISION_CAPS 的 png+jpeg 保守档）；effort 档位
-/// low..max（Max 档有效）。自身即轻量档（官方定位 "lightweight
-/// agents"），utility 伴生为 None。
+/// low..max（Max 档有效）。官方定位 "lightweight agents"，但 2026-12-05
+/// 负责人令：不按"自身即轻档"处理，伴生同全网关主力轻档。
 pub(super) const OC_CLAUDE_HAIKU_5_5: ModelPreset = opencode_preset(
     "opencode-claude-haiku-5-5",
-    None,
+    Some("opencode-deepseek-v4.1-flash"),
     OFFICIAL_VISION_CAPS,
     "Claude Haiku 5.5 (OpenCode Go)",
     "Fast Claude for lightweight agent work via the OpenCode Go gateway (reads images)",
@@ -213,12 +213,12 @@ pub(super) const OC_CLAUDE_HAIKU_5_5: ModelPreset = opencode_preset(
 
 /// GPT-6 Luna（`gpt-6-luna`）：1,050,000 context（网关另列 input
 /// 922,000）/ 128,000 输出；视觉同上保守档；effort none..max（Max
-/// 档有效）。自身即高效轻量档（$0.1/$0.5 定位 "high-volume"），
-/// utility 伴生为 None。同族旧 id `gpt-5.6-luna` 在网关并存，
+/// 档有效）。$0.1/$0.5 定位 "high-volume"，但 2026-12-05 负责人令：
+/// 伴生不豁免，同全网关主力轻档。同族旧 id `gpt-5.6-luna` 在网关并存，
 /// 未被点名不接（钉值以点名模型为准）。
 pub(super) const OC_GPT_6_LUNA: ModelPreset = opencode_preset(
     "opencode-gpt-6-luna",
-    None,
+    Some("opencode-deepseek-v4.1-flash"),
     OFFICIAL_VISION_CAPS,
     "GPT-6 Luna (OpenCode Go)",
     "Efficient GPT-6 for high-volume tasks via the OpenCode Go gateway (reads images)",

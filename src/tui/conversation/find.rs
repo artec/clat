@@ -62,7 +62,9 @@ impl ConversationModel {
                             break;
                         }
                         let offset = source_offsets[folded_offset];
-                        let line = occurrence_row(&search_lines[body_start..], &query, occurrence);
+                        let line = cache.folded_user_row.unwrap_or_else(|| {
+                            occurrence_row(&search_lines[body_start..], &query, occurrence)
+                        });
                         matches.push(BodyMatch {
                             identity: cache.identity,
                             offset,

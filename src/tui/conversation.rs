@@ -96,6 +96,7 @@ pub(crate) enum ConversationItem {
 struct ItemCache {
     identity: u64,
     links: Vec<super::osc8::LinkRun>,
+    folded_user_row: Option<usize>,
     replay_seq: Option<u64>,
     replay_turn: Option<u64>,
     replay_time_ms: Option<i64>,
@@ -183,6 +184,10 @@ impl ConversationModel {
         items.iter().enumerate().flat_map(move |(index, text)| {
             std::iter::repeat_n(index, wrap_followup(text, width).len())
         })
+    }
+
+    pub(super) fn folded_user_row(&self, block: usize) -> Option<usize> {
+        self.items.get(block)?.1.folded_user_row
     }
 
     pub(super) fn file_target(&self, index: usize) -> Option<&std::path::Path> {
@@ -410,7 +415,7 @@ pub(crate) struct ConversationModel {
     /// 区、在 claim 时点的尾部落为正式用户项）；ESC 召回 → `recall`
     /// （back 出区回编辑框）；run 结束/取消 → `discard` 清区。
     pending_steering: VecDeque<String>,
-    pending_lines: Vec<Vec<Line<'static>>>,
+    pending_lines: Vec<(Vec<Line<'static>>, Option<usize>)>,
     pending_width: Option<usize>,
     /// pending 区内容代数（push/recall/discard 递增）——条数相同的
     /// 换血也必须重建缓存。
@@ -1182,10 +1187,15 @@ impl ConversationModel {
         if !needs {
             return;
         }
-        let (rendered, links) =
-            super::osc8::capture(|| self.render_cached_rows(index, width, marker, now, steering));
+        let mut folded_user_row = None;
+        let (rendered, links) = super::osc8::capture(|| {
+            let (rows, folded) = self.render_cached_rows(index, width, marker, now, steering);
+            folded_user_row = folded;
+            rows
+        });
         let (_, cache) = &mut self.items[index];
         cache.links = links;
+        cache.folded_user_row = folded_user_row;
         cache.lines = rendered;
         cache.width = Some(width);
         cache.marker = marker;
@@ -1200,7 +1210,7 @@ impl ConversationModel {
         marker: Option<&'static str>,
         now: &jiff::Zoned,
         steering: bool,
-    ) -> Vec<Line<'static>> {
+    ) -> (Vec<Line<'static>>, Option<usize>) {
         let (item, cache) = &self.items[index];
         let mut rendered = render_item(
             item,
@@ -1211,7 +1221,14 @@ impl ConversationModel {
             self.locale,
             steering,
         );
-        if !self.hide_message_time && matches!(self.items[index].0, ConversationItem::User { .. }) {
+        let user = matches!(item, ConversationItem::User { .. });
+        let mut folded = if user {
+            super::paste_preview::fold_user_rows(&mut rendered, width, self.locale, true)
+        } else {
+            None
+        };
+        if !self.hide_message_time && user {
+            let before = rendered.len();
             timestamp::append(
                 &mut rendered,
                 width,
@@ -1219,24 +1236,23 @@ impl ConversationModel {
                 now,
                 self.locale,
             );
+            folded = folded.map(|row| row + rendered.len() - before);
         }
-        if matches!(self.items[index].0, ConversationItem::User { .. })
-            && !steering
-            && !self.compact
-        {
+        if user && !steering && !self.compact {
             let pad = Line::from(Span::styled(
                 " ".repeat(width),
                 theme::style(theme::Role::UserBlock),
             ));
             rendered.insert(0, pad.clone());
             rendered.push(pad);
+            folded = folded.map(|row| row + 1);
         }
         if matches!(self.items[index].0, ConversationItem::TurnEnd { .. })
             && let Some(header) = &self.items[index].1.round_header
         {
             append_round_duration(&mut rendered, header, self.locale);
         }
-        rendered
+        (rendered, folded)
     }
 
     fn refresh_pending_lines(&mut self, width: usize) {
@@ -1248,7 +1264,12 @@ impl ConversationModel {
         self.pending_lines = self
             .pending_steering
             .iter()
-            .map(|text| render_pending_steering(text, width, self.locale))
+            .map(|text| {
+                let mut rows = render_pending_steering(text, width, self.locale);
+                let folded =
+                    super::paste_preview::fold_user_rows(&mut rows, width, self.locale, false);
+                (rows, folded)
+            })
             .collect();
         self.pending_width = Some(width);
         self.pending_rendered_generation = self.pending_generation;
@@ -1456,7 +1477,7 @@ impl ConversationModel {
         let pending = self
             .pending_lines
             .iter()
-            .map(|lines| lines.len() + usize::from(!lines.is_empty()))
+            .map(|(lines, _)| lines.len() + usize::from(!lines.is_empty()))
             .sum::<usize>();
         items + pending
     }
@@ -1506,7 +1527,7 @@ impl ConversationModel {
             row += 1;
         }
         // pending 回显区续接在 items 之后（尾部，INV-SV1/SV6）。
-        'pending: for lines in &self.pending_lines {
+        'pending: for (lines, _) in &self.pending_lines {
             for line in lines {
                 if row >= end {
                     break 'pending;
@@ -1563,12 +1584,18 @@ impl ConversationModel {
                 &self.expanded_cards,
                 self.locale,
             );
-            for line in rows.as_slice() {
+            for (line_index, line) in rows.as_slice().iter().enumerate() {
                 if current == row {
                     // Only numbered diff rows created by the tool preview have this
                     // distinct gutter/sign pair. Keep column offsets in screen space.
                     let item = match slot {
-                        grouping::DisplaySlot::Item { index } => Some(&self.items[*index].0),
+                        grouping::DisplaySlot::Item { index } => {
+                            let (item, cache) = &self.items[*index];
+                            if cache.folded_user_row == Some(line_index) {
+                                return String::new();
+                            }
+                            Some(item)
+                        }
                         _ => None,
                     };
                     return copy_transcript_columns(line, item, from, to);
@@ -1584,9 +1611,12 @@ impl ConversationModel {
             current += 1;
         }
         // pending 回显区同样可复制（用户自己的文本）。
-        for lines in &self.pending_lines {
-            for line in lines {
+        for (lines, folded) in &self.pending_lines {
+            for (index, line) in lines.iter().enumerate() {
                 if current == row {
+                    if *folded == Some(index) {
+                        return String::new();
+                    }
                     let text: String = line
                         .spans
                         .iter()

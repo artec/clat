@@ -24,6 +24,8 @@ pub(in crate::tui) struct LayoutRects {
     pub scroll_track: Option<ScrollTrack>,
     pub links: Vec<(Rect, std::sync::Arc<str>)>,
     pub followups: Vec<(Rect, u64, usize)>,
+    pub folded_users: Vec<(Rect, u64)>,
+    pub paste_click: Option<((u64, usize), Instant)>,
     pub pressed_content: Option<super::super::click::Press>,
 }
 
@@ -42,6 +44,7 @@ impl LayoutRects {
             .chain(self.hover_rows.borrow().iter().copied())
             .chain(self.links.iter().map(|(rect, _)| *rect))
             .chain(self.followups.iter().map(|(rect, _, _)| *rect))
+            .chain(self.folded_users.iter().map(|(rect, _)| *rect))
             .find(|r| r.contains(p))
     }
     pub(in crate::tui) fn modal(&self, rect: Rect) {

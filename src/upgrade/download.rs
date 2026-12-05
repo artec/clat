@@ -2,7 +2,7 @@ use super::*;
 
 type Reporter<'a> = &'a mut dyn FnMut(UpgradeProgress);
 
-/// Fetch once, verify the signed manifest/hash, and only then extract.
+/// Download, continuing a partial file for this asset URL, then verify.
 pub(super) fn download_asset(
     asset: &ReleaseAsset,
     checksum: &ReleaseAsset,
@@ -27,48 +27,201 @@ pub(super) fn download_asset(
     })
 }
 
+const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
+
 fn download_to_slot(asset: &ReleaseAsset, work_dir: &Path) -> Result<(PathBuf, String), String> {
-    let response = agent()
-        .get(&asset.url)
-        .header("User-Agent", format!("clat/{}", env!("CARGO_PKG_VERSION")))
-        .call()
-        .map_err(|error| format!("download {}: {error}", asset.name))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "download {}: HTTP {}",
-            asset.name,
-            response.status()
-        ));
-    }
-    const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
-    if response
-        .headers()
-        .get("Content-Length")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .is_some_and(|length| length > MAX_ASSET_BYTES)
-    {
-        return Err(format!(
-            "download {}: asset larger than {MAX_ASSET_BYTES} bytes",
-            asset.name
-        ));
-    }
+    let directory = super::resume::upgrade_partial_dir();
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("stage download {}: {error}", asset.name))?;
+    let cache = super::resume::partial_path(&directory, &asset.url);
+    super::resume::retain_partial(&directory, &cache);
+    resume_into(&asset.url, &asset.name, &cache, MAX_ASSET_BYTES)?;
+    let actual = hash_file(&cache, &asset.name)?;
     let slot = work_dir.join(if is_bare_binary(&asset.name) {
         "clat-download"
     } else {
         &asset.name
     });
-    let mut file = fs::File::create(&slot)
-        .map_err(|error| format!("stage download {}: {error}", asset.name))?;
-    let (_, mut body) = response.into_parts();
-    match stream_body_to_file(body.as_reader(), &mut file, MAX_ASSET_BYTES, &asset.name) {
-        Ok(hash) => Ok((slot, hash)),
+    fs::copy(&cache, &slot).map_err(|error| format!("stage download {}: {error}", asset.name))?;
+    let _ = fs::remove_file(&cache);
+    Ok((slot, actual))
+}
+
+fn resume_into(url: &str, name: &str, dest: &Path, max: u64) -> Result<(), String> {
+    let mut restarted = false;
+    loop {
+        let offset = usable_prefix(dest, max)?;
+        let response = fetch_asset(url, name, offset)?;
+        let (parts, mut body) = response.into_parts();
+        let status = parts.status.as_u16();
+        let range = header_text(&parts.headers, "content-range");
+        let length =
+            header_text(&parts.headers, "content-length").and_then(|value| value.parse().ok());
+        let action = match super::resume::classify_resume(offset, status, range.as_deref()) {
+            Ok(action) => action,
+            Err(_) if offset > 0 && !restarted => {
+                restarted = true;
+                let _ = fs::remove_file(dest);
+                continue;
+            }
+            Err(error) => return Err(format!("download {name}: {error}")),
+        };
+        if let super::resume::ResumeAction::Restart = action {
+            if restarted {
+                return Err(format!("download {name}: range was rejected"));
+            }
+            restarted = true;
+            let _ = fs::remove_file(dest);
+            continue;
+        }
+        if super::resume::resume_total(status, range.as_deref(), length)
+            .is_some_and(|total| total > max)
+        {
+            let _ = fs::remove_file(dest);
+            return Err(format!("download {name}: asset larger than {max} bytes"));
+        }
+        let written = write_response(name, dest, action, body.as_reader(), length, max)?;
+        if length.is_some_and(|expected| written != expected) {
+            return Err(format!("download {name}: connection closed early"));
+        }
+        return Ok(());
+    }
+}
+
+fn usable_prefix(dest: &Path, max: u64) -> Result<u64, String> {
+    let offset = super::resume::existing_prefix(dest)?;
+    if offset > max {
+        let _ = fs::remove_file(dest);
+        return Ok(0);
+    }
+    Ok(offset)
+}
+
+fn fetch_asset(
+    url: &str,
+    name: &str,
+    offset: u64,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let mut request = agent()
+        .get(url)
+        .header("User-Agent", format!("clat/{}", env!("CARGO_PKG_VERSION")));
+    if offset > 0 {
+        request = request.header("Range", format!("bytes={offset}-"));
+    }
+    let mut config = request.config().http_status_as_error(false);
+    // Loopback is the test fixture. A configured proxy must not steal it.
+    if url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") {
+        config = config.proxy(None);
+    }
+    config
+        .build()
+        .call()
+        .map_err(|error| format!("download {name}: {error}"))
+}
+
+fn header_text(headers: &ureq::http::HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+fn write_response(
+    name: &str,
+    dest: &Path,
+    action: super::resume::ResumeAction,
+    mut body: impl Read,
+    length: Option<u64>,
+    max: u64,
+) -> Result<u64, String> {
+    let (file, position, incoming) = open_for_action(dest, &action)?;
+    let mut file = file;
+    let mut position = position;
+    let mut chunk = vec![0u8; 64 * 1024];
+    let written_from = position;
+    let result = loop {
+        let read = match body.read(&mut chunk) {
+            Ok(0) => break Ok(position - written_from),
+            Ok(read) => read,
+            Err(error) => break Err(format!("read {name}: {error}")),
+        };
+        match super::resume::accept_chunk(&mut file, &chunk[..read], position, max) {
+            Ok(next) => position = next,
+            Err(error) => {
+                drop(file);
+                let _ = fs::remove_file(dest);
+                if let Some(path) = &incoming {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(format!("download {name}: {error}"));
+            }
+        }
+    };
+    drop(file);
+    match result {
+        Ok(written) if length.is_some_and(|expected| written != expected) => {
+            if let Some(path) = incoming {
+                super::resume::keep_longer_prefix(dest, &path);
+            }
+            Ok(written)
+        }
+        Ok(written) => finish_incoming(dest, incoming.as_deref(), written),
         Err(error) => {
-            drop(file);
-            let _ = fs::remove_file(&slot);
+            if let Some(path) = incoming {
+                super::resume::keep_longer_prefix(dest, &path);
+            }
             Err(error)
         }
     }
+}
+
+fn open_for_action(
+    dest: &Path,
+    action: &super::resume::ResumeAction,
+) -> Result<(fs::File, u64, Option<PathBuf>), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("stage download: {error}"))?;
+    }
+    match action {
+        super::resume::ResumeAction::Append { offset } => {
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dest)
+                .map_err(|error| format!("stage download: {error}"))?;
+            Ok((file, *offset, None))
+        }
+        super::resume::ResumeAction::Replace | super::resume::ResumeAction::Restart => {
+            let incoming = super::resume::incoming_path(dest);
+            let file =
+                fs::File::create(&incoming).map_err(|error| format!("stage download: {error}"))?;
+            Ok((file, 0, Some(incoming)))
+        }
+    }
+}
+
+fn finish_incoming(dest: &Path, incoming: Option<&Path>, written: u64) -> Result<u64, String> {
+    if let Some(path) = incoming {
+        super::resume::replace_file(path, dest)?;
+    }
+    Ok(written)
+}
+
+fn hash_file(path: &Path, name: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut file = fs::File::open(path).map_err(|error| format!("read {name}: {error}"))?;
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut chunk)
+            .map_err(|error| format!("read {name}: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&chunk[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn prepare_downloaded_asset(

@@ -4,6 +4,7 @@ use std::sync::Arc;
 #[derive(PartialEq, Eq)]
 enum Action {
     Followup { block: u64, index: usize },
+    ViewUserBlock(u64),
     OpenWeb(Arc<str>),
 }
 
@@ -14,6 +15,14 @@ pub(super) struct Press {
 
 impl App {
     fn content_action(&self, point: (u16, u16)) -> Option<Action> {
+        if let Some(&(_, block)) = self
+            .layout
+            .folded_users
+            .iter()
+            .find(|(rect, _)| rect.contains(point.into()))
+        {
+            return Some(Action::ViewUserBlock(block));
+        }
         if let Some(&(_, block, index)) = self
             .layout
             .followups
@@ -45,6 +54,10 @@ impl App {
                     self.selection = None;
                     match action {
                         Action::Followup { block, index } => self.click_followup(block, index),
+                        Action::ViewUserBlock(block) => {
+                            self.layout.block_focus = Some(block);
+                            self.open_focused_block();
+                        }
                         Action::OpenWeb(url) => self.open_transcript_url(&url),
                     }
                     return true;
@@ -84,11 +97,13 @@ impl App {
         let Some(point) = self.layout.pointer else {
             return;
         };
-        if let Some((rect, _, _)) = self
+        if let Some(rect) = self
             .layout
             .followups
             .iter()
-            .find(|(rect, _, _)| rect.contains(point.into()))
+            .map(|(rect, _, _)| rect)
+            .chain(self.layout.folded_users.iter().map(|(rect, _)| rect))
+            .find(|rect| rect.contains(point.into()))
         {
             for x in rect.x..rect.right() {
                 frame.buffer_mut()[(x, rect.y)].set_bg(theme::current().bg_hover);

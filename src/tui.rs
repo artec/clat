@@ -98,6 +98,7 @@ mod keymap;
 mod keys;
 mod layout_v2;
 mod osc8;
+mod paste_preview;
 mod popup;
 mod render;
 mod run_events;

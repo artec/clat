@@ -850,6 +850,7 @@ dependencies = [
  "objc2-core-media",
  "objc2-foundation",
  "objc2-screen-capture-kit",
+ "reqwest",
  "rustls",
  "semver",
  "serde",

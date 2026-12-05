@@ -455,6 +455,7 @@ impl App {
         let screen = self.screen_layout(area);
         let dock_active = self.inline_dock_active() && self.shortcuts_help.is_none();
         self.conversation_area = screen.scrollback;
+        let paste_preview = self.reserve_paste_preview();
         self.prepare_transcript_layout();
         self.sync_transcript_preferences();
         self.assign_dock_or_input(screen, dock_active);
@@ -464,6 +465,7 @@ impl App {
         self.draw_header(frame, screen.top);
         self.draw_earlier_cue(frame, screen.top);
         self.draw_conversation(frame, self.conversation_area);
+        self.paint_paste_preview(frame, paste_preview);
         self.draw_later_cue(frame, screen.gap);
         self.draw_turn_status(frame, screen.turn, tick);
         if !dock_active {
@@ -514,6 +516,7 @@ impl App {
         }
         self.layout.close.set(Rect::default());
         self.layout.followups.clear();
+        self.layout.folded_users.clear();
         self.layout.earlier.set(Rect::default());
         self.layout.later.set(Rect::default());
         self.picker_rows_area = None;
@@ -1233,6 +1236,20 @@ impl App {
         }) {
             self.conversation
                 .queue_block_links(span, start, area, skip, lines);
+            if let Some(row) = self.conversation.folded_user_row(span.index)
+                && let Some(visible) = (span.start + row)
+                    .checked_sub(start)
+                    .filter(|&row| row >= skip)
+                && let Some(line) = lines.get(visible)
+            {
+                let rect = Rect::new(
+                    area.x,
+                    area.y + visible as u16,
+                    line.width().min(usize::from(area.width)) as u16,
+                    1,
+                );
+                self.layout.folded_users.push((rect, span.key));
+            }
             for (offset, choice) in self
                 .conversation
                 .followup_row_choices(span.index, width)

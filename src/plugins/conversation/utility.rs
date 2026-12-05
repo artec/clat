@@ -312,9 +312,12 @@ mod tests {
             ("qwen4-max", "qwen3.8-flash"),
             ("k3.1-pro", "kimi-for-coding"),
             ("hy4", "hy4-flash"),
-            // OC-Go：同族 flash 伴生 + 跨族轻档（同端点同凭据槽）。
+            // OC-Go：同族 flash 伴生 + 跨族轻档（同端点同凭据槽）；
+            // Haiku/Luna 2026-12-05 负责人令改裁不再豁免。
             ("opencode-glm-5.3", "opencode-glm-5.3-flash"),
             ("opencode-kimi-k3.1-pro", "opencode-deepseek-v4.1-flash"),
+            ("opencode-claude-haiku-5-5", "opencode-deepseek-v4.1-flash"),
+            ("opencode-gpt-6-luna", "opencode-deepseek-v4.1-flash"),
         ] {
             let mut config = ModelConfig::default();
             preset_by_id(main).unwrap().apply(&mut config);
@@ -394,11 +397,15 @@ mod tests {
             1024
         );
 
+        // 思考开档矩阵：直接用主模型配置——2026-12-05 负责人令后 Haiku
+        // 的伴生已改为 opencode-deepseek-v4.1-flash（思考关档），伴生路由
+        // 本身由上一个测试钉；这里钉的是 output_limit 的思考开档与
+        // 上下文三分之一封顶，与伴生解析无关。
         let mut haiku = ModelConfig::default();
         preset_by_id("opencode-claude-haiku-5-5")
             .unwrap()
             .apply(&mut haiku);
-        let haiku_low = crate::model::internal_text_config(&resolve_default(&haiku));
+        let haiku_low = crate::model::internal_text_config(&haiku);
         assert_eq!(
             output_limit(UtilityTask::SessionTitle, &haiku_low, short),
             1024

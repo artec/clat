@@ -167,7 +167,13 @@ pub(super) fn tag_plain_links(line: &mut Line<'static>) {
     {
         return;
     }
-    let text = line.to_string();
+    // Span's Display flattens line breaks. Match byte offsets against the same
+    // raw content used to measure each span, including embedded CR/LF.
+    let text: String = line
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
     let mut offset = 0;
     let existing: Vec<_> = line
         .spans
@@ -367,6 +373,38 @@ pub(super) fn link_output_allowed(tty: bool, term: &str) -> bool {
 mod tests {
     use super::*;
     use ratatui::widgets::{Paragraph, Widget};
+    #[test]
+    fn osc8_multiline_spans_preserve_raw_byte_offsets() {
+        let url = "https://example.test/full";
+        // 100 CRLF pairs plus 89 LF is the 289 bytes Span's Display drops.
+        // The scheme still has a boundary, so the old walk slices past the end.
+        let tail = format!("{}{}", "\r\n".repeat(100), "\n".repeat(89));
+        let body = format!("see {url}{tail}");
+        let (rows, links) = capture(|| vec![Line::from(Span::raw(body.clone()))]);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].text, url);
+        assert_eq!(links[0].target.as_ref(), url);
+        let raw: String = rows[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(raw, body);
+
+        // The line break is the only boundary before the scheme.
+        let prefix = "第一行\r\nsecond line\n";
+        let (rows, links) = capture(|| vec![Line::from(vec![Span::raw(prefix), Span::raw(url)])]);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].text, url);
+        assert_eq!(links[0].target.as_ref(), url);
+        let raw: String = rows[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(raw, format!("{prefix}{url}"));
+    }
+
     #[test]
     fn osc8_plain_url_wraps_to_one_full_target() {
         let url = "https://example.com/docs/very-long_path?from=tui";

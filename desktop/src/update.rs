@@ -9,6 +9,7 @@ use tokio::sync::watch;
 #[cfg(target_os = "macos")]
 mod relaunch;
 mod state;
+pub(crate) mod transfer;
 pub use state::Phase;
 pub type Updates = state::State<Update>;
 
@@ -99,35 +100,7 @@ pub async fn check(app: &tauri::AppHandle) -> Result<(), UiMessage> {
 
 pub async fn download(app: &tauri::AppHandle) -> Result<(), UiMessage> {
     let cancel = begin(app, Phase::Downloading)?;
-    let mut result = cancellable(cancel, "update.cancel_download", async {
-        let update = app
-            .state::<Desktop>()
-            .updates
-            .lock()
-            .expect("updates")
-            .pending
-            .clone()
-            .ok_or(UiMessage::new("update.check_first"))?;
-        let bytes = update
-            .download(
-                |chunk, total| {
-                    app.state::<Desktop>()
-                        .updates
-                        .lock()
-                        .expect("updates")
-                        .progress(chunk, total);
-                },
-                || {},
-            )
-            .await
-            .map_err(|e| UiMessage::new("update.download_failed").arg("detail", e.to_string()))?;
-        app.state::<Desktop>()
-            .updates
-            .lock()
-            .expect("updates")
-            .downloaded(bytes)
-    })
-    .await;
+    let mut result = cancellable(cancel, "update.cancel_download", pull(app)).await;
     if app
         .state::<Desktop>()
         .updates
@@ -139,6 +112,49 @@ pub async fn download(app: &tauri::AppHandle) -> Result<(), UiMessage> {
     }
     finish(app, &result);
     result
+}
+
+async fn pull(app: &tauri::AppHandle) -> Result<(), UiMessage> {
+    let update = app
+        .state::<Desktop>()
+        .updates
+        .lock()
+        .expect("updates")
+        .pending
+        .clone()
+        .ok_or(UiMessage::new("update.check_first"))?;
+    let partial = partial_for(&update)?;
+    let bytes = transfer::download_resumed(&update, &partial, |received, total| {
+        app.state::<Desktop>()
+            .updates
+            .lock()
+            .expect("updates")
+            .set_received(received, total);
+    })
+    .await
+    .map_err(download_error)?;
+    let _ = std::fs::remove_file(&partial);
+    update
+        .verify(&bytes)
+        .map_err(|error| download_error(error.to_string()))?;
+    app.state::<Desktop>()
+        .updates
+        .lock()
+        .expect("updates")
+        .downloaded(bytes)
+}
+
+fn partial_for(update: &Update) -> Result<std::path::PathBuf, UiMessage> {
+    use clat_core::client_ports::upgrade::{desktop_partial_dir, partial_path, retain_partial};
+    let directory = desktop_partial_dir();
+    std::fs::create_dir_all(&directory).map_err(|error| download_error(error.to_string()))?;
+    let partial = partial_path(&directory, update.download_url.as_str());
+    retain_partial(&directory, &partial);
+    Ok(partial)
+}
+
+fn download_error(detail: String) -> UiMessage {
+    UiMessage::new("update.download_failed").arg("detail", detail)
 }
 
 async fn wait_idle(app: &tauri::AppHandle) -> Result<(), UiMessage> {

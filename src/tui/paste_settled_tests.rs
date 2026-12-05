@@ -11,7 +11,7 @@
 //! 与它们同源。
 
 use super::snapshot_tests::{Harness, harness_native};
-use crossterm::event::{Event, KeyCode};
+use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 // ---------------------------------------------------------------------------
 // PASTE-1
@@ -147,6 +147,108 @@ fn paste_only_inserts_draft_and_editing_keys_survive() {
         "tail-a\rtail-b".into(),
     )));
     assert!(harness.app.input.text().ends_with("tail-a\ntail-b"));
+}
+
+fn long_paste() -> String {
+    std::iter::once("Opening question".to_owned())
+        .chain((1..18).map(|index| format!("log detail {index:02}")))
+        .chain(std::iter::once("Final instruction".to_owned()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn click(harness: &mut Harness, column: u16, row: u16) {
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        harness.event(super::UiEvent::Terminal(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })));
+    }
+}
+
+#[test]
+fn paste_draft_preview_is_bounded_and_double_click_expands_the_chip() {
+    let body = long_paste();
+    let mut harness = Harness::trusted("draft-paste-preview", 80, 24);
+    harness.event(super::UiEvent::Terminal(Event::Paste(body.clone())));
+    let screen = harness.draw_projection();
+    assert!(
+        screen.contains("Opening question") && screen.contains("Final instruction"),
+        "{screen}"
+    );
+    assert!(!screen.contains("log detail 09"), "{screen}");
+    let area = harness.app.input_area;
+    let buffer = harness.terminal.backend().buffer();
+    let (x, y) = (area.y + 1..area.bottom() - 1)
+        .flat_map(|y| (area.x + 1..area.right() - 1).map(move |x| (x, y)))
+        .find(|&(x, y)| buffer[(x, y)].symbol() == "[" && buffer[(x + 1, y)].symbol() == "P")
+        .expect("the composer renders a paste chip");
+    assert_eq!(harness.app.input.line_count(80), 1);
+    click(&mut harness, x + 1, y);
+    assert_eq!(harness.app.input.line_count(80), 1);
+    click(&mut harness, x + 1, y);
+    assert_eq!(harness.app.input.text(), body);
+    assert!(harness.app.input.undo());
+    assert_eq!(harness.app.input.line_count(80), 1);
+    assert_eq!(harness.app.input.expanded_text(), body);
+}
+
+#[test]
+fn paste_sent_preview_keeps_full_text_in_live_and_replayed_blocks() {
+    use super::block_viewer::ViewerEvent;
+    use crate::session::replay::ReplayEvent;
+    let body = long_paste();
+    for replayed in [false, true] {
+        let mut harness = Harness::trusted("submitted-paste-fold", 80, 27);
+        if replayed {
+            harness
+                .app
+                .conversation
+                .apply_replay(&[ReplayEvent::UserMessage {
+                    seq: 1,
+                    turn: 1,
+                    time_ms: 0,
+                    text: body.clone(),
+                    content_blocks: vec![],
+                    receipt: None,
+                    client_message_id: None,
+                }]);
+        } else {
+            harness.event(super::UiEvent::Terminal(Event::Paste(body.clone())));
+            let submitted = harness.app.input.take();
+            assert_eq!(submitted, body);
+            harness.app.conversation.push_user(submitted);
+        }
+        let screen = harness.draw_projection();
+        assert!(
+            screen.contains("Opening question") && screen.contains("Final instruction"),
+            "{screen}"
+        );
+        assert!(!screen.contains("log detail 09"), "{screen}");
+        let hit = harness.app.conversation.find_body(
+            "log detail 09",
+            70,
+            super::conversation::ToolCardVisibility::Collapsed,
+        );
+        assert_eq!(hit.len(), 1);
+        let rect = harness.app.layout.folded_users[0].0;
+        click(&mut harness, rect.x + 3, rect.y);
+        assert_eq!(
+            harness
+                .app
+                .layout
+                .viewer
+                .as_mut()
+                .unwrap()
+                .on_key(KeyCode::Char('c')),
+            ViewerEvent::Copied(body.clone())
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

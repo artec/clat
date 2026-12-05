@@ -326,6 +326,7 @@ impl App {
             self.refresh_shared_settings();
         } else {
             self.layout.pointer = None;
+            self.layout.paste_click = None;
             self.layout.pressed_content = None;
         }
     }
@@ -1458,7 +1459,7 @@ impl App {
             self.selection = None;
             if kind == SelectionKind::Input {
                 let index = self.input.char_index_at(self.input_text_width(), row, col);
-                self.input.set_cursor(index);
+                self.click_paste_chip(index);
             } else if kind == SelectionKind::Conversation
                 && let Some(raw_row) = self.unclamped_conversation_row(x, y)
             {

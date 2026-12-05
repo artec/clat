@@ -320,3 +320,131 @@ fn fixture_waits_for_a_delayed_complete_request_on_a_nonblocking_accepted_socket
     );
     worker.join().unwrap();
 }
+
+fn resume_server(
+    body: &'static [u8],
+    cut: usize,
+) -> (
+    url::Url,
+    std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
+) {
+    use std::io::{Read, Write};
+    let ranges = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = ranges.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            listener.set_nonblocking(true).unwrap();
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                Err(_) => return,
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                if stream.read_exact(&mut byte).is_err() {
+                    return;
+                }
+                request.push(byte[0]);
+            }
+            let headers = String::from_utf8_lossy(&request);
+            let range = headers.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("range")
+                    .then(|| value.trim().to_owned())
+            });
+            recorded.lock().unwrap().push(range.clone());
+            let (status, content_length, extra, payload) = if let Some(range) = &range {
+                assert_eq!(range, &format!("bytes={cut}-"));
+                (
+                    206,
+                    body.len() - cut,
+                    format!(
+                        "Content-Range: bytes {cut}-{}/{}\r\n",
+                        body.len() - 1,
+                        body.len()
+                    ),
+                    &body[cut..],
+                )
+            } else {
+                (200, body.len(), String::new(), &body[..cut])
+            };
+            let head = format!(
+                "HTTP/1.1 {status} Fixture\r\nContent-Length: {content_length}\r\nConnection: close\r\n{extra}\r\n",
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(payload);
+        }
+    });
+    (format!("http://{address}/package").parse().unwrap(), ranges)
+}
+
+#[test]
+fn interrupted_package_download_continues_from_bytes_already_received() {
+    let app = app();
+    let updater = app
+        .updater_builder()
+        .target("test-target")
+        .executable_path("fixture/app")
+        .build()
+        .unwrap();
+    let update = updater.restore_update(metadata("2.0.0")).unwrap().unwrap();
+    let cut = 16;
+    let (url, ranges) = resume_server(PACKAGE, cut);
+    let dir = std::env::temp_dir().join(format!(
+        "clat-desktop-resume-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let partial = dir.join("package.partial");
+    let mut attempt = update.clone();
+    attempt.download_url = url;
+    attempt.no_proxy = true;
+    attempt.timeout = Some(std::time::Duration::from_secs(5));
+    let error = tauri::async_runtime::block_on(crate::update::transfer::download_resumed(
+        &attempt,
+        &partial,
+        |_, _| {},
+    ))
+    .unwrap_err();
+    assert!(
+        error.contains("early") || error.contains("closed") || error.contains("error"),
+        "{error}"
+    );
+    let saved = std::fs::read(&partial).unwrap();
+    assert_eq!(saved, &PACKAGE[..cut]);
+    let mut progress = Vec::new();
+    let bytes = tauri::async_runtime::block_on(crate::update::transfer::download_resumed(
+        &attempt,
+        &partial,
+        |received, total| progress.push((received, total)),
+    ))
+    .unwrap();
+    attempt.verify(&bytes).unwrap();
+    assert_eq!(bytes, PACKAGE);
+    let expected = format!("bytes={cut}-");
+    assert_eq!(
+        ranges.lock().unwrap()[1].as_deref(),
+        Some(expected.as_str())
+    );
+    assert!(progress.iter().all(|(received, _)| *received >= cut as u64));
+    assert_eq!(
+        progress.last().map(|item| item.0),
+        Some(PACKAGE.len() as u64)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -105,6 +105,11 @@ pub mod session {
 
 pub mod upgrade {
     pub use crate::upgrade::discovery;
+    pub use crate::upgrade::resume::{
+        ResumeAction, accept_chunk, classify_resume, desktop_partial_dir, existing_prefix,
+        incoming_path, keep_longer_prefix, partial_path, replace_file, resume_total,
+        retain_partial,
+    };
     pub use crate::upgrade::{UpgradeOutcome, UpgradeProgress, upgrade_with_progress};
 }
 

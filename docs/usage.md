@@ -238,7 +238,10 @@ Restart running CLAT processes to use the new version.
 
 `--check` stops after discovery and prints the install command. An up-to-date
 installation gets its own confirmation. Failure prints an error and no upgrade
-success line. Output uses ordinary newline-separated text, so redirected logs
+success line. An interrupted download keeps the bytes already received for that
+same release asset. The next `clat upgrade` continues from there. A different
+release starts over. Signature and checksum verification still run only after
+the asset is complete. Output uses ordinary newline-separated text, so redirected logs
 contain no spinner control codes. This command updates the CLI executable;
 Desktop retains its independent updater. The TUI uses the same automatic-check
 preference, schedule and signed release index as Desktop. When the index
@@ -500,12 +503,18 @@ line/paragraph separators) to ordinary line breaks, so pasted paragraphs and
 blank lines stay separate rows in the draft and in the submitted message. A
 paste never submits: embedded newlines edit the draft only — press `Enter`
 yourself to send. Longer pastes (at least 8 lines or 600 characters) collapse
-into an inline `[Pasted #N · M lines]` chip so the composer stays compact;
-chips delete atomically, expand in place with `Alt+X` (or by pasting the same
-content again), undo/redo cleanly, and expand back to the original full text on
-submission or copy. Selecting part of a folded chip copies or cuts the whole
+into an inline `[Pasted #N · M lines]` chip so the composer stays compact.
+With the cursor at the chip, the TUI shows a short preview. Expand it in place
+with `Alt+X`, by double-clicking the chip, or by pasting the same content again.
+Chips delete atomically, support undo/redo, and expand to the original full
+text on submission or copy. Selecting part of a folded chip copies or cuts the whole
 paste. Typing inside its label inserts text after the chip. Browsing input
 history and returning to the draft restores its folded pastes.
+
+Long user messages show their first and last few lines in the conversation,
+including when reopening an older session. Click **View full text** to read
+the complete message in a scrollable viewer, then press `c` to copy it.
+Conversation search also covers folded text.
 
 Typing `@` followed by a path fragment (without a space) opens an inline fuzzy
 file picker backed by the project file browser, supporting subsequence matches,

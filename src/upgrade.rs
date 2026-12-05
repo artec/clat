@@ -2,6 +2,7 @@
 //!
 //! 流程：验证 CDN 更新清单 → 比较版本 → 下载匹配
 //! 当前平台的资产 → 写入同目录临时文件 → 原子 rename 覆盖自身。
+//! 下载中断时按发布地址保留已收到的字节，下次从断点继续。
 //! Unix 上覆盖正在运行的二进制是安全的（inode 替换，旧进程继续
 //! 使用旧映像）；Windows 先把旧文件改名 `.old` 再放入新文件。
 //!
@@ -19,6 +20,7 @@ pub mod discovery;
 mod download;
 mod manifest;
 mod progress;
+pub mod resume;
 pub use progress::{UpgradeProgress, upgrade, upgrade_with_progress};
 
 const RELEASE_PUBLIC_KEY_FILE: &str = include_str!("../release/minisign.pub");
@@ -322,6 +324,7 @@ fn verify_executable_file(path: &Path) -> Result<(), String> {
 
 /// FP-07：流式下载到文件 + 增量 SHA-256（64KiB 块 + 累计字节帽）。
 /// 返回小写 hex 摘要；超帽 → 错误（调用方清理半成品）。
+#[cfg(test)]
 fn stream_body_to_file(
     mut body: impl Read,
     file: &mut fs::File,

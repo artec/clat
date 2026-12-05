@@ -149,8 +149,8 @@ impl<T: Clone> State<T> {
         self.received = 0;
         self.total = None;
     }
-    pub fn progress(&mut self, chunk: usize, total: Option<u64>) {
-        self.received = self.received.saturating_add(chunk as u64);
+    pub fn set_received(&mut self, received: u64, total: Option<u64>) {
+        self.received = received;
         self.total = total;
         if self.received > 512 * 1024 * 1024 || total.is_some_and(|n| n > 512 * 1024 * 1024) {
             self.limit_hit = true;
@@ -245,11 +245,21 @@ mod tests {
         assert!(s.allow_exit(true));
     }
     #[test]
+    fn resume_progress_replaces_the_received_size() {
+        let mut state = State::new(false);
+        state.checked(Some("N+1"), Some("2.0.0".into()));
+        let _rx = state.begin(Phase::Downloading).unwrap();
+        state.set_received(40, Some(100));
+        state.set_received(55, Some(100));
+        assert_eq!(state.received, 55);
+        assert_eq!(state.total, Some(100));
+    }
+    #[test]
     fn oversized_download_requests_cancel_and_never_becomes_installable() {
         let mut s = State::new(false);
         s.checked(Some("N+1"), Some("2.0.0".into()));
         let rx = s.begin(Phase::Downloading).unwrap();
-        s.progress(12, Some(512 * 1024 * 1024 + 1));
+        s.set_received(12, Some(512 * 1024 * 1024 + 1));
         assert!(*rx.borrow());
         assert!(s.downloaded(vec![1]).is_err());
         assert!(s.bytes.is_none());

@@ -554,11 +554,19 @@ cancelling the wait restores editing. Checking and downloading can also be cance
 Once native installation begins, it cannot be cancelled or interrupted by quitting
 the desktop app. An operation in progress excludes repeated update requests.
 
-Download or verification failures allow another download. If native installation
+Download or verification failures allow another download. An interrupted or
+cancelled download keeps the bytes already received for that same announced
+package, including when a proxy change drops the connection. The next download
+continues from those bytes. A different announced version starts over. A server
+that ignores a range request, or rejects the saved prefix, downloads that
+package from the start once. Signature verification still happens only after
+the package is complete. If native installation
 returns an error before handing off to the Windows installer, the same verified
-package remains available for retry during this desktop session. A restart requires
-downloading it again. The panel also links to the official GitHub installer for
-manual recovery. After a Windows installer takes over, its own result UI reports
+package remains available for retry during this desktop session. Restarting the
+app drops that verified copy, so installation after a restart downloads the
+finished package again. An unfinished download is kept and continued. The panel
+also links to the official GitHub installer for manual recovery. After a Windows
+installer takes over, its own result UI reports
 any later installation failure; reopen CLAT or use the installer to retry.
 Neither failure recovery nor cancellation stops the shared Host or clears its data.
 
