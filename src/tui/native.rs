@@ -34,6 +34,10 @@ fn image_message_label(text: &str, blocks: &[crate::message::ContentBlock]) -> S
 }
 
 pub(super) enum NativeEvent {
+    Subagents(
+        super::workbench::SubagentRequest,
+        super::workbench::SubagentReply,
+    ),
     WorkflowDetails(u64, u64, String, Result<Value, String>),
     PlanReviewDetails(u64, u64, String, String, Result<Value, String>),
     PlanReviewAction(u64, u64, String, String, Result<Value, String>),
@@ -664,6 +668,7 @@ impl App {
             NativeEvent::WorkflowDetails(epoch, selection, request, result) => {
                 self.workbench_workflow_reply(epoch, selection, &request, result);
             }
+            NativeEvent::Subagents(scope, result) => self.receive_subagent_reply(scope, result),
             NativeEvent::Allowance(epoch, selection, request, route, result) => {
                 self.workbench_allowance_reply(epoch, selection, &request, &route, result);
             }

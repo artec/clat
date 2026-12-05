@@ -29,6 +29,11 @@ impl Chord {
             ..
         } = event;
         match code {
+            // Legacy terminal byte 0x1c is Ctrl+\, decoded by Crossterm
+            // as Ctrl+4. Enhanced keyboard reports can carry '\' directly.
+            KeyCode::Char('4') if modifiers == KeyModifiers::CONTROL => {
+                code = KeyCode::Char('\\');
+            }
             KeyCode::BackTab => {
                 code = KeyCode::Tab;
                 modifiers.insert(KeyModifiers::SHIFT);
@@ -63,7 +68,9 @@ impl Chord {
             "tab" => KeyCode::Tab,
             "esc" => KeyCode::Esc,
             "enter" => KeyCode::Enter,
-            _ if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() => {
+            _ if name.len() == 1
+                && (name.as_bytes()[0].is_ascii_alphanumeric() || name == "\\") =>
+            {
                 KeyCode::Char(name.as_bytes()[0] as char)
             }
             _ => {
@@ -151,6 +158,8 @@ actions! {
     QuestionLayout, "question.layout", "tui.shortcuts_approval_layout", Question, false => [Chord::ctrl('f')];
     Palette, "palette.toggle", "tui.shortcut_palette", Global, true => [Chord::ctrl('p')];
     Workbench, "workbench.toggle", "tui.workbench", Conversation, true => [Chord::function(6)];
+    DockToggle, "workbench.dock.toggle", "tui.dock_toggle", Conversation, true => [Chord::ctrl('b')];
+    DockFocus, "workbench.dock.focus", "tui.dock_focus", Conversation, true => [Chord::ctrl('\\')];
     Editor, "composer.editor", "tui.shortcut_editor", Conversation, true => [Chord::alt('e')];
     Suggestion, "composer.suggest", "tui.shortcut_suggest", Conversation, true => [Chord::ctrl('g'), Chord::alt('s')];
     QueueAdd, "queue.add", "tui.shortcut_queue", Conversation, true => [Chord::ctrl('q')];

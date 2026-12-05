@@ -35,28 +35,8 @@ impl App {
                     ("Tab", "tui.shortcuts_tab"),
                 ]),
             ),
-            (
-                TABS[3],
-                hints(&[
-                    OPEN,
-                    SELECT,
-                    BACK,
-                    PAGE,
-                    CLOSE,
-                    ("Tab", "tui.shortcuts_tab"),
-                ]),
-            ),
-            (
-                TABS[4],
-                hints(&[
-                    OPEN,
-                    SELECT,
-                    BACK,
-                    PAGE,
-                    CLOSE,
-                    ("Tab", "tui.shortcuts_tab"),
-                ]),
-            ),
+            (TABS[3], detail_reference()),
+            (TABS[4], detail_reference()),
             (
                 TABS[5],
                 hints(&[
@@ -77,6 +57,19 @@ impl App {
                     BACK,
                     ("Shift+Enter", "tui.key_newline"),
                     CLOSE,
+                    ("Tab", "tui.shortcuts_tab"),
+                ]),
+            ),
+            (
+                TABS[7],
+                hints(&[
+                    OPEN,
+                    SELECT,
+                    BACK,
+                    PAGE,
+                    ("Alt+V", "tui.shortcuts_open"),
+                    ("r", "tui.shortcuts_retry"),
+                    ("d", "tui.subagent_stop"),
                     ("Tab", "tui.shortcuts_tab"),
                 ]),
             ),
@@ -101,10 +94,34 @@ impl App {
             View::Git => workbench.git.shortcut_hints(),
             View::Operations => workbench.operations.shortcut_hints(),
             View::Rewind => workbench.rewind.shortcut_hints(),
+            View::Subagents => hints(&[
+                OPEN,
+                SELECT,
+                ("r", "tui.shortcuts_retry"),
+                ("d", "tui.subagent_stop"),
+                CLOSE,
+            ]),
+            View::SubagentDetail => hints(&[
+                PAGE,
+                ("Alt+V", "tui.shortcuts_open"),
+                ("c", "tui.shortcut_copy_block"),
+                BACK,
+            ]),
+            View::SubagentCancel => hints(&[
+                ("←/→", "tui.shortcuts_select"),
+                ("Enter", "common.confirm"),
+                BACK,
+            ]),
         };
         let can_switch = self.dsh.is_none() && workbench.tab_switching_allowed();
         if can_switch {
             items.push(hint("Tab", "tui.shortcuts_tab"));
+        }
+        if self.workbench_docked() {
+            items.extend(crate::tui::shortcuts_bar::action_hints(
+                &self.bindings,
+                crate::tui::keymap::Action::DockFocus,
+            ));
         }
         items
     }
@@ -115,6 +132,17 @@ fn queue_delete_hints() -> Vec<Hint> {
         ("Enter", "tui.shortcuts_remove"),
         ("n", "tui.shortcuts_keep"),
         ("Esc", "tui.shortcuts_back_list"),
+    ])
+}
+
+fn detail_reference() -> Vec<Hint> {
+    hints(&[
+        OPEN,
+        SELECT,
+        BACK,
+        PAGE,
+        CLOSE,
+        ("Tab", "tui.shortcuts_tab"),
     ])
 }
 

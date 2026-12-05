@@ -486,3 +486,26 @@ Gate 2: pass | fail
 Optional checks:
 Sanitized notes:
 ```
+## Windows ConPTY terminal release checklist
+
+Run the release candidate in both Windows Terminal and classic Windows
+Console Host. Record the Windows and terminal versions and the result of each
+check. The Unix PTY suite exercises the binary through a real terminal and the
+items below cover the Windows-specific input and display paths.
+
+1. Verify TrueColor styling in Windows Terminal and readable ASCII fallback
+   symbols in legacy Console Host, including `[c]`, `[+]`, `|`, and `+`.
+2. Compose and commit Chinese with the Windows IME. Backspace through composed
+   text and confirm the cursor and glyphs redraw cleanly.
+3. Paste multiline clipboard text with Ctrl+V and with the terminal's right-click
+   action. Expand a folded paste and check that the original line breaks return.
+4. Use F6 at 120 columns or wider. Drag the divider, double-click to reset it,
+   resize below 120 columns, then widen again. Check the active tab and selection.
+5. Scroll both panes by moving the pointer between them. Continue typing after
+   scrolling the other pane to confirm it did not steal keyboard focus.
+6. Open an inline permission request with long arguments. Scroll through the
+   full review to unlock approval. Also exercise rejecting and editing the reason.
+7. Move focus to a transcript block, open it with Alt+V and use the copy button.
+   Paste the result into a scratch buffer to check the complete text.
+8. Exit to PowerShell and Command Prompt. Confirm the cursor is visible, input
+   works, and the terminal shows its original scrollback.

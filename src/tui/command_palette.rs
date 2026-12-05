@@ -119,6 +119,9 @@ pub(super) enum PaletteAction {
     CycleToolCards,
     ToggleReasoning,
     OpenWorkbench,
+    OpenSubagents,
+    ToggleDock,
+    FocusDock,
     OpenFind,
     CopyLatestReply,
     CopyLatestCode,
@@ -349,7 +352,16 @@ impl App {
     }
 
     fn push_palette_actions(&self, entries: &mut Vec<PaletteEntry>) {
-        for (label_key, keywords, action) in Self::appearance_and_navigation_actions() {
+        for (label_key, keywords, action) in Self::appearance_and_navigation_actions()
+            .into_iter()
+            .chain(Self::workbench_actions())
+        {
+            if (action == PaletteAction::ToggleDock && !self.dock_allowed_for_width())
+                || (action == PaletteAction::FocusDock && !self.workbench_docked())
+                || (action == PaletteAction::OpenSubagents && self.dsh.is_some())
+            {
+                continue;
+            }
             entries.push(PaletteEntry {
                 group: PaletteGroup::Actions,
                 label: self.locale.text(label_key).to_owned(),
@@ -360,7 +372,32 @@ impl App {
         }
     }
 
-    fn appearance_and_navigation_actions() -> [(&'static str, &'static str, PaletteAction); 15] {
+    fn workbench_actions() -> [(&'static str, &'static str, PaletteAction); 4] {
+        [
+            (
+                "tui.palette_action_workbench",
+                "workbench git queue turns f6",
+                PaletteAction::OpenWorkbench,
+            ),
+            (
+                "tui.workbench_subagents",
+                "subagents workers delegate /sub",
+                PaletteAction::OpenSubagents,
+            ),
+            (
+                "tui.dock_toggle",
+                "dock sidebar workbench pane",
+                PaletteAction::ToggleDock,
+            ),
+            (
+                "tui.dock_focus",
+                "focus dock sidebar pane",
+                PaletteAction::FocusDock,
+            ),
+        ]
+    }
+
+    fn appearance_and_navigation_actions() -> [(&'static str, &'static str, PaletteAction); 14] {
         [
             (
                 "tui.palette_action_timeline_toggle",
@@ -401,11 +438,6 @@ impl App {
                 "tui.palette_action_toggle_think",
                 "think reasoning ctrl+r",
                 PaletteAction::ToggleReasoning,
-            ),
-            (
-                "tui.palette_action_workbench",
-                "workbench git queue turns f6",
-                PaletteAction::OpenWorkbench,
             ),
             (
                 "tui.palette_action_find",
@@ -652,9 +684,10 @@ impl App {
                     UiMessage::new("tui.reasoning_closed")
                 });
             }
-            PaletteAction::OpenWorkbench => {
-                self.select_workbench_tab(0);
-            }
+            PaletteAction::OpenWorkbench => self.open_or_focus_workbench(),
+            PaletteAction::OpenSubagents => self.select_workbench_tab(7),
+            PaletteAction::ToggleDock => self.toggle_dock(),
+            PaletteAction::FocusDock => self.toggle_dock_focus(),
             PaletteAction::OpenFind => {
                 self.discovery.picker = None;
                 self.discovery.find = Some(conversation_find::ConversationFind::default());

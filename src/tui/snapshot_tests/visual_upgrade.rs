@@ -516,7 +516,6 @@ fn workbench_tabs_switch_by_tab_key_and_mouse_click_preserving_dsh_restriction()
     let mut local = Harness::trusted("appearance-tabs", 120, 36);
     local.key(KeyCode::F(6));
     local.draw();
-    assert_eq!(local.app.layout.tabs.len(), 7);
     local.key(KeyCode::Tab);
     local.draw();
     let active = |h: &Harness, i: usize| {
@@ -530,9 +529,21 @@ fn workbench_tabs_switch_by_tab_key_and_mouse_click_preserving_dsh_restriction()
     click(&mut local, git);
     local.draw();
     assert!(active(&local, 4));
+    let agents = local
+        .app
+        .layout
+        .tabs
+        .iter()
+        .find(|(_, index)| *index == 7)
+        .unwrap()
+        .0;
+    click(&mut local, agents);
+    local.draw();
+    assert!(active(&local, 7));
     let mut dsh = harness_dsh("appearance-dsh-tabs", 100, 30);
     dsh.key(KeyCode::F(6));
     dsh.key(KeyCode::Tab);
+    dsh.key(KeyCode::Char('8'));
     dsh.draw();
     assert_eq!(dsh.app.layout.tabs.len(), 1);
     assert!(active(&dsh, 0));

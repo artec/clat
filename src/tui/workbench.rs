@@ -4,6 +4,8 @@ mod git;
 mod operations;
 pub(in crate::tui) mod rewind;
 mod shortcuts;
+mod subagents;
+pub(super) use subagents::{SubagentReply, SubagentRequest};
 mod tabs;
 mod workflow;
 
@@ -27,6 +29,14 @@ pub(super) struct Workbench {
     git: git::GitState,
     operations: operations::OperationsState,
     rewind: rewind::RewindState,
+    subagents: subagents::SubagentState,
+}
+
+#[cfg(all(test, feature = "runtime-tests"))]
+impl Workbench {
+    pub(super) fn selected_row(&self) -> usize {
+        self.selection
+    }
 }
 
 #[cfg(all(test, feature = "runtime-tests"))]
@@ -148,7 +158,7 @@ mod tests {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum View {
     #[default]
     Rounds,
@@ -161,9 +171,65 @@ enum View {
     Git,
     Operations,
     Rewind,
+    Subagents,
+    SubagentDetail,
+    SubagentCancel,
 }
 
 impl App {
+    pub(super) fn click_workbench(&mut self, point: ratatui::layout::Position) {
+        if let Some((_, index)) = self
+            .layout
+            .tabs
+            .iter()
+            .find(|(rect, _)| rect.contains(point))
+        {
+            self.select_workbench_tab(*index);
+            return;
+        }
+        let body = self.layout.workbench_rows;
+        if !body.contains(point) {
+            return;
+        }
+        let Some(view) = self.workbench.as_mut() else {
+            return;
+        };
+        let visible = usize::from(body.height);
+        let clicked = usize::from(point.y - body.y);
+        match view.view {
+            View::Git => view.git.click_row(visible, clicked),
+            View::Operations => view.operations.click_row(visible, clicked),
+            _ => {
+                let Some(count) = view.list_count() else {
+                    return;
+                };
+                if let Some(index) = clicked_row(view.selection, count, visible, clicked) {
+                    view.selection = index;
+                }
+            }
+        }
+    }
+
+    pub(super) fn scroll_workbench(&mut self, delta: isize) {
+        let Some(view) = self.workbench.as_mut() else {
+            return;
+        };
+        let count = match view.view {
+            View::QueueDetail | View::WorkflowDetail | View::Allowance | View::SubagentDetail => {
+                view.offset
+                    .set(view.offset.get().saturating_add_signed(delta));
+                return;
+            }
+            View::Git => return view.git.scroll(delta),
+            View::Operations => return view.operations.scroll(delta),
+            _ => match view.list_count() {
+                Some(count) => count,
+                None => return,
+            },
+        };
+        view.selection = scroll_row(view.selection, count, delta);
+    }
+
     pub(super) fn allowance_route(&self) -> String {
         format!(
             "{}\n{}\n{}\n{}",
@@ -331,195 +397,175 @@ impl App {
 
     pub(super) fn handle_workbench_key(&mut self, key: KeyEvent) -> bool {
         let toggle = self.bindings.matches(keymap::Action::Workbench, key);
-        if self.workbench.is_none() {
-            if !toggle {
-                return false;
+        if !self.workbench_has_key_focus() {
+            if toggle {
+                self.open_or_focus_workbench();
             }
-            self.select_workbench_tab(0);
+            return toggle;
+        }
+        if self.workbench_tab_key(key) || self.handle_subagents_key(key) {
             return true;
         }
-        if self.workbench_tab_key(key) {
-            return true;
+        match self.workbench.as_ref().expect("focused workbench").view {
+            View::Git => self.handle_workbench_git_key(key),
+            View::Operations => self.handle_workbench_operations_key(key),
+            View::Rewind => self.handle_rewind_key(key),
+            View::QueueDetail | View::QueueDelete => self.workbench_queue_detail_key(key.code),
+            View::WorkflowDetail => self.workbench_workflow_detail_key(key.code),
+            _ => self.workbench_list_key(key.code, toggle),
         }
-        if self
-            .workbench
-            .as_ref()
-            .is_some_and(|view| matches!(view.view, View::Git))
-        {
-            self.handle_workbench_git_key(key);
-            return true;
-        }
-        if self
-            .workbench
-            .as_ref()
-            .is_some_and(|view| matches!(view.view, View::Operations))
-        {
-            self.handle_workbench_operations_key(key);
-            return true;
-        }
-        if self
-            .workbench
-            .as_ref()
-            .is_some_and(|view| matches!(view.view, View::Rewind))
-        {
-            self.handle_rewind_key(key);
-            return true;
-        }
-        let visible_rows = self.conversation_visible_rows();
+        true
+    }
 
-        let Some(view) = self.workbench.as_mut() else {
-            return false;
-        };
-        match (view.view, key.code) {
-            (View::Rounds | View::Queue | View::Allowance | View::Workflow, _) if toggle => {
-                self.workbench = None;
-            }
-            (View::Rounds | View::Queue | View::Allowance | View::Workflow, KeyCode::Esc) => {
-                self.workbench = None
-            }
-            (View::WorkflowDetail, KeyCode::Esc) => {
-                view.view = View::Workflow;
-                view.offset.set(0);
-            }
-            (View::QueueDetail | View::QueueDelete, KeyCode::Esc) => {
-                view.view = View::Queue;
-                view.offset.set(0);
-            }
-            (View::Rounds | View::Queue, KeyCode::Up) => {
-                view.selection = view.selection.saturating_sub(1);
-            }
-            (View::Rounds, KeyCode::Down) => {
-                view.selection = (view.selection + 1).min(view.rounds.len().saturating_sub(1));
-            }
-            (View::Queue, KeyCode::Down) => {
-                view.selection = (view.selection + 1).min(view.queue.len().saturating_sub(1));
-            }
-            (View::Rounds, KeyCode::Enter) => {
-                if let Some(identity) = view.rounds.get(view.selection).map(|round| round.identity)
-                {
-                    let width = conversation_wrap_width(self.conversation_area);
-                    self.conversation.ensure_rendered(width);
-                    let total = self.conversation.total_lines(self.card_visibility);
-                    if let Some(row) = self
-                        .conversation
-                        .row_for_anchor((identity, 0), self.card_visibility)
-                    {
-                        self.pinned_question = None;
-                        self.conversation_scroll_from_bottom =
-                            total.saturating_sub(visible_rows).saturating_sub(row);
-                    }
-                    self.workbench = None;
-                }
-            }
+    fn workbench_list_key(&mut self, key: KeyCode, toggle: bool) {
+        if toggle || key == KeyCode::Esc {
+            self.dismiss_workbench();
+            return;
+        }
+        let view = self.workbench.as_mut().expect("workbench");
+        match (view.view, key) {
+            (View::Rounds, KeyCode::Enter) => self.jump_to_workbench_round(),
             (View::Queue, KeyCode::Enter) if !view.queue.is_empty() => {
                 view.view = View::QueueDetail;
                 view.offset.set(0);
                 view.queue_remove_selected = false;
+            }
+            (View::Workflow, KeyCode::Enter) if !view.workflow_entries.is_empty() => {
+                view.view = View::WorkflowDetail;
+                view.offset.set(0);
+            }
+            (_, KeyCode::Up) => self.scroll_workbench(-1),
+            (_, KeyCode::Down) => self.scroll_workbench(1),
+            _ => {}
+        }
+    }
+
+    fn jump_to_workbench_round(&mut self) {
+        let Some(identity) = self
+            .workbench
+            .as_ref()
+            .and_then(|view| view.rounds.get(view.selection).map(|round| round.identity))
+        else {
+            return;
+        };
+        let width = conversation_wrap_width(self.conversation_area);
+        let visible = self.conversation_visible_rows();
+        self.conversation.ensure_rendered(width);
+        let total = self.conversation.total_lines(self.card_visibility);
+        if let Some(row) = self
+            .conversation
+            .row_for_anchor((identity, 0), self.card_visibility)
+        {
+            self.pinned_question = None;
+            self.conversation_scroll_from_bottom =
+                total.saturating_sub(visible).saturating_sub(row);
+        }
+        if self.workbench_docked() {
+            self.toggle_dock_focus();
+        } else {
+            self.dismiss_workbench();
+        }
+    }
+
+    fn workbench_queue_detail_key(&mut self, key: KeyCode) {
+        let view = self.workbench.as_mut().expect("workbench");
+        match (view.view, key) {
+            (_, KeyCode::Esc) => {
+                view.view = View::Queue;
+                view.offset.set(0);
             }
             (View::QueueDetail, KeyCode::Left) => view.queue_remove_selected = false,
             (View::QueueDetail, KeyCode::Right) => view.queue_remove_selected = true,
             (View::QueueDetail, KeyCode::Enter) if view.queue_remove_selected => {
                 view.view = View::QueueDelete;
             }
-            (View::QueueDetail, KeyCode::Enter) | (View::QueueDelete, KeyCode::Enter) => {
-                let recall = matches!(view.view, View::QueueDetail);
+            (View::QueueDetail, KeyCode::Enter | KeyCode::Char('r' | 'R'))
+            | (View::QueueDelete, KeyCode::Enter | KeyCode::Char('y' | 'Y')) => {
+                let recall = view.view == View::QueueDetail;
                 if let Some(item) = view.queue.get(view.selection).cloned() {
-                    self.workbench = None;
+                    self.clear_workbench_on_session_boundary();
                     self.select_next_turn(&item, recall);
                 }
-            }
-            (View::QueueDetail, KeyCode::Up) => {
-                view.offset.set(view.offset.get().saturating_sub(1))
-            }
-            (View::QueueDetail, KeyCode::Down) => {
-                view.offset.set(view.offset.get().saturating_add(1))
-            }
-            (View::QueueDetail, KeyCode::PageUp) => {
-                view.offset.set(view.offset.get().saturating_sub(10))
-            }
-            (View::QueueDetail, KeyCode::PageDown) => {
-                view.offset.set(view.offset.get().saturating_add(10))
-            }
-            (View::Allowance, KeyCode::Up) => view.offset.set(view.offset.get().saturating_sub(1)),
-            (View::Allowance, KeyCode::Down) => {
-                view.offset.set(view.offset.get().saturating_add(1))
-            }
-            (View::Workflow, KeyCode::Up) => view.selection = view.selection.saturating_sub(1),
-            (View::Workflow, KeyCode::Down) => {
-                view.selection =
-                    (view.selection + 1).min(view.workflow_entries.len().saturating_sub(1))
-            }
-            (View::Workflow, KeyCode::Enter) if !view.workflow_entries.is_empty() => {
-                view.view = View::WorkflowDetail;
-                view.offset.set(0);
-            }
-            (View::WorkflowDetail, KeyCode::Up) => {
-                view.offset.set(view.offset.get().saturating_sub(1))
-            }
-            (View::WorkflowDetail, KeyCode::Down) => {
-                view.offset.set(view.offset.get().saturating_add(1))
-            }
-            (View::WorkflowDetail, KeyCode::PageUp) => {
-                view.offset.set(view.offset.get().saturating_sub(10))
-            }
-            (View::WorkflowDetail, KeyCode::PageDown) => {
-                view.offset.set(view.offset.get().saturating_add(10))
             }
             (View::QueueDetail, KeyCode::Char('d' | 'D')) => view.view = View::QueueDelete,
-            (View::QueueDetail, KeyCode::Char('r' | 'R'))
-            | (View::QueueDelete, KeyCode::Char('y' | 'Y')) => {
-                let recall = matches!(view.view, View::QueueDetail);
-                if let Some(item) = view.queue.get(view.selection).cloned() {
-                    self.select_next_turn(&item, recall);
-                    self.workbench = None;
-                }
-            }
             (View::QueueDelete, KeyCode::Char('n' | 'N')) => view.view = View::QueueDetail,
+            (View::QueueDetail, _) => scroll_workbench_detail(&view.offset, key),
             _ => {}
         }
-        true
     }
 
-    pub(super) fn draw_workbench(&mut self, frame: &mut Frame, area: Rect) {
+    fn workbench_workflow_detail_key(&mut self, key: KeyCode) {
+        let view = self.workbench.as_mut().expect("workbench");
+        if key == KeyCode::Esc {
+            view.view = View::Workflow;
+            view.offset.set(0);
+        } else {
+            scroll_workbench_detail(&view.offset, key);
+        }
+    }
+
+    pub(super) fn draw_workbench_in(&mut self, frame: &mut Frame, area: Rect, docked: bool) {
         let Some(view) = &self.workbench else { return };
-        let confirming = matches!(view.view, View::QueueDelete);
+        let confirming = matches!(view.view, View::QueueDelete | View::SubagentCancel);
+        let subagent_confirmation = view.view == View::SubagentCancel;
         let size = if confirming {
             DialogSize::Small
         } else {
             DialogSize::Detail
         };
-        let visible = usize::from(
-            size.layout(area, usize::from(!confirming), usize::MAX, 1)
-                .body
-                .height,
-        );
-        let (title, mut rows) = match view.view {
-            View::Rounds => {
-                let first = view.selection.saturating_add(1).saturating_sub(visible);
-                let rows = view
-                    .rounds
-                    .iter()
-                    .enumerate()
-                    .skip(first)
-                    .take(visible)
-                    .map(|(index, round)| {
-                        let question = round.question.replace('\n', " ");
-                        let answer = round.answer.replace('\n', " ");
-                        let label = round.turn.map(|turn| turn.to_string()).unwrap_or_else(|| {
-                            self.locale.text("tui.workbench_live_turn").to_owned()
-                        });
-                        popup::selectable_line(
-                            vec![
-                                Span::styled(format!(" {label} · "), theme::current().dim()),
-                                Span::raw(question),
-                                Span::styled(format!("  {answer}"), theme::current().muted()),
-                            ],
-                            index == view.selection,
-                        )
-                    })
-                    .collect();
-                (self.locale.text("tui.workbench_rounds"), rows)
+        let head = if confirming {
+            0
+        } else if docked && self.dsh.is_none() {
+            2
+        } else {
+            1
+        };
+        let sections = |rows| {
+            if docked {
+                popup::dialog_sections(area, head, rows, 1)
+            } else {
+                size.layout(area, head, rows, 1)
             }
+        };
+        let capacity = sections(usize::MAX).body;
+        let (title, mut rows) = self.workbench_rows(view, capacity);
+        if rows.is_empty() {
+            rows.push(Line::styled(
+                self.locale.text("tui.workbench_empty"),
+                theme::style(theme::Role::Dim),
+            ));
+        }
+        let layout = sections(rows.len());
+        self.layout.workbench_rows = layout.body;
+        if docked {
+            self.paint_dock_panel(frame, layout.outer, title, confirming);
+        } else {
+            self.layout.modal(layout.outer);
+            paint_dialog(frame, layout.outer, title, confirming);
+        }
+        if !layout.head.is_empty() {
+            self.paint_workbench_tabs(frame, layout.head);
+        }
+        popup::hover_selectable(&mut rows, layout.body, &self.layout);
+        frame.render_widget(Paragraph::new(rows), layout.body);
+        let key = if subagent_confirmation {
+            "tui.subagent_confirm_keys"
+        } else if confirming {
+            "tui.queue_confirm_remove"
+        } else {
+            "tui.workbench_tab_footer"
+        };
+        frame.render_widget(popup::shortcut_footer(self.locale.text(key)), layout.footer);
+    }
+
+    fn workbench_rows(&self, view: &Workbench, body: Rect) -> (&'static str, Vec<Line<'static>>) {
+        let visible = usize::from(body.height);
+        let width = usize::from(body.width).max(1);
+        match view.view {
+            View::Rounds => (
+                self.locale.text("tui.workbench_rounds"),
+                self.workbench_round_lines(view, visible),
+            ),
             View::Queue => {
                 let first = view.selection.saturating_add(1).saturating_sub(visible);
                 let rows = view
@@ -540,7 +586,7 @@ impl App {
             }
             View::QueueDetail | View::QueueDelete => (
                 self.locale.text("tui.workbench_queue"),
-                self.queue_detail_lines(view, size.inner_width(area), visible),
+                self.queue_detail_lines(view, width, visible),
             ),
             View::Allowance => {
                 let lines = self.allowance_lines(view);
@@ -552,42 +598,51 @@ impl App {
             }
             View::Workflow | View::WorkflowDetail => (
                 self.locale.text("tui.workbench_workflow"),
-                self.workflow_lines(view, area, visible),
+                self.workflow_lines(view, width, visible),
             ),
             View::Git => (
                 self.locale.text("tui.workbench_git"),
-                self.git_lines(view, area, visible),
+                self.git_lines(view, width, visible),
             ),
             View::Operations => (
                 self.locale.text("tui.workbench_operations"),
-                self.operations_lines(view, area, visible),
+                self.operations_lines(view, width, visible),
             ),
             View::Rewind => (
                 self.locale.text("tui.rewind_title"),
-                self.rewind_lines(view, area, visible),
+                self.rewind_lines(view, body, visible),
             ),
-        };
-        if rows.is_empty() {
-            rows.push(Line::styled(
-                self.locale.text("tui.workbench_empty"),
-                theme::style(theme::Role::Dim),
-            ));
+            View::Subagents | View::SubagentDetail | View::SubagentCancel => (
+                self.locale.text("tui.workbench_subagents"),
+                self.subagent_lines(view, width, visible),
+            ),
         }
-        let layout = size.layout(area, usize::from(!confirming), rows.len(), 1);
-        self.layout.modal(layout.outer);
-        paint_dialog(frame, layout.outer, title, confirming);
-        if !layout.head.is_empty() {
-            let tabs = self.workbench_tab_bar(layout.head);
-            frame.render_widget(tabs, layout.head);
-        }
-        popup::hover_selectable(&mut rows, layout.body, &self.layout);
-        frame.render_widget(Paragraph::new(rows), layout.body);
-        let key = if confirming {
-            "tui.queue_confirm_remove"
-        } else {
-            "tui.workbench_tab_footer"
-        };
-        frame.render_widget(popup::shortcut_footer(self.locale.text(key)), layout.footer);
+    }
+
+    fn workbench_round_lines(&self, view: &Workbench, visible: usize) -> Vec<Line<'static>> {
+        let first = view.selection.saturating_add(1).saturating_sub(visible);
+        view.rounds
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(visible)
+            .map(|(index, round)| {
+                let question = round.question.replace('\n', " ");
+                let answer = round.answer.replace('\n', " ");
+                let label = round
+                    .turn
+                    .map(|turn| turn.to_string())
+                    .unwrap_or_else(|| self.locale.text("tui.workbench_live_turn").to_owned());
+                popup::selectable_line(
+                    vec![
+                        Span::styled(format!(" {label} · "), theme::current().dim()),
+                        Span::raw(question),
+                        Span::styled(format!("  {answer}"), theme::current().muted()),
+                    ],
+                    index == view.selection,
+                )
+            })
+            .collect()
     }
 
     fn queue_detail_lines(
@@ -631,6 +686,40 @@ impl App {
             rows.push(Line::from(self.locale.text("tui.queue_detail_keys")));
         }
         rows
+    }
+}
+
+fn scroll_workbench_detail(offset: &std::cell::Cell<usize>, key: KeyCode) {
+    let delta = match key {
+        KeyCode::Up => -1,
+        KeyCode::Down => 1,
+        KeyCode::PageUp => -10,
+        KeyCode::PageDown => 10,
+        _ => return,
+    };
+    offset.set(offset.get().saturating_add_signed(delta));
+}
+
+fn scroll_row(selected: usize, count: usize, delta: isize) -> usize {
+    selected
+        .saturating_add_signed(delta)
+        .min(count.saturating_sub(1))
+}
+
+fn clicked_row(selected: usize, count: usize, visible: usize, clicked: usize) -> Option<usize> {
+    let row = selected.saturating_add(1).saturating_sub(visible) + clicked;
+    (row < count).then_some(row)
+}
+
+impl Workbench {
+    fn list_count(&self) -> Option<usize> {
+        match self.view {
+            View::Rounds => Some(self.rounds.len()),
+            View::Queue => Some(self.queue.len()),
+            View::Workflow => Some(self.workflow_entries.len()),
+            View::Subagents => Some(self.subagents.len()),
+            _ => None,
+        }
     }
 }
 

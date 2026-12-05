@@ -284,6 +284,7 @@ struct ResumeSink {
     adapter: ReplayAdapter,
     replay: Vec<ReplayEvent>,
     usage: UsageStats,
+    subagents: crate::subagent::SubagentHistory,
     pushed: u64,
 }
 
@@ -293,6 +294,7 @@ impl ResumeSink {
             adapter: ReplayAdapter::new(),
             replay: Vec::new(),
             usage: UsageStats::default(),
+            subagents: Default::default(),
             pushed: 0,
         }
     }
@@ -305,6 +307,7 @@ impl ResumeSink {
         registry.fold_one(event)?;
         self.adapter.push(event, &mut self.replay);
         self.usage.record(event);
+        self.subagents.record(event);
         self.pushed += 1;
         Ok(())
     }
@@ -1383,11 +1386,13 @@ fn catch_up_replay_with(
             adapter: replay.adapter.clone(),
             replay: Vec::new(),
             usage: replay.usage.clone(),
+            subagents: replay.subagents.clone(),
             pushed: floor,
         };
         let result = read(floor, &mut |event| {
             suffix.adapter.push(event, &mut suffix.replay);
             suffix.usage.record(event);
+            suffix.subagents.record(event);
             suffix.pushed += 1;
             Ok(())
         });
@@ -1396,6 +1401,7 @@ fn catch_up_replay_with(
                 replay.adapter = suffix.adapter;
                 replay.replay.extend(suffix.replay);
                 replay.usage = suffix.usage;
+                replay.subagents = suffix.subagents;
                 replay.pushed = suffix.pushed;
                 return Ok(());
             }

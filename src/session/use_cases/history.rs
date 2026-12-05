@@ -2,6 +2,25 @@
 use super::*;
 
 impl SessionService {
+    pub(crate) fn subagent_history(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<crate::subagent::SubagentRunItemDto>, SessionError> {
+        let (key, committed, replay) = {
+            let guard = self.active.lock().expect("active");
+            let Some(active) = guard.as_ref().filter(|active| &active.key.id == session) else {
+                return Ok(Vec::new());
+            };
+            (
+                active.key.clone(),
+                active.coordinator.committed_seq(),
+                Arc::clone(&active.replay),
+            )
+        };
+        catch_up_replay(&self.backend, &key, committed, &replay)?;
+        Ok(replay.lock().expect("replay").subagents.rows(session))
+    }
+
     /// Read the usage fold without cloning the full conversation for UI polling.
     pub(crate) fn active_usage(&self) -> Result<UsageStats, SessionError> {
         let guard = self.active.lock().expect("active");

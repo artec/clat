@@ -76,6 +76,7 @@ pub(super) fn apply_buffer_edit_key(buffer: &mut InputBuffer, key: KeyEvent) -> 
 impl App {
     pub(super) fn handle_ui_event(&mut self, event: UiEvent) {
         let identity = (self.session_id.clone(), self.native_selection_identity());
+        let was_running = self.running;
         match event {
             UiEvent::RewindCheck {
                 request,
@@ -139,7 +140,9 @@ impl App {
         let changed = identity != (self.session_id.clone(), self.native_selection_identity());
         if changed {
             self.preserve_rewind_draft();
-            self.workbench = None;
+            self.clear_workbench_on_session_boundary();
+        } else if was_running && !self.running {
+            self.schedule_final_subagent_refresh();
         }
         if changed || self.running || self.should_quit {
             self.suggestions.invalidate();
@@ -328,6 +331,7 @@ impl App {
             self.layout.pointer = None;
             self.layout.paste_click = None;
             self.layout.pressed_content = None;
+            self.reset_dock_gesture();
         }
     }
 
@@ -358,7 +362,7 @@ impl App {
             Event::Mouse(mouse)
                 if self.info_dialog.is_none()
                     && self.plugins.dialog.is_none()
-                    && self.workbench.is_none()
+                    && (!self.workbench_is_modal() || self.viewer_active())
                     && !self.command_palette_active() =>
             {
                 self.handle_mouse(mouse)
@@ -372,7 +376,10 @@ impl App {
     pub(super) fn next_repaint_deadline(&self) -> Option<Instant> {
         let now = Instant::now();
         // 到期后仍须唤醒一次，防止截止时刻落在绘制与等待之间。
-        let mut deadline = self.status_until;
+        let mut deadline = [self.status_until, self.subagent_repaint_deadline()]
+            .into_iter()
+            .flatten()
+            .min();
         if let Some(at) = self.acp_deadline() {
             deadline = Some(deadline.map_or(at, |current| current.min(at)));
         }
@@ -441,13 +448,13 @@ impl App {
         {
             return;
         }
-        if self.handle_conversation_find_key(key)
+        if self.handle_dock_key(key)
+            || (self.workbench_has_key_focus() && self.handle_workbench_key(key))
+            || self.handle_conversation_find_key(key)
             || self.handle_command_picker_key(key)
             || self.handle_file_picker_key(key)
+            || self.handle_workbench_key(key)
         {
-            return;
-        }
-        if self.handle_workbench_key(key) {
             return;
         }
         if self.handle_followups_key(key) {
@@ -498,7 +505,8 @@ impl App {
                 self.p1.command_palette = None;
                 return true;
             }
-            if !self.discovery_modal_open() && self.workbench.is_none() && self.loading.is_none() {
+            if !self.discovery_modal_open() && !self.workbench_is_modal() && self.loading.is_none()
+            {
                 self.discovery.picker = None;
                 self.open_command_palette();
                 return true;
@@ -902,6 +910,9 @@ impl App {
         if !self.discovery_modal_open() && self.paste_conversation_find(text) {
             return;
         }
+        if !self.discovery_modal_open() && self.workbench_has_key_focus() {
+            return;
+        }
         // 选择器、问答对话框、信息弹窗与权限选择器没有文本输入目标，
         // 忽略粘贴；/rename 弹框有自己的编辑目标。
         if self.picker.is_none()
@@ -1193,7 +1204,7 @@ impl App {
             return;
         }
         if !self.discovery_modal_open()
-            && self.workbench.is_none()
+            && (!self.workbench_is_modal() || self.viewer_active())
             && self.route_block_mouse(&mouse)
         {
             return;

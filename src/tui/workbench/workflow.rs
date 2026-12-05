@@ -84,7 +84,7 @@ impl App {
     pub(super) fn workflow_lines(
         &self,
         view: &Workbench,
-        area: Rect,
+        width: usize,
         visible: usize,
     ) -> Vec<Line<'static>> {
         if view.workflow_loading {
@@ -98,7 +98,6 @@ impl App {
         }
         if matches!(view.view, View::WorkflowDetail) {
             let entry = &view.workflow_entries[view.selection];
-            let width = DialogSize::Detail.inner_width(area).max(1);
             let lines = wrap_text(&entry.text, width);
             let first = workbench_page_start(&view.offset, lines.len(), visible.max(1));
             return lines

@@ -146,6 +146,9 @@ impl TestModelScript for CancellationSubagentScript {
         request: crate::ModelRequest<'_>,
         events: &mut dyn crate::ModelEventSink,
     ) -> Result<crate::ModelResponse, crate::ModelError> {
+        if is_title_request(request.items) {
+            return Ok(response("delegated work", 1, 1));
+        }
         if request
             .instructions
             .unwrap_or_default()
@@ -167,6 +170,10 @@ impl TestModelScript for CancellationSubagentScript {
                 provider_state: Vec::new(),
                 reasoning: None,
             });
+        }
+        if let Ok(result) = last_tool_result(request.items, "delegate_readonly") {
+            assert_eq!(result.output["results"][0]["stop_reason"], "aborted");
+            return Ok(response("parent continued", 2, 1));
         }
         Ok(crate::ModelResponse {
             text: String::new(),
@@ -724,36 +731,7 @@ fn two_child_delegation_overlaps_and_returns_in_input_order() {
 
 #[test]
 fn parent_cancellation_aborts_and_joins_the_delegated_child() {
-    let (storage_root, project_root) = roots("subagent-parent-cancel");
-    std::fs::create_dir_all(&project_root).unwrap();
-    let script = Arc::new(CancellationSubagentScript {
-        child_entered: AtomicBool::new(false),
-    });
-    let bootstrap = BootstrapApplication::open(Project::new(&project_root), storage_root.clone())
-        .unwrap()
-        .with_permission_modes();
-    let mut application = bootstrap
-        .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin {
-            behavior: TestBehavior::Scripted(script.clone()),
-        }))
-        .unwrap();
-    configure_test_model(&application);
-    application.set_subagents_enabled(true).unwrap();
-    let (completion, receiver) = mpsc::channel();
-    let handle = application
-        .start_run(ApplicationRunRequest {
-            message: crate::message::PendingMessage::text("delegate then cancel"),
-            approver: Arc::new(CountingApprover(Arc::new(AtomicUsize::new(0)))),
-            asker: None,
-            events: Box::new(SharedEvents(Arc::new(Mutex::new(Vec::new())))),
-            completion,
-        })
-        .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !script.child_entered.load(Ordering::Acquire) {
-        assert!(std::time::Instant::now() < deadline, "child never started");
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    let (storage_root, _, application, handle, receiver) = running_child("subagent-parent-cancel");
     handle.cancel();
     handle.join().unwrap();
     assert!(receiver.recv().unwrap().unwrap().cancelled);
@@ -781,4 +759,77 @@ fn parent_cancellation_aborts_and_joins_the_delegated_child() {
         .unwrap();
     assert_eq!(end.data["stopReason"], "aborted");
     crate::test_support::cleanup_tree(storage_root.parent().unwrap());
+}
+
+#[test]
+fn child_cancel_keeps_parent_running_and_recovers_settled_history() {
+    use crate::subagent::SubagentRunStatus;
+    let (storage, project, app, handle, receiver) = running_child("subagent-cancel-only-child");
+    let parent = app.current_session_id().unwrap();
+    let child = app.subagent_list().unwrap().items.remove(0);
+    assert_eq!(child.status, SubagentRunStatus::Running);
+    assert_eq!(child.parent_session_id, parent.as_str());
+    assert!(app.cancel_subagent(&child.session_id).unwrap());
+    handle.join().unwrap();
+    let parent_done = receiver.try_recv().unwrap().unwrap();
+    assert_eq!(parent_done.output, "parent continued");
+    assert!(!parent_done.cancelled);
+    assert!(!app.cancel_subagent(&child.session_id).unwrap());
+    let settled = app.subagent_list().unwrap().items.remove(0);
+    assert_eq!(settled.status, SubagentRunStatus::Cancelled);
+    app.close().unwrap();
+    let mut reopened = BootstrapApplication::open(Project::new(&project), storage.clone())
+        .unwrap()
+        .into_trusted()
+        .unwrap();
+    reopened.switch_session(parent).unwrap();
+    let view = reopened.subagent_list().unwrap();
+    assert_eq!(view.items.len(), 1);
+    assert_eq!(view.items[0].session_id, child.session_id);
+    assert_eq!(view.items[0].status, SubagentRunStatus::Cancelled);
+    assert_eq!(view.items[0].input_tokens, settled.input_tokens);
+    assert_eq!(view.items[0].output_tokens, settled.output_tokens);
+    reopened.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
+}
+
+fn running_child(
+    name: &str,
+) -> (
+    PathBuf,
+    PathBuf,
+    TrustedProjectApplication,
+    RunHandle,
+    mpsc::Receiver<ApplicationRunResult>,
+) {
+    let (storage, project) = roots(name);
+    std::fs::create_dir_all(&project).unwrap();
+    let script = Arc::new(CancellationSubagentScript {
+        child_entered: AtomicBool::new(false),
+    });
+    let mut app = BootstrapApplication::open(Project::new(&project), storage.clone())
+        .unwrap()
+        .with_permission_modes()
+        .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Scripted(script.clone()),
+        }))
+        .unwrap();
+    configure_test_model(&app);
+    app.set_subagents_enabled(true).unwrap();
+    let (completion, receiver) = mpsc::channel();
+    let handle = app
+        .start_run(ApplicationRunRequest {
+            message: crate::message::PendingMessage::text("delegate then cancel"),
+            approver: Arc::new(CountingApprover(Arc::new(AtomicUsize::new(0)))),
+            asker: None,
+            events: Box::new(SharedEvents(Arc::default())),
+            completion,
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !script.child_entered.load(Ordering::Acquire) {
+        assert!(std::time::Instant::now() < deadline, "child never started");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    (storage, project, app, handle, receiver)
 }

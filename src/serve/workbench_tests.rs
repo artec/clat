@@ -92,6 +92,8 @@ fn workbench_methods_advertise_actual_bounded_read_surfaces() {
         "session.organize",
         "session.delete",
         "workflow.details",
+        "subagent.list",
+        "subagent.cancel",
         "tasks.list",
         "tasks.logs",
     ] {
@@ -156,6 +158,40 @@ fn workbench_methods_advertise_actual_bounded_read_surfaces() {
         )
         .is_err()
     );
+    drop(shared);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&root);
+}
+
+#[test]
+fn subagent_rpc_rejects_stale_selection_and_cannot_cancel_unknown_child() {
+    let (shared, storage, root) = fixture("workbench-subagent-scope");
+    let scope = protocol::dispatch("workbench.info", &json!({}), &shared).unwrap();
+    let session = &scope["session"]["id"];
+    let list =
+        protocol::dispatch("subagent.list", &json!({"sessionId": session}), &shared).unwrap();
+    assert_eq!(list["items"], json!([]));
+    let missing = protocol::dispatch(
+        "subagent.cancel",
+        &json!({
+            "sessionId": session, "childSessionId": "subagent-does-not-exist"
+        }),
+        &shared,
+    )
+    .unwrap();
+    assert_eq!(missing["cancelled"], false);
+    for method in ["subagent.list", "subagent.cancel"] {
+        assert!(
+            protocol::dispatch(
+                method,
+                &json!({
+                    "sessionId": "stale-parent", "childSessionId": "subagent-does-not-exist"
+                }),
+                &shared
+            )
+            .is_err()
+        );
+    }
     drop(shared);
     crate::test_support::cleanup_tree(&storage);
     crate::test_support::cleanup_tree(&root);

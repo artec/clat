@@ -23,6 +23,11 @@ pub mod web {
 pub mod git_read {
     pub use crate::development::{GitReadClient, GitReadQuery};
 }
+pub mod subagents {
+    pub use crate::subagent::{
+        SubagentListDto, SubagentRole, SubagentRunItemDto, SubagentRunStatus,
+    };
+}
 pub use crate::session::id::SessionId;
 pub use crate::session::use_cases::SessionSummary;
 // AG-DOGFOOD-4 返工 F1（E4）：前端展示面共享 core 的单一脱敏原语

@@ -177,8 +177,10 @@ impl App {
         if mouse.kind == MouseEventKind::Moved {
             self.layout.pointer = Some(point);
         }
-        let centered_modal = (self.discovery_modal_open() && !self.inline_dock_active())
-            || self.language_picker.is_some();
+        let centered_modal = self.discovery_centered_modal_open() || self.language_picker.is_some();
+        if !centered_modal && !self.viewer_active() && self.dock_mouse(mouse) {
+            return true;
+        }
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
             return centered_modal;
         }
@@ -203,15 +205,8 @@ impl App {
         if self.discovery.picker.is_some() || self.p1.file_picker.open {
             return false;
         }
-        if self.workbench.is_some() {
-            if let Some((_, i)) = self
-                .layout
-                .tabs
-                .iter()
-                .find(|(r, _)| r.contains(point.into()))
-            {
-                self.select_workbench_tab(*i);
-            }
+        if self.workbench_is_modal() {
+            self.click_workbench(point.into());
             return true;
         }
         if self.layout.earlier.get().contains(point.into()) {

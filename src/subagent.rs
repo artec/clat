@@ -22,6 +22,12 @@ use std::time::{Duration, Instant};
 
 mod budget;
 mod child;
+mod history;
+mod supervision;
+
+pub(crate) use history::SubagentHistory;
+use supervision::Worker;
+pub use supervision::{SubagentListDto, SubagentRunItemDto, SubagentRunStatus};
 
 pub const MAX_TASKS_PER_CALL: usize = 2;
 pub const MAX_CHILDREN_PER_RUN: u32 = 4;
@@ -107,7 +113,8 @@ struct Inner {
     disabled_sessions: BTreeSet<SessionId>,
     binding: Option<RunBinding>,
     closing: bool,
-    workers: Vec<(String, CancelToken)>,
+    workers: Vec<Worker>,
+    settled: std::collections::VecDeque<SubagentRunItemDto>,
 }
 
 pub(crate) struct SubagentService {
@@ -137,10 +144,7 @@ impl SubagentService {
         let Ok(inner) = self.inner.lock() else {
             return false;
         };
-        match session {
-            Some(id) => !inner.closing && !inner.disabled_sessions.contains(id),
-            None => !inner.closing && !inner.pending_disabled,
-        }
+        inner.enabled(session)
     }
 
     pub(crate) fn set_enabled(
@@ -419,29 +423,12 @@ impl SubagentService {
         }
     }
 
-    fn register_worker(
-        self: &Arc<Self>,
-        id: String,
-        cancel: CancelToken,
-    ) -> Result<WorkerGuard, String> {
-        let mut inner = self.inner.lock().map_err(|_| "subagent lock poisoned")?;
-        if inner.closing {
-            cancel.cancel();
-            return Err("subagent service is closing".into());
-        }
-        inner.workers.push((id.clone(), cancel));
-        Ok(WorkerGuard {
-            service: Arc::clone(self),
-            id,
-        })
-    }
-
     pub(crate) fn close(&self) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut inner = self.inner.lock().map_err(|_| "subagent lock poisoned")?;
         inner.closing = true;
-        for (_, cancel) in &inner.workers {
-            cancel.cancel();
+        for worker in &inner.workers {
+            worker.cancel.cancel();
         }
         while !inner.workers.is_empty() {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -473,20 +460,6 @@ impl SubagentService {
             .lock()
             .map(|inner| inner.workers.len())
             .unwrap_or(0)
-    }
-}
-
-struct WorkerGuard {
-    service: Arc<SubagentService>,
-    id: String,
-}
-
-impl Drop for WorkerGuard {
-    fn drop(&mut self) {
-        if let Ok(mut inner) = self.service.inner.lock() {
-            inner.workers.retain(|(id, _)| id != &self.id);
-            self.service.settled.notify_all();
-        }
     }
 }
 
@@ -997,6 +970,36 @@ mod tests {
             timeout_secs: 1,
             max_tokens: 1,
         }
+    }
+
+    #[test]
+    fn snapshot_isolates_parent_session_and_cancel_rejects_foreign_worker() {
+        let service = Arc::new(reservation_service());
+        let a = SessionId::new("parent-a");
+        let b = SessionId::new("parent-b");
+        let a_cancel = CancelToken::new();
+        let b_cancel = CancelToken::new();
+        let task = reservation_task();
+        let a_worker = service
+            .register_worker(&a, "run-a", &task, a_cancel.clone())
+            .unwrap();
+        let b_worker = service
+            .register_worker(&b, "run-b", &task, b_cancel.clone())
+            .unwrap();
+        let a_view = service.snapshot(Some(&a));
+        assert_eq!(a_view.items.len(), 1);
+        assert_eq!(a_view.items[0].session_id, "run-a");
+        assert_eq!(a_view.items[0].status, SubagentRunStatus::Running);
+        assert!(service.snapshot(None).items.is_empty());
+        assert!(!service.cancel_worker(&a, "run-b").unwrap());
+        assert!(!a_cancel.is_cancelled() && !b_cancel.is_cancelled());
+        assert!(service.cancel_worker(&a, "run-a").unwrap());
+        assert!(a_cancel.is_cancelled() && !b_cancel.is_cancelled());
+        assert!(a_worker.begin_settlement());
+        drop(a_worker);
+        assert!(!service.cancel_worker(&a, "run-a").unwrap());
+        assert!(!b_worker.begin_settlement());
+        assert!(!service.cancel_worker(&b, "run-b").unwrap());
     }
 
     #[test]

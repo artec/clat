@@ -36,6 +36,16 @@ struct GitRow {
 }
 
 impl GitState {
+    pub(super) fn click_row(&mut self, visible: usize, clicked: usize) {
+        if !self.detail()
+            && !self.loading
+            && !self.failed
+            && let Some(index) = super::clicked_row(self.selection, self.len(), visible, clicked)
+        {
+            self.selection = index;
+        }
+    }
+
     pub(super) fn shortcut_hints(&self) -> Vec<crate::tui::shortcuts_bar::Hint> {
         use super::shortcuts::{BACK, CLOSE, OPEN, PAGE, SELECT};
         use crate::tui::shortcuts_bar::hints;
@@ -152,7 +162,7 @@ impl App {
             state.loading = false;
             state.failed = false;
             match state.page {
-                GitPage::Repositories => self.workbench = None,
+                GitPage::Repositories => self.dismiss_workbench(),
                 GitPage::Categories => {
                     state.page = GitPage::Repositories;
                     state.selection = 0;
@@ -243,7 +253,7 @@ impl App {
     pub(super) fn git_lines(
         &self,
         view: &Workbench,
-        area: Rect,
+        width: usize,
         visible: usize,
     ) -> Vec<Line<'static>> {
         let state = &view.git;
@@ -254,7 +264,6 @@ impl App {
             return vec![Line::from(self.locale.text("tui.workbench_unavailable"))];
         }
         if state.page == GitPage::Detail {
-            let width = DialogSize::Detail.inner_width(area).max(1);
             let path = state
                 .rows
                 .get(state.selection)
@@ -311,6 +320,15 @@ fn git_row_spans(label: &str, page: GitPage) -> Vec<Span<'static>> {
 }
 
 impl GitState {
+    pub(super) fn scroll(&mut self, delta: isize) {
+        if self.detail() {
+            self.offset
+                .set(self.offset.get().saturating_add_signed(delta));
+        } else if !self.loading && !self.failed {
+            self.selection = super::scroll_row(self.selection, self.len(), delta);
+        }
+    }
+
     fn len(&self) -> usize {
         if self.page == GitPage::Categories {
             3
@@ -487,7 +505,11 @@ mod tests {
             Ok(json!({"patch": "+first line\n+second line\n"})),
         );
         let view = app.workbench.as_ref().expect("workbench open");
-        let rendered = app.git_lines(view, Rect::new(0, 0, 80, 24), 10);
+        let rendered = app.git_lines(
+            view,
+            DialogSize::Detail.inner_width(Rect::new(0, 0, 80, 24)),
+            10,
+        );
         assert_eq!(rendered.len(), 2);
         assert!(
             rendered[0].to_string().starts_with("    1 +first line"),

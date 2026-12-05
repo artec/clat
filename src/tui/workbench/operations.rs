@@ -22,6 +22,31 @@ pub(super) struct OperationsState {
 }
 
 impl OperationsState {
+    pub(super) fn click_row(&mut self, visible: usize, clicked: usize) {
+        if !self.detail
+            && !self.loading
+            && !self.failed
+            && let Some(offset) = clicked.checked_sub(1)
+            && let Some(index) = super::clicked_row(
+                self.selection,
+                self.rows.len(),
+                visible.saturating_sub(2).max(1),
+                offset,
+            )
+        {
+            self.selection = index;
+        }
+    }
+
+    pub(super) fn scroll(&mut self, delta: isize) {
+        if self.detail {
+            self.offset
+                .set(self.offset.get().saturating_add_signed(delta));
+        } else if !self.loading && !self.failed {
+            self.selection = super::scroll_row(self.selection, self.rows.len(), delta);
+        }
+    }
+
     pub(super) fn shortcut_hints(&self) -> Vec<crate::tui::shortcuts_bar::Hint> {
         use super::shortcuts::{BACK, CLOSE, OPEN, PAGE, SELECT};
         use crate::tui::shortcuts_bar::{hint, hints};
@@ -190,7 +215,7 @@ impl App {
                 state.detail = false;
                 state.offset.set(0);
             } else {
-                self.workbench = None;
+                self.dismiss_workbench();
             }
             return;
         }
@@ -262,7 +287,7 @@ impl App {
     pub(super) fn operations_lines(
         &self,
         view: &Workbench,
-        area: Rect,
+        width: usize,
         visible: usize,
     ) -> Vec<Line<'static>> {
         let state = &view.operations;
@@ -273,7 +298,7 @@ impl App {
             return vec![Line::from(self.locale.text("tui.operations_retry"))];
         }
         if state.detail {
-            return self.operation_detail_lines(state, area, visible);
+            return self.operation_detail_lines(state, width, visible);
         }
         let turn = state
             .turn
@@ -322,7 +347,7 @@ impl App {
     fn operation_detail_lines(
         &self,
         state: &OperationsState,
-        area: Rect,
+        width: usize,
         visible: usize,
     ) -> Vec<Line<'static>> {
         let value = &state.content;
@@ -353,7 +378,6 @@ impl App {
                 self.locale.text("view.detail_truncated")
             ));
         }
-        let width = DialogSize::Detail.inner_width(area).max(1);
         let lines = wrap_text(&text, width);
         let start = workbench_page_start(&state.offset, lines.len(), visible.max(1));
         lines

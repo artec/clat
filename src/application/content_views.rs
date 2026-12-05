@@ -38,6 +38,45 @@ pub struct SubagentStatusDto {
 }
 
 impl TrustedProjectApplication {
+    pub fn subagent_list(&self) -> Result<crate::subagent::SubagentListDto, ApplicationError> {
+        let parent = self.current_session_id();
+        let mut list = self
+            .subagents
+            .as_ref()
+            .map_or_else(Default::default, |service| {
+                service.snapshot(parent.as_ref())
+            });
+        if let Some(parent) = &parent {
+            let history = self
+                .sessions
+                .subagent_history(parent)
+                .map_err(|error| ApplicationError::new(error.to_string()))?;
+            let live: std::collections::BTreeSet<_> = list
+                .items
+                .iter()
+                .map(|item| item.session_id.as_str())
+                .collect();
+            let previous = history
+                .into_iter()
+                .filter(|item| !live.contains(item.session_id.as_str()))
+                .collect::<Vec<_>>();
+            list.items.extend(previous);
+            list.items.sort_by(|a, b| {
+                (a.started_at_ms, &a.session_id).cmp(&(b.started_at_ms, &b.session_id))
+            });
+        }
+        Ok(list)
+    }
+
+    pub fn cancel_subagent(&self, child_session_id: &str) -> Result<bool, ApplicationError> {
+        let Some(parent) = self.current_session_id() else {
+            return Ok(false);
+        };
+        self.subagent_service()?
+            .cancel_worker(&parent, child_session_id)
+            .map_err(ApplicationError::new)
+    }
+
     pub fn memory_overview(
         &self,
         scope: Option<crate::memory::MemoryScope>,

@@ -190,7 +190,6 @@ impl super::App {
     pub(super) fn viewer_active(&self) -> bool {
         self.layout.viewer.is_some()
             && !self.discovery_modal_open()
-            && self.workbench.is_none()
             && self.language_picker.is_none()
             && !self.trust_prompt
     }
@@ -330,7 +329,7 @@ impl super::App {
         self.copy_block_text(&text);
     }
 
-    fn copy_block_text(&mut self, text: &str) {
+    pub(super) fn copy_block_text(&mut self, text: &str) {
         let count = text.chars().count();
         if self.copy_text_to_clipboard(text) {
             self.flash_message(

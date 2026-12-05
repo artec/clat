@@ -423,7 +423,8 @@ list is used in the bottom bar. The help lists all effective keys. Invalid
 overrides activate the default bindings and display a diagnostic.
 
 The configurable actions include `conversation.find`, `palette.toggle`,
-`workbench.toggle`, `composer.editor`, `composer.suggest`, `queue.add`,
+`workbench.toggle`, `workbench.dock.toggle`, `workbench.dock.focus`,
+`composer.editor`, `composer.suggest`, `queue.add`,
 `queue.recall`, `conversation.round`, `conversation.followups`,
 `conversation.compaction`, `conversation.tool_cards`,
 `conversation.tool_at_viewport`, and `conversation.reasoning`. Use a
@@ -444,7 +445,9 @@ default keys.
 | `↑` / `↓` | move across multiline or wrapped draft lines; at the top/bottom edge, recall input history or scroll the conversation |
 | `PageUp` / `PageDown` | scroll the conversation |
 | `Shift+Tab` | cycle the active vendor's reasoning level |
-| `F6` | open the workbench for loaded conversation turns, the next-turn queue, cached plan allowance, plans and goals, read-only Git, and operation history; in list views, switch tabs with Tab, the left/right arrows, 1–7, or a click on the tab bar. In the turn list, Enter jumps to the start of the selected turn |
+| `F6` | open or focus the workbench. Switch tabs with Tab, or in list views with Left/Right, 1–8, or a click on the tab bar. In the turn list, Enter jumps to the selected turn |
+| `Ctrl+B` | show or hide the workbench pane on a wide terminal |
+| `Ctrl+\` | switch keyboard focus between the chat and the open workbench pane |
 | `F7` | expand or collapse the completed turn in the conversation viewport |
 | `F9` | expand or collapse the first compaction disclosure in the conversation viewport |
 | `F8` | select an available automatic next-step suggestion; Enter adds it to the draft without sending; when none is available, show a status message |
@@ -495,6 +498,22 @@ Reasoning is shown inline in both local and `clat dsh` conversations. While a
 model is thinking, the collapsed `Think` row follows its latest non-empty line;
 after settlement it keeps the first line as the summary. Press `Ctrl+R` to
 expand or collapse the complete reasoning text.
+
+The workbench opens on the right at 120 columns or wider. Below 120 columns
+it becomes a centered dialog and keeps its current tab, item, and scroll
+position. Drag the divider to resize the pane or double-click it to reset
+its width. The wheel scrolls the pane under the pointer without changing
+keyboard focus. Press Esc at the top level to hide the pane and F6 to bring
+it back. Turn off **Wide-screen side pane** in `/settings` to keep using
+the centered workbench.
+
+Open **Subagents** in the workbench or Command Palette to see read-only
+subagents for the current chat. Enter opens details, Alt+V opens a scrollable
+viewer, and `c` copies the available summary or error. Press `d` or Ctrl+D
+on a running item and confirm to stop that child while the parent turn
+continues. Reopened chats can show saved status, times, and token counts.
+Task and output text are available for runs observed by the current process.
+DSH mode exposes only the Conversation turns tab.
 
 Pasting multi-paragraph text into the Message composer preserves the paragraph
 structure. Terminal bracketed paste and the explicit `Ctrl+V` text path both

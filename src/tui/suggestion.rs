@@ -99,7 +99,7 @@ impl App {
             && !self.input_area.is_empty()
             && !self.discovery_modal_open()
             && self.layout.viewer.is_none()
-            && self.workbench.is_none()
+            && !self.workbench_has_key_focus()
             && !self.suggestions.pending()
             && !self.has_current_suggestion()
             && self.suggestion_controls_enabled()

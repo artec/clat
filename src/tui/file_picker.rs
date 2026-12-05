@@ -113,7 +113,7 @@ impl App {
         if self.dsh.is_some()
             || self.discovery.picker.is_some()
             || self.discovery_modal_open()
-            || self.workbench.is_some()
+            || self.workbench_has_key_focus()
             || self.loading.is_some()
         {
             self.p1.file_picker.close();

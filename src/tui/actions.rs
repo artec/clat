@@ -859,6 +859,7 @@ impl App {
     pub(in crate::tui) fn reset_command_view(&mut self) {
         // /new 成功后的前端视图清空：用量指标归属会话（TUI-L04），
         // 新会话从零累计；路由桶同清（INV-C1 随会话归属）。
+        self.clear_workbench_on_session_boundary();
         self.session_id = None;
         self.session_title = None;
         self.conversation = self.discovery.reset_conversation(&[]);

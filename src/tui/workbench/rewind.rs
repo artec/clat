@@ -234,7 +234,7 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 self.preserve_rewind_draft();
-                self.workbench = None;
+                self.dismiss_workbench();
             }
             KeyCode::Enter
                 if key
@@ -273,6 +273,9 @@ impl App {
     }
 
     pub(in crate::tui) fn rewind_paste(&mut self, text: &str) -> bool {
+        if !self.workbench_has_key_focus() || self.discovery_modal_open() {
+            return false;
+        }
         let Some(view) = self
             .workbench
             .as_mut()

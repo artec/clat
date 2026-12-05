@@ -9,6 +9,7 @@
 
 mod feishu;
 mod sessions;
+mod subagents;
 mod telegram;
 mod wechat;
 
@@ -158,6 +159,8 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "files.preview",
     "files.reference",
     "workflow.details",
+    "subagent.list",
+    "subagent.cancel",
     "workflow.action",
     "tasks.list",
     "tasks.logs",
@@ -656,6 +659,7 @@ fn dispatch_project(
         return result;
     }
     if let Some(result) = sessions::dispatch(method, params, shared)
+        .or_else(|| subagents::dispatch(method, params, shared))
         .or_else(|| wechat::dispatch(method, params, shared))
         .or_else(|| feishu::dispatch(method, params, shared))
         .or_else(|| telegram::dispatch(method, params, shared))

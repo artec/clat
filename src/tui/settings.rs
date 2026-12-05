@@ -20,6 +20,7 @@ enum Setting {
     Compact,
     Sticky,
     Timeline,
+    SidePane,
     Wheel,
     Motion,
     Bell,
@@ -28,7 +29,7 @@ enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Language,
         Self::Updates,
         Self::Time,
@@ -39,6 +40,7 @@ impl Setting {
         Self::Compact,
         Self::Sticky,
         Self::Timeline,
+        Self::SidePane,
         Self::Wheel,
         Self::Motion,
         Self::Bell,
@@ -58,6 +60,11 @@ impl Setting {
             Self::Compact => ("compact", "appearance", "compact layout density"),
             Self::Sticky => ("sticky", "reading", "sticky header question"),
             Self::Timeline => ("timeline", "reading", "navigation scrollbar timeline"),
+            Self::SidePane => (
+                "side_pane",
+                "appearance",
+                "sidebar workbench dock wide layout",
+            ),
             Self::Wheel => ("wheel", "input", "mouse wheel scroll lines"),
             Self::Motion => ("motion", "appearance", "animation reduced motion"),
             Self::Bell => ("bell", "input", "bell sound notification completion"),
@@ -93,6 +100,7 @@ impl Setting {
             Self::Compact => "tuiCompact",
             Self::Sticky => "tuiStickyHeader",
             Self::Timeline => "tuiShowTimeline",
+            Self::SidePane => "tuiSidePane",
             Self::Wheel => "tuiWheelRows",
             Self::Motion => "tuiReduceMotion",
             Self::Bell => "tuiCompletionBell",
@@ -107,6 +115,7 @@ impl Setting {
     fn default_value(self) -> Value {
         match self {
             Self::Updates | Self::Time | Self::Sticky | Self::Timeline | Self::Bell => json!(true),
+            Self::SidePane => json!(true),
             Self::Motion | Self::Compact => json!(false),
             Self::Theme => json!("auto"),
             Self::AutoDark => json!(ThemeMode::Dark.id()),
@@ -328,6 +337,7 @@ impl App {
             Setting::Compact => json!(self.appearance.compact),
             Setting::Sticky => json!(self.appearance.sticky),
             Setting::Timeline => json!(self.appearance.timeline),
+            Setting::SidePane => json!(self.appearance.side_pane),
             Setting::Wheel => json!(self.appearance.wheel_rows),
             Setting::Motion => json!(self.appearance.reduce_motion),
             Setting::Bell => json!(self.appearance.completion_bell),
@@ -530,6 +540,26 @@ mod tests {
     use super::*;
     use crate::tui::snapshot_tests::Harness;
     use clat_core::client_ports::presentation::load_ui_preferences;
+
+    #[test]
+    fn side_pane_preference_persists_and_reflows_open_workbench() {
+        let mut terminal = Harness::trusted("settings-side-pane", 140, 28);
+        let profile = terminal.storage_root.join("ui/terminal.json");
+        terminal.app.appearance = theme::appearance::Appearance::read(Some(profile.clone()));
+        terminal.draw_projection();
+        terminal.key(KeyCode::F(6));
+        assert!(terminal.app.workbench_docked());
+        terminal.app.open_settings();
+        terminal.key(KeyCode::Char('/'));
+        terminal.app.paste_settings("side pane");
+        terminal.key(KeyCode::Enter);
+        terminal.key(KeyCode::Char(' '));
+        terminal.key(KeyCode::Esc);
+        terminal.draw_projection();
+        assert_eq!(load_ui_preferences(&profile).unwrap()["tuiSidePane"], false);
+        assert!(terminal.app.workbench_is_modal());
+        assert!(terminal.app.workbench_has_key_focus());
+    }
 
     #[test]
     fn settings_panel_question_takes_focus_and_returns_to_same_row() {

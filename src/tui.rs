@@ -90,6 +90,7 @@ mod bell;
 mod block_viewer;
 mod command_palette;
 mod dialogs;
+mod dock;
 mod draw_pipeline;
 mod external_editor;
 mod file_picker;
@@ -286,7 +287,7 @@ fn run_frontend(mut app: App) -> io::Result<TuiExit> {
     let paste_result = execute!(stdout(), DisableBracketedPaste);
     let _ = execute!(stdout(), DisableFocusChange);
     let mouse_result = execute!(stdout(), DisableMouseCapture);
-    ratatui::restore();
+    let cursor_result = restore_tui_terminal();
     // 告别 LOGO：普通退出主屏恢复后打印；Ctrl+U 升级退出直接衔接升级进度，不插告别页。
     if !app.upgrade_on_exit {
         crate::tui::logo::print_farewell(app.locale);
@@ -300,7 +301,14 @@ fn run_frontend(mut app: App) -> io::Result<TuiExit> {
         .and(mouse_result)
         .and(paste_result)
         .and(focus_result)
+        .and(cursor_result)
         .map(|()| exit)
+}
+
+fn restore_tui_terminal() -> io::Result<()> {
+    ratatui::restore();
+    // The diff renderer hides the cursor independently of Ratatui's state.
+    execute!(stdout(), crossterm::cursor::Show)
 }
 
 /// DEC 2026 同步输出包裹绘制（TUI-OC-02）：单帧内避免终端撕裂，不支持终端静默忽略。
@@ -345,6 +353,7 @@ fn enable_terminal_modes() -> io::Result<io::Result<()>> {
         let _ = stdout().write_all(b"\x1b[?1006l");
         let _ = stdout().flush();
         default_hook(info);
+        let _ = execute!(stdout(), crossterm::cursor::Show);
     }));
     // 启用 SGR 鼠标点击/拖拽/滚轮上报及移动上报。
     let mut out = stdout();
@@ -352,11 +361,11 @@ fn enable_terminal_modes() -> io::Result<io::Result<()>> {
         .write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")
         .and_then(|_| out.flush())
     {
-        ratatui::restore();
+        let _ = restore_tui_terminal();
         return Err(error);
     }
     if let Err(error) = execute!(out, crossterm::event::EnableBracketedPaste) {
-        ratatui::restore();
+        let _ = restore_tui_terminal();
         return Err(error);
     }
     let _ = execute!(
@@ -1325,6 +1334,7 @@ impl App {
             // dsh：自动重连排程 + 审批/问答应答排水（每帧轮询）。
             self.poll_dsh();
             self.poll_acp();
+            self.poll_subagents();
             self.run_pending_external_editor(terminal, &mut reader_guard, &event_sender);
             draw_synchronized(terminal, self)?;
         }

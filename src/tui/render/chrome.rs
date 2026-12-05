@@ -11,6 +11,8 @@ pub(in crate::tui) struct LayoutRects {
     pub earlier: std::cell::Cell<Rect>,
     pub later: std::cell::Cell<Rect>,
     pub tabs: Vec<(Rect, usize)>,
+    pub workbench_rows: Rect,
+    pub(in crate::tui) dock: crate::tui::dock::DockState,
     pub hover_rows: std::cell::RefCell<Vec<Rect>>,
     pub pointer: Option<(u16, u16)>,
     pub branch_project: Option<PathBuf>,
@@ -40,6 +42,7 @@ impl LayoutRects {
         let p = point?.into();
         [self.close.get(), self.stop]
             .into_iter()
+            .chain(self.dock.hover_targets())
             .chain(self.timeline.iter().map(|v| v.0))
             .chain(self.hover_rows.borrow().iter().copied())
             .chain(self.links.iter().map(|(rect, _)| *rect))
@@ -55,7 +58,10 @@ impl LayoutRects {
         });
     }
     pub(in crate::tui) fn draw_close(&self, frame: &mut Frame) {
-        let hit = self.close.get();
+        self.draw_close_at(frame, self.close.get());
+    }
+
+    pub(in crate::tui) fn draw_close_at(&self, frame: &mut Frame, hit: Rect) {
         if !hit.is_empty() {
             let p = theme::current();
             let hover = self
@@ -323,7 +329,7 @@ impl App {
             .is_some_and(|g| g.armed)
         {
             p.accent_success
-        } else if self.discovery_modal_open() || self.workbench.is_some() {
+        } else if self.discovery_modal_open() || self.workbench_has_key_focus() {
             p.prompt_border
         } else {
             p.prompt_border_active
@@ -347,7 +353,7 @@ impl App {
             && self.discovery.picker.is_none()
             && !self.p1.file_picker.open
             && theme::level() != theme::ColorLevel::None
-            && self.workbench.is_none()
+            && !self.workbench_is_modal()
             && self.language_picker.is_none()
     }
 }

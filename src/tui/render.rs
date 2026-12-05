@@ -452,7 +452,8 @@ impl App {
         let streaming = self.running.then(|| marker_frame(tick));
         self.conversation.set_stream_marker(streaming);
         self.expire_status();
-        let screen = self.screen_layout(area);
+        let main = self.dock_frame(area);
+        let screen = self.screen_layout(main);
         let dock_active = self.inline_dock_active() && self.shortcuts_help.is_none();
         self.conversation_area = screen.scrollback;
         let paste_preview = self.reserve_paste_preview();
@@ -474,6 +475,7 @@ impl App {
             }
             self.draw_input(frame, self.input_area);
         }
+        self.paint_workbench_dock(frame);
         if self.shortcuts_help.is_some() {
             return;
         }
@@ -485,7 +487,7 @@ impl App {
         self.draw_modal_layer(frame, area);
         // Dialog painting updates the current review window before its keys are advertised.
         self.draw_status_bar(frame, screen.shortcuts, tick);
-        if !self.discovery_modal_open() && self.workbench.is_none() {
+        if !self.discovery_modal_open() {
             self.paint_block_viewer(frame, area);
         }
         self.layout.draw_close(frame);
@@ -515,6 +517,7 @@ impl App {
             );
         }
         self.layout.close.set(Rect::default());
+        self.layout.workbench_rows = Rect::default();
         self.layout.followups.clear();
         self.layout.folded_users.clear();
         self.layout.earlier.set(Rect::default());
@@ -650,7 +653,8 @@ impl App {
         } else {
             // 运行中也显示光标：输入框此时是 steering 编辑器；加载中
             // 输入被禁用，不显示光标（不暗示可输入）。
-            if self.input_area.width > 2
+            if !self.workbench_has_key_focus()
+                && self.input_area.width > 2
                 && self.input_area.height > 2
                 && self.loading.is_none()
                 && self.theme_picker.is_none()
@@ -672,7 +676,9 @@ impl App {
             }
         }
 
-        self.draw_workbench(frame, area);
+        if self.workbench_is_modal() {
+            self.draw_workbench_in(frame, area, false);
+        }
         self.draw_worktree_panel(frame, area);
         self.draw_settings(frame, area);
         self.draw_runtime_dialogs(frame, area);
@@ -696,7 +702,7 @@ impl App {
             || self.permission_picker.is_some()
             || self.rename_dialog.is_some()
             || self.plugins.dialog.is_some()
-            || self.workbench.is_some()
+            || self.workbench_is_modal()
             || self.theme_picker.is_some()
             || self.command_palette_active()
             || self.worktree_panel.is_some()
@@ -737,11 +743,18 @@ impl App {
     }
 
     pub(super) fn discovery_modal_open(&self) -> bool {
-        self.worktree_panel.is_some()
+        self.pending_approval_or_question() || self.discovery_centered_modal_open()
+    }
+
+    fn pending_approval_or_question(&self) -> bool {
+        self.pending_permission.is_some() || self.pending_ask_user.is_some()
+    }
+
+    pub(super) fn discovery_centered_modal_open(&self) -> bool {
+        (self.pending_approval_or_question() && !self.inline_dock_active())
+            || self.worktree_panel.is_some()
             || self.settings.is_some()
             || self.theme_picker.is_some()
-            || self.pending_permission.is_some()
-            || self.pending_ask_user.is_some()
             || self.session_picker.is_some()
             || self.picker.is_some()
             || self.editor.is_some()
@@ -1203,7 +1216,7 @@ impl App {
         let pinned = self.draw_navigation(frame, content_area, start);
         self.paint_block_chrome(frame, content_area, start, pinned, &spans);
         if !self.discovery_modal_open()
-            && self.workbench.is_none()
+            && !self.workbench_is_modal()
             && self.layout.viewer.is_none()
             && self.discovery.picker.is_none()
             && !self.p1.file_picker.open

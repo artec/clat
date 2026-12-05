@@ -153,6 +153,10 @@ impl App {
         let mut items = base_hints(ShortcutContext::Composer, &self.bindings);
         items.extend(action_hints(&self.bindings, Action::Find));
         items.extend(action_hints(&self.bindings, Action::Upgrade));
+        if self.dock_allowed_for_width() {
+            items.extend(action_hints(&self.bindings, Action::DockToggle));
+            items.extend(action_hints(&self.bindings, Action::DockFocus));
+        }
         items.extend(hints(&[
             ("Enter", "tui.shortcuts_submit"),
             ("Shift+Enter", "tui.key_newline"),
@@ -201,7 +205,7 @@ impl App {
             Surface::Command
         } else if self.p1.file_picker.open {
             Surface::File
-        } else if self.workbench.is_some() {
+        } else if self.workbench_has_key_focus() {
             Surface::Workbench
         } else if self.conversation.followup_focus() == Some(true) {
             Surface::Followups
