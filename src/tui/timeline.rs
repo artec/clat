@@ -22,7 +22,7 @@ impl App {
             return 0;
         }
         let active = anchors
-            .partition_point(|(row, _)| *row <= start)
+            .partition_point(|anchor| anchor.row <= start)
             .saturating_sub(1);
         if self.appearance.timeline
             && frame.area().width >= 72
@@ -31,16 +31,16 @@ impl App {
         {
             self.draw_ticks(frame, start, active, &anchors);
         }
-        let (row, prompt) = &anchors[active];
+        let anchor = &anchors[active];
         if self.appearance.sticky
             && self.conversation_scroll_from_bottom > 0
             && body.height >= 10
-            && start > *row + usize::from(!self.appearance.compact)
+            && start > anchor.row + usize::from(!self.appearance.compact)
             && anchors
                 .get(active + 1)
-                .is_none_or(|(next, _)| *next > start + usize::from(STICKY_ROWS))
+                .is_none_or(|next| next.row > start + usize::from(STICKY_ROWS))
         {
-            self.paint_sticky_question(frame, body, *row, prompt)
+            self.paint_sticky_question(frame, body, anchor.row, &anchor.prompt, &anchor.trail)
         } else {
             0
         }
@@ -51,6 +51,7 @@ impl App {
         body: Rect,
         row: usize,
         prompt: &str,
+        trail: &str,
     ) -> u16 {
         let strip = sticky_strip(frame.area(), body);
         clear_cells(frame, strip);
@@ -67,15 +68,7 @@ impl App {
             Span::styled(" ".repeat(width.saturating_sub(1)), style),
         ])
         .style(style);
-        let room = width.saturating_sub(1);
-        let text =
-            popup::fit_display_width(&format!(" {}{}", glyphs::prompt_arrow(), prompt), room);
-        let gap = room.saturating_sub(unicode_width::UnicodeWidthStr::width(text.as_str()));
-        let question = Line::from(vec![
-            bar,
-            Span::styled(format!("{text}{}", " ".repeat(gap)), style),
-        ])
-        .style(style);
+        let question = sticky_question_line(width, &bar, prompt, trail);
         for (offset, line) in [pad.clone(), question, pad].into_iter().enumerate() {
             frame.render_widget(
                 line,
@@ -84,6 +77,35 @@ impl App {
         }
         STICKY_ROWS
     }
+}
+
+fn sticky_question_line(
+    width: usize,
+    bar: &Span<'static>,
+    prompt: &str,
+    trail: &str,
+) -> Line<'static> {
+    let style = theme::style(theme::Role::UserBlock);
+    let room = width.saturating_sub(1);
+    let trail_width = unicode_width::UnicodeWidthStr::width(trail);
+    let show = !trail.is_empty() && trail_width + 2 < room;
+    let text_room = if show { room - trail_width - 1 } else { room };
+    let text = popup::fit_display_width(
+        &format!(" {}{}", glyphs::prompt_arrow(), prompt),
+        text_room.max(1),
+    );
+    let gap = text_room.saturating_sub(unicode_width::UnicodeWidthStr::width(text.as_str()));
+    let mut spans = vec![
+        bar.clone(),
+        Span::styled(format!("{text}{}", " ".repeat(gap)), style),
+    ];
+    if show {
+        spans.push(Span::styled(
+            format!("{trail} "),
+            super::conversation::message_time_style(),
+        ));
+    }
+    Line::from(spans).style(style)
 }
 
 fn sticky_strip(frame: Rect, body: Rect) -> Rect {
@@ -116,7 +138,7 @@ impl App {
         frame: &mut Frame,
         start: usize,
         active: usize,
-        anchors: &[(usize, String)],
+        anchors: &[super::conversation::TurnAnchor],
     ) {
         let Some(track) = self.layout.scroll_track else {
             return;
@@ -129,8 +151,8 @@ impl App {
         };
         let max_start = track.total - track.visible;
         let mut last_row = None;
-        for (i, (anchor, _)) in anchors.iter().enumerate() {
-            let row = ((*anchor).min(max_start) * usize::from(rail.height - 1) / max_start) as u16;
+        for (i, anchor) in anchors.iter().enumerate() {
+            let row = (anchor.row.min(max_start) * usize::from(rail.height - 1) / max_start) as u16;
             if last_row == Some(row) || thumb_rows.contains(&row) {
                 continue;
             }
@@ -147,7 +169,7 @@ impl App {
                 Style::default().fg(palette.gray)
             };
             frame.render_widget(Span::styled(glyphs::choose("━", "-"), style), hit);
-            self.layout.timeline.push((hit, *anchor));
+            self.layout.timeline.push((hit, anchor.row));
         }
     }
     pub(super) fn chrome_mouse(&mut self, mouse: MouseEvent) -> bool {

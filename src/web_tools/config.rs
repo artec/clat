@@ -93,6 +93,13 @@ pub(super) struct ArkSearch {
     /// 该 plan 入口自己的专属 API Key。
     pub key: String,
 }
+/// 一次路由读取冻结的搜索路径和凭据。
+type RouteDecision = (
+    SearchRoute,
+    Option<String>,
+    Option<String>,
+    Option<ArkSearch>,
+);
 #[derive(Clone)]
 pub(super) struct Snapshot {
     pub provider: FetchProvider,
@@ -167,10 +174,7 @@ impl WebService {
     /// selection` 同纪律）。厂商判定只认直连 DeepSeek 端点
     /// （`endpoint_vendor`：deepseek.com）；网关路由（如 OpenCode Go）
     /// 的凭据打不了 api.deepseek.com，不进 Messages 路径。
-    fn routing(
-        &self,
-        s: &Settings,
-    ) -> Result<(SearchRoute, Option<String>, Option<String>, Option<ArkSearch>), WebError> {
+    fn routing(&self, s: &Settings) -> Result<RouteDecision, WebError> {
         let key = self.key(s)?;
         let model = self
             .control

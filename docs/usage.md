@@ -650,6 +650,9 @@ folder name when the session has none. The title is cleared when the TUI exits.
 The composer shows the session title and model or mode badges in its border.
 During a turn, click the stop control above the composer to invoke Esc. Scroll
 up in a long conversation to pin its current question as a three-row block.
+While that turn is still running, the right side shows when the question was
+sent. After the turn settles, that spot shows only the round's duration, such
+as `2h 3m 8s`.
 When the view is not at the latest row, a centered ▼ in the gap above the
 composer marks content below; click it to jump to the tail. Block buttons stay
 below that pinned block, so they do not take its clicks. Click the pinned

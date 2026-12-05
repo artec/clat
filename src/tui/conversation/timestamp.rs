@@ -5,7 +5,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::tui::theme;
 
-fn label(time_ms: i64, now: &jiff::Zoned, locale: LocaleContext) -> Option<String> {
+pub(super) fn label(time_ms: i64, now: &jiff::Zoned, locale: LocaleContext) -> Option<String> {
     if time_ms <= 0 || time_ms > now.timestamp().as_millisecond() {
         return None;
     }
@@ -28,7 +28,7 @@ fn label(time_ms: i64, now: &jiff::Zoned, locale: LocaleContext) -> Option<Strin
     Some(locale.render(&UiMessage::new(key).arg("count", count)))
 }
 
-pub(super) fn style() -> ratatui::style::Style {
+pub(in crate::tui) fn style() -> ratatui::style::Style {
     theme::style(theme::Role::Faint).bg(theme::current().bg_light)
 }
 

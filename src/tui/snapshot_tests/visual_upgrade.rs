@@ -297,14 +297,15 @@ fn scroll_to(h: &mut Harness, row: usize) {
 #[test]
 fn sticky_header_pins_active_turn_and_yields_to_next_turn() {
     let mut h = rounds("appearance-sticky", 2, 100);
+    h.app.conversation.set_round_elapsed_for_test(0, 7_388_000);
     let anchors = h.app.conversation.turn_anchors(h.app.card_visibility);
     assert_eq!(anchors.len(), 2);
-    scroll_to(&mut h, anchors[0].0 + 1);
+    scroll_to(&mut h, anchors[0].row + 1);
     assert!(
         h.app.layout.sticky.is_empty(),
         "the first prompt line is still visible"
     );
-    scroll_to(&mut h, anchors[0].0 + 5);
+    scroll_to(&mut h, anchors[0].row + 5);
     let pin = h.app.layout.sticky;
     assert_eq!(pin.height, 3);
     let body = h.app.layout.body;
@@ -318,6 +319,15 @@ fn sticky_header_pins_active_turn_and_yields_to_next_turn() {
         pinned.contains("question 0"),
         "the question sits on the middle row of the pinned block"
     );
+    let clock = sticky_clock(&h, 2, 3, 8);
+    assert!(
+        pinned.ends_with(&clock),
+        "the settled duration sits on the right: {pinned}"
+    );
+    assert!(
+        pinned.find("question 0").unwrap() < pinned.find(&clock).unwrap(),
+        "the duration stays to the right of the question"
+    );
     assert!(
         !pinned.contains('↑'),
         "the pinned question has no corner mark"
@@ -328,8 +338,8 @@ fn sticky_header_pins_active_turn_and_yields_to_next_turn() {
     );
     click(&mut h, pin);
     h.draw();
-    assert_eq!(h.app.conversation_start, anchors[0].0);
-    scroll_to(&mut h, anchors[1].0 - 1);
+    assert_eq!(h.app.conversation_start, anchors[0].row);
+    scroll_to(&mut h, anchors[1].row - 1);
     assert!(h.app.layout.sticky.is_empty());
 }
 
@@ -339,7 +349,7 @@ fn scroll_cues_mark_unloaded_and_unseen_rows_and_the_lower_one_jumps_to_the_tail
     assert!(h.app.layout.later.get().is_empty());
     assert!(h.app.layout.earlier.get().is_empty());
     let anchors = h.app.conversation.turn_anchors(h.app.card_visibility);
-    scroll_to(&mut h, anchors[0].0 + 5);
+    scroll_to(&mut h, anchors[0].row + 5);
     let later = h.app.layout.later.get();
     let buffer = h.terminal.backend().buffer();
     assert_eq!(
@@ -588,6 +598,21 @@ fn scrolling_releases_the_pinned_question() {
     h.app.scroll_up(1);
     h.draw();
     assert!(h.app.conversation_start < pinned);
+}
+
+fn sticky_clock(h: &Harness, hours: u64, minutes: u64, seconds: u64) -> String {
+    use clat_core::client_ports::presentation::UiMessage;
+    let part = |key, count| {
+        h.app
+            .locale
+            .render(&UiMessage::new(key).arg("count", count))
+    };
+    format!(
+        "{} {} {}",
+        part("round.clock_hours", hours),
+        part("round.clock_minutes", minutes),
+        part("round.clock_seconds", seconds)
+    )
 }
 
 fn question_row(h: &mut Harness) -> usize {

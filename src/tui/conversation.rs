@@ -28,8 +28,11 @@ mod grouping;
 mod rail;
 mod rounds;
 mod timestamp;
+
 pub(crate) use find::BodyMatch;
 pub(crate) use rounds::RoundSummary;
+pub(super) use rounds::TurnAnchor;
+pub(in crate::tui) use timestamp::style as message_time_style;
 
 /// 工具卡状态：`Pending`（○ 模型已发起）→ `Settled`（● 已有结果）或
 /// `Denied`（权限拒绝——journal 拒绝路径无 tool/call，回放侧以

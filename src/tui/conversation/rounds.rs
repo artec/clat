@@ -713,8 +713,16 @@ impl ConversationModel {
     }
 }
 
+pub(crate) struct TurnAnchor {
+    pub row: usize,
+    pub prompt: String,
+    /// Right side of the pinned question: the send time while the turn is
+    /// running, or only the settled duration afterwards.
+    pub trail: String,
+}
+
 impl ConversationModel {
-    pub(crate) fn turn_anchors(&self, visibility: ToolCardVisibility) -> Vec<(usize, String)> {
+    pub(crate) fn turn_anchors(&self, visibility: ToolCardVisibility) -> Vec<TurnAnchor> {
         let prefix = grouping::item_prefix_rows(
             &self.items,
             visibility,
@@ -736,18 +744,63 @@ impl ConversationModel {
                 if !starts.contains(&cache.identity) {
                     return None;
                 }
-                Some((
-                    prefix[index],
-                    text.lines()
+                Some(TurnAnchor {
+                    row: prefix[index],
+                    prompt: text
+                        .lines()
                         .next()
                         .unwrap_or_default()
                         .chars()
                         .take(256)
                         .collect(),
-                ))
+                    trail: self.sticky_trail(index),
+                })
             })
             .collect()
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_round_elapsed_for_test(&mut self, index: usize, elapsed_ms: u64) {
+        if let Some(round) = self.live_rounds.get_mut(index) {
+            round.elapsed_ms = Some(elapsed_ms);
+        }
+    }
+
+    fn sticky_trail(&self, index: usize) -> String {
+        let cache = &self.items[index].1;
+        if let Some(header) = &cache.round_header
+            && !header.running
+            && let Some(elapsed) = header.elapsed_ms
+        {
+            return clock_text(elapsed, self.locale);
+        }
+        if self.hide_message_time {
+            return String::new();
+        }
+        let now = jiff::Zoned::now();
+        cache
+            .replay_time_ms
+            .and_then(|time| timestamp::label(time, &now, self.locale))
+            .unwrap_or_default()
+    }
+}
+
+pub(in crate::tui) fn clock_text(elapsed_ms: u64, locale: LocaleContext) -> String {
+    let total = elapsed_ms / 1000;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    let mut parts = Vec::new();
+    if hours > 0 {
+        parts.push(locale.render(&UiMessage::new("round.clock_hours").arg("count", hours)));
+    }
+    if minutes > 0 {
+        parts.push(locale.render(&UiMessage::new("round.clock_minutes").arg("count", minutes)));
+    }
+    if seconds > 0 || parts.is_empty() {
+        parts.push(locale.render(&UiMessage::new("round.clock_seconds").arg("count", seconds)));
+    }
+    parts.join(" ")
 }
 
 #[cfg(test)]
@@ -780,6 +833,58 @@ mod tests {
             model: String::new(),
             replay_state: None,
         }
+    }
+
+    #[test]
+    fn sticky_trail_shows_send_time_while_running_and_clock_time_once_settled() {
+        use clat_core::client_ports::presentation::{Locale, LocaleContext};
+
+        let mut model = ConversationModel::default();
+        model.set_locale(LocaleContext::new(Locale::English));
+        model.push_user("question".into());
+        model.begin_live_round();
+        model.set_rounds_context(false);
+        model.ensure_rendered(80);
+        let running = model.turn_anchors(ToolCardVisibility::Collapsed);
+        let now = jiff::Zoned::now();
+        let expected = super::super::timestamp::label(
+            model.items[0].1.replay_time_ms.unwrap(),
+            &now,
+            model.locale,
+        )
+        .unwrap();
+        assert_eq!(running[0].trail, expected);
+        model.set_reading_preferences((false, true));
+        assert!(
+            model.turn_anchors(ToolCardVisibility::Collapsed)[0]
+                .trail
+                .is_empty()
+        );
+
+        model.set_reading_preferences((true, true));
+        model.push_turn_end("completed".into());
+        model.finish_live_round();
+        model.set_round_elapsed_for_test(0, 7_388_000);
+        model.ensure_rendered(80);
+        assert_eq!(
+            model.turn_anchors(ToolCardVisibility::Collapsed)[0].trail,
+            "2h 3m 8s"
+        );
+        model.set_locale(LocaleContext::new(Locale::Simplified));
+        assert_eq!(
+            model.turn_anchors(ToolCardVisibility::Collapsed)[0].trail,
+            "2 小时 3 分 8 秒"
+        );
+        model.set_locale(LocaleContext::new(Locale::Traditional));
+        assert_eq!(
+            model.turn_anchors(ToolCardVisibility::Collapsed)[0].trail,
+            "2 小時 3 分 8 秒"
+        );
+        let english = LocaleContext::new(Locale::English);
+        assert_eq!(clock_text(8_000, english), "8s");
+        assert_eq!(clock_text(0, english), "0s");
+        assert_eq!(clock_text(3 * 60 * 1000, english), "3m");
+        assert_eq!(clock_text((2 * 3600 + 8) * 1000, english), "2h 8s");
     }
 
     #[test]

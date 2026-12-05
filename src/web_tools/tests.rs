@@ -1249,9 +1249,11 @@ fn native_web_messages_credential_prefers_the_conversation_key() {
 
 /// 注入任意端点的模型态（plan 两腿与按量腿的判据只需 endpoint/model）。
 fn set_model_at(f: &Fixture, endpoint: &str, model: &str, key: &str) {
-    let mut config = crate::model::ModelConfig::default();
-    config.endpoint = endpoint.into();
-    config.model = model.into();
+    let config = crate::model::ModelConfig {
+        endpoint: endpoint.into(),
+        model: model.into(),
+        ..crate::model::ModelConfig::default()
+    };
     let mut credentials = crate::ProviderCredentials::for_protocol(config.protocol);
     credentials.set_value(0, key.to_owned());
     f.service
