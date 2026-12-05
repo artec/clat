@@ -3,7 +3,7 @@ use super::*;
 use crate::control_storage::ControlStorage;
 use crate::goal::HandoffSettings;
 use crate::plugins::services::ConfigStore;
-use crate::presets::{GlmCodingEntry, MODEL_PRESETS, MiniMaxPlanEntry, ModelPreset};
+use crate::presets::{GlmCodingEntry, MODEL_PRESETS, MiniMaxPlanEntry, ModelPreset, VaPlanEntry};
 
 pub(super) fn load_route(
     store: &dyn ConfigStore,
@@ -48,6 +48,8 @@ fn preset_sources(preset: &ModelPreset) -> Vec<String> {
         &["bigmodel", "zai"]
     } else if MiniMaxPlanEntry::from_endpoint(preset.endpoint).is_some() {
         &["cn", "io"]
+    } else if VaPlanEntry::from_endpoint(preset.endpoint).is_some() {
+        &["coding", "agent"]
     } else if crate::presets::qwen_token_plan_entry(preset.endpoint).is_some() {
         &["aliyun", "qianwen"]
     } else {
@@ -75,7 +77,12 @@ pub(in crate::application) fn allowance_provider(
         {
             return None;
         }
-        control.read_console_credential(provider).ok().flatten()?;
+        control
+            .read_console_credential(super::super::console_quota::console_credential_provider(
+                provider,
+            ))
+            .ok()
+            .flatten()?;
         Some(provider)
     } else {
         crate::providers::goal_direct_allowance_provider(config)
@@ -90,8 +97,10 @@ fn console_host(provider: &str, host: &str) -> bool {
             host,
             "tokenhub.tencentmaas.com" | "api.lkeap.cloud.tencent.com" | "lkeap.cloud.tencent.com"
         ),
-        // VA Coding Plan 数据面（ark.<region>.volces.com/api/coding）。
-        "volcengine" => host.starts_with("ark.") && host.ends_with(".volces.com"),
+        // VA 数据面（ark.<region>.volces.com；coding/agent 两入口同域）。
+        "volcengine" | "volcengine-agent" => {
+            host.starts_with("ark.") && host.ends_with(".volces.com")
+        }
         _ => false,
     }
 }
@@ -123,6 +132,9 @@ impl TrustedProjectApplication {
                     .map(|entry| entry.as_str())
                     .or_else(|| {
                         MiniMaxPlanEntry::from_gateway(&config.endpoint).map(|entry| entry.as_str())
+                    })
+                    .or_else(|| {
+                        VaPlanEntry::from_gateway(&config.endpoint).map(|entry| entry.as_str())
                     });
             Some(json!({"id":id, "name":name, "provider":provider, "entry":entry, "model":config.model}))
             })

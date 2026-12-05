@@ -39,6 +39,8 @@ pub(super) enum DisplaySlot {
         indices: Range<usize>,
         anchor_id: u64,
     },
+    /// 已结束轮次的折叠摘要。单独一行，`start` 是该轮开头的用户消息。
+    RoundFold { start: usize },
 }
 
 /// 识别只读探索类工具；人机交互与写/执行类工具返回 `None`，绝不并入探索组。
@@ -109,7 +111,7 @@ pub(super) fn build_display_slots(
                         anchor_id,
                     });
                     for item_index in start..idx {
-                        slots.push(DisplaySlot::Item { index: item_index });
+                        push_transcript_item(&mut slots, items, item_index);
                     }
                 } else {
                     slots.push(DisplaySlot::CollapsedGroup {
@@ -119,10 +121,10 @@ pub(super) fn build_display_slots(
                 }
                 continue;
             }
-            slots.push(DisplaySlot::Item { index: start });
+            push_transcript_item(&mut slots, items, start);
             continue;
         }
-        slots.push(DisplaySlot::Item { index: idx });
+        push_transcript_item(&mut slots, items, idx);
         idx += 1;
     }
     slots
@@ -149,7 +151,9 @@ pub(super) fn slot_row_count(
     expanded_cards: &BTreeSet<u64>,
 ) -> usize {
     match slot {
-        DisplaySlot::CollapsedGroup { .. } | DisplaySlot::ExpandedGroupHeader { .. } => 1,
+        DisplaySlot::CollapsedGroup { .. }
+        | DisplaySlot::ExpandedGroupHeader { .. }
+        | DisplaySlot::RoundFold { .. } => 1,
         DisplaySlot::Item { index } => {
             let (item, cache) = &items[*index];
             let effective = effective_item_visibility(cache, visibility, expanded_cards);
@@ -179,6 +183,9 @@ pub(super) fn slot_rows<'a>(
             true,
             locale,
         )]),
+        DisplaySlot::RoundFold { start } => {
+            Rows::Owned(vec![render_round_fold(items, *start, locale)])
+        }
         DisplaySlot::Item { index } => {
             let (item, cache) = &items[*index];
             let effective = effective_item_visibility(cache, visibility, expanded_cards);
@@ -212,6 +219,7 @@ pub(super) fn item_prefix_rows(
             DisplaySlot::Item { index } => {
                 prefix[*index] = row;
             }
+            DisplaySlot::RoundFold { .. } => {}
         }
         row += step;
     }
@@ -260,4 +268,139 @@ fn render_group_line(
         Span::styled(glyph, theme::style(theme::Role::Dim)),
         Span::styled(summary, theme::style(theme::Role::Dim)),
     ])
+}
+
+fn push_transcript_item(
+    slots: &mut Vec<DisplaySlot>,
+    items: &[(ConversationItem, ItemCache)],
+    index: usize,
+) {
+    slots.push(DisplaySlot::Item { index });
+    if shows_round_fold(items, index) {
+        slots.push(DisplaySlot::RoundFold { start: index });
+    }
+}
+
+fn shows_round_fold(items: &[(ConversationItem, ItemCache)], index: usize) -> bool {
+    let Some((ConversationItem::User { .. }, cache)) = items.get(index) else {
+        return false;
+    };
+    let Some((_, end)) = cache
+        .round_header
+        .as_ref()
+        .and_then(|header| header.settled_fold())
+    else {
+        return false;
+    };
+    !fold_counts(items, index, end).is_empty()
+}
+
+const FOLD_KEYS: [&str; 9] = [
+    "round.fold_thought",
+    "round.fold_command",
+    "round.fold_shell",
+    "round.fold_read",
+    "round.fold_search",
+    "round.fold_list",
+    "round.fold_edit",
+    "round.fold_web",
+    "round.fold_tool",
+];
+
+struct FoldCounts([usize; 9]);
+
+impl FoldCounts {
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(|count| *count == 0)
+    }
+
+    fn label(&self, locale: LocaleContext) -> String {
+        let sep = locale.text("tui.exploration_sep");
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, count)| **count > 0)
+            .map(|(index, count)| {
+                locale.render(
+                    &UiMessage::new(FOLD_KEYS[index])
+                        .arg("count", u64::try_from(*count).unwrap_or(u64::MAX)),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(sep)
+    }
+}
+
+/// Counts exactly the members the round hide pass conceals. Thoughts are
+/// hidden assistant turns, plus reasoning kept off a still-visible final reply.
+fn fold_counts(items: &[(ConversationItem, ItemCache)], start: usize, end: usize) -> FoldCounts {
+    let end = end.min(items.len());
+    let mut counts = [0usize; 9];
+    if start >= end {
+        return FoldCounts(counts);
+    }
+    let final_answer = (start + 1..end).rev().find(|&index| {
+        matches!(&items[index].0, ConversationItem::Assistant { text, .. } if !text.trim().is_empty())
+    });
+    for index in start + 1..end {
+        match &items[index].0 {
+            ConversationItem::Assistant { reasoning, .. } if Some(index) == final_answer => {
+                if reasoning
+                    .as_ref()
+                    .is_some_and(|value| !value.trim().is_empty())
+                {
+                    counts[0] += 1;
+                }
+            }
+            ConversationItem::Assistant { .. } => counts[0] += 1,
+            ConversationItem::ToolCard {
+                tool,
+                state:
+                    CardState::Settled {
+                        is_error: false, ..
+                    },
+                ..
+            } => {
+                if let Some(bucket) = fold_bucket(tool) {
+                    counts[bucket] += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    FoldCounts(counts)
+}
+
+fn fold_bucket(tool: &str) -> Option<usize> {
+    let name = tool.rsplit(":host:").next().unwrap_or(tool);
+    match name {
+        "ask_user" | "exit_plan_mode" => None,
+        "run_command" => Some(1),
+        "bash" | "shell" => Some(2),
+        "read_file" | "view_image" | "session_event_read" | "read_task" => Some(3),
+        "search" | "memory_search" | "session_search" | "session_event_search" => Some(4),
+        "list_files" | "list_dir" | "job_list" | "schedule_list" | "ui_apps"
+        | "query_capabilities" => Some(5),
+        "edit_file" | "write_file" => Some(6),
+        "web_search" | "web_search_prime" | "web_fetch" => Some(7),
+        _ => Some(8),
+    }
+}
+
+fn render_round_fold(
+    items: &[(ConversationItem, ItemCache)],
+    start: usize,
+    locale: LocaleContext,
+) -> Line<'static> {
+    let (expanded, end) = items[start]
+        .1
+        .round_header
+        .as_ref()
+        .and_then(|header| header.settled_fold())
+        .unwrap_or((false, start));
+    let mark = if expanded { "- " } else { "+ " };
+    Line::from(Span::styled(
+        format!("{mark}{}", fold_counts(items, start, end).label(locale)),
+        theme::style(theme::Role::Dim),
+    ))
 }

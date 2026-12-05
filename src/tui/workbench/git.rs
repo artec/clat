@@ -16,7 +16,7 @@ pub(super) struct GitState {
     detail: String,
     detail_back: GitPage,
     selection: usize,
-    offset: usize,
+    offset: std::cell::Cell<usize>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -33,6 +33,26 @@ struct GitRow {
     label: String,
     id: String,
     staged: bool,
+}
+
+impl GitState {
+    pub(super) fn shortcut_hints(&self) -> Vec<crate::tui::shortcuts_bar::Hint> {
+        use super::shortcuts::{BACK, CLOSE, OPEN, PAGE, SELECT};
+        use crate::tui::shortcuts_bar::hints;
+        if self.page == GitPage::Detail {
+            return hints(&[BACK, PAGE]);
+        }
+        let escape = if self.page == GitPage::Repositories {
+            CLOSE
+        } else {
+            BACK
+        };
+        if self.loading || self.failed || self.len() == 0 {
+            hints(&[escape])
+        } else {
+            hints(&[OPEN, SELECT, ("w", "worktree.title"), escape])
+        }
+    }
 }
 
 impl App {
@@ -122,6 +142,10 @@ impl App {
     }
 
     pub(super) fn handle_workbench_git_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Char('w') && self.dsh.is_none() {
+            self.open_worktree_panel();
+            return;
+        }
         let state = &mut self.workbench.as_mut().expect("workbench").git;
         if key.code == KeyCode::Esc {
             state.request.clear();
@@ -140,17 +164,17 @@ impl App {
                 }
                 GitPage::Detail => {
                     state.page = state.detail_back;
-                    state.offset = 0;
+                    state.offset.set(0);
                 }
             }
             return;
         }
         if state.page == GitPage::Detail {
             match key.code {
-                KeyCode::Up => state.offset = state.offset.saturating_sub(1),
-                KeyCode::Down => state.offset = state.offset.saturating_add(1),
-                KeyCode::PageUp => state.offset = state.offset.saturating_sub(10),
-                KeyCode::PageDown => state.offset = state.offset.saturating_add(10),
+                KeyCode::Up => state.offset.set(state.offset.get().saturating_sub(1)),
+                KeyCode::Down => state.offset.set(state.offset.get().saturating_add(1)),
+                KeyCode::PageUp => state.offset.set(state.offset.get().saturating_sub(10)),
+                KeyCode::PageDown => state.offset.set(state.offset.get().saturating_add(10)),
                 _ => {}
             }
             return;
@@ -201,7 +225,7 @@ impl App {
                     json!({"repositoryId":state.repository,"path":row.id,"staged":row.staged});
                 state.page = GitPage::Detail;
                 state.detail_back = GitPage::Files;
-                state.offset = 0;
+                state.offset.set(0);
                 self.git_query(GitReadQuery::Diff, params);
             }
             GitPage::History => {
@@ -209,7 +233,7 @@ impl App {
                     state.detail = format!("{}\n\n{}", row.label, row.id);
                     state.detail_back = GitPage::History;
                     state.page = GitPage::Detail;
-                    state.offset = 0;
+                    state.offset.set(0);
                 }
             }
             GitPage::Detail => {}
@@ -230,7 +254,7 @@ impl App {
             return vec![Line::from(self.locale.text("tui.workbench_unavailable"))];
         }
         if state.page == GitPage::Detail {
-            let width = (area.width as usize * 84 / 100).saturating_sub(4).max(1);
+            let width = DialogSize::Detail.inner_width(area).max(1);
             let path = state
                 .rows
                 .get(state.selection)
@@ -238,7 +262,7 @@ impl App {
                 .map_or("", |row| row.id.as_str());
             let lines =
                 crate::tui::diff::render_unified_diff(&state.detail, width, self.locale, path);
-            let start = state.offset.min(lines.len().saturating_sub(1));
+            let start = workbench_page_start(&state.offset, lines.len(), visible.max(1));
             return lines.into_iter().skip(start).take(visible).collect();
         }
         let labels: Vec<String> = if state.page == GitPage::Categories {

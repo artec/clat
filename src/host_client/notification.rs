@@ -11,6 +11,8 @@ pub struct HostNotification {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<NotificationCompletion>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sound_suppressed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

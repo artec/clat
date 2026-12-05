@@ -3479,3 +3479,105 @@ fn target_writer_concurrent_last_releases_close_before_reopen() {
     service.quiesce_active().unwrap();
     crate::test_support::cleanup_tree(&root);
 }
+
+#[test]
+fn worktree_fork_materializes_completed_turns_without_inheriting_authority() {
+    use crate::session::event::TurnEndReason;
+    use crate::session::run_journal::NewSessionEvent as Event;
+    let (service, root) = service("worktree-fork");
+    let project = project();
+    let source = SessionKey {
+        id: service.new_session(&project).unwrap().id,
+        project,
+    };
+    let child = SessionKey {
+        id: SessionId::generate(),
+        project: ProjectKey::from_cwd("/test/other-worktree"),
+    };
+    let source_image = root.join("fork.png");
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([7, 8, 9])))
+        .save(&source_image)
+        .unwrap();
+    let images = service.import_attachments(&[source_image]).unwrap();
+    let attachment = images[0].descriptor.attachment_id.clone();
+    let journal = service.journal().unwrap();
+    journal
+        .append_atomic(&[
+            Event::new("sandbox/mode", serde_json::json!({"mode":"full-access"})),
+            Event::new("turn/start", payloads::turn_start(1)),
+            Event::new(
+                "user/message",
+                payloads::admitted_user_message(
+                    "source-message",
+                    "finished prompt",
+                    &images,
+                    Some("source-receipt"),
+                    Some("digest"),
+                ),
+            )
+            .append(vec![]),
+            Event::new("turn/end", payloads::turn_end(1, &TurnEndReason::Completed)),
+            Event::new("turn/start", payloads::turn_start(2)),
+            Event::new("user/message", payloads::user_message("unfinished prompt")).append(vec![]),
+        ])
+        .unwrap();
+    journal.flush().unwrap();
+
+    service
+        .fork_worktree_session(&source, child.clone())
+        .unwrap();
+    service
+        .fork_worktree_session(&source, child.clone())
+        .unwrap();
+    assert_eq!(service.active_id().as_ref(), Some(&source.id));
+    let (_, source_events) = service.backend.read_from(&source, 0).unwrap();
+    assert!(
+        source_events
+            .iter()
+            .any(|event| event.data.to_string().contains("unfinished prompt"))
+    );
+    service.quiesce_active().unwrap();
+    let source_dir = crate::session::path_layout::session_dir(
+        &root,
+        source.project.header_cwd.as_deref(),
+        &source.id,
+    );
+    drop(service);
+    crate::test_support::cleanup_tree(&source_dir);
+
+    let reopened = SessionService::new(root.clone(), JsonlCompression::Zstd).unwrap();
+    let (header, events) = reopened.backend.read_from(&child, 0).unwrap();
+    let dir = reopened.backend.open_session_dir(&child).unwrap();
+    let lineage = crate::private_fs::read_private_text(&dir, "clat-worktree-fork.json", 32 * 1024)
+        .unwrap()
+        .unwrap();
+    let lineage: Value = serde_json::from_str(&lineage).unwrap();
+    assert_eq!(lineage["sourceSession"], source.id.as_str());
+    assert_eq!(header.cwd, child.project.header_cwd);
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.event_type == "sandbox/mode")
+    );
+    let view = reopened.resume(&child).unwrap();
+    assert!(reopened.open_active_attachment(&attachment).is_ok());
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.data["clientMessageId"] == "source-receipt")
+    );
+    let messages: Vec<_> = view
+        .replay
+        .iter()
+        .filter_map(|event| match event {
+            ReplayEvent::UserMessage { content_blocks, .. } => Some(content_blocks),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].iter().any(|block| matches!(block,
+        crate::message::ContentBlock::Text { text } if text == "finished prompt"
+    )));
+    reopened.quiesce_active().unwrap();
+    crate::test_support::cleanup_tree(&root);
+}

@@ -1,6 +1,6 @@
 use crate::app::Desktop;
 use clat_core::client_ports::host::{
-    BackendConnection, HostClient, HostNotification, NotificationOutcome,
+    BackendConnection, FocusReporter, HostClient, HostNotification, NotificationOutcome,
 };
 use clat_core::client_ports::presentation::{LocaleContext, UiMessage};
 use std::sync::atomic::Ordering;
@@ -26,6 +26,15 @@ struct DeliveryPlan {
     show_banner: bool,
     banner_silent: bool,
     direct_audio: DirectAudio,
+}
+
+impl DeliveryPlan {
+    fn suppress_completion_audio(mut self, suppressed: bool) -> Self {
+        if suppressed {
+            self.direct_audio = DirectAudio::None;
+        }
+        self
+    }
 }
 
 pub fn start(app: tauri::AppHandle) {
@@ -88,6 +97,7 @@ fn observe_host(app: &tauri::AppHandle) {
     match backend.reconcile_presented(current.as_ref()) {
         Ok(BackendConnection::Connected(client)) => observe_connected(app, client),
         Ok(BackendConnection::Missing) => {
+            state.focus_reporter.lock().expect("focus reporter").take();
             if state.host.lock().expect("host state").take().is_some() {
                 *state.connection_error.lock().expect("connection state") = None;
                 let _ = crate::app::welcome(app);
@@ -163,6 +173,25 @@ fn refresh(app: &tauri::AppHandle, host: &HostClient) {
 
 fn is_window_in_foreground(visible: bool, minimized: bool, focused: bool) -> bool {
     visible && !minimized && focused
+}
+
+pub fn bind_focus(app: &tauri::AppHandle, client: &HostClient) {
+    let foreground = main_window_in_foreground(app);
+    let state = app.state::<Desktop>();
+    let mut binding = state.focus_reporter.lock().expect("focus reporter");
+    if binding.as_ref().is_some_and(|(id, _)| id == client.instance_id()) {
+        return;
+    }
+    *binding = Some((
+        client.instance_id().to_owned(),
+        FocusReporter::start(client.clone(), foreground),
+    ));
+}
+
+pub fn update_focus(app: &tauri::AppHandle, foreground: bool) {
+    if let Some((_, reporter)) = app.state::<Desktop>().focus_reporter.lock().expect("focus reporter").as_ref() {
+        reporter.set(foreground);
+    }
 }
 
 fn main_window_in_foreground(app: &tauri::AppHandle) -> bool {
@@ -281,7 +310,8 @@ fn publish(app: &tauri::AppHandle, client: &HostClient, notice: HostNotification
         &desktop_sound_mode(&prefs.sound),
         prefs.banner_enabled,
         prefs.sound_when_banner_off,
-    );
+    )
+    .suppress_completion_audio(notice.sound_suppressed);
     if plan.show_banner {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let state = app.state::<Desktop>();
@@ -505,5 +535,14 @@ mod tests {
             custom.direct_audio,
             DirectAudio::CustomCommand("echo ding".into())
         );
+    }
+
+    #[test]
+    fn completion_sound_suppression_keeps_an_enabled_banner_silent() {
+        let delivery = delivery_plan(&DesktopSoundMode::Command("echo ding".into()), true, true)
+            .suppress_completion_audio(true);
+        assert!(delivery.show_banner);
+        assert!(delivery.banner_silent);
+        assert_eq!(delivery.direct_audio, DirectAudio::None);
     }
 }

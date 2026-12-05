@@ -696,7 +696,6 @@ impl Harness {
     // Layout updates interaction state such as modal scroll bounds. Business
     // scenarios need this even when visual projection/golden checks are disabled.
     fn draw(&mut self) {
-        self.app.fixture.version = Some(SNAPSHOT_VERSION);
         self.app.expire_status();
         self.terminal
             .draw(|frame| self.app.draw(frame))
@@ -887,7 +886,7 @@ fn picker_frame_rows(
 /// - footer `↑↓ browse · … · Esc close` 用现有 `theme::Role::Dim` 弱化；
 /// - 几何契约不回归：紧贴输入框正上方、与输入框等宽、不越界不压输入框。
 #[test]
-fn command_picker_wraps_body_separates_and_dims_footer() {
+fn command_picker_keeps_arguments_and_description_on_the_selected_row() {
     let mut harness = Harness::trusted("cmdpop-wrap", 80, 24);
     let mut picker = super::command_picker::CommandPicker::new(1);
     picker.load(&json!({
@@ -954,43 +953,23 @@ fn command_picker_wraps_body_separates_and_dims_footer() {
         "a clear blank line must separate body from footer, got {separator:?}"
     );
 
-    // 折行：长说明的尾部必须出现在 /longcmd 行**下方**的续行里，且不出
-    // 边框（不得水平截断藏内容）。
-    let rows: Vec<(u16, String)> = (top..=bottom)
-        .map(|y| {
-            (
-                y,
-                picker_row_text(buffer, y, input.x + 1, input.x + input.width - 1),
-            )
-        })
+    let rows: Vec<_> = (top + 1..footer_row)
+        .map(|y| picker_row_text(buffer, y, input.x + 1, input.right() - 1))
         .collect();
-    let entry_row = rows
-        .iter()
-        .find(|(_, text)| text.contains("/longcmd"))
-        .unwrap_or_else(|| panic!("longcmd entry missing:\n{projection}"));
-    let continuation = rows
-        .iter()
-        .find(|(y, text)| *y > entry_row.0 && text.contains("continuation line"))
-        .unwrap_or_else(|| {
-            panic!("long description must wrap onto a continuation row:\n{projection}")
-        });
-    let hint_row = rows
-        .iter()
-        .find(|(y, text)| *y >= entry_row.0 && text.contains("a-very-long-argument-name"))
-        .unwrap_or_else(|| panic!("the usage hint must stay visible:\n{projection}"));
-
-    // 逻辑行：内部 \n 必须分行呈现，第二行说明独立成行（宽字符断言去
-    // continuation 空格）。
-    let second_logical = rows
-        .iter()
-        .find(|(_, text)| squeezed(text).contains("第二行说明"))
-        .unwrap_or_else(|| panic!("second logical line missing:\n{projection}"));
+    let command = rows.iter().find(|row| row.contains("/longcmd")).unwrap();
+    let (usage, description) = command.split_once("This description").unwrap();
+    assert!(usage.contains("<a-") && usage.contains('…'), "{command}");
+    assert!(description.ends_with('…'), "{command}");
     assert!(
-        !squeezed(&second_logical.1).contains("说明第一行"),
-        "internal \\n must break logical lines, not glue them zero-width:\n{projection}"
+        rows.iter()
+            .all(|row| !row.contains("a-very-long-argument-name")),
+        "complete usage must not spill into a subsequent row"
     );
-    assert!(hint_row.0 <= footer_row);
-    assert!(continuation.0 < footer_row);
+    assert!(
+        rows.iter()
+            .any(|row| squeezed(row).contains("说明第一行第二行说明")),
+        "internal newlines must be folded into the same candidate row"
+    );
 
     // 边框完整：正文行不占用边框列（边框列只允许框线字符）。
     for y in top..=bottom {
@@ -1010,16 +989,15 @@ fn command_picker_wraps_body_separates_and_dims_footer() {
     }
 }
 
-/// CMDPOP-1 窄屏负控（48×16）：浮层仍紧贴输入框、与输入框等宽；正文折
-/// 行不越界；空间不足时安全退化但 footer 的 Dim 与键位语义仍在。
+/// 窄屏时浮层仍紧贴输入框并保持等宽，键位提示和边框仍可见。
 #[test]
-fn command_picker_narrow_stays_glued_wraps_and_keeps_dim_footer() {
+fn command_picker_narrow_stays_glued_and_keeps_dim_footer() {
     let mut harness = Harness::trusted("cmdpop-narrow", 48, 16);
     let mut picker = super::command_picker::CommandPicker::new(1);
     picker.load(&json!({
         "commands": [
             {"name": "longcmd",
-             "description": "一段特别长的中文说明文字用于验证窄屏下的按显示宽度折行行为必须继续工作而不越过右边框",
+             "description": "一段特别长的中文说明文字用于验证窄屏下的按显示宽度省略行为必须继续工作而不越过右边框",
              "usage": "/longcmd 参数"},
             {"name": "quit", "description": "退出当前会话", "usage": "/quit"}
         ],
@@ -1047,7 +1025,7 @@ fn command_picker_narrow_stays_glued_wraps_and_keeps_dim_footer() {
         crate::tui::glyphs::choose("╯", "┘")
     );
 
-    // CJK 宽字符折行：每个正文行都在边框内（列 x 与 x+width-1 之间）。
+    // CJK 宽字符省略：每个正文行都在边框内（列 x 与 x+width-1 之间）。
     for y in top..=bottom {
         for x in [input.x, input.x + input.width - 1] {
             let symbol = buffer[(x, y)].symbol();
@@ -1074,7 +1052,7 @@ fn command_picker_narrow_stays_glued_wraps_and_keeps_dim_footer() {
 }
 
 /// CMDPOP-1 快照锁（真实 `/` 路径 + 真实 core 命令目录）：80×24 常规
-/// 宽度下正文折行、分隔空行与 Dim footer 的完整排版。
+/// 宽度下单行候选、分隔空行与 Dim footer 的完整排版。
 #[test]
 fn command_picker_snapshot() {
     let mut harness = Harness::trusted("snap-command-picker", 80, 24);
@@ -1154,12 +1132,10 @@ fn command_picker_geometry_holds_wide_and_very_short() {
     }
 }
 
-/// R1-F2（乙方反例复刻）：5 条命令各有 ~4 行说明，真实 Down 键导航 4
-/// 次选中最后一条——选中项与其高亮必须仍在浮层内（视口围绕选中条目，
-/// 而不是按条目数取前 N 条）。
+/// 矮屏下用 Down 导航至第五项，仍能看到并填入该项。
 #[test]
-fn command_picker_keeps_selection_visible_after_wrapped_navigation() {
-    let mut harness = Harness::trusted("cmdpop-r1f2", 80, 24);
+fn command_picker_keeps_selection_visible_after_navigation() {
+    let mut harness = Harness::trusted("cmdpop-r1f2", 80, 10);
     let mut picker = super::command_picker::CommandPicker::new(1);
     let commands: Vec<serde_json::Value> = (0..5)
         .map(|index| {
@@ -1221,11 +1197,64 @@ fn command_picker_keeps_selection_visible_after_wrapped_navigation() {
     assert!(harness.app.input.text().starts_with("/cmd4"));
 }
 
-/// R1-F3（乙方反例复刻）：80×30（inner=76）下一条 76 个 Z 的 ASCII 逻辑
-/// 行——渲染出的 Z 总数必须等于 76（缩进计入宽度后不再有静默的水平
-/// 截断；跨行分布允许）。
+/// 长说明占一行，水平截断必须有可见的省略号。
 #[test]
-fn command_picker_wraps_full_width_text_without_losing_characters() {
+fn command_picker_highlights_the_full_selected_row_and_aligns_descriptions() {
+    let mut harness = Harness::trusted("cmdpop-columns", 90, 24);
+    let mut picker = super::command_picker::CommandPicker::new(1);
+    picker.load(&json!({"commands": [
+        {"name": "new", "description": "First hint", "usage": "/new"},
+        {"name": "中文命令", "description": "Second hint", "usage": "/中文命令 参数"},
+    ]}));
+    harness.app.discovery.picker = Some(picker);
+    harness.key(KeyCode::Down);
+    harness.draw();
+    let input = harness.app.input_area;
+    let buffer = harness.terminal.backend().buffer();
+    let (top, bottom) = picker_frame_rows(buffer, input).unwrap();
+    let x0 = input.x + 1;
+    let x1 = input.right() - 1;
+    let find = |hint: &str| {
+        (top..bottom)
+            .find_map(|y| {
+                let row = picker_row_text(buffer, y, x0, x1);
+                if !row.contains(hint) {
+                    return None;
+                }
+                let column = (x0..x1).find(|x| hint.starts_with(buffer[(*x, y)].symbol()))?;
+                Some((y, column, row))
+            })
+            .unwrap()
+    };
+    let (first_y, first_column, first) = find("First hint");
+    let (selected_y, selected_column, selected) = find("Second hint");
+    assert_eq!(first_column, selected_column);
+    let marker = crate::tui::glyphs::prompt_arrow();
+    assert!(!first.starts_with(marker));
+    assert!(selected.starts_with(marker));
+    assert_eq!(
+        selected.matches('/').count(),
+        1,
+        "usage must not repeat the command"
+    );
+    let is_highlighted = |x, y| {
+        let cell = &buffer[(x, y)];
+        if theme::current().is_bandless() {
+            cell.modifier.contains(ratatui::style::Modifier::REVERSED)
+        } else {
+            cell.bg == theme::current().bg_visual
+        }
+    };
+    for x in [x0, x1 - 1] {
+        assert!(is_highlighted(x, selected_y));
+        assert!(!is_highlighted(x, first_y));
+    }
+    harness.key(KeyCode::Tab);
+    assert_eq!(harness.app.input.text(), "/中文命令 ");
+}
+
+#[test]
+fn command_picker_truncates_long_descriptions_to_one_row() {
     let mut harness = Harness::trusted("cmdpop-r1f3", 80, 30);
     let mut picker = super::command_picker::CommandPicker::new(1);
     picker.load(&json!({
@@ -1241,16 +1270,14 @@ fn command_picker_wraps_full_width_text_without_losing_characters() {
     let buffer = harness.terminal.backend().buffer();
     let (top, bottom) = picker_frame_rows(buffer, input)
         .unwrap_or_else(|| panic!("picker frame not found:\n{projection}"));
-    let rendered_z = (top..=bottom)
-        .map(|y| {
-            (input.x + 1..input.x + input.width - 1)
-                .filter(|x| buffer[(*x, y)].symbol() == "Z")
-                .count()
-        })
-        .sum::<usize>();
-    assert_eq!(
-        rendered_z, 76,
-        "all 76 columns of Z must render (wrapped across rows), got {rendered_z}:\n{projection}"
+    let rows: Vec<_> = (top..=bottom)
+        .map(|y| picker_row_text(buffer, y, input.x + 1, input.right() - 1))
+        .filter(|row| row.contains("ZZZZ"))
+        .collect();
+    assert_eq!(rows.len(), 1, "{projection}");
+    assert!(
+        rows[0].contains("/zline") && rows[0].ends_with('…'),
+        "{projection}"
     );
 }
 
@@ -1886,14 +1913,10 @@ fn visual_snapshot_native_host_offline_snapshot() {
     harness_native("snap-native-host-offline", false).snapshot("native-host-offline");
 }
 
-pub(in crate::tui) const SNAPSHOT_VERSION: &str = "0.0.0";
-
-/// 三道环境归一化，保证 fixture 与开发机/CI、crate 版本解耦：
+/// 归一化 fixture 的环境依赖：
 /// 1. project root 整段替换；
 /// 2. 临时目录前缀替换（macOS `$TMPDIR` vs Linux `/tmp`）——必须在
 ///    project root 之后做（project root 是临时目录的子串）；
-/// 3. 绘制前注入固定版本，再将固定版本打码。仅在投影后替换真实版本
-///    无法消除版本长度导致的居中、换行和样式区间偏移。
 ///
 /// 最后叠加裸纳秒数字串归一——路径在窄对话框里换行时会把纳秒串从
 /// 中间拆开（位数恒定 → 换行位置恒定，但裸数字串本身必须归一）。
@@ -1901,21 +1924,7 @@ pub(in crate::tui) fn normalize_paths(projection: &str, project_root: &Path) -> 
     let normalized = projection.replace(project_root.to_string_lossy().as_ref(), "<ROOT>");
     let tmp = std::env::temp_dir();
     let normalized = normalized.replace(tmp.to_string_lossy().trim_end_matches('/'), "<TMP>");
-    let version = format!("v{SNAPSHOT_VERSION}");
-    mask_long_digit_runs(&normalized.replace(&version, "v<VERSION>"))
-}
-
-#[test]
-fn snapshot_version_is_fixed_before_layout() {
-    let mut harness = harness_native("snapshot-version-layout", false);
-    assert_eq!(harness.app.render_version(), env!("CARGO_PKG_VERSION"));
-    let expected = harness.draw_projection();
-    for version in ["1.7.9", "1.7.10", "100.200.300-preview.123"] {
-        harness.app.fixture.version = Some(version);
-        assert_eq!(harness.app.render_version(), version);
-        assert_eq!(harness.draw_projection(), expected, "version {version}");
-    }
-    assert!(expected.contains("v<VERSION>"));
+    mask_long_digit_runs(&normalized)
 }
 
 /// 投影中任何 ≥12 位的连续数字串（临时目录纳秒后缀）归一为固定占位
@@ -2365,7 +2374,12 @@ fn wide_glyphs_never_bleed_into_the_scrollbar_column() {
 /// 本测试失败。
 #[test]
 fn popup_left_border_survives_wide_glyphs_from_the_layer_below() {
-    let mut harness = Harness::trusted("snap-cjk-popup", 80, 24);
+    use super::DialogSize;
+    use ratatui::layout::Rect;
+    let terminal_area = Rect::new(0, 0, 132, 24);
+    let mut harness = Harness::trusted("snap-cjk-popup", terminal_area.width, terminal_area.height);
+    let dialog = DialogSize::Review.rect(terminal_area, terminal_area.height);
+    let (left, right) = (dialog.x, dialog.right() - 1);
     let mut conversation = ConversationModel::new();
     // 前导短消息把宽字符行推进弹窗跨度中央（弹窗高度随参数变化，
     // 固定几何会随内容漂移；跨中放置对任意高度稳定）。
@@ -2390,12 +2404,10 @@ fn popup_left_border_survives_wide_glyphs_from_the_layer_below() {
         },
         decision_tx,
     }));
-    // 切换至全屏居中审阅弹窗（84% 宽居中几何，TUI-OC-07），验证宽字符边框保护。
+    // Switch to the expanded review dialog over the already painted CJK text.
     harness.key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
     harness.project(); // 第 2 帧：弹窗出现，边框更新必须穿透 diff
     let buffer = harness.terminal.backend().buffer();
-    // 80 列终端、84% 弹窗（快照几何）：左边框 6，右边框 73。
-    let (left, right) = (6u16, 73u16);
     // 从右边框（本 bug 不影响的一侧）推导弹窗行跨度。
     let span: Vec<u16> = (0..24u16)
         .filter(|&y| matches!(buffer[(right, y)].symbol(), "│" | "┐" | "╮" | "┘" | "╯"))
@@ -2619,6 +2631,47 @@ fn copying_a_selection_uses_the_rendered_wrap_width() {
 /// 刷新 2026-08-19（同日第四轮反馈）：输入框标题不再报 loading——
 /// 头部状态与底部状态栏两处已足够，第三处画蛇添足；标题保持
 /// `Message`（loading 期间输入禁用由 loading 门保证，不靠标题）。
+#[test]
+fn welcome_exposes_model_setup_in_a_narrow_terminal() {
+    let mut tui = Harness::trusted("welcome-narrow-model-setup", 38, 20);
+    assert!(!tui.app.model_ready());
+    assert!(tui.draw_projection().contains("/model"));
+    tui.type_text("/model");
+    tui.key(KeyCode::Enter);
+    assert!(tui.app.picker.is_some());
+
+    tui.key(KeyCode::Esc);
+    let application = tui.app.application.as_ref().unwrap();
+    crate::test_support::configure_test_model(application);
+    (tui.app.config, tui.app.credentials) = application.model_state().unwrap();
+    let configured = tui.draw_projection();
+    assert!(configured.contains("/resume"));
+    assert!(!configured.contains(tui.app.locale.text("tui.welcome_configure_model")));
+}
+
+#[test]
+fn welcome_keeps_model_setup_available_when_the_logo_frame_cannot_fit() {
+    let mut tui = Harness::trusted("welcome-short-model-setup", 48, 9);
+    assert!(tui.draw_projection().contains("/model"));
+    tui.type_text("/model");
+    tui.key(KeyCode::Enter);
+    assert!(tui.app.picker.is_some());
+}
+
+#[test]
+fn welcome_uses_host_model_state_after_connecting() {
+    let mut tui = harness_native("welcome-host-model", false);
+    let offline = tui.draw_projection();
+    assert!(offline.contains("/reconnect"));
+    assert!(!offline.contains("/model"));
+
+    tui.app.set_native_online_for_snapshot(true);
+    assert!(tui.draw_projection().contains("/model"));
+    tui.app.config.model = "fixture-host-model".to_owned();
+    assert!(tui.app.config.endpoint.is_empty());
+    assert!(tui.draw_projection().contains("/resume"));
+}
+
 #[test]
 fn startup_loading_snapshot_and_handover() {
     let (storage_root, project_root) = roots("snap-loading");
@@ -3440,6 +3493,7 @@ fn help_dialog_lines_carry_the_frontend_local_composer_section() {
         &commands,
         clat_core::client_ports::presentation::LocaleContext::default(),
         false,
+        &harness.app.bindings,
     ) {
         for span in line.spans {
             text.push_str(&span.content);
@@ -5726,9 +5780,14 @@ fn drive_to_steering_gate(
     gate.wait_entered();
 }
 
-#[test]
-fn next_turn_tui_keys_render_recall_and_automatic_dispatch() {
-    let (storage_root, project_root) = roots("next-turn-tui");
+fn next_turn_tui_fixture(
+    label: &str,
+) -> (
+    Harness,
+    mpsc::Receiver<UiEvent>,
+    Arc<crate::test_support::SteerGate>,
+) {
+    let (storage_root, project_root) = roots(label);
     std::fs::create_dir_all(&project_root).unwrap();
     let mut app =
         App::open_minimal(Project::new(&project_root), Some(storage_root.clone())).unwrap();
@@ -5758,10 +5817,16 @@ fn next_turn_tui_keys_render_recall_and_automatic_dispatch() {
     harness.app.event_sender = Some(sender);
     assert!(harness.app.start_run("first task".into(), Vec::new()));
     drive_to_steering_gate(&mut harness, &events, &gate);
+    (harness, events, gate)
+}
+
+#[test]
+fn next_turn_tui_keys_render_recall_and_automatic_dispatch() {
+    let (mut harness, events, gate) = next_turn_tui_fixture("next-turn-tui");
     let queued = "second task\n2\n3\n4\n5\n6\n7\n8";
     harness.event(UiEvent::Terminal(Event::Paste(queued.into())));
     assert_ne!(harness.app.input.text(), queued);
-    harness.key_with_modifiers(KeyCode::Char('q'), KeyModifiers::CONTROL);
+    harness.key(KeyCode::Enter);
     assert_eq!(harness.app.input.text(), "");
     assert_eq!(
         harness.app.application.as_ref().unwrap().next_turn_queue()[0].text,
@@ -5813,11 +5878,68 @@ fn next_turn_tui_keys_render_recall_and_automatic_dispatch() {
 }
 
 #[test]
+fn next_turn_promotion_tui_uses_head_only_on_a_second_press() {
+    let (mut tui, events, gate) = next_turn_tui_fixture("queue-key-press");
+    tui.app.bindings = crate::tui::keymap::Bindings::with_overrides(Some(
+        &serde_json::json!({"queue.add": ["F12"]}),
+    ))
+    .unwrap();
+    tui.app.input.insert_str("also run the tests");
+    tui.key(KeyCode::Enter);
+    tui.app.input.insert_str("newer queued question");
+    assert!(
+        tui.app
+            .current_help_hints()
+            .iter()
+            .any(|hint| hint.key == "F12" && hint.caption == "tui.shortcut_queue")
+    );
+    assert!(
+        tui.app
+            .bottom_shortcut_hints()
+            .iter()
+            .any(|hint| hint.key == "Enter" && hint.caption == "tui.shortcut_queue")
+    );
+    tui.key_with_modifiers(KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert_eq!(tui.app.input.text(), "newer queued question");
+    tui.key(KeyCode::F(12));
+    let before = tui.app.application.as_ref().unwrap().next_turn_queue();
+    assert_eq!(before.len(), 2);
+    let mut repeat = KeyEvent::from(KeyCode::Enter);
+    repeat.kind = crossterm::event::KeyEventKind::Repeat;
+    tui.event(UiEvent::Terminal(Event::Key(repeat)));
+    assert_eq!(
+        tui.app.application.as_ref().unwrap().next_turn_queue(),
+        before
+    );
+    assert_eq!(tui.app.conversation.pending_steering_count(), 0);
+    tui.key(KeyCode::Enter);
+    assert_eq!(tui.app.conversation.pending_steering_count(), 1);
+    assert_eq!(
+        tui.app.application.as_ref().unwrap().next_turn_queue(),
+        before[1..]
+    );
+    gate.release();
+    while tui.app.running {
+        tui.event(events.recv_timeout(ADMISSION_WAIT).unwrap());
+    }
+    assert!(gate.saw_steering.load(std::sync::atomic::Ordering::Acquire));
+    assert!(
+        tui.app
+            .application
+            .as_ref()
+            .unwrap()
+            .committed_admission(&before[0].id)
+            .is_some()
+    );
+}
+
+#[test]
 #[ignore = "QUE-1 physical PTY sequence; arm CLAT_QUE1_PTY=1"]
 fn physical_next_turn_tui_sequence() {
-    if std::env::var_os("CLAT_QUE1_PTY").is_none() {
+    let Some(case) = std::env::var_os("CLAT_QUE1_PTY") else {
         return;
-    }
+    };
+    let promote = case == "promote";
     use std::io::IsTerminal;
     assert!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
     let (storage_root, project_root) = roots("next-turn-physical-pty");
@@ -5844,28 +5966,46 @@ fn physical_next_turn_tui_sequence() {
         std::thread::sleep(Duration::from_secs(10));
         gate.release();
     });
-    eprintln!(
-        "QUE1_PTY: type first task + Enter; then second task + Ctrl+Q; wait for two answers; Ctrl+C exits"
-    );
+    if promote {
+        eprintln!(
+            "QUE1_PTY: type first task + Enter; then also run the tests + Enter; then Enter; Ctrl+C exits"
+        );
+    } else {
+        eprintln!(
+            "QUE1_PTY: type first task + Enter; then second task + Ctrl+Q; wait for two answers; Ctrl+C exits"
+        );
+    }
     super::run_frontend(app).unwrap();
     release.join().unwrap();
     let replay = crate::test_support::load_replay(&storage_root);
     let users: Vec<_> = replay
         .iter()
         .filter_map(|event| {
-            if let crate::client_ports::session::replay::ReplayEvent::UserMessage { text, .. } =
-                event
+            if let crate::client_ports::session::replay::ReplayEvent::UserMessage {
+                text,
+                turn,
+                ..
+            } = event
             {
-                Some(text.clone())
+                Some((*turn, text.as_str()))
             } else {
                 None
             }
         })
         .collect();
+    let second = if promote {
+        "also run the tests"
+    } else {
+        "second task"
+    };
     assert_eq!(
-        users,
-        ["first task", "second task"],
-        "PTY dispatch produces two ordinary durable user turns"
+        users.iter().map(|&(_, text)| text).collect::<Vec<_>>(),
+        ["first task", second]
+    );
+    assert_eq!(
+        users[0].0 == users[1].0,
+        promote,
+        "steering enters the current turn"
     );
     crate::test_support::cleanup_tree(storage_root.parent().unwrap());
 }
@@ -6419,16 +6559,48 @@ fn suggestion_shortcut_is_only_advertised_in_an_eligible_composer() {
 }
 
 #[test]
+fn wheel_reverses_immediately_after_repeated_scroll_at_top() {
+    let mut harness = Harness::trusted("wheel-at-top", 80, 24);
+    for index in 0..40 {
+        harness.app.conversation.push_user(format!("row {index}"));
+    }
+    harness.draw();
+    let wheel = |kind| {
+        UiEvent::Terminal(Event::Mouse(MouseEvent {
+            kind,
+            column: 10,
+            row: 8,
+            modifiers: KeyModifiers::NONE,
+        }))
+    };
+    let max_scroll = harness
+        .app
+        .conversation_rows
+        .saturating_sub(harness.app.conversation_visible_rows());
+    assert!(max_scroll > super::WHEEL_SCROLL_ROWS);
+    for _ in 0..max_scroll + 4 {
+        harness.event(wheel(MouseEventKind::ScrollUp));
+    }
+    harness.draw();
+    assert_eq!(harness.app.conversation_start, 0);
+
+    harness.event(wheel(MouseEventKind::ScrollDown));
+    harness.draw();
+    assert_eq!(harness.app.conversation_start, super::WHEEL_SCROLL_ROWS);
+}
+
+#[test]
 fn scrollbar_uses_the_content_track_and_buttons_win() {
     let mut harness = Harness::trusted("scroll-track", 80, 24);
     harness.app.appearance.timeline = false;
     for index in 0..40 {
         harness.app.conversation.push_user(format!("row {index}"));
     }
+    harness.app.conversation_has_more = true;
     harness.app.conversation_history_windowed = true;
     harness.draw_projection();
     let track = harness.app.layout.scroll_track.expect("track");
-    assert!(track.area.y > harness.app.conversation_area.y);
+    assert_eq!(track.area.y, harness.app.conversation_area.y);
     assert_eq!(track.visible, usize::from(track.area.height));
     let right_edge = harness.terminal.backend().buffer().area.right() - 1;
     let old_column = harness.app.conversation_area.right() - 1;

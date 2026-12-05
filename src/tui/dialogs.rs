@@ -26,6 +26,12 @@ pub(super) struct PendingPermission {
     pub(super) review_width: Option<usize>,
 }
 
+impl PendingPermission {
+    pub(super) fn can_allow(&self) -> bool {
+        self.reviewed_to_end && self.argument_page_size > 0
+    }
+}
+
 /// ask-user 对话框状态：选项模式（`custom = None`，selection 游标含
 /// 末尾的"自定义输入"行）或自定义输入模式（`custom = Some`）。无选项时
 /// 直接进入输入模式；Esc 拒绝（Declined → isError 结果，run 继续）。
@@ -142,87 +148,6 @@ impl RenameDialog {
     }
 }
 
-/// 空会话欢迎页：LOGO + 版本行 + 起步提示，双向居中于会话区内框。
-/// 窄到放不下 LOGO 的终端退化为单行提示（ASCII 字形无法有意义地缩放）。
-pub(super) fn draw_welcome(
-    frame: &mut Frame,
-    area: Rect,
-    version: &str,
-    locale: LocaleContext,
-    time: f64,
-) {
-    let p = theme::current();
-    if area.is_empty() {
-        return;
-    }
-    if area.height < 14 || area.width < 38 {
-        let y = area.y + area.height / 2;
-        frame.render_widget(
-            Line::from(format!("CLAT v{version}")).centered(),
-            Rect::new(area.x, y, area.width, 1),
-        );
-        if y + 1 < area.bottom() {
-            frame.render_widget(
-                Line::from(locale.text("tui.welcome_hint")).centered(),
-                Rect::new(area.x, y + 1, area.width, 1),
-            )
-        }
-        return;
-    }
-    let logo = logo::animated(time);
-    if frame.area().width < 90 || area.height < 16 {
-        let rect = Rect::new(area.x, area.y + (area.height - 9) / 2, area.width, 9);
-        let mut lines = logo;
-        lines.push(Line::default());
-        lines.push(Line::from(format!(
-            "CLAT v{version} · {}",
-            locale.text("tui.runtime_tagline")
-        )));
-        lines.push(Line::from(locale.text("tui.welcome_hint")));
-        frame.render_widget(Paragraph::new(lines).centered(), rect);
-        return;
-    }
-    let width = (area.width - 6).min(104);
-    let card = Rect::new(
-        area.x + (area.width - width) / 2,
-        area.y + (area.height - 12) / 2,
-        width,
-        12,
-    );
-    frame.render_widget(
-        Block::bordered()
-            .border_type(glyphs::border_type())
-            .style(Style::default().bg(p.bg_dark))
-            .border_style(Style::default().fg(p.prompt_border)),
-        card,
-    );
-    frame.render_widget(
-        Paragraph::new(logo),
-        Rect::new(card.x + 4, card.y + 3, 32, 6),
-    );
-    let mut lines = vec![
-        Line::from(format!("CLAT v{version}")).style(theme::style(theme::Role::Bold)),
-        Line::from(locale.text("tui.runtime_tagline")),
-        Line::default(),
-    ];
-    for (key, label) in [
-        ("Ctrl+P", "tui.welcome_shortcut_palette"),
-        ("/resume", "tui.welcome_shortcut_resume"),
-        ("/model", "tui.welcome_shortcut_model"),
-        ("/theme", "tui.welcome_shortcut_theme"),
-        ("/help", "tui.welcome_shortcut_help"),
-    ] {
-        lines.push(Line::from(vec![
-            Span::styled(format!("{key:<9}"), Style::default().fg(p.accent_user)),
-            Span::raw(locale.text(label)),
-        ]));
-    }
-    frame.render_widget(
-        Paragraph::new(lines),
-        Rect::new(card.x + 40, card.y + 2, width - 42, 9),
-    );
-}
-
 /// /help 弹窗内容：命令、Composer、键位三节，逐条 `命令 — 说明`，按
 /// 弹窗内宽折行（wrap_text）。节标题 Bold，条目默认色。命令节从
 /// `core.commands` 目录派生（INV-C4：`ShowHelp` 载荷，INV-SC-1 折叠序）；
@@ -238,7 +163,32 @@ pub(super) fn help_dialog_lines(
     commands: &[CommandInfo],
     locale: LocaleContext,
     dsh: bool,
+    bindings: &keymap::Bindings,
 ) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (title, entries) in [
+        (
+            locale.text("tui.commands"),
+            command_help_entries(commands, locale, dsh),
+        ),
+        (locale.text("tui.composer"), composer_help_entries(locale)),
+        (locale.text("tui.keys"), help_key_entries(locale, bindings)),
+    ] {
+        if !lines.is_empty() {
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(Span::styled(
+            title,
+            theme::style(theme::Role::Bold),
+        )));
+        for entry in entries {
+            lines.extend(wrap_text(&entry, width).into_iter().map(Line::from));
+        }
+    }
+    lines
+}
+
+fn help_key_entries(locale: LocaleContext, bindings: &keymap::Bindings) -> Vec<String> {
     // CP-2 A4（2026-09-02 负责人拍板的权威顺序表）：行 1-4 输入与提交，
     // 5-6 运行控制，7-9 浏览与显示，10-12 选择与复制。
     let keys: &[(&str, &str)] = &[
@@ -248,7 +198,6 @@ pub(super) fn help_dialog_lines(
             locale.text("tui.key_newline"),
         ),
         ("Ctrl+V", locale.text("tui.key_paste")),
-        ("Ctrl+G", locale.text("tui.key_suggest")),
         ("Ctrl+Shift+L", locale.text("tui.language_keys")),
         ("Up / Down", locale.text("tui.key_history")),
         ("Esc", locale.text("tui.key_cancel")),
@@ -257,8 +206,6 @@ pub(super) fn help_dialog_lines(
             locale.text("tui.scroll_shortcut"),
             locale.text("tui.key_scroll"),
         ),
-        ("Ctrl+O", locale.text("tui.key_cards")),
-        ("Ctrl+R", locale.text("tui.key_details")),
         (
             locale.text("tui.drag_shortcut"),
             locale.text("tui.key_drag"),
@@ -269,34 +216,23 @@ pub(super) fn help_dialog_lines(
             locale.text("tui.key_terminal"),
         ),
     ];
-    let mut lines = Vec::new();
-    for (title, entry_lines) in [
-        (
-            locale.text("tui.commands"),
-            command_help_entries(commands, locale, dsh),
-        ),
-        (locale.text("tui.composer"), composer_help_entries(locale)),
-        (
-            locale.text("tui.keys"),
-            keys.iter()
-                .map(|(name, description)| format!("  {name} — {description}"))
-                .collect::<Vec<_>>(),
-        ),
-    ] {
-        if !lines.is_empty() {
-            lines.push(Line::from(""));
-        }
-        lines.push(Line::from(Span::styled(
-            title,
-            theme::style(theme::Role::Bold),
-        )));
-        for entry in entry_lines {
-            for wrapped in wrap_text(&entry, width) {
-                lines.push(Line::from(wrapped));
-            }
-        }
-    }
-    lines
+    keys.iter()
+        .map(|(name, description)| format!("  {name} — {description}"))
+        .chain(
+            [
+                (keymap::Action::Suggestion, "tui.key_suggest"),
+                (keymap::Action::Help, "tui.shortcuts_help"),
+                (keymap::Action::ToolCards, "tui.key_cards"),
+                (keymap::Action::Reasoning, "tui.key_details"),
+            ]
+            .into_iter()
+            .flat_map(|(action, description)| {
+                bindings.keys(action).iter().map(move |binding| {
+                    format!("  {} — {}", binding.label(), locale.text(description))
+                })
+            }),
+        )
+        .collect()
 }
 
 fn composer_help_entries(locale: LocaleContext) -> Vec<String> {
@@ -570,42 +506,39 @@ pub(super) fn render_trust_dialog(
     area: Rect,
     root: &Path,
     locale: LocaleContext,
-) {
-    // 文本按对话框 84% 宽的“最小合理终端”（约 80 列内宽）换行；
-    // 更宽的终端留白更多，更窄的终端由 Paragraph 截断右侧。
-    // 边框 2 列与弹窗内边距 2×POPUP_TEXT_PADDING 列先扣掉。
-    let inner_width = 84usize.saturating_sub(2 + 2 * usize::from(modal_h_pad()));
-    let mut lines = vec![
-        Line::from(Span::styled(
-            locale.text("tui.trust_this_project"),
-            theme::style(theme::Role::Bold),
-        )),
-        Line::from(""),
-        Line::from(locale.text("tui.clat_reads_and_modifies_files_and_runs_tools_inside")),
-    ];
-    for wrapped in wrap_text(&root.display().to_string(), inner_width.saturating_sub(2)) {
-        lines.push(Line::from(format!("  {wrapped}")));
+    offset: usize,
+) -> usize {
+    let size = DialogSize::Small;
+    let width = size.inner_width(area).max(1);
+    let mut lines = Vec::new();
+    for text in [
+        locale.text("tui.trust_this_project"),
+        locale.text("tui.clat_reads_and_modifies_files_and_runs_tools_inside"),
+        &root.display().to_string(),
+        locale.text("tui.trusting_is_remembered_per_directory_review_the_project_e_g_its"),
+        locale.text("tui.readme_and_configs_before_granting_an_agent_access_to_it"),
+    ] {
+        lines.extend(wrap_text(text, width).into_iter().map(Line::from));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(locale.text(
-        "tui.trusting_is_remembered_per_directory_review_the_project_e_g_its",
-    )));
-    lines.push(Line::from(locale.text(
-        "tui.readme_and_configs_before_granting_an_agent_access_to_it",
-    )));
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        locale.text("tui.enter_y_trust_this_project_esc_n_exit_clat"),
-        theme::style(theme::Role::Bold),
-    )));
-
-    let height = modal_outer_height(lines.len() as u16, popup_height_cap(area));
-    let dialog = centered_rect(84, height.max(10), area);
-    clear_popup_with_guards(frame, dialog);
-    frame.render_widget(
-        Paragraph::new(lines).block(popup_block(locale.text("tui.trust_title"))),
-        dialog,
-    );
+    let controls = locale.text("tui.enter_y_trust_this_project_esc_n_exit_clat");
+    let mut footer = wrap_text(controls, width);
+    let provisional = size.layout(area, 0, lines.len(), footer.len());
+    if lines.len() > usize::from(provisional.body.height) {
+        footer = wrap_text(locale.text("tui.trust_scroll_controls"), width);
+    }
+    let layout = size.layout(area, 0, lines.len(), footer.len());
+    let visible = usize::from(layout.body.height);
+    let max = lines.len().saturating_sub(visible);
+    paint_dialog(frame, layout.outer, locale.text("tui.trust_title"), false);
+    let page: Vec<_> = lines
+        .into_iter()
+        .skip(offset.min(max))
+        .take(visible)
+        .collect();
+    frame.render_widget(Paragraph::new(page), layout.body);
+    let footer: Vec<_> = footer.iter().map(|line| shortcut_footer(line)).collect();
+    frame.render_widget(Paragraph::new(footer), layout.footer);
+    max
 }
 
 fn context_rows(

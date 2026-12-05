@@ -57,3 +57,45 @@ test('ordinary browser pages cannot accidentally take a desktop update lock',asy
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('clat-desktop-install-lock',{cancelable:true})));
   await expect(page.locator('#prompt')).toBeEnabled();
 });
+
+test('desktop reading preferences keep legacy choices until saved and reload on focus', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('clat.presentation.v1', JSON.stringify({ processView: 'expanded' }));
+    window.sharedReading = { processView: null, showMessageTime: true };
+    window.rejectReadingSave = false;
+    window.__TAURI__ = { core: { invoke: async (command, args) => {
+      if (command === 'desktop_locale') {
+        const en = await fetch('/locales/en.json').then(response => response.json());
+        return { locale: 'en', preference: 'system', catalogs: { en } };
+      }
+      if (command !== 'desktop_shared_settings') return;
+      if (args?.edit) {
+        if (window.rejectReadingSave) throw { key: 'common.error', args: { detail: 'fixture' } };
+        window.sharedReading[args.edit.key] = args.edit.value;
+      }
+      return structuredClone(window.sharedReading);
+    } } };
+  });
+  await openWorkbench(page, hostInfo('success'));
+  await page.locator('#nav-settings').click({ timeout: 5_000 });
+  await page.locator('[data-settings-category="appearance"]').click();
+  const stamps = page.locator('input[name="showMessageTime"]');
+  await expect(stamps).toBeVisible();
+  await expect(page.locator('input[name="processView"][value="expanded"]')).toBeChecked();
+
+  await page.evaluate(() => {
+    window.sharedReading = { processView: 'summaries', showMessageTime: false };
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect(stamps).not.toBeChecked();
+  await expect(page.locator('input[name="processView"][value="summaries"]')).toBeChecked();
+
+  await page.evaluate(() => { window.rejectReadingSave = true; });
+  await stamps.click();
+  await expect(page.locator('#reading-settings-error')).toContainText('fixture');
+  await expect(stamps).not.toBeChecked();
+  await page.evaluate(() => { window.rejectReadingSave = false; });
+  await stamps.click();
+  await expect(stamps).toBeChecked();
+  expect(await page.evaluate(() => window.sharedReading.showMessageTime)).toBe(true);
+});

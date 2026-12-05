@@ -9,6 +9,29 @@ pub(super) struct ConversationFind {
 }
 
 impl App {
+    pub(super) fn find_shortcut_hints(&self) -> Vec<shortcuts_bar::Hint> {
+        use shortcuts_bar::{hint, hints};
+        let mut items = hints(&[("Esc", "tui.shortcuts_close")]);
+        if self
+            .discovery
+            .find
+            .as_ref()
+            .is_some_and(|find| find.active.is_some())
+        {
+            items.splice(
+                0..0,
+                hints(&[
+                    ("Enter", "tui.shortcuts_next"),
+                    ("Shift+Enter", "tui.shortcuts_prev"),
+                ]),
+            );
+        }
+        if self.conversation_has_more && !self.conversation_history_loading {
+            items.push(hint("Alt+L", "tui.shortcuts_older"));
+        }
+        items
+    }
+
     pub(super) fn sync_find_anchor(&mut self) {
         if self.discovery.find.is_none() {
             return;
@@ -46,12 +69,21 @@ impl App {
 
     pub(super) fn find_cursor(&self, frame: &mut Frame) {
         if let Some(find) = &self.discovery.find {
-            let column = 7 + unicode_width::UnicodeWidthStr::width(find.query.text());
-            let cursor_x =
-                self.input_area.x + (column as u16).min(self.input_area.width.saturating_sub(2));
-            let cursor_y = self.input_area.y.saturating_sub(4);
-            frame.set_cursor_position((cursor_x, cursor_y));
-            super::draw_pipeline::note_cursor(cursor_x, cursor_y);
+            let layout = self.find_layout(frame.area());
+            if layout.head.is_empty() {
+                return;
+            }
+            let prefix = self
+                .locale
+                .text("tui.find_query")
+                .split("{query}")
+                .next()
+                .unwrap_or("");
+            let column = unicode_width::UnicodeWidthStr::width(prefix)
+                + unicode_width::UnicodeWidthStr::width(&find.query.text()[..find.query.cursor()]);
+            let x = layout.head.x + (column as u16).min(layout.head.width.saturating_sub(1));
+            frame.set_cursor_position((x, layout.head.y));
+            super::draw_pipeline::note_cursor(x, layout.head.y);
         }
     }
 
@@ -72,7 +104,7 @@ impl App {
     }
 
     pub(super) fn handle_conversation_find_key(&mut self, key: KeyEvent) -> bool {
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('f') {
+        if self.bindings.matches(keymap::Action::Find, key) {
             self.discovery.picker = None;
             self.discovery.find = Some(ConversationFind::default());
             return true;
@@ -177,31 +209,38 @@ impl App {
         let preview = index
             .map(|i| matches[i].preview.as_str())
             .unwrap_or(self.locale.text("tui.find_body_only"));
-        let area = Rect::new(
-            self.input_area.x,
-            self.input_area.y.saturating_sub(5),
-            self.input_area.width,
-            5.min(self.input_area.y),
+        let layout = self.find_layout(frame.area());
+        if layout.head.is_empty() {
+            return;
+        }
+        paint_dialog(
+            frame,
+            layout.outer,
+            self.locale.text("tui.find_title"),
+            false,
         );
-        clear_popup_with_guards(frame, area);
+        let query = self.locale.render(
+            &UiMessage::new("tui.find_query")
+                .arg("query", find.query.text())
+                .arg("current", index.map_or(0, |i| i + 1))
+                .arg("count", matches.len()),
+        );
+        frame.render_widget(Paragraph::new(query), layout.head);
         frame.render_widget(
-            Paragraph::new(vec![
-                Line::from(
-                    self.locale.render(
-                        &UiMessage::new("tui.find_query")
-                            .arg("query", find.query.text())
-                            .arg("current", index.map_or(0, |i| i + 1))
-                            .arg("count", matches.len()),
-                    ),
-                ),
-                Line::from(
-                    self.locale
-                        .render(&UiMessage::new("tui.find_footer").arg("scope", scope)),
-                ),
-                Line::from(preview.to_owned()),
-            ])
-            .block(popup_block(self.locale.text("tui.find_title"))),
-            area,
+            Paragraph::new(truncate_display_width(
+                preview,
+                usize::from(layout.body.width),
+            )),
+            layout.body,
         );
+        let footer = self
+            .locale
+            .render(&UiMessage::new("tui.find_footer").arg("scope", scope));
+        frame.render_widget(popup::shortcut_footer(&footer), layout.footer);
+    }
+
+    fn find_layout(&self, bounds: Rect) -> DialogSections {
+        let rect = above_composer(self.input_area, bounds, 7 + modal_v_pad());
+        dialog_sections(rect, 1, 1, 1)
     }
 }

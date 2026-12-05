@@ -1,5 +1,5 @@
 use crate::app::Desktop;
-use clat_core::client_ports::presentation::UiMessage;
+use clat_core::client_ports::presentation::{SharedUiEdit, SharedUiSettings, UiMessage};
 use serde_json::{Value, json};
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -68,11 +68,14 @@ pub async fn desktop_info(
         let backend_pending = host_version.as_deref().and_then(|v|semver::Version::parse(v).ok())
             .is_some_and(|v|v < semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("package version"));
         let update = state.updates.lock().map_err(|_| UiMessage::new("desktop.update_state_unavailable"))?;
+        let auto_check = crate::localization::path(&app)
+            .and_then(|path| SharedUiSettings::load(&path))
+            .map_or(update.auto_check, |settings| settings.auto_check);
         let connection_error = state.connection_error.lock().map_err(|_| UiMessage::new("desktop.state_unavailable"))?.clone();
         Ok(json!({"desktopVersion":env!("CARGO_PKG_VERSION"),"backendVersion":env!("CARGO_PKG_VERSION"),
             "hostVersion":host_version,"hostInstance":host.as_ref().map(|v|v.instance_id()),"hostConnected":host_connected,"startupLoading":state.startup.loading(),"backendError":state.backend_error,"connectionError":connection_error.as_ref().map(|e|&e.raw),"connectionPresentation":connection_error.as_ref().map(|e|e.message()),
             "hostStatus":host_status,"backendPending":backend_pending,
-            "autoCheck":update.auto_check,"updateStatus":update.status.as_ref().map(|m|crate::localization::context(&app).render(m)),"updatePresentation":update.status,"updateAvailable":update.pending.is_some(),
+            "autoCheck":auto_check,"updateStatus":update.status.as_ref().map(|m|crate::localization::context(&app).render(m)),"updatePresentation":update.status,"updateAvailable":update.pending.is_some(),
             "downloaded":update.bytes.is_some(),"updateBusy":update.busy(),"updatePhase":update.phase.id(),"updateCancellable":update.cancellable(),
             "updateVersion":update.pending.as_ref().map(|u|u.version.clone()),"updateReceived":update.received,"updateTotal":update.total}))
     }).await.map_err(|_| UiMessage::new("desktop.info_worker_failed"))?
@@ -301,6 +304,20 @@ pub fn desktop_preferences(
 ) -> Result<Value, UiMessage> {
     guard(&window)?;
     crate::localization::save(&app, auto_check, language)
+}
+
+#[tauri::command]
+pub fn desktop_shared_settings(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    edit: Option<SharedUiEdit>,
+) -> Result<SharedUiSettings, UiMessage> {
+    guard(&window)?;
+    let path = crate::localization::path(&app)?;
+    if let Some(edit) = edit {
+        return SharedUiSettings::save(&path, edit).map_err(Into::into);
+    }
+    SharedUiSettings::load(&path).map_err(Into::into)
 }
 
 #[tauri::command]

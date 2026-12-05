@@ -191,7 +191,18 @@
     window.__TAURI__.event?.listen('desktop-tray-intent',()=>void trayIntent().catch(reportError)).then(()=>trayIntent()).catch(reportError);
     window.__TAURI__.event?.listen('desktop-check-update',()=>{showSettings();void controller.act('check');}).catch(()=>{});
     CLATI18n.onChange(()=>renderDesktopPanel(panel,controller.snapshot()));
-    dialog.querySelector('#clat-desktop-auto').onchange=event=>invoke('desktop_preferences',{autoCheck:event.target.checked}).catch(reportError);
+    dialog.querySelector('#clat-desktop-auto').onchange=async event=>{
+      const control=event.target, value=control.checked;
+      control.checked=controller.snapshot().info.autoCheck;
+      control.disabled=true;
+      try { await invoke('desktop_preferences',{autoCheck:value}); await controller.refreshAfterCurrent(); }
+      catch(error) { reportError(error); }
+      finally { control.disabled=false; }
+    };
+    const refreshPreferences=()=>void controller.refreshAfterCurrent().catch(reportError);
+    window.addEventListener('focus',refreshPreferences);
+    window.addEventListener('clat-desktop-settings-open',refreshPreferences);
+    dialog.addEventListener('toggle',()=>{if(dialog.open)refreshPreferences();});
     launch.addEventListener('click',()=>controller.refresh().catch(reportError));
     CLATI18n.refresh(); controller.start();
     window.addEventListener('pagehide',()=>controller.stop(),{once:true});

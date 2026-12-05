@@ -102,6 +102,16 @@ fn workbench_methods_advertise_actual_bounded_read_surfaces() {
     }
     let found = protocol::dispatch("files.search", &json!({"query":"code"}), &shared).unwrap();
     assert_eq!(found["paths"], json!(["code.rs"]));
+    let suggestions = protocol::dispatch("files.search", &json!({"query":""}), &shared).unwrap();
+    let omitted = protocol::dispatch("files.search", &json!({}), &shared).unwrap();
+    assert_eq!(suggestions, omitted);
+    assert!(protocol::dispatch("files.search", &json!({"query": false}), &shared).is_err());
+    assert!(
+        protocol::dispatch("files.search", &json!({"query": "x".repeat(257)}), &shared).is_err()
+    );
+    let paths = suggestions["paths"].as_array().unwrap();
+    assert!(paths.contains(&json!("code.rs")));
+    assert!(!paths.contains(&json!(".env")));
     let links = protocol::dispatch(
         "files.resolve",
         &json!({"paths":["code.rs","missing.js",".env","../code.rs"]}),

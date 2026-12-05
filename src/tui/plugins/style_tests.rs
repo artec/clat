@@ -47,7 +47,6 @@ impl Fixture {
         }
     }
     fn draw(&mut self) {
-        self.app.fixture.version = Some(crate::tui::snapshot_tests::SNAPSHOT_VERSION);
         self.terminal.draw(|frame| self.app.draw(frame)).unwrap();
     }
     fn snapshot(&mut self, name: &str) {
@@ -106,7 +105,7 @@ fn visual_snapshot_plg7_installed_snapshot_uses_family_shell_and_short_height() 
     fixture.draw();
     let area = fixture.popup();
     assert!(
-        area.height < popup_height_cap(fixture.terminal.backend().buffer().area),
+        area.height < DialogSize::List.height_cap(fixture.terminal.backend().buffer().area),
         "one package must shrink the popup"
     );
     let buffer = fixture.terminal.backend().buffer();

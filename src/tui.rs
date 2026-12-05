@@ -34,12 +34,14 @@ mod plan_review;
 mod plugins;
 mod session_picker;
 mod session_share;
+mod settings;
 mod syntax;
 mod theme;
 mod theme_picker;
 mod timeline;
 mod workbench;
 mod worker;
+mod worktree;
 
 use crate::{
     ApplicationEvent, ApplicationRunRequest, BootstrapApplication, CommandError, CommandInfo,
@@ -60,7 +62,7 @@ use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::{BTreeMap, VecDeque};
 use std::env;
@@ -91,6 +93,7 @@ mod draw_pipeline;
 mod external_editor;
 mod file_picker;
 mod history;
+mod keymap;
 mod keys;
 mod layout_v2;
 mod osc8;
@@ -105,6 +108,7 @@ mod status;
 mod subcell_scrollbar;
 mod suggestion;
 mod update_notice;
+mod welcome;
 
 #[cfg(all(test, feature = "runtime-tests"))]
 use keys::*;
@@ -253,13 +257,25 @@ fn run_frontend(mut app: App) -> io::Result<TuiExit> {
     // 在输入读取线程启动前完成限时 OSC 11 背景探测，避免与 event::read 争抢字节；
     // 探测窗口内已到达的用户输入字节随 startup_input 按原顺序重放到事件队列。
     app.appearance = theme::appearance::Appearance::load(app.appearance.path.take());
+    app.refresh_shared_settings();
+    app.load_shortcut_bindings();
     let startup_input = theme::detect_terminal_background(app.appearance.preference);
     app.preview_mode(app.appearance.resolve(app.appearance.preference));
     let (result, close_error) = {
-        let run_result = app.run(&mut terminal, startup_input);
-        app.finish_plugin_jobs();
-        app.close_application();
-        (run_result, app.take_close_error())
+        let mut input = startup_input;
+        loop {
+            let run_result = app.run(&mut terminal, std::mem::take(&mut input));
+            app.finish_plugin_jobs();
+            app.close_application();
+            if run_result.is_err() || app.worktree_switch.is_none() {
+                break (run_result, app.take_close_error());
+            }
+            match app.next_worktree_application() {
+                Ok(Some(next)) => app = next,
+                Ok(None) => break (run_result, app.take_close_error()),
+                Err(error) => break (Err(io::Error::other(error)), app.take_close_error()),
+            }
+        }
     };
     theme::appearance::reset_cursor();
     session_status::clear();
@@ -343,7 +359,10 @@ fn enable_terminal_modes() -> io::Result<io::Result<()>> {
     }
     let _ = execute!(
         stdout(),
-        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        PushKeyboardEnhancementFlags(
+            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+        )
     );
     Ok(execute!(stdout(), crossterm::event::EnableFocusChange))
 }
@@ -444,15 +463,19 @@ impl Default for P1UiState {
 #[cfg(test)]
 #[derive(Default)]
 struct RenderFixture {
-    version: Option<&'static str>,
     phase_elapsed: Option<Duration>,
     run_elapsed: Option<Duration>,
 }
 
 struct App {
     locale: LocaleContext,
+    bindings: keymap::Bindings,
+    shortcuts_help: Option<shortcuts_bar::Help>,
+    shortcut_help_intro: shortcuts_bar::HelpIntro,
     acp: acp::UiState,
     appearance: theme::appearance::Appearance,
+    shared_settings: clat_core::client_ports::presentation::SharedUiSettings,
+    settings: Option<settings::SettingsDialog>,
     theme_picker: Option<theme_picker::ThemePicker>,
     layout: render::chrome::LayoutRects,
     language_picker: Option<usize>,
@@ -486,6 +509,8 @@ struct App {
     /// 启动时项目未受信：渲染确权对话框并拦截一切按键，直到用户
     /// 信任（Enter，持久化）或退出（Esc）。
     trust_prompt: bool,
+    trust_scroll: usize,
+    trust_scroll_max: usize,
     /// 常驻状态栏文本（当前项目目录），瞬时提示过期后回落到这里。
     default_status: String,
     status: String,
@@ -584,7 +609,7 @@ struct App {
     /// compensation remains exact.
     conversation_history_windowed: bool,
     input_area: Rect,
-    editor_area: Option<Rect>,
+    picker_rows_area: Option<Rect>,
     conversation_area: Rect,
     /// 当前会话内容首行在总行数中的偏移（draw 时记录，供鼠标选区映射）。
     conversation_start: usize,
@@ -687,6 +712,11 @@ struct App {
     clipboard_paste_reader: attachments::ClipboardPasteReader,
     /// At most one explicit clipboard read/PNG encode may run. Ordinary
     /// bracketed paste never touches the system clipboard.
+    worktree_panel: Option<worktree::Panel>,
+    worktree_switch: Option<worktree::Switch>,
+    worktree_fallback: Option<Project>,
+    worktree_problem: Option<UiMessage>,
+    worktree_drafts: worktree::Drafts,
     clipboard_image_pending: bool,
 }
 
@@ -709,20 +739,42 @@ impl App {
     /// 状态 + 禁输入）接管，完成后经 [`Self::poll_loading`] 交接。
     /// 未受信路径无重活（无会话可载），走同步确权流程。
     fn open_deferred(project: Project, storage_root: Option<PathBuf>) -> Result<Self, String> {
+        Self::open_deferred_worktree(project, storage_root, None)
+    }
+
+    fn open_deferred_worktree(
+        project: Project,
+        storage_root: Option<PathBuf>,
+        worktree: Option<worktree::StandaloneStart>,
+    ) -> Result<Self, String> {
         let mut app = Self::open_minimal(project, storage_root)?;
-        if app.trust_prompt {
+        if app.trust_prompt && worktree.is_none() {
             return Ok(app);
         }
+        app.trust_prompt = false;
         let bootstrap = app
             .bootstrap
             .take()
             .expect("trusted path holds the bootstrap scope");
         let (loaded, loading) = mpsc::channel();
         thread::spawn(move || {
+            let bootstrap = bootstrap.with_permission_modes();
+            let mounted = if worktree.as_ref().is_some_and(|value| value.authorized) {
+                bootstrap.authorize_and_mount(ProjectAuthorization::grant())
+            } else {
+                bootstrap.into_trusted()
+            };
             let _ = loaded.send(
-                bootstrap
-                    .with_permission_modes()
-                    .into_trusted()
+                mounted
+                    .and_then(|mut app| {
+                        if let Some(worktree) = worktree
+                            && let Err(error) = worktree.activate(&mut app)
+                        {
+                            let _ = app.close();
+                            return Err(error);
+                        }
+                        Ok(app)
+                    })
                     .map_err(|error| error.to_string()),
             );
         });
@@ -764,8 +816,13 @@ impl App {
         let (config, credentials) = initial_model_state();
         Self {
             locale: LocaleContext::default(),
+            bindings: keymap::Bindings::default(),
+            shortcuts_help: None,
+            shortcut_help_intro: Default::default(),
             acp: Default::default(),
             appearance: Default::default(),
+            shared_settings: Default::default(),
+            settings: None,
             theme_picker: None,
             layout: Default::default(),
             language_picker: None,
@@ -784,6 +841,8 @@ impl App {
             card_visibility: ToolCardVisibility::default(),
             input: InputBuffer::new(Vec::new()),
             trust_prompt: false,
+            trust_scroll: 0,
+            trust_scroll_max: 0,
             default_status: status.clone(),
             status,
             status_presentation: None,
@@ -827,7 +886,7 @@ impl App {
             conversation_history_loading: false,
             conversation_history_windowed: false,
             input_area: Rect::default(),
-            editor_area: None,
+            picker_rows_area: None,
             conversation_area: Rect::default(),
             conversation_start: 0,
             conversation_rows: 0,
@@ -870,6 +929,11 @@ impl App {
             p1: P1UiState::default(),
             clipboard_paste_reader: attachments::system_clipboard_paste_reader(),
             clipboard_image_pending: false,
+            worktree_panel: None,
+            worktree_switch: None,
+            worktree_fallback: None,
+            worktree_problem: None,
+            worktree_drafts: Default::default(),
         }
     }
 
@@ -995,14 +1059,15 @@ impl App {
                 self.status_presentation = None;
                 self.status_until = None;
                 if let Err(error) = self.adopt_snapshot() {
-                    self.close_error = Some(format!("project initialization failed: {error}"));
-                    self.should_quit = true;
+                    self.handle_worktree_start_error(error);
+                } else {
+                    self.worktree_fallback = None;
+                    if let Some(message) = self.worktree_problem.take() {
+                        self.flash_message(message);
+                    }
                 }
             }
-            Err(error) => {
-                self.close_error = Some(format!("project initialization failed: {error}"));
-                self.should_quit = true;
-            }
+            Err(error) => self.handle_worktree_start_error(error),
         }
     }
 
@@ -1082,6 +1147,7 @@ impl App {
             self.flash_status(diagnostic.to_owned());
         }
         self.refresh_balance_now();
+        self.restore_worktree_draft();
         Ok(())
     }
 
@@ -1261,6 +1327,9 @@ impl App {
     }
 
     fn close_application(&mut self) {
+        if let Some(native) = &mut self.native {
+            native.focus_reporter.take();
+        }
         if let Some(application) = self.application.take()
             && let Err(error) = application.close()
         {
@@ -1277,6 +1346,9 @@ impl App {
     /// 与"画了多少次、每次画多重"彻底解耦。快照测试钩
     /// （`test_freeze_tick`）冻结为 0，保证同一输入序列永远同一画面。
     fn welcome_time(&self) -> f64 {
+        if self.appearance.reduce_motion {
+            return 0.0;
+        }
         #[cfg(test)]
         if self.test_freeze_tick {
             return 0.0;
@@ -1285,6 +1357,9 @@ impl App {
     }
 
     fn animation_tick(&self) -> u64 {
+        if self.appearance.reduce_motion {
+            return 0;
+        }
         #[cfg(test)]
         if self.test_freeze_tick {
             return 0;
@@ -1306,6 +1381,12 @@ impl App {
     fn notify(&self) {
         if self.should_ring() {
             ring_bell(&self.bell);
+        }
+    }
+
+    fn notify_completion(&self) {
+        if self.appearance.completion_bell {
+            self.notify();
         }
     }
 
@@ -1629,24 +1710,24 @@ mod tests {
     #[test]
     fn popup_rects_keep_a_minimum_horizontal_margin() {
         for width in [50u16, 60, 66, 80, 120] {
-            for percent in [84u16, 94] {
+            for size in [DialogSize::List, DialogSize::Review] {
                 let area = Rect::new(0, 0, width, 24);
-                let rect = centered_rect(percent, 10, area);
+                let rect = size.rect(area, 10);
                 assert!(
                     rect.x >= POPUP_H_MARGIN,
-                    "width={width} percent={percent}: left margin {} < {POPUP_H_MARGIN}",
+                    "width={width}: left margin {} < {POPUP_H_MARGIN}",
                     rect.x
                 );
                 assert!(
                     rect.x + rect.width <= width - POPUP_H_MARGIN,
-                    "width={width} percent={percent}: right edge {} exceeds {}",
+                    "width={width}: right edge {} exceeds {}",
                     rect.x + rect.width,
                     width - POPUP_H_MARGIN
                 );
             }
         }
         // 钳制保持居中：收缩量两侧均分。
-        let rect = centered_rect(94, 10, Rect::new(0, 0, 50, 24));
+        let rect = DialogSize::Review.rect(Rect::new(0, 0, 50, 24), 10);
         assert_eq!(rect.x, POPUP_H_MARGIN);
         assert_eq!(rect.width, 50 - 2 * POPUP_H_MARGIN);
     }
@@ -1656,7 +1737,7 @@ mod tests {
     #[test]
     fn popup_margin_never_squeezes_tiny_terminals() {
         let area = Rect::new(0, 0, 20, 10);
-        let rect = centered_rect(84, 6, area);
+        let rect = DialogSize::Review.rect(area, 6);
         assert!(rect.width > 0, "tiny terminals still get a usable popup");
     }
 
@@ -1732,8 +1813,11 @@ mod tests {
     #[test]
     fn permission_preview_uses_the_actual_dialog_width() {
         let area = Rect::new(0, 0, 80, 24);
-        let width = permission_argument_width(area);
-        assert!(width < 78, "84% must not be treated as 84 columns");
+        let width = DialogSize::Review.inner_width(area).saturating_sub(2);
+        assert!(
+            width < 78,
+            "measured body width excludes margins, border, and padding"
+        );
         let command = format!("printf safe-{}; rm -rf ./victim", "x".repeat(70));
         let lines = tool_argument_lines(
             "run_command",
@@ -1821,6 +1905,7 @@ mod tests {
                         frame.area(),
                         Path::new("/Users/deng/Documents/GitHub/clat"),
                         clat_core::client_ports::presentation::LocaleContext::default(),
+                        0,
                     );
                 })
                 .expect("draw");
@@ -1895,6 +1980,7 @@ mod tests {
                         frame.area(),
                         Path::new("/Users/deng/Documents/GitHub/clat"),
                         clat_core::client_ports::presentation::LocaleContext::default(),
+                        0,
                     );
                 })
                 .expect("draw");
@@ -2151,18 +2237,18 @@ mod tests {
         // 没。分页预算与 centered_rect 的钳制必须同源，否则页底渲染
         // 在框外（见 permission_dialog_scrolling_reaches_the_last_argument_line）。
         let area = |height| Rect::new(0, 0, 80, height);
-        assert_eq!(popup_height_cap(area(24)), 20);
+        assert_eq!(DialogSize::Review.height_cap(area(24)), 20);
         assert_eq!(
-            popup_height_cap(area(10)),
+            DialogSize::Review.height_cap(area(10)),
             6,
             "bounded=6 exactly meets MIN_POPUP_HEIGHT"
         );
         assert_eq!(
-            popup_height_cap(area(9)),
+            DialogSize::Review.height_cap(area(9)),
             9,
             "bounded=5 keeps the legacy full-height behavior"
         );
-        assert_eq!(popup_height_cap(area(0)), 0);
+        assert_eq!(DialogSize::Review.height_cap(area(0)), 0);
     }
 
     #[test]
@@ -2170,18 +2256,18 @@ mod tests {
         // 不变量：信息弹窗高度随内容行数增长，短内容留出上下真实边距，
         // 长内容钳在预算上。不锁定边框、空行、脚注和呼吸行的精确和。
         let area = Rect::new(0, 0, 80, 24);
-        let empty = content_dialog_height(0, area);
-        let short = content_dialog_height(5, area);
-        let capped = content_dialog_height(10_000, area);
+        let empty = DialogSize::Detail.layout(area, 0, 0, 1).outer.height;
+        let dialog = DialogSize::Detail.layout(area, 0, 5, 1).outer;
+        let short = dialog.height;
+        let capped = DialogSize::Detail.layout(area, 0, 10_000, 1).outer.height;
         assert!(empty > 0, "empty dialog does not collapse");
         assert!(short > empty, "more lines grow the dialog");
         assert!(short < capped, "short content stays under the cap");
         assert_eq!(
             capped,
-            popup_height_cap(area),
+            DialogSize::Detail.height_cap(area),
             "long content clamps to the budget"
         );
-        let dialog = centered_rect(84, short, area);
         assert!(
             dialog.y >= POPUP_V_MARGIN && dialog.bottom() + POPUP_V_MARGIN <= area.bottom(),
             "short content keeps real top and bottom margins, got y={} bottom={}",
@@ -2198,8 +2284,8 @@ mod tests {
         for width in 10..200u16 {
             let area = Rect::new(0, 0, width, 24);
             assert_eq!(
-                popup_width(84, area),
-                centered_rect(84, 6, area).width,
+                DialogSize::Review.width(area),
+                DialogSize::Review.rect(area, 6).width,
                 "width mismatch at terminal width {width}"
             );
         }
@@ -2551,7 +2637,7 @@ mod tests {
     }
 
     /// TUI-L02：窄终端下右侧遥测按优先级让位（Context 先弃，Cache 次
-    /// 之，余额最后），左侧常规状态保底不小于 MIN_STATUS_LEFT。
+    /// 之，余额最后），底栏操作优先占用可用列宽。
     #[test]
     fn status_suffix_yields_to_left_status_by_priority() {
         let segments = vec![

@@ -206,7 +206,7 @@ impl TrustedProjectApplication {
         Ok(())
     }
 
-    fn selected_run(&self) -> Option<&RunHandle> {
+    pub(super) fn selected_run(&self) -> Option<&RunHandle> {
         let handle = self.active_run.as_ref()?;
         (handle.session_id() == self.selection.as_ref()).then_some(handle)
     }

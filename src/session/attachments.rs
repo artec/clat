@@ -675,6 +675,31 @@ impl AttachmentStore {
         Self::read_blob_verified(&blobs, attachment_id)
     }
 
+    pub(crate) fn copy_verified_blob(
+        source: &Dir,
+        destination: &Self,
+        id: &str,
+    ) -> Result<(), std::io::Error> {
+        let (snapshot, _) = Self::read_session_blob(source, id)?;
+        match crate::private_fs::write_bytes_new_atomic_in_dir(
+            &destination.blobs_dir,
+            id,
+            &snapshot,
+        ) {
+            Ok(()) => Ok(()),
+            Err(_)
+                if existing_blob_is_identical_in(
+                    &destination.blobs_dir,
+                    Path::new(id),
+                    &snapshot,
+                ) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(std::io::Error::other(error)),
+        }
+    }
+
     fn read_blob_verified(
         blobs: &Dir,
         attachment_id: &str,

@@ -5466,6 +5466,56 @@ fn selected_next_turn_requires_scope_and_preserves_other_queued_items() {
     cleanup(handle, &storage, &project);
 }
 
+#[test]
+fn next_turn_promotion_rpc_replays_without_touching_the_next_head() {
+    let (handle, storage, project) =
+        spawn_serve("queue-promote-rpc", TestBehavior::RunCommandPerTurn);
+    let rpc = |method, params: serde_json::Value| {
+        post_rpc_json(handle.addr, TEST_TOKEN, method, &params.to_string()).1
+    };
+    rpc("permission.set", serde_json::json!({"mode": "read-only"}));
+    let mut client = SseClient::connect(handle.addr);
+    prompt_send(handle.addr, "first task");
+    client.wait_for("approval.requested", WAIT);
+    for id in ["head", "second"] {
+        assert_eq!(
+            rpc(
+                "queue.enqueue",
+                serde_json::json!({"clientMessageId": id, "text": id})
+            )["ok"],
+            true
+        );
+    }
+    let info = rpc("workbench.info", serde_json::json!({}));
+    let run = info["value"]["active_run"]["replay_before_seq"]
+        .as_u64()
+        .unwrap();
+    let request = serde_json::json!({
+        "session": info["value"]["session"]["id"],
+        "expected_selection_generation": info["value"]["selection_generation"],
+        "operationId": "promote-1",
+        "itemId": "head",
+        "expectedRun": run,
+    });
+    let mut stale = request.clone();
+    stale["expectedRun"] = serde_json::json!(run + 1);
+    assert_eq!(rpc("queue.promote", stale)["ok"], false);
+    assert_eq!(
+        rpc("queue.promote", request.clone())["value"]["queued"],
+        true
+    );
+    assert_eq!(rpc("queue.promote", request)["value"]["queued"], true);
+    let list = rpc("queue.list", serde_json::json!({}));
+    assert_eq!(list["value"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["value"]["items"][0]["id"], "second");
+    rpc("run.cancel", serde_json::json!({}));
+    assert_eq!(settled_outcome_type(&client.wait_settled()), "cancelled");
+    let restored = rpc("queue.list", serde_json::json!({}));
+    assert_eq!(restored["value"]["items"][0]["id"], "head");
+    assert_eq!(restored["value"]["items"][1]["id"], "second");
+    cleanup(handle, &storage, &project);
+}
+
 /// 不变量：设置页发起的 `model.preset.tier` 必须能经真实 HTTP 路由到达
 /// 分发器——它曾只在 `models::dispatch` 里实现，却漏登 `RPC_METHODS`，
 /// 浏览器收到 `unknown RPC method`。

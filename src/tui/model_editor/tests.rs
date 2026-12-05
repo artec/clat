@@ -16,18 +16,22 @@ fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
-/// 实机回归：编辑弹窗宽度此前只按 `area.width - 2` 收上限，窄
-/// 分屏里左右只剩 1 列、几乎贴墙。现在必须为 POPUP_H_MARGIN
-/// 的两侧留白让位；宽终端维持 68 列上限不变。
 #[test]
 fn edit_popup_width_reserves_horizontal_margins() {
+    let mut editor = editor();
+    select(&mut editor, RowKind::Model);
+    editor.handle_key(key(KeyCode::Enter));
+    let bounds = |width| Rect::new(0, 0, width, 24);
+    let narrow = editor.edit_rect(bounds(50)).unwrap();
+    let wide = editor.edit_rect(bounds(100)).unwrap();
+    let very_wide = editor.edit_rect(bounds(200)).unwrap();
+    assert!(narrow.x >= crate::tui::POPUP_H_MARGIN);
+    assert!(narrow.right() + crate::tui::POPUP_H_MARGIN <= 50);
+    assert!(narrow.width < wide.width);
     assert_eq!(
-        edit_popup_width(Rect::new(0, 0, 50, 24)),
-        50 - 2 * crate::tui::POPUP_H_MARGIN,
-        "narrow panes shrink the popup, not its margins"
+        wide.width, very_wide.width,
+        "wide terminals keep the field compact"
     );
-    assert_eq!(edit_popup_width(Rect::new(0, 0, 80, 24)), 68);
-    assert_eq!(edit_popup_width(Rect::new(0, 0, 200, 24)), 68);
 }
 
 fn select(editor: &mut ModelEditor, kind: RowKind) {

@@ -635,6 +635,19 @@ impl JsonlBackend {
         append::append_batch(self, session, expected_next_seq, events)
     }
 
+    /// Release a lazy registration after a first append proved it did not publish.
+    pub(crate) fn abandon_unpublished(&self, session: PreparedSession) {
+        if !session.materialized {
+            let mut states = self.states.lock().expect("states");
+            if states
+                .get(&session.key)
+                .is_some_and(|state| !state.materialized)
+            {
+                states.remove(&session.key);
+            }
+        }
+    }
+
     /// Materialization: durable mkdir chain → temp file (O_EXCL, 0600) →
     /// fsync → `link` publish (EEXIST = conflict) → fsync dir → unlink temp.
     /// The hard link is the publish boundary: everything before it is
@@ -1139,6 +1152,16 @@ impl JsonlBackend {
             .filter(|event| event.seq >= from_seq)
             .collect();
         Ok((read.header, tail))
+    }
+
+    /// Forks use durable records only. Recovery owns the salvageable tail.
+    pub(crate) fn read_committed(
+        &self,
+        key: &SessionKey,
+    ) -> Result<(SessionHeader, Vec<SessionEvent>), SessionError> {
+        let mut read = self.read_events(key, true)?;
+        read.events.truncate(read.stable_events);
+        Ok((read.header, read.events))
     }
 
     fn read_events(

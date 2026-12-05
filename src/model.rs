@@ -139,6 +139,10 @@ impl ModelConfig {
         !self.model.trim().is_empty() && !self.endpoint.trim().is_empty()
     }
 
+    pub fn needs_preset_credentials(&self, credentials: &ProviderCredentials) -> bool {
+        self.preset.is_some() && credentials.value(0).is_none_or(|key| key.trim().is_empty())
+    }
+
     pub fn vendor(&self) -> ModelVendor {
         endpoint_vendor(&self.endpoint)
     }

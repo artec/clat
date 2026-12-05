@@ -1,0 +1,92 @@
+//! Application trust and project identity gates for worktree session lineage.
+use super::*;
+use crate::session::key::{ProjectKey, SessionKey};
+use std::path::Path;
+
+impl TrustedProjectApplication {
+    pub fn worktree_handoff_busy(&self) -> bool {
+        self.active_run
+            .as_ref()
+            .is_some_and(|run| !run.is_finished())
+            || self
+                .active_compaction
+                .as_ref()
+                .is_some_and(|run| !run.is_finished())
+            || self.has_active_acp()
+            || self.has_development_work()
+            || self.has_utility_work()
+            || self.has_background_jobs()
+            || self.has_automatic_work()
+            || self.draft_images.has_live_drafts()
+    }
+
+    pub fn fork_worktree_session(
+        &self,
+        source: &SessionId,
+        child: &SessionId,
+        destination: &Path,
+    ) -> Result<(), ApplicationError> {
+        self.fork_worktree_between(self.project().root(), source, destination, child)
+    }
+
+    /// Standalone TUI mounts the target after releasing the source runtime.
+    /// Both project trust records are still checked by the same core path.
+    pub fn fork_worktree_from(
+        &mut self,
+        source_root: &Path,
+        source: &SessionId,
+        child: &SessionId,
+    ) -> Result<(), ApplicationError> {
+        self.fork_worktree_between(source_root, source, self.project().root(), child)?;
+        self.switch_session_tail(child.clone(), 0).map(|_| ())
+    }
+
+    fn fork_worktree_between(
+        &self,
+        source_root: &Path,
+        source: &SessionId,
+        target_root: &Path,
+        child: &SessionId,
+    ) -> Result<(), ApplicationError> {
+        let invalid =
+            || ApplicationError::presented(crate::i18n::UiMessage::new("worktree.fork_invalid"));
+        if uuid::Uuid::parse_str(child.as_str()).is_err() {
+            return Err(invalid());
+        }
+        let source_root = source_root.canonicalize().map_err(|_| invalid())?;
+        let target_root = target_root.canonicalize().map_err(|_| invalid())?;
+        if !self.control.is_project_trusted(&source_root)
+            || !self.control.is_project_trusted(&target_root)
+        {
+            return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
+                "host.project_untrusted",
+            )));
+        }
+        crate::development::verify_linked_destination(
+            &Project::new(&source_root),
+            &Project::new(&target_root),
+        )
+        .map_err(|_| invalid())?;
+        let source = SessionKey {
+            project: ProjectKey::from_cwd(source_root.to_str().ok_or_else(invalid)?),
+            id: source.clone(),
+        };
+        let target = SessionKey {
+            project: ProjectKey::from_cwd(target_root.to_str().ok_or_else(invalid)?),
+            id: child.clone(),
+        };
+        self.sessions
+            .fork_worktree_session(&source, target)
+            .map_err(|error| match error {
+                crate::session::persistence::SessionError::NotFound(_) => {
+                    ApplicationError::presented(crate::i18n::UiMessage::new(
+                        "worktree.fork_no_turn",
+                    ))
+                }
+                crate::session::persistence::SessionError::UnsupportedFormat(_) => {
+                    ApplicationError::presented(crate::i18n::UiMessage::new("worktree.fork_format"))
+                }
+                error => crate::application::error::session_error(error),
+            })
+    }
+}

@@ -7,7 +7,6 @@
 //! 3. **最近会话（Recent Sessions）**：Standalone 实时列举、Enter 直接切换。
 
 use super::*;
-use crate::tui::popup::{centered_rect, clear_popup_with_guards, popup_block, popup_height_cap};
 
 /// 轻量模糊子序列匹配与打分（供 `Ctrl+P` 命令面板与 `@` 文件补全共用）。
 ///
@@ -324,6 +323,18 @@ impl App {
                 "vim nvim nano external",
                 PaletteAction::OpenExternalEditor,
             ),
+            (
+                "/worktree",
+                "worktree.description",
+                "git branch worktree",
+                PaletteAction::RunSlash("/worktree".into()),
+            ),
+            (
+                "/settings",
+                "tui.settings_command",
+                "settings preferences options",
+                PaletteAction::RunSlash("/settings".into()),
+            ),
         ] {
             if seen.insert(name.to_owned()) {
                 entries.push(PaletteEntry {
@@ -398,7 +409,7 @@ impl App {
             ),
             (
                 "tui.palette_action_find",
-                "find search conversation ctrl+f",
+                "find search conversation",
                 PaletteAction::OpenFind,
             ),
             (
@@ -505,9 +516,7 @@ impl App {
         let Some(palette) = self.p1.command_palette.as_mut() else {
             return false;
         };
-        if key.modifiers == KeyModifiers::CONTROL
-            && matches!(key.code, KeyCode::Char('p') | KeyCode::Char('P'))
-        {
+        if self.bindings.matches(keymap::Action::Palette, key) {
             self.p1.command_palette = None;
             return true;
         }
@@ -570,6 +579,43 @@ impl App {
             _ => {}
         }
         true
+    }
+
+    pub(super) fn palette_shortcut_hints(&self) -> Vec<shortcuts_bar::Hint> {
+        use shortcuts_bar::{action_hints, hint, hints};
+        let Some(palette) = &self.p1.command_palette else {
+            return Vec::new();
+        };
+        let rows = palette.filtered_indices();
+        let mut items = hints(&[("Esc", "tui.shortcuts_close")]);
+        if let Some(&index) = rows.get(palette.selected) {
+            let action = &palette.entries[index].action;
+            let label = if matches!(action, PaletteAction::FillInput(_)) {
+                "tui.shortcuts_insert"
+            } else {
+                "tui.shortcuts_execute"
+            };
+            items.splice(
+                0..0,
+                hints(&[("Enter", label), ("↑/↓", "tui.shortcuts_select")]),
+            );
+            if matches!(
+                action,
+                PaletteAction::RunSlash(_) | PaletteAction::FillInput(_)
+            ) {
+                items.insert(3, hint("Tab", "tui.shortcuts_insert"));
+            }
+            if palette.selected + 1 < rows.len() {
+                items.push(hint("Ctrl+N", "tui.shortcuts_next"));
+            }
+        }
+        items.extend(
+            action_hints(&self.bindings, keymap::Action::Palette).map(|mut hint| {
+                hint.caption = "tui.shortcuts_close";
+                hint
+            }),
+        );
+        items
     }
 
     fn execute_palette_action(&mut self, action: PaletteAction) {
@@ -656,26 +702,37 @@ impl App {
         };
         let filtered = palette.filtered_indices();
         palette.clamp_selection(filtered.len());
-        let rows_budget = 14usize
-            .min(popup_height_cap(area).saturating_sub(6) as usize)
-            .max(4);
-        let height = (rows_budget as u16 + 6).min(popup_height_cap(area)).max(8);
-        let rect = centered_rect(76, height, area);
-        self.layout.modal(rect);
-        clear_popup_with_guards(frame, rect);
-        let title = self.locale.text("tui.palette_title");
-        let block = popup_block(title);
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
-
-        let mut lines = build_palette_lines(palette, &filtered, inner, self.locale);
-        popup::hover_selectable(&mut lines, inner, &self.layout);
-        frame.render_widget(Paragraph::new(lines), inner);
-        if inner.width > 3 && inner.height > 1 {
+        let (rows, selected) = palette_rows(palette, &filtered, self.locale);
+        let layout = DialogSize::List.layout(area, 1, rows.len(), 1);
+        self.layout.modal(layout.outer);
+        paint_dialog(
+            frame,
+            layout.outer,
+            self.locale.text("tui.palette_title"),
+            false,
+        );
+        frame.render_widget(
+            palette_prompt_line(palette.query.text(), self.locale),
+            layout.head,
+        );
+        let visible = usize::from(layout.body.height);
+        palette.scroll = keep_palette_selection(palette.scroll, selected, rows.len(), visible);
+        let mut rows: Vec<_> = rows
+            .into_iter()
+            .skip(palette.scroll)
+            .take(visible)
+            .collect();
+        popup::hover_selectable(&mut rows, layout.body, &self.layout);
+        frame.render_widget(Paragraph::new(rows), layout.body);
+        frame.render_widget(
+            popup::shortcut_footer(self.locale.text("tui.palette_footer")),
+            layout.footer,
+        );
+        if layout.head.width > 3 && layout.head.height > 0 {
             let col = UnicodeWidthStr::width(&palette.query.text()[..palette.query.cursor()]);
-            let cursor_x = inner.x + 2 + (col as u16).min(inner.width.saturating_sub(3));
-            frame.set_cursor_position((cursor_x, inner.y));
-            super::draw_pipeline::note_cursor(cursor_x, inner.y);
+            let x = layout.head.x + 2 + (col as u16).min(layout.head.width - 3);
+            frame.set_cursor_position((x, layout.head.y));
+            super::draw_pipeline::note_cursor(x, layout.head.y);
         }
     }
 }
@@ -698,67 +755,49 @@ fn palette_prompt_line(query_text: &str, locale: LocaleContext) -> Line<'static>
     ])
 }
 
-fn build_palette_lines(
-    palette: &mut CommandPalette,
+fn palette_rows(
+    palette: &CommandPalette,
     filtered: &[usize],
-    inner: Rect,
     locale: LocaleContext,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, usize) {
     let mut lines = Vec::new();
-    lines.push(palette_prompt_line(palette.query.text(), locale));
-    lines.push(Line::from(Span::styled(
-        "─".repeat(inner.width as usize),
-        theme::style(theme::Role::Faint),
-    )));
-
-    let list_rows = (inner.height as usize).saturating_sub(4).max(1);
-    if filtered.is_empty() {
-        lines.push(Line::from(Span::styled(
-            locale.text("tui.palette_empty").to_owned(),
-            theme::style(theme::Role::Dim),
-        )));
-    } else {
-        if palette.selected < palette.scroll {
-            palette.scroll = palette.selected;
-        } else if palette.selected >= palette.scroll + list_rows {
-            palette.scroll = palette.selected + 1 - list_rows;
-        }
-        let mut last_group: Option<PaletteGroup> = None;
-        for (pos, &entry_idx) in filtered
-            .iter()
-            .enumerate()
-            .skip(palette.scroll)
-            .take(list_rows)
-        {
-            if lines.len() >= list_rows + 2 {
-                break;
-            }
-            let entry = &palette.entries[entry_idx];
-            if last_group != Some(entry.group) && lines.len() + 1 < list_rows + 2 {
-                last_group = Some(entry.group);
-                lines.push(Line::from(Span::styled(
-                    locale.text(entry.group.title_key()).to_owned(),
-                    theme::style(theme::Role::Faint),
-                )));
-            }
-            let is_selected = pos == palette.selected;
-            let row_text = if entry.detail.is_empty() {
-                format!("  {}", entry.label)
-            } else {
-                format!("  {}  ·  {}", entry.label, entry.detail)
-            };
-            lines.push(crate::tui::popup::selectable_row(
-                &row_text,
-                palette.query.text(),
-                is_selected,
+    let mut selected = 0;
+    let mut last_group = None;
+    for (pos, &idx) in filtered.iter().enumerate() {
+        let entry = &palette.entries[idx];
+        if last_group != Some(entry.group) {
+            last_group = Some(entry.group);
+            lines.push(Line::styled(
+                locale.text(entry.group.title_key()),
+                theme::style(theme::Role::Dim),
             ));
         }
+        let active = pos == palette.selected;
+        if active {
+            selected = lines.len();
+        }
+        let row = if entry.detail.is_empty() {
+            format!("  {}", entry.label)
+        } else {
+            format!("  {}  ·  {}", entry.label, entry.detail)
+        };
+        lines.push(popup::selectable_row(&row, palette.query.text(), active));
     }
-    while lines.len() < inner.height.saturating_sub(1) as usize {
-        lines.push(Line::from(""));
+    if lines.is_empty() {
+        lines.push(Line::styled(
+            locale.text("tui.palette_empty"),
+            theme::style(theme::Role::Dim),
+        ));
     }
-    lines.push(popup::shortcut_footer(locale.text("tui.palette_footer")));
-    lines
+    (lines, selected)
+}
+
+fn keep_palette_selection(offset: usize, selected: usize, count: usize, visible: usize) -> usize {
+    let visible = visible.max(1);
+    offset.clamp(
+        selected_window_start(selected, count, visible),
+        selected.min(count.saturating_sub(visible)),
+    )
 }
 
 #[cfg(test)]

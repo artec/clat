@@ -398,13 +398,19 @@
           <label><input type="radio" name="messageLayout" value="bubbles" checked><span data-i18n="web.user_bubbles">User bubbles</span></label>
           <label><input type="radio" name="messageLayout" value="column"><span data-i18n="web.single_column">Single column</span></label>
         </fieldset></div>
-        <div class="settings-row"><span class="settings-row-copy"><strong data-i18n="web.process_display">Process display</strong><small data-i18n="settings_ui.process_hint">Summarize work or show every step.</small></span>
+        <div class="settings-row"><span class="settings-row-copy"><strong data-i18n="web.process_display">Process display</strong><small data-i18n="settings_ui.process_hint">Summarize work or show every step.</small><small data-native-reading hidden data-i18n="tui.settings_scope_shared">Desktop and TUI</small></span>
         <fieldset class="segmented reading-choice" aria-label="Process display" data-i18n-aria-label="web.process_display">
           <legend data-i18n="web.process_display">Process display</legend>
           <label><input type="radio" name="processView" value="summaries" checked><span data-i18n="web.work_summaries">Work summaries</span></label>
           <label><input type="radio" name="processView" value="expanded"><span data-i18n="web.all_steps">All steps</span></label>
         </fieldset></div>
+        <label class="settings-row" data-native-reading hidden>
+          <span class="settings-row-copy"><span data-i18n="tui.settings_time">Message timestamps</span>
+          <small data-i18n="tui.settings_scope_shared">Desktop and TUI</small></span>
+          <input class="settings-switch" type="checkbox" name="showMessageTime" checked>
+        </label>
         </div>
+        <p id="reading-settings-error" class="settings-note error" role="status"></p>
         <p class="settings-note" data-i18n="web.compare_these_views_on_the_same_conversation_summaries_retain_every_record_approva">Compare these views on the same conversation. Summaries retain every record; approvals, questions and errors always stay visible.</p>
       </section>
     </section>

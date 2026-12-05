@@ -36,7 +36,6 @@ pub(super) fn lines(
     }
     hints.truncate(budget.saturating_sub(status.len()));
     status.truncate(budget);
-    status.push(Line::from(""));
     status.extend(
         hints
             .into_iter()

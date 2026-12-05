@@ -18,6 +18,30 @@ pub(super) struct RewindState {
     confirming: bool,
 }
 
+impl RewindState {
+    pub(super) fn shortcut_hints(&self) -> Vec<crate::tui::shortcuts_bar::Hint> {
+        use super::shortcuts::{BACK, CLOSE};
+        use crate::tui::shortcuts_bar::hints;
+        if self.busy() {
+            return Vec::new();
+        }
+        if self.confirming {
+            return hints(&[("Enter", "tui.shortcuts_rewind"), BACK]);
+        }
+        if self.failed {
+            return hints(&[CLOSE]);
+        }
+        let mut items = hints(&[("Shift+Enter", "tui.key_newline"), CLOSE]);
+        if !self.input.text().trim().is_empty() && self.input.text().len() <= 64 * 1024 {
+            items.insert(
+                0,
+                crate::tui::shortcuts_bar::hint("Enter", "tui.shortcuts_review"),
+            );
+        }
+        items
+    }
+}
+
 pub(in crate::tui) struct RewindCheck {
     seq: u64,
     original: String,

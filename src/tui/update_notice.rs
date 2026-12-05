@@ -38,37 +38,23 @@ pub(super) fn start(sender: SyncSender<UiEvent>) -> mpsc::Sender<()> {
 }
 
 impl App {
-    /// 空闲且已检测到新版本时，在输入框左上横线追加 Ctrl+U 升级提示；
-    /// 未检测到新版本或运行中保持原标题不变。
-    pub(super) fn append_upgrade_title_hint(&self, mut title: Line<'static>) -> Line<'static> {
-        if self.running || self.update_version.is_none() {
-            return title;
-        }
-        let separator = match title.spans.last() {
-            None => " ",
-            Some(span) if span.content.ends_with(' ') => "· ",
-            Some(_) => " · ",
-        };
-        title
-            .spans
-            .push(Span::styled(separator, theme::style(theme::Role::Faint)));
-        title.spans.push(Span::styled(
-            self.locale.text("tui.upgrade_hint"),
-            theme::style(theme::Role::Success),
-        ));
-        title
+    pub(super) fn upgrade_available_in_composer(&self) -> bool {
+        self.update_version.is_some()
+            && !self.has_upgrade_draft()
+            && !self.upgrade_blocked_by_active_work()
     }
 
-    /// 主界面按下 Ctrl+U：输入框非空时一律让渡给输入框删至行首（不中断编辑退出）；
-    /// 输入框为空且有新版本时拦截为升级（忙碌态保护现场）；
-    /// 输入框为空且无新版本时静默忽略（不插字符）。
+    fn has_upgrade_draft(&self) -> bool {
+        !self.input.text().is_empty()
+            || !self.attachments.is_empty()
+            || self.clipboard_image_pending
+    }
+
     pub(super) fn handle_upgrade_key(&mut self, key: KeyEvent) -> bool {
-        if key.modifiers != KeyModifiers::CONTROL
-            || !matches!(key.code, KeyCode::Char('u') | KeyCode::Char('U'))
+        if !self.bindings.matches(keymap::Action::Upgrade, key)
+            || self.has_upgrade_draft()
+            || self.layout.block_focus.is_some()
         {
-            return false;
-        }
-        if !self.input.text().is_empty() {
             return false;
         }
         if self.update_version.is_none() {
@@ -141,36 +127,60 @@ mod tests {
     }
 
     #[test]
-    fn update_notice_adds_ctrl_u_hint_only_to_composer_title_and_keeps_header_unchanged() {
+    fn update_notice_prioritizes_upgrade_in_the_idle_footer() {
+        let mut harness = Harness::trusted("ctrl-u-footer-priority", 100, 24);
+        harness.event(UiEvent::UpdateNotice(Some("9.9.9".into())));
+        assert_eq!(
+            harness.app.bottom_shortcut_hints().first().unwrap().caption,
+            "tui.shortcuts_upgrade"
+        );
+    }
+
+    #[test]
+    fn update_notice_keeps_release_version_in_the_header_and_shortcut_in_the_footer() {
         let mut harness = Harness::trusted("ctrl-u-composer-hint", 100, 24);
         harness.event(UiEvent::UpdateNotice(Some("9.9.9".into())));
 
-        for (locale, header_text, composer_hint) in [
-            (Locale::English, "Update available 9.9.9", "Ctrl+U upgrade"),
-            (Locale::Simplified, "发现新版 9.9.9", "Ctrl+U 升级"),
-            (Locale::Traditional, "發現新版 9.9.9", "Ctrl+U 升級"),
-        ] {
+        for locale in [Locale::English, Locale::Simplified, Locale::Traditional] {
             harness.app.locale = LocaleContext::new(locale);
             let lines = render_lines(&mut harness.app, 100, 24);
             let header = lines[..3].join("\n");
-            let composer_top = &lines[harness.app.input_area.y as usize];
-            assert!(header.contains(header_text), "header keeps release notice");
-            assert!(
-                !header.contains("Ctrl+U"),
-                "header must stay unchanged without Ctrl+U"
+            let composer_y = harness.app.input_area.y as usize;
+            let upgrade = format!(
+                "Ctrl+U {}",
+                harness.app.locale.text("tui.shortcuts_upgrade")
             );
+            let version = harness
+                .app
+                .locale
+                .render(&UiMessage::new("tui.update_available").arg("version", "9.9.9"));
+            assert!(header.contains(&version), "header keeps release notice");
             assert!(
-                composer_top.contains(composer_hint),
-                "composer top border shows localized Ctrl+U hint: {composer_top}"
+                lines
+                    .last_chunk::<3>()
+                    .unwrap()
+                    .iter()
+                    .any(|line| line.trim_start().starts_with(&upgrade)),
+                "the footer gives the available update priority"
             );
+            assert!(!lines[composer_y].contains(&upgrade));
         }
+    }
 
-        // 无 session（无 Ctrl+G 建议提示）时仍显示输入框左上升级提示。
-        harness.app.locale = LocaleContext::new(Locale::Simplified);
-        harness.app.session_id = None;
-        let lines = render_lines(&mut harness.app, 100, 24);
-        let composer_top = &lines[harness.app.input_area.y as usize];
-        assert!(composer_top.contains("Ctrl+U 升级"), "{composer_top}");
+    #[test]
+    fn ctrl_u_preserves_attachment_drafts_and_clipboard_paste_in_progress() {
+        let mut harness = Harness::trusted("ctrl-u-attachment-draft", 100, 24);
+        harness.event(UiEvent::UpdateNotice(Some("9.9.9".into())));
+        harness.app.clipboard_image_pending = true;
+        harness.key_with_modifiers(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(!harness.app.should_quit);
+        harness.app.clipboard_image_pending = false;
+        let path = harness.project_root.join("draft.png");
+        harness.app.attachments.add_unchecked_for_test(path.clone());
+        assert!(!harness.app.upgrade_available_in_composer());
+        harness.key_with_modifiers(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(!harness.app.should_quit);
+        assert_eq!(harness.app.attachments.paths(), vec![path]);
     }
 
     #[test]

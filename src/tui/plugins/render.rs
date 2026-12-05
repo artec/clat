@@ -16,12 +16,17 @@ impl App {
         };
         dialog.expire();
         let terminal = frame.area();
-        let width = popup_inner_width(84, terminal);
+        let size = match dialog.view {
+            View::Installed | View::Builtins | View::Market => DialogSize::List,
+            View::Review => DialogSize::Review,
+            View::Remove | View::BuiltinLeave => DialogSize::Small,
+            View::Config => DialogSize::Detail,
+        };
+        let width = size.inner_width(terminal);
         let mut lines = plugin_lines(dialog, width);
-        let footer_budget = popup_height_cap(terminal).saturating_sub(4) as usize;
+        let footer_budget = size.height_cap(terminal).saturating_sub(4) as usize;
         let bottom = footer::lines(dialog, width, lines.len(), footer_budget);
-        let layout =
-            content_dialog_layout(84, lines.len(), bottom.len().saturating_sub(1), terminal);
+        let layout = size.layout(terminal, 0, lines.len(), bottom.len());
         let visible = layout.body.height as usize;
         if dialog.view == View::Review {
             let resized = self.plugins.review_terminal_area.replace(terminal) != Some(terminal);
@@ -30,13 +35,11 @@ impl App {
             lines = browse_viewport(dialog, width, visible);
         }
         self.layout.modal(layout.outer);
-        clear_popup_with_guards(frame, layout.outer);
-        frame.render_widget(
-            crate::tui::popup::modal_block(
-                title(dialog.view, self.locale),
-                dialog.view == View::Remove,
-            ),
+        paint_dialog(
+            frame,
             layout.outer,
+            title(dialog.view, self.locale),
+            dialog.view == View::Remove,
         );
         frame.render_widget(Paragraph::new(lines), layout.body);
         // Rebuild after advancing the visible review count. Counter columns

@@ -119,6 +119,7 @@ impl ServeShared {
             project_root: self.notification_root.clone(),
             session_id,
             completion: None,
+            sound_suppressed: false,
         }
     }
 
@@ -191,10 +192,21 @@ impl ServeShared {
         self.emit_notification(notice);
     }
 
-    pub(super) fn emit_notification(&self, notice: HostNotification) {
+    pub(super) fn emit_notification(&self, mut notice: HostNotification) {
         if let Some(host) = self.host.lock().expect("host link").upgrade() {
+            if matches!(notice.kind.as_str(), "completed" | "job_finished") {
+                notice.sound_suppressed = host.attention.any_foreground();
+            }
             host.notifications.publish(notice);
         }
+    }
+
+    pub(super) fn completion_sound_suppressed(&self) -> bool {
+        self.host
+            .lock()
+            .expect("host link")
+            .upgrade()
+            .is_some_and(|host| host.attention.any_foreground())
     }
 
     pub(super) fn pending_notifications(&self) -> Vec<HostNotification> {
@@ -234,6 +246,7 @@ mod subscription_tests {
             project_root: "/tmp/example".into(),
             session_id: Some("source-session".into()),
             completion: None,
+            sound_suppressed: false,
         }
     }
 

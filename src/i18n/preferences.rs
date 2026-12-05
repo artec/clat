@@ -56,6 +56,10 @@ pub fn save_preference(path: &Path, preference: LanguagePreference) -> Result<()
     save_ui_preferences(path, &json!({"language":preference.id()}))
 }
 pub fn save_ui_preferences(path: &Path, patch: &Value) -> Result<(), String> {
+    merge_ui_preferences(path, patch).map(|_| ())
+}
+
+pub(super) fn merge_ui_preferences(path: &Path, patch: &Value) -> Result<Value, String> {
     let parent = path.parent().ok_or("UI preference directory missing")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     if fs::symlink_metadata(parent)
@@ -94,7 +98,8 @@ pub fn save_ui_preferences(path: &Path, patch: &Value) -> Result<(), String> {
             .and_then(|s| s.to_str())
             .ok_or("invalid preference name")?,
         &value.to_string(),
-    )
+    )?;
+    Ok(value)
 }
 
 fn read_options() -> OpenOptions {

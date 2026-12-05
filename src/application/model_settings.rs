@@ -1,8 +1,8 @@
 //! Transport-neutral, secret-write-only model editing contract.
 use super::*;
 use crate::presets::{
-    GlmCodingEntry, MiniMaxPlanEntry, ModelPreset, preset_accepts_endpoint, preset_entry_endpoint,
-    qwen_entry_endpoint, qwen_entry_for_key, qwen_token_plan_entry,
+    GlmCodingEntry, MiniMaxPlanEntry, ModelPreset, VaPlanEntry, preset_accepts_endpoint,
+    preset_entry_endpoint, qwen_entry_endpoint, qwen_entry_for_key, qwen_token_plan_entry,
 };
 use crate::{ModelConfig, ModelProtocol, ProviderCredentials};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,10 @@ pub struct ModelSettingsView {
     /// MiniMax M Plan 入口（"cn"/"io"，2026-12-03；GLM 同款单选回显）。
     #[serde(default)]
     pub minimax_entry: String,
+    /// VA Coding/Agent Plan 入口（"coding"/"agent"，2026-12-05；同款
+    /// 单选回显——同一份预设表、两个订阅端点各自发 Key）。
+    #[serde(default)]
+    pub va_entry: String,
     #[serde(default)]
     pub kimi_tier: String,
     /// Hy Token Plan 套餐（2026-11-28，"hy"/"common"；旧 Host 缺省 hy）。
@@ -273,6 +277,10 @@ impl TrustedProjectApplication {
                 .unwrap_or_else(|| self.control.minimax_entry())
                 .as_str()
                 .to_owned(),
+            va_entry: VaPlanEntry::from_preset_config(&config)
+                .unwrap_or_else(|| self.control.va_entry())
+                .as_str()
+                .to_owned(),
             kimi_tier: self.control.kimi_tier().as_str().to_owned(),
             hy_tier: self.control.hy_tier().as_str().to_owned(),
             utility: self.utility_settings_view_locked()?,
@@ -400,10 +408,17 @@ impl TrustedProjectApplication {
     }
 
     /// The MiniMax M Plan choice applies to all its built-in presets
-    /// （2026-12-03，GLM 同款）。
+    ///（2026-12-03，GLM 同款）。
     pub fn minimax_preset_endpoint(&self, preset: &ModelPreset) -> Option<&'static str> {
         MiniMaxPlanEntry::from_endpoint(preset.endpoint)?;
         Some(self.control.minimax_entry().endpoint())
+    }
+
+    /// The VA Coding/Agent Plan choice applies to all its built-in
+    /// presets（2026-12-05，GLM/MiniMax 同款）。
+    pub fn va_preset_endpoint(&self, preset: &ModelPreset) -> Option<&'static str> {
+        VaPlanEntry::from_endpoint(preset.endpoint)?;
+        Some(self.control.va_entry().endpoint())
     }
 
     fn remembered_preset_endpoint(&self, preset: &ModelPreset) -> &'static str {
@@ -411,6 +426,9 @@ impl TrustedProjectApplication {
             return endpoint;
         }
         if let Some(endpoint) = self.minimax_preset_endpoint(preset) {
+            return endpoint;
+        }
+        if let Some(endpoint) = self.va_preset_endpoint(preset) {
             return endpoint;
         }
         if qwen_token_plan_entry(preset.endpoint).is_some() {
@@ -440,10 +458,11 @@ impl TrustedProjectApplication {
         let preset = super::dto::matching_preset(&config)
             .ok_or_else(|| ApplicationError::new("the active model is not a built-in preset"))?;
         let endpoint = resolve_preset_entry(preset, entry)?;
-        // 双入口厂商（GLM/MiniMax）各自入口独立 Key 槽：切到另一入口时
-        // 重载目标槽的既有 Key（无则空凭据，待用户填写）。
+        // 双入口厂商（GLM/MiniMax/VA）各自入口独立 Key 槽：切到另一入口
+        // 时重载目标槽的既有 Key（无则空凭据，待用户填写）。
         let dual_slot_entry = GlmCodingEntry::from_endpoint(endpoint).is_some()
-            || MiniMaxPlanEntry::from_endpoint(endpoint).is_some();
+            || MiniMaxPlanEntry::from_endpoint(endpoint).is_some()
+            || VaPlanEntry::from_endpoint(endpoint).is_some();
         if dual_slot_entry && config.endpoint != endpoint {
             credentials = self
                 .vendor_key(config.protocol, endpoint)
@@ -689,6 +708,9 @@ fn carries_active_entry(config: &ModelConfig, preset: &ModelPreset) -> bool {
     }
     if MiniMaxPlanEntry::from_endpoint(preset.endpoint).is_some() {
         return MiniMaxPlanEntry::from_preset_config(config).is_some();
+    }
+    if VaPlanEntry::from_endpoint(preset.endpoint).is_some() {
+        return VaPlanEntry::from_preset_config(config).is_some();
     }
     true
 }

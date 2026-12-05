@@ -1,3 +1,6 @@
+use super::popup::{
+    DialogSections, DialogSize, dialog_sections, paint_dialog, selected_window_start,
+};
 use crate::presets::{MODEL_PRESETS, ModelPreset, preset_by_id, preset_vendors, presets_by_vendor};
 use crate::{
     ImageRequestPolicy, ModelCapabilities, ModelConfig, ModelProtocol, ProviderCredentials,
@@ -6,7 +9,7 @@ use crate::{
 use clat_core::client_ports::presentation::{LocaleContext, PresentedText, UiMessage};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
@@ -338,6 +341,22 @@ impl ModelEditor {
             .unwrap_or_default()
     }
 
+    pub(super) fn shortcut_hints(&self) -> Vec<super::shortcuts_bar::Hint> {
+        use super::shortcuts_bar::hints;
+        if self.editing.is_some() {
+            return hints(&[
+                ("Enter", "tui.shortcuts_save"),
+                ("Esc", "tui.shortcuts_back"),
+            ]);
+        }
+        hints(&[
+            ("Ctrl+S", "tui.shortcuts_save"),
+            ("Enter", "tui.shortcuts_open"),
+            ("Tab/↑/↓", "tui.shortcuts_select"),
+            ("Esc", "tui.shortcuts_close"),
+        ])
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> EditorAction {
         self.remote_revision += 1;
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
@@ -411,68 +430,81 @@ impl ModelEditor {
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
             return EditorAction::Continue;
         }
-        if mouse.column < area.x || mouse.column >= area.x + area.width {
+        if self.editing.is_some() || !area.contains((mouse.column, mouse.row).into()) {
             return EditorAction::Continue;
         }
-        if mouse.row <= area.y || mouse.row >= area.y + area.height.saturating_sub(1) {
+        let first =
+            selected_window_start(self.selected, self.row_count(), usize::from(area.height));
+        let row = first + usize::from(mouse.row - area.y);
+        if row >= self.row_count() {
             return EditorAction::Continue;
         }
-        let row = mouse.row.saturating_sub(area.y + 1) as usize;
-        // 同 picker：空行/钉底说明行/被裁剪行上的点击不可激活。
-        let visible_rows = area.height.saturating_sub(4) as usize;
-        if row >= self.row_count() || row >= visible_rows {
-            return EditorAction::Continue;
-        }
-        self.editing = None;
         self.selected = row;
         self.enter_selected()
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect) {
-        crate::tui::clear_popup_with_guards(frame, area);
-        // 弹窗规范统一（2026-08-22 用户反馈）：说明行钉在弹框内底行、
-        // Faint 灰、与内容恰好隔一空行——与选择器及其余弹窗一致（此前
-        // 编辑器说明行无样式，亮白刺眼且与 picker 不一致）。
-        let block = crate::tui::popup_block(&self.editor_title());
-        let inner = block.inner(area);
-        let [content_area, footer_area] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
-        frame.render_widget(block, area);
-
-        let rows = self.rows();
-        let mut lines = Vec::with_capacity(rows.len() + 1);
-        let row_width = content_area.width as usize;
-        for (index, (label, value)) in rows.into_iter().enumerate() {
-            let style = if index == self.selected {
-                crate::tui::theme::style(crate::tui::theme::Role::Selected)
-            } else {
-                Style::default()
-            };
-            // 同 picker：单行截断，行数即内容高度。
-            let row_text = format!("{label:<21}{value}");
-            lines.push(Line::from(Span::styled(
-                truncate_to_width(&row_text, row_width),
-                style,
-            )));
-        }
-        lines.push(Line::from(""));
-        frame.render_widget(
-            Paragraph::new(lines).wrap(Wrap { trim: false }),
-            content_area,
+    fn footer_lines(&self, width: usize) -> Vec<Line<'static>> {
+        let (message, role) = self.error.as_ref().map_or_else(
+            || (self.editor_footer().to_owned(), super::theme::Role::Dim),
+            |error| (error.render(self.locale), super::theme::Role::Error),
         );
+        let style = super::theme::style(role);
+        super::wrap_text(&message, width.max(1))
+            .into_iter()
+            .map(|line| Line::styled(line, style))
+            .collect()
+    }
 
-        let footer = match &self.error {
-            Some(error) => Line::from(Span::styled(
-                error.render(self.locale),
-                crate::tui::theme::style(crate::tui::theme::Role::Error),
-            )),
-            None => Line::from(Span::styled(
-                self.editor_footer(),
-                crate::tui::theme::style(crate::tui::theme::Role::Faint),
-            )),
-        };
-        frame.render_widget(Paragraph::new(footer), footer_area);
+    pub(super) fn dialog_rect(&self, area: Rect) -> Rect {
+        let size = DialogSize::Detail;
+        let footer = self.footer_lines(size.inner_width(area));
+        size.layout(area, 0, self.row_count(), footer.len()).outer
+    }
 
+    pub(super) fn edit_rect(&self, area: Rect) -> Option<Rect> {
+        self.editing
+            .as_ref()
+            .map(|_| DialogSize::Small.layout(area, 0, 1, 1).outer)
+    }
+
+    fn editor_sections(&self, area: Rect) -> (DialogSections, Vec<Line<'static>>) {
+        let footer = self.footer_lines(usize::from(super::popup_block("").inner(area).width));
+        (
+            dialog_sections(area, 0, self.row_count(), footer.len()),
+            footer,
+        )
+    }
+
+    pub(super) fn body_rect(&self, area: Rect) -> Rect {
+        self.editor_sections(area).0.body
+    }
+
+    pub fn draw(&self, frame: &mut Frame, area: Rect) {
+        let (layout, footer) = self.editor_sections(area);
+        paint_dialog(frame, area, &self.editor_title(), false);
+        let visible = usize::from(layout.body.height);
+        let first = selected_window_start(self.selected, self.row_count(), visible);
+        let width = usize::from(layout.body.width);
+        let rows = self
+            .rows()
+            .into_iter()
+            .enumerate()
+            .skip(first)
+            .take(visible)
+            .map(|(index, (label, value))| {
+                let style = if index == self.selected {
+                    super::theme::current().selection()
+                } else {
+                    Style::default()
+                };
+                Line::styled(
+                    truncate_to_width(&format!("{label:<21}{value}"), width),
+                    style,
+                )
+            })
+            .collect::<Vec<_>>();
+        frame.render_widget(Paragraph::new(rows), layout.body);
+        frame.render_widget(Paragraph::new(footer), layout.footer);
         if let Some(popup) = &self.editing {
             self.draw_edit_popup(frame, popup);
         }
@@ -961,12 +993,12 @@ impl ModelEditor {
     }
 
     fn draw_edit_popup(&self, frame: &mut Frame, popup: &EditPopup) {
-        let area = frame.area();
-        let width = edit_popup_width(area);
-        // 边框 2 列 + 弹窗内边距 2×POPUP_TEXT_PADDING 列后才是文本宽度。
-        let inner = width.saturating_sub(2 + 2 * crate::tui::modal_h_pad()) as usize;
-        let popup_area = centered_rect_abs(area, width, 5);
-        crate::tui::clear_popup_with_guards(frame, popup_area);
+        let Some(area) = self.edit_rect(frame.area()) else {
+            return;
+        };
+        let layout = dialog_sections(area, 0, 1, 1);
+        let inner = usize::from(layout.body.width);
+        paint_dialog(frame, area, self.edit_target_label(popup.target), false);
         let masked;
         let text = if self.remote
             && matches!(
@@ -981,26 +1013,18 @@ impl ModelEditor {
         } else {
             &popup.buffer
         };
-        let (shown, shown_width) = tail_window(text, inner);
-        let lines = vec![
-            Line::from(shown),
-            Line::from(""),
-            Line::from(Span::styled(
-                self.locale.text("tui.enter_confirm_esc_cancel"),
-                crate::tui::theme::style(crate::tui::theme::Role::Faint),
-            )),
-        ];
+        let (shown, shown_width) = tail_window(text, inner.saturating_sub(1));
+        frame.render_widget(Paragraph::new(shown), layout.body);
         frame.render_widget(
-            Paragraph::new(lines).block(crate::tui::popup_block(
-                self.edit_target_label(popup.target),
-            )),
-            popup_area,
+            super::popup::shortcut_footer(self.locale.text("tui.enter_confirm_esc_cancel")),
+            layout.footer,
         );
-        // 光标跳过边框 1 列 + 内边距 POPUP_TEXT_PADDING 列。
-        let cursor_x = popup_area.x + 1 + crate::tui::modal_h_pad() + shown_width;
-        let cursor_y = popup_area.y + 1 + crate::tui::modal_v_pad();
-        frame.set_cursor_position((cursor_x, cursor_y));
-        super::draw_pipeline::note_cursor(cursor_x, cursor_y);
+        if !layout.body.is_empty() {
+            let x = layout.body.x + shown_width;
+            let y = layout.body.y;
+            frame.set_cursor_position((x, y));
+            super::draw_pipeline::note_cursor(x, y);
+        }
     }
 
     fn enter_selected(&mut self) -> EditorAction {
@@ -1478,18 +1502,6 @@ pub(crate) use picker::{
 /// 行内编辑弹窗的目标宽度：上限 68 列，且任何终端下都为
 /// [`crate::tui::POPUP_H_MARGIN`] 的左右边距留出空间（此前只减 2，
 /// 窄分屏里弹窗几乎贴住屏幕左右墙）。
-fn edit_popup_width(area: Rect) -> u16 {
-    68u16
-        .min(area.width.saturating_sub(2 * crate::tui::POPUP_H_MARGIN))
-        .max(24)
-}
-
-fn centered_rect_abs(area: Rect, width: u16, height: u16) -> Rect {
-    let x = area.x + area.width.saturating_sub(width) / 2;
-    let y = area.y + area.height.saturating_sub(height) / 2;
-    Rect::new(x, y, width.min(area.width), height.min(area.height))
-}
-
 fn tail_window(text: &str, width: usize) -> (String, u16) {
     let chars: Vec<char> = text.chars().collect();
     let mut used = 0usize;

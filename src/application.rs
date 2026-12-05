@@ -81,6 +81,7 @@ pub(crate) use workflow::workflow_error;
 pub use workflow::{WorkflowIntent, WorkflowRequest};
 mod host_activity;
 mod workspace_directory;
+mod worktree;
 pub use changes::{WorkspaceChanges, WorkspaceDiff, WorkspaceReview};
 pub use discovery::{InteractionCatalog, InteractionCommand};
 pub use files::FileBrowser;

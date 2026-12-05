@@ -43,6 +43,7 @@ function authorizationTimestamp(instant) {
 function authorizationQuota(row, view) {
   row.replaceChildren();
   if (!view?.configured) return;
+  // 火山卡读数由 Host 跟随活动入口下发（选哪个套餐显示哪个，2026-12-05）。
   const { allowance, refreshing } = view;
   const windows = (allowance?.items || []).filter(item => item.kind === 'quota' && Number.isFinite(Number(item.value)));
   if (!windows.length) {

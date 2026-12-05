@@ -98,9 +98,9 @@ impl App {
         }
         if matches!(view.view, View::WorkflowDetail) {
             let entry = &view.workflow_entries[view.selection];
-            let width = (area.width as usize * 84 / 100).saturating_sub(4).max(1);
+            let width = DialogSize::Detail.inner_width(area).max(1);
             let lines = wrap_text(&entry.text, width);
-            let first = view.offset.min(lines.len().saturating_sub(1));
+            let first = workbench_page_start(&view.offset, lines.len(), visible.max(1));
             return lines
                 .into_iter()
                 .skip(first)

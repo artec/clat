@@ -1,15 +1,19 @@
-//! Volcengine Ark control-plane access for Coding Plan quota — the
+//! Volcengine Ark control-plane access for Coding/Agent Plan quota — the
 //! Volcengine V4 (HMAC-SHA256) request signature plus the
-//! `open.volcengineapi.com` Ark client for `GetCodingPlanUsage`.
+//! `open.volcengineapi.com` Ark client for `GetCodingPlanUsage` and
+//! `GetAFPUsage`.
 //!
-//! Wire facts: the Coding Plan's inference key (data plane,
-//! `ark.<region>.volces.com/api/coding/v3`) cannot read quota; the usage
-//! query is a control-plane OpenAPI action that only accepts the
-//! **account Access Key pair** (AccessKeyID + SecretAccessKey) — the same
-//! "only account-level credentials read quota" family as Tencent Hy
-//! (official Base URL and authentication policy). The signature follows
-//! Volcengine's own SDK (`volc-sdk-golang base/sign.go GetSignRequest`):
-//! HMAC-SHA256 over the canonical request with the signed headers sorted
+//! Wire facts: the plans' inference keys (data plane,
+//! `ark.<region>.volces.com/api/coding/v3` and `/api/plan/v3`) cannot read
+//! quota; both usage queries are control-plane OpenAPI actions that only
+//! accept the **account Access Key pair** (AccessKeyID + SecretAccessKey)
+//! — the same "only account-level credentials read quota" family as
+//! Tencent Hy (official Base URL and authentication policy). Coding Plan
+//! reads `GetCodingPlanUsage` (percent per window); Agent Plan reads
+//! `GetAFPUsage` (Agent 燃料值 AFP points, `Quota`/`Used` per window —
+//! official get-afp-usage-api doc). The signature follows Volcengine's
+//! own SDK (`volc-sdk-golang base/sign.go GetSignRequest`): HMAC-SHA256
+//! over the canonical request with the signed headers sorted
 //! (`content-type;host;x-content-sha256;x-date`), the scope
 //! `date/region/ark/request`, and a key chain derived from the bare
 //! Secret. `volc_authorization_matches_the_sdk` pins signatures the SDK
@@ -147,6 +151,14 @@ impl<'a> VolcArkClient<'a> {
         parse_coding_plan_usage(&response)
     }
 
+    /// `GetAFPUsage` — the Agent Plan's AFP 燃料值 across the
+    /// 5-hour/daily/weekly/monthly windows (official get-afp-usage-api
+    /// doc; same control plane, same account AK/SK).
+    pub fn afp_usage(&self) -> Result<Vec<VolcUsageWindow>, QuotaError> {
+        let response = self.call("GetAFPUsage")?;
+        parse_afp_usage(&response)
+    }
+
     fn call(&self, action: &str) -> Result<Value, QuotaError> {
         let timestamp = self.now.unwrap_or_else(|| {
             std::time::SystemTime::now()
@@ -244,6 +256,57 @@ fn numeric(value: Option<&Value>) -> Option<f64> {
         .as_f64()
         .or_else(|| value.as_str()?.trim().parse().ok())
         .filter(|v| v.is_finite())
+}
+
+/// `Result.AFP*` window name → window hours. The daily window only binds
+/// vision/voice models and Harness on the vendor side; the account-level
+/// readout still reports it for every plan.
+fn afp_window_hours(name: &str) -> Option<u64> {
+    match name {
+        "AFPFiveHour" => Some(5),
+        "AFPDaily" => Some(24),
+        "AFPWeekly" => Some(168),
+        "AFPMonthly" => Some(720),
+        _ => None,
+    }
+}
+
+/// `GetAFPUsage` result: named `AFPFiveHour`/`AFPDaily`/`AFPWeekly`/
+/// `AFPMonthly` objects with string-or-number `Quota`/`Used` AFP points
+/// (remaining is derived, not reported) and `ResetTime` epoch
+/// **milliseconds**. Windows without a positive quota stay out; no known
+/// window at all is a shape error.
+pub fn parse_afp_usage(result: &Value) -> Result<Vec<VolcUsageWindow>, QuotaError> {
+    let Some(rows) = result.as_object() else {
+        return Err(QuotaError::shape("afp usage result is not an object"));
+    };
+    let mut windows = Vec::new();
+    for (name, row) in rows {
+        let Some(window_hours) = afp_window_hours(name) else {
+            continue;
+        };
+        let Some(quota) = numeric(row.get("Quota")).filter(|quota| *quota > 0.0) else {
+            continue;
+        };
+        let Some(used) = numeric(row.get("Used")) else {
+            continue;
+        };
+        let reset_at_ms = numeric(row.get("ResetTime"))
+            .filter(|ms| *ms > 0.0 && ms.fract() == 0.0)
+            .map(|ms| ms as u64);
+        windows.push(VolcUsageWindow {
+            window_hours,
+            used_percent: (100.0 * used / quota).clamp(0.0, 100.0),
+            reset_at_ms,
+        });
+    }
+    if windows.is_empty() {
+        return Err(QuotaError::shape("afp usage carries no known window"));
+    }
+    // 具名窗口在 JSON 对象里按字母序到达（AFPDaily 先于 AFPFiveHour）；
+    // 按窗口时长升序输出，读数展示顺序稳定。
+    windows.sort_by_key(|window| window.window_hours);
+    Ok(windows)
 }
 
 #[cfg(test)]
@@ -415,5 +478,76 @@ mod tests {
         .unwrap();
         assert_eq!(windows[0].used_percent, 0.0);
         assert_eq!(windows[0].reset_at_ms, None);
+    }
+
+    /// Official get-afp-usage-api shape: PlanType plus four named AFP
+    /// windows whose `Quota`/`Used` arrive as strings (points, not
+    /// percent) and `ResetTime` is epoch milliseconds.
+    #[test]
+    fn afp_usage_maps_named_windows_from_points_to_percent() {
+        let body = r#"{"Result":{"PlanType":"Small",
+            "AFPFiveHour":{"Quota":"2000","Used":"500.5","SubscribeTime":1778788800000,"ResetTime":1778806800000},
+            "AFPDaily":{"Quota":"10000","Used":2500,"SubscribeTime":1778716800000,"ResetTime":1778803200000},
+            "AFPWeekly":{"Quota":"7000","Used":"7000","SubscribeTime":1778457600000,"ResetTime":1779062400000},
+            "AFPMonthly":{"Quota":"20000","Used":"850.5","SubscribeTime":1777939200000,"ResetTime":1780531200000}},
+            "ResponseMetadata":{}}"#;
+        let transport = Scripted {
+            response: HttpResponse {
+                status: 200,
+                body: body.into(),
+            },
+            sent: Mutex::new(None),
+        };
+        let client = VolcArkClient {
+            transport: &transport,
+            credential: VolcCredential {
+                access_key_id: "id".into(),
+                secret_access_key: "key".into(),
+            },
+            region: DEFAULT_REGION.into(),
+            now: Some(1_764_000_000),
+        };
+        let windows = client.afp_usage().unwrap();
+        assert_eq!(windows.len(), 4);
+        assert_eq!(windows[0].window_hours, 5);
+        assert_eq!(windows[0].used_percent, 25.025);
+        assert_eq!(windows[0].reset_at_ms, Some(1_778_806_800_000));
+        assert_eq!(windows[1].window_hours, 24);
+        assert_eq!(windows[1].used_percent, 25.0);
+        // Used == Quota clamps to exactly 100, never above.
+        assert_eq!(windows[2].window_hours, 168);
+        assert_eq!(windows[2].used_percent, 100.0);
+        assert_eq!(windows[3].window_hours, 720);
+        let sent = transport
+            .sent
+            .lock()
+            .unwrap()
+            .take()
+            .expect("request captured");
+        assert_eq!(
+            sent.url,
+            "https://open.volcengineapi.com/?Action=GetAFPUsage&Version=2024-01-01"
+        );
+    }
+
+    #[test]
+    fn afp_usage_skips_degenerate_windows_and_fails_closed() {
+        // Zero/missing quota or unreadable used → window dropped, but a
+        // remaining valid window keeps the readout alive; nothing known
+        // at all is a shape error.
+        let windows = parse_afp_usage(&serde_json::json!({
+            "PlanType":"Small",
+            "AFPFiveHour":{"Quota":"0","Used":"1"},
+            "AFPDaily":{"Used":"1"},
+            "AFPWeekly":{"Quota":"100","Used":"x"},
+            "AFPMonthly":{"Quota":"100","Used":25,"ResetTime":0}
+        }))
+        .unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].window_hours, 720);
+        assert_eq!(windows[0].used_percent, 25.0);
+        assert_eq!(windows[0].reset_at_ms, None);
+        assert!(parse_afp_usage(&serde_json::json!({"PlanType":"Small"})).is_err());
+        assert!(parse_afp_usage(&serde_json::json!([])).is_err());
     }
 }

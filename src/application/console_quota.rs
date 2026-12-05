@@ -112,8 +112,22 @@ pub(super) fn console_provider(endpoint: &str) -> Option<&'static str> {
         // VA Coding Plan 数据面端点（ark.<region>.volces.com/api/coding）；
         // 额度读数在火山管控面（账号 AK/SK，V4 签名）。
         Some("volcengine")
+    } else if endpoint.contains("volces.com/api/plan") {
+        // VA Agent Plan 数据面端点（ark.<region>.volces.com/api/plan）；
+        // 额度走同一管控面的 GetAFPUsage（同一把账号 AK/SK）。独立
+        // provider 串保缓存分道（两套餐额度互不相干），凭据仍读火山槽。
+        Some("volcengine-agent")
     } else {
         None
+    }
+}
+
+/// provider 串 → 授权中心凭据槽。火山两套餐共用同一把账号 AK/SK，
+/// Agent Plan 的读数也落在 "volcengine" 槽。
+pub(super) fn console_credential_provider<'a>(provider: &'a str) -> &'a str {
+    match provider {
+        "volcengine-agent" => "volcengine",
+        other => other,
     }
 }
 
@@ -174,7 +188,10 @@ impl TrustedProjectApplication {
             "qianwen" => login_flow::DEVICE.remove(&self.control)?,
             "tencent" => remove_credential(&self.control, "tencent")?,
             "bailian" => login_flow::CALLBACK.remove(&self.control)?,
-            "volcengine" => remove_credential(&self.control, "volcengine")?,
+            "volcengine" => {
+                remove_credential(&self.control, "volcengine")?;
+                invalidate_cache(&self.control, "volcengine-agent");
+            }
             _ => return Err(ApplicationError::new("unknown console credential provider")),
         }
         self.emit_console_authorization_changed();
@@ -265,7 +282,9 @@ impl TrustedProjectApplication {
                 },
             )
             .map_err(ApplicationError::new)?;
+        // 同一把 AK/SK 喂两套餐的读数缓存，一起失效。
         invalidate_cache(&self.control, "volcengine");
+        invalidate_cache(&self.control, "volcengine-agent");
         self.emit_console_authorization_changed();
         Ok(())
     }
@@ -281,7 +300,15 @@ fn authorization_view(
         .read_console_credential(provider)
         .map_err(ApplicationError::new)?;
     let (allowance, refreshing) = if row.is_some() {
-        app.console_quota().read_allowance(provider, refresh)
+        // 火山卡读数跟随活动入口（2026-12-05 负责人令：选择哪个显示
+        // 哪个，与边栏同源）——活动端点在 Agent 入口时读
+        // volcengine-agent（GetAFPUsage），否则 Coding（GetCodingPlanUsage）。
+        let reader = if provider == "volcengine" {
+            volcengine_card_provider(app)
+        } else {
+            provider
+        };
+        app.console_quota().read_allowance(reader, refresh)
     } else {
         (needs_auth(provider), false)
     };
@@ -292,6 +319,17 @@ fn authorization_view(
         "allowance": allowance,
         "refreshing": refreshing,
     }))
+}
+
+/// 火山授权卡的读数 provider：活动模型端点在火山双入口上时跟随其
+/// 套餐（coding→volcengine / agent→volcengine-agent）；其余情况回落
+/// Coding 读数（与 `console_allowance` 的边栏判据同源）。
+fn volcengine_card_provider(app: &TrustedProjectApplication) -> &'static str {
+    app.model_state()
+        .ok()
+        .and_then(|(config, _)| console_provider(&config.endpoint))
+        .filter(|active| matches!(*active, "volcengine" | "volcengine-agent"))
+        .unwrap_or("volcengine")
 }
 
 fn remove_credential(
@@ -421,6 +459,7 @@ fn fetch_once(control: &ControlStorage, provider: &str) -> ProviderAllowance {
         "tencent" => tencent_allowance(control),
         "bailian" => bailian_allowance(control),
         "volcengine" => volcengine_allowance(control),
+        "volcengine-agent" => volcengine_agent_allowance(control),
         _ => ProviderAllowance::state("unsupported"),
     }
 }
@@ -596,43 +635,65 @@ fn tencent_allowance(control: &ControlStorage) -> ProviderAllowance {
 /// V4 签名）报 `session`/`weekly`/`monthly` 三窗的已用百分比与重置秒。
 /// 剩余 = 100 − 已用；窗口换算 session→5h、weekly→168h、monthly→720h。
 fn volcengine_allowance(control: &ControlStorage) -> ProviderAllowance {
-    let Some(row) = control.read_console_credential("volcengine").ok().flatten() else {
+    let Some(credential) = volcengine_credential(control) else {
+        // 缺/坏凭据 → 指回火山授权卡（两套餐同一张卡）。
         return needs_auth("volcengine");
     };
-    let bytes = match unseal(&row.blob) {
-        Ok(bytes) => bytes,
-        Err(_) => return needs_auth("volcengine"),
-    };
-    let credential = match serde_json::from_slice::<VolcengineCredential>(&bytes) {
-        Ok(credential) => credential,
-        Err(_) => return needs_auth("volcengine"),
-    };
     let transport = UreqTransport::new(FETCH_TIMEOUT);
-    let client = VolcArkClient::new(
-        &transport,
-        tokenplan_quota::VolcCredential {
-            access_key_id: credential.access_key_id,
-            secret_access_key: credential.secret_access_key,
-        },
-    );
+    let client = VolcArkClient::new(&transport, credential);
     match client.coding_plan_usage() {
-        Ok(windows) if !windows.is_empty() => ProviderAllowance {
-            status: "available".into(),
-            updated_at: None,
-            auth: None,
-            items: windows
-                .into_iter()
-                .map(|window| AllowanceItem {
-                    kind: "quota".into(),
-                    value: format!("{:.1}", (100.0 - window.used_percent).clamp(0.0, 100.0)),
-                    unit: Some("%".into()),
-                    reset_at: window.reset_at_ms,
-                    window_hours: Some(window.window_hours),
-                })
-                .collect(),
-        },
+        Ok(windows) if !windows.is_empty() => remaining_allowance(windows),
         Ok(_) => ProviderAllowance::state("failed"),
         Err(_) => ProviderAllowance::state("failed"),
+    }
+}
+
+/// 火山方舟 Agent Plan 额度（2026-12-05）：`GetAFPUsage` 报 AFP 燃料值
+/// 四窗（5h/24h/168h/720h）的 Quota/Used 与重置毫秒；凭据与 Coding
+/// Plan 共用同一把账号 AK/SK（授权中心 "volcengine" 槽）。
+fn volcengine_agent_allowance(control: &ControlStorage) -> ProviderAllowance {
+    let Some(credential) = volcengine_credential(control) else {
+        return needs_auth("volcengine");
+    };
+    let transport = UreqTransport::new(FETCH_TIMEOUT);
+    let client = VolcArkClient::new(&transport, credential);
+    match client.afp_usage() {
+        Ok(windows) if !windows.is_empty() => remaining_allowance(windows),
+        Ok(_) => ProviderAllowance::state("failed"),
+        Err(_) => ProviderAllowance::state("failed"),
+    }
+}
+
+/// 从 "volcengine" 控制台凭据槽解出账号 AK/SK；缺/坏凭据 None。
+fn volcengine_credential(control: &ControlStorage) -> Option<tokenplan_quota::VolcCredential> {
+    let row = control
+        .read_console_credential("volcengine")
+        .ok()
+        .flatten()?;
+    let bytes = unseal(&row.blob).ok()?;
+    let credential = serde_json::from_slice::<VolcengineCredential>(&bytes).ok()?;
+    Some(tokenplan_quota::VolcCredential {
+        access_key_id: credential.access_key_id,
+        secret_access_key: credential.secret_access_key,
+    })
+}
+
+/// 火山两套餐共用：窗口已用百分比 → 剩余百分比 + 重置时刻读数。
+fn remaining_allowance(windows: Vec<tokenplan_quota::VolcUsageWindow>) -> ProviderAllowance {
+    ProviderAllowance {
+        status: "available".into(),
+        updated_at: None,
+        auth: None,
+        items: windows
+            .into_iter()
+            .map(|window| AllowanceItem {
+                kind: "quota".into(),
+                value: format!("{:.1}", (100.0 - window.used_percent).clamp(0.0, 100.0)),
+                unit: Some("%".into()),
+                reset_at: window.reset_at_ms,
+                window_hours: Some(window.window_hours),
+            })
+            .collect(),
     }
 }
 
@@ -842,6 +903,84 @@ mod tests {
         assert!(unseal("AAAA").is_err());
     }
 
+    /// 火山授权卡读数跟随活动入口（2026-12-05 负责人令：不并排、
+    /// 选择哪个显示哪个）——判别锚：删掉跟随判据（卡恒读 Coding）后，
+    /// Agent 入口活动时此测试红。预置缓存离线取证，不打真网。
+    #[test]
+    fn volcengine_authorization_card_follows_the_active_entry() {
+        use crate::application::tests::mount;
+        use crate::test_support::{TestBehavior, roots};
+
+        let (storage, project) = roots("volcengine-plan-card");
+        std::fs::create_dir_all(&project).unwrap();
+        let app = mount(
+            &crate::Project::new(&project),
+            &storage,
+            TestBehavior::Success,
+        );
+        // 先落 Key 再预置缓存（保存 Key 会失效两路火山缓存）。
+        app.console_set_volcengine_key("AKLTtest0123456789", "dGVzdC1zZWNyZXQ=")
+            .unwrap();
+        for (provider, percent) in [("volcengine", 55.0), ("volcengine-agent", 25.0)] {
+            CACHE
+                .lock()
+                .unwrap()
+                .get_or_insert_with(HashMap::new)
+                .insert(
+                    cache_key(&app.control, provider),
+                    CachedAllowance {
+                        last: Some((
+                            Instant::now(),
+                            ProviderAllowance {
+                                status: "available".into(),
+                                updated_at: None,
+                                auth: None,
+                                items: vec![AllowanceItem {
+                                    kind: "quota".into(),
+                                    value: format!("{percent:.1}"),
+                                    unit: Some("%".into()),
+                                    reset_at: None,
+                                    window_hours: Some(5),
+                                }],
+                            },
+                        )),
+                        ..Default::default()
+                    },
+                );
+        }
+        let card_allowance = || {
+            app.console_authorizations(false).unwrap()["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["provider"] == "volcengine")
+                .cloned()
+                .unwrap()["allowance"]
+                .clone()
+        };
+        // 活动模型在 Agent 入口 → 卡读 Agent 套餐（25%）。
+        app.select_model_preset(
+            "va-doubao-seed-2.1-pro",
+            Some("agent-plan-key".into()),
+            Some("agent"),
+        )
+        .unwrap();
+        assert_eq!(
+            card_allowance()["items"][0]["value"],
+            serde_json::json!("25.0")
+        );
+        // 边栏同源：console_allowance 也是 Agent 读数。
+        assert_eq!(app.console_allowance().unwrap().items[0].value, "25.0");
+        // 切回 Coding 入口 → 卡读 Coding 套餐（55%）。
+        app.set_model_preset_entry("coding", None).unwrap();
+        assert_eq!(
+            card_allowance()["items"][0]["value"],
+            serde_json::json!("55.0")
+        );
+        drop(app);
+        crate::test_support::cleanup_tree(storage.parent().unwrap());
+    }
+
     #[test]
     fn console_provider_maps_endpoints() {
         assert_eq!(
@@ -866,8 +1005,37 @@ mod tests {
             console_provider("https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"),
             Some("bailian")
         );
+        assert_eq!(
+            console_provider("https://ark.cn-beijing.volces.com/api/coding/v3"),
+            Some("volcengine")
+        );
+        // Agent Plan 数据面（2026-12-05）：独立 provider 串（缓存分道），
+        // 凭据仍读火山槽。
+        assert_eq!(
+            console_provider("https://ark.cn-beijing.volces.com/api/plan/v3"),
+            Some("volcengine-agent")
+        );
+        // Anthropic 腿同判；按量腿不走控制台额度。
+        assert_eq!(
+            console_provider("https://ark.cn-beijing.volces.com/api/plan"),
+            Some("volcengine-agent")
+        );
+        assert_eq!(
+            console_provider("https://ark.cn-beijing.volces.com/api/v3"),
+            None
+        );
         assert_eq!(console_provider("https://bailian.console.aliyun.com"), None);
         assert_eq!(console_provider("https://api.deepseek.com/v1"), None);
+    }
+
+    #[test]
+    fn volcengine_agent_provider_reads_the_volcengine_credential_slot() {
+        assert_eq!(console_credential_provider("volcengine"), "volcengine");
+        assert_eq!(
+            console_credential_provider("volcengine-agent"),
+            "volcengine"
+        );
+        assert_eq!(console_credential_provider("tencent"), "tencent");
     }
 
     #[test]

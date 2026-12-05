@@ -24,7 +24,9 @@ mod manual_compaction;
 #[path = "session_lifecycle_tests.rs"]
 mod session_lifecycle;
 #[path = "target_run_tests.rs"]
-mod target_run_tests;
+mod target_run;
+#[path = "va_entry_tests.rs"]
+mod va_entry;
 #[path = "verification_conflict_tests.rs"]
 mod verification_conflict;
 #[path = "write_guard_tests.rs"]

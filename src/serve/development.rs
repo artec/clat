@@ -23,9 +23,37 @@ pub(super) fn dispatch(
         };
         (service, model)
     };
-    service
-        .request(method, value.clone(), model)
-        .map_err(|e| error(&e))
+    let request = || {
+        service
+            .request(method, value.clone(), model)
+            .map_err(|e| error(&e))
+    };
+    if method == "git.worktree.apply" && value["intent"]["action"] == "remove" {
+        let path = value["intent"]["path"]
+            .as_str()
+            .ok_or_else(|| error("path_denied"))?;
+        let host = shared.host.lock().expect("host link").upgrade();
+        if let Some(host) = host {
+            let validate = || {
+                let preview = service
+                    .request("git.worktree.preview", value["intent"].clone(), None)
+                    .map_err(|reason| error(&reason))?;
+                if preview["confirmation"] != value["confirmation"] {
+                    return Err(error("git_changed"));
+                }
+                Ok(())
+            };
+            return host.with_worktree_removal(std::path::Path::new(path), validate, request);
+        }
+    }
+    let mut result = request()?;
+    if method == "git.worktree.list" {
+        let host = shared.host.lock().expect("host link").upgrade();
+        if let Some(host) = host {
+            host.annotate_worktrees(&mut result);
+        }
+    }
+    Ok(result)
 }
 fn error(reason: &str) -> RpcError {
     RpcError::bad_request(reason.to_owned()).with_presentation(

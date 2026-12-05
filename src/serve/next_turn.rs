@@ -21,6 +21,7 @@ pub(super) fn dispatch(
         let mut app = shared.app.lock().expect("application lock");
         match method {
             "queue.list" => return Ok(json!({"items": app.next_turn_queue()})),
+            "queue.promote" => promote(params, shared, &mut app)?,
             "queue.select" => {
                 let generation = params
                     .get("expected_selection_generation")
@@ -76,6 +77,81 @@ pub(super) fn dispatch(
     };
     shared.notify_queue_changed();
     Ok(result)
+}
+
+struct Promotion<'a> {
+    operation: &'a str,
+    item: &'a str,
+    session: &'a str,
+    run: u64,
+}
+
+impl<'a> Promotion<'a> {
+    fn parse(params: &'a Map<String, Value>) -> Result<Self, RpcError> {
+        let field = |name| {
+            params
+                .get(name)
+                .and_then(Value::as_str)
+                .ok_or_else(|| RpcError::bad_request(format!("{name} is required")))
+        };
+        Ok(Self {
+            operation: field("operationId")?,
+            item: field("itemId")?,
+            session: field("session")?,
+            run: params
+                .get("expectedRun")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| RpcError::bad_request("expectedRun is required"))?,
+        })
+    }
+
+    fn replay(&self, app: &crate::TrustedProjectApplication) -> Option<Result<Value, RpcError>> {
+        app.next_turn_promotion_receipt(self.operation, self.item, self.session, self.run)
+            .map(|same| {
+                if same {
+                    Ok(json!({"queued": true}))
+                } else {
+                    Err(RpcError::bad_request(
+                        "queue promotion operation already used",
+                    ))
+                }
+            })
+    }
+}
+
+pub(super) fn replay_promotion(
+    params: &Value,
+    shared: &Arc<ServeShared>,
+) -> Option<Result<Value, RpcError>> {
+    Promotion::parse(params.as_object()?)
+        .ok()?
+        .replay(&shared.app.lock().expect("application lock"))
+}
+
+fn promote(
+    params: &Map<String, Value>,
+    shared: &Arc<ServeShared>,
+    app: &mut crate::TrustedProjectApplication,
+) -> Result<Value, RpcError> {
+    let promotion = Promotion::parse(params)?;
+    if let Some(receipt) = promotion.replay(app) {
+        return receipt;
+    }
+    if params
+        .get("expected_selection_generation")
+        .and_then(Value::as_u64)
+        != Some(shared.selection_generation())
+    {
+        return Err(RpcError::busy("session selection changed"));
+    }
+    app.promote_next_turn(
+        promotion.operation,
+        promotion.item,
+        promotion.session,
+        promotion.run,
+    )
+    .map_err(|error| RpcError::busy(error.to_string()))?;
+    Ok(json!({"queued": true}))
 }
 
 pub(super) fn dispatch_next(shared: &Arc<ServeShared>) {

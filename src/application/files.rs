@@ -299,7 +299,8 @@ fn valid_path(path: &str) -> Result<(), String> {
 /// 避免长模糊查询累积加分反超完整子串命中。
 fn match_file_path(path: &str, query_lower: &str) -> Option<(u8, i32)> {
     if query_lower.is_empty() {
-        return Some((1, 0));
+        let depth = path.bytes().filter(|&byte| byte == b'/').count() as i32;
+        return Some((1, -depth));
     }
     let lower = path.to_lowercase();
     if let Some(pos) = lower.find(query_lower) {

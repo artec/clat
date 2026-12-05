@@ -13,6 +13,16 @@
 //!   （官方 Codex/OpenCode 配置页；Anthropic 腿 `/api/coding` 与按量
 //!   `/api/v3` 均不适用——官方明示按量端点不消耗套餐额度而产生额外
 //!   费用）；
+//! - **双入口（2026-12-05 负责人令）**：同一份预设表兼走 **Agent Plan**
+//!   入口 `https://ark.cn-beijing.volces.com/api/plan/v3`（官方
+//!   agent-plan 其他工具页；Anthropic 腿 `/api/plan`）——Agent Plan 是
+//!   Coding Plan 的进阶订阅（多模态 + Agent 场景，Small/Medium/Large/
+//!   Max 四档，额度按 AFP 燃料值计），语言模型 id 与 Coding Plan 完全
+//!   同表，视频/生图/语音模态在 CLAT 范围外。两套餐**各自发专属 API
+//!   Key**（官方明示不通用）→ 分槽 `Volcengine` / `VolcengineAgent`
+//!   （GLM/MiniMax 双入口同款机制，入口切换见
+//!   `presets/entry.rs::VaPlanEntry`）；额度查询亦随入口分流——
+//!   Agent 入口走管控面 `GetAFPUsage`（授权中心同一把账号 AK/SK）。
 //! - **名单裁定（负责人令 2026-12-03）**：Doubao 取主力+辅助两模型
 //!   （`doubao-seed-2.1-pro` / `doubao-seed-2.1-lite`，官方清单在列
 //!   的其余 doubao 系不收）；glm-5.4 不收（负责人令）；`kimi-k3`

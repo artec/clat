@@ -286,6 +286,11 @@ impl Drop for DshState {
 }
 
 impl DshState {
+    pub(super) fn has_selected_model(&self) -> bool {
+        let model = self.model_ids.1.trim();
+        !model.is_empty() && model != "?"
+    }
+
     pub(super) fn new(
         port: u16,
         describe: Value,
@@ -1199,7 +1204,7 @@ impl App {
             self.restore_early_aborted_prompt(was_cancel);
         }
         if ring_bell {
-            self.notify();
+            self.notify_completion();
         }
     }
 

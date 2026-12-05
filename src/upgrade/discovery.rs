@@ -15,10 +15,9 @@ pub const INITIAL_DELAY: Duration = Duration::from_secs(5);
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub fn automatic_checks_enabled(path: &Path) -> bool {
-    crate::i18n::load_ui_preferences(path)
-        .ok()
-        .and_then(|value| value["autoCheck"].as_bool())
-        .unwrap_or(true)
+    crate::i18n::SharedUiSettings::load(path)
+        .unwrap_or_default()
+        .auto_check
 }
 
 pub fn desktop_preferences_path() -> Option<std::path::PathBuf> {

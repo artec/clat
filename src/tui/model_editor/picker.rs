@@ -448,6 +448,64 @@ impl ModelPicker {
         }
     }
 
+    pub(in crate::tui) fn shortcut_hints(&self) -> Vec<crate::tui::shortcuts_bar::Hint> {
+        use crate::tui::shortcuts_bar::{hint, hints};
+        if self.custom_list && self.confirm_delete.is_some() {
+            return hints(&[
+                ("d", "tui.shortcuts_confirm_delete"),
+                ("Esc", "tui.shortcuts_discard"),
+            ]);
+        }
+        let nested = self.custom_list || self.vendor.is_some() || self.dsh_group.is_some();
+        let close = if nested {
+            "tui.shortcuts_back_list"
+        } else {
+            "tui.shortcuts_close"
+        };
+        let mut items = hints(&[("Esc", close)]);
+        let rows = self.rows();
+        if rows.len() > 1 {
+            items.insert(0, hint("↑/↓", "tui.shortcuts_select"));
+        }
+        match rows.get(self.selected) {
+            Some(PickerRow::DshModel(group, model)) => {
+                items.insert(0, hint("Enter", "tui.shortcuts_select"));
+                if self
+                    .dsh
+                    .as_ref()
+                    .and_then(|data| data.groups.get(*group))
+                    .and_then(|group| group.models.get(*model))
+                    .is_some_and(|model| !model.efforts.is_empty())
+                {
+                    items.insert(1, hint("Shift+Tab", "tui.key_think"));
+                }
+            }
+            Some(PickerRow::Profile(_)) => {
+                items.insert(0, hint("Enter", "tui.shortcuts_select"));
+                items.extend(hints(&[
+                    ("e", "tui.shortcuts_edit"),
+                    ("d", "tui.shortcuts_delete"),
+                ]));
+            }
+            Some(PickerRow::Preset(_)) => {
+                items.insert(0, hint("Enter", "tui.shortcuts_select"));
+                if self.remote {
+                    items.push(hint("e", "tui.shortcuts_edit"));
+                }
+            }
+            Some(
+                PickerRow::Vendor(_)
+                | PickerRow::Custom
+                | PickerRow::DshGroup(_)
+                | PickerRow::NewProfile,
+            ) => {
+                items.insert(0, hint("Enter", "tui.shortcuts_open"));
+            }
+            _ => {}
+        }
+        items
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> PickerAction {
         if self.custom_list {
             return self.handle_custom_list_key(key);
@@ -561,17 +619,13 @@ impl ModelPicker {
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
             return PickerAction::Continue;
         }
-        if mouse.column < area.x || mouse.column >= area.x + area.width {
+        if !area.contains((mouse.column, mouse.row).into()) {
             return PickerAction::Continue;
         }
-        if mouse.row <= area.y || mouse.row >= area.y + area.height.saturating_sub(1) {
-            return PickerAction::Continue;
-        }
-        let row = mouse.row.saturating_sub(area.y + 1) as usize;
-        // 可见内容行数 = 弹框高 - 双边框 - 空行 - 钉底说明行；空行/
-        // 说明行上的点击以及被裁剪的行不可激活。
-        let visible_rows = area.height.saturating_sub(4) as usize;
-        if row >= self.row_count() || row >= visible_rows {
+        let first =
+            selected_window_start(self.selected, self.row_count(), usize::from(area.height));
+        let row = first + usize::from(mouse.row - area.y);
+        if row >= self.row_count() {
             return PickerAction::Continue;
         }
         self.activate(row)
@@ -706,24 +760,16 @@ impl ModelPicker {
     }
 
     pub fn draw(&self, frame: &mut Frame, area: Rect) {
-        crate::tui::clear_popup_with_guards(frame, area);
-        // 弹窗规范统一（2026-08-22 用户反馈）：键位说明钉在弹框底部、
-        // Faint 灰、与内容恰好隔一空行——与 /resume /perm /help
-        // /mcp 一致；此前说明行随 Paragraph 内容浮动，小列表（max(8)
-        // 兜底撑高）悬空、各级观感不一。内容行超高时被裁剪，说明行
-        // 永不被挤出框外。VP-3 返工二轮（2026-09-03）：能力图例并入
-        // 说明行行尾（`· ⧉ images`），不再单占一行——一处足矣，
-        // 拒绝重复张贴。
-        let title = self.picker_title();
-        let block = crate::tui::popup_block(&title);
-        let inner = block.inner(area);
-        let [content_area, footer_area] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
-        frame.render_widget(block, area);
+        let layout = dialog_sections(area, 0, self.row_count(), 1);
+        let content_area = layout.body;
+        let footer_area = layout.footer;
+        paint_dialog(frame, area, &self.picker_title(), false);
+        let visible = usize::from(content_area.height);
+        let first = selected_window_start(self.selected, self.row_count(), visible);
 
         let mut lines = Vec::new();
         let row_width = content_area.width as usize;
-        for (index, row) in self.rows().iter().enumerate() {
+        for (index, row) in self.rows().iter().enumerate().skip(first).take(visible) {
             let (mut label, mut hint, current, image_input) = self.row_display(index);
             if self.confirm_delete == Some(index) {
                 label = self.locale.render(
@@ -765,8 +811,7 @@ impl ModelPicker {
                 style,
             )));
         }
-        lines.push(Line::from(""));
-        let active_row = self.selected;
+        let active_row = self.selected.saturating_sub(first);
         frame.render_widget(
             Paragraph::new(lines).wrap(Wrap { trim: false }),
             content_area,

@@ -1,4 +1,24 @@
 use super::*;
+
+#[test]
+fn plugin_shortcuts_require_a_selected_package_and_follow_the_active_tab() {
+    let mut tui = crate::tui::snapshot_tests::Harness::trusted("plugin-key-hints", 100, 24);
+    tui.app.plugins.dialog = Some(PluginDialog::new());
+    let has_action = |app: &App, caption| {
+        app.plugin_shortcut_hints()
+            .iter()
+            .any(|hint| hint.caption == caption)
+    };
+    assert!(!has_action(&tui.app, "web.uninstall"));
+    let package = serde_json::json!({"id": "test-plugin", "name": "Test Plugin"});
+    tui.app.plugins.dialog.as_mut().unwrap().installed = vec![package.clone()];
+    assert!(has_action(&tui.app, "web.uninstall"));
+    let dialog = tui.app.plugins.dialog.as_mut().unwrap();
+    dialog.view = View::Market;
+    dialog.market = vec![package];
+    assert!(!has_action(&tui.app, "web.uninstall"));
+    assert!(has_action(&tui.app, "tui.shortcuts_review"));
+}
 use serde_json::json;
 
 #[test]

@@ -1,6 +1,6 @@
 //! Thin queue controls; core/host owns lifecycle and admission.
 use super::*;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use serde_json::json;
 
 #[derive(Clone)]
@@ -13,31 +13,230 @@ pub(super) struct SelectedQueueRetry {
     pub text: String,
 }
 
+#[derive(Clone)]
+pub(super) struct PromotionRequest {
+    pub(super) operation: String,
+    session: String,
+    item: String,
+    run: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunningEnter {
+    Legacy,
+    Enqueue,
+    Promote,
+    Waiting,
+    Offline,
+    HoldAttachments,
+    Empty,
+}
+
 impl App {
+    pub(super) fn running_enter(&self) -> RunningEnter {
+        if !self.running || self.dsh.is_some() || self.dsh_connect.is_some() {
+            return RunningEnter::Legacy;
+        }
+        if self.native.as_ref().is_some_and(|native| !native.online) {
+            return RunningEnter::Offline;
+        }
+        if self.cancel_requested
+            || self
+                .native
+                .as_ref()
+                .is_some_and(|native| native.queue_pending || native.cancel_inflight.is_some())
+        {
+            return RunningEnter::Waiting;
+        }
+        let text = self.input.text();
+        if text.trim_start().starts_with('/') {
+            return RunningEnter::Legacy;
+        }
+        if !self.attachments.is_empty()
+            || !self.share_drafts.items(&self.session_id).is_empty()
+            || self.clipboard_image_pending
+        {
+            return RunningEnter::HoldAttachments;
+        }
+        if !text.trim().is_empty() {
+            return RunningEnter::Enqueue;
+        }
+        let promotable = match &self.native {
+            Some(native) => {
+                native.online && native.queue_run.is_some() && !native.next_turn.is_empty()
+            }
+            None => {
+                self.run_handle
+                    .as_ref()
+                    .is_some_and(|run| !run.is_finished() && run.replay_before_seq().is_some())
+                    && self
+                        .application
+                        .as_ref()
+                        .is_some_and(|app| app.next_turn_head().is_some())
+            }
+        };
+        if text.is_empty() && promotable && !self.cancel_requested {
+            RunningEnter::Promote
+        } else {
+            RunningEnter::Empty
+        }
+    }
+
+    pub(super) fn handle_running_enter(&mut self, key: KeyEvent) -> bool {
+        if key.code != KeyCode::Enter || !key.modifiers.is_empty() {
+            return false;
+        }
+        match self.running_enter() {
+            RunningEnter::Legacy => return false,
+            RunningEnter::Enqueue => self.change_next_turn_queue(true),
+            RunningEnter::Promote => self.promote_queue_head(),
+            RunningEnter::Waiting => self.flash_message(UiMessage::new("tui.queue_waiting")),
+            RunningEnter::Offline => self.flash_message(UiMessage::new("tui.queue_offline")),
+            RunningEnter::HoldAttachments => {
+                self.flash_message(UiMessage::new("tui.queue_text_only_draft_kept"))
+            }
+            RunningEnter::Empty => {}
+        }
+        true
+    }
+
+    fn promote_queue_head(&mut self) {
+        if self.native.is_some() {
+            self.promote_native_queue_head();
+            return;
+        }
+        let Some(application) = self.application.as_mut() else {
+            return;
+        };
+        let Some(handle) = self.run_handle.as_ref() else {
+            return;
+        };
+        let (Some(session), Some(run), Some(item)) = (
+            handle.session_id(),
+            handle.replay_before_seq(),
+            application.next_turn_head().map(|(_, item)| item.clone()),
+        ) else {
+            return;
+        };
+        let operation = uuid::Uuid::new_v4().to_string();
+        match application.promote_next_turn(&operation, &item.id, session.as_str(), run) {
+            Ok(()) => {
+                self.conversation.push_pending_steering(item.text);
+                self.flash_message(UiMessage::new("tui.queue_promoted"));
+            }
+            Err(error) => self.flash_message(error.presentation()),
+        }
+    }
+
+    fn promote_native_queue_head(&mut self) {
+        let (Some(native), Some(session), Some(ui)) = (
+            &mut self.native,
+            self.session_id.as_ref(),
+            self.event_sender.clone(),
+        ) else {
+            return;
+        };
+        let (Some(run), Some(head)) = (native.queue_run, native.next_turn.first()) else {
+            return;
+        };
+        let request = native
+            .queue_promotion
+            .take()
+            .filter(|pending| {
+                pending.session == session.as_str() && pending.item == head.id && pending.run == run
+            })
+            .unwrap_or_else(|| PromotionRequest {
+                operation: uuid::Uuid::new_v4().to_string(),
+                session: session.as_str().to_owned(),
+                item: head.id.clone(),
+                run,
+            });
+        native.queue_promotion = Some(request.clone());
+        let (client, epoch, selection) = (native.client.clone(), native.epoch, native.selection);
+        native.queue_pending = true;
+        thread::spawn(move || {
+            let result = client.call("queue.promote", &json!({
+                "operationId": request.operation, "itemId": request.item, "session": request.session,
+                "expectedRun": request.run, "expected_selection_generation": selection,
+            })).map_err(|error| error.to_string());
+            let _ = ui.send(UiEvent::Native(native::NativeEvent::PromotedNextTurn(
+                epoch, selection, request, result,
+            )));
+        });
+    }
+
+    pub(super) fn native_queue_promoted(
+        &mut self,
+        epoch: u64,
+        selection: u64,
+        request: PromotionRequest,
+        result: Result<serde_json::Value, String>,
+    ) {
+        let Some(native) = self.native.as_mut().filter(|native| native.epoch == epoch) else {
+            return;
+        };
+        native.queue_pending = false;
+        if result.is_ok() {
+            native.queue_promotion = None;
+        }
+        if native.selection == selection {
+            match result {
+                Ok(_) => {
+                    if self.running && native.queue_run == Some(request.run) {
+                        native.next_turn.retain(|item| item.id != request.item);
+                    }
+                    self.flash_message(UiMessage::new("tui.queue_promoted"));
+                }
+                Err(error) => self.flash_message(
+                    UiMessage::new("tui.message_queue_operation_failed_value").arg("error", error),
+                ),
+            }
+        }
+        self.refresh_native();
+    }
+}
+
+impl App {
+    pub(super) fn can_recall_next_turn(&self) -> bool {
+        if let Some(native) = &self.native {
+            native.online && !native.queue_pending && !native.next_turn.is_empty()
+        } else {
+            self.application
+                .as_ref()
+                .is_some_and(|app| app.next_turn_head().is_some())
+        }
+    }
+
     pub(super) fn handle_next_turn_key(&mut self, key: KeyEvent) -> bool {
-        let enqueue = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q');
-        let recall = key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Char('q');
+        let enqueue = self.bindings.matches(keymap::Action::QueueAdd, key);
+        let recall = self.bindings.matches(keymap::Action::QueueRecall, key);
         if !enqueue && !recall {
             return false;
         }
+        self.change_next_turn_queue(enqueue);
+        true
+    }
+
+    fn change_next_turn_queue(&mut self, enqueue: bool) {
         if self.dsh.is_some() {
             self.flash_message(UiMessage::new("tui.queue_backend"));
-            return true;
+            return;
         }
         if enqueue
             && (!self.running
                 || !self.attachments.is_empty()
+                || !self.share_drafts.items(&self.session_id).is_empty()
                 || self.input.expanded_text().trim().is_empty())
         {
             self.flash_message(UiMessage::new("tui.queue_hint"));
-            return true;
+            return;
         }
         if self.native.is_some() {
             self.native_next_turn(enqueue);
-            return true;
+            return;
         }
         let Some(app) = &mut self.application else {
-            return true;
+            return;
         };
         if enqueue {
             let text = self.input.expanded_text();
@@ -52,7 +251,6 @@ impl App {
             self.input.prepend_recalled_line(&item.text);
             self.flash_message(UiMessage::new("tui.queue_recall_edit"));
         }
-        true
     }
 
     pub(super) fn select_next_turn(
@@ -189,26 +387,21 @@ impl App {
     }
 
     pub(super) fn next_turn_summary(&self) -> Option<String> {
-        let texts: Vec<String> = if let Some(native) = &self.native {
-            native
-                .next_turn
-                .iter()
-                .map(|item| item.text.clone())
-                .collect()
+        let (count, first) = if let Some(native) = &self.native {
+            (native.next_turn.len(), native.next_turn.first()?)
         } else {
-            self.application
-                .as_ref()?
-                .next_turn_queue()
-                .into_iter()
-                .map(|item| item.text)
-                .collect()
+            self.application.as_ref()?.next_turn_head()?
         };
-        let first = texts.first()?;
-        let preview: String = first.replace('\n', " ").chars().take(35).collect();
+        let preview: String = first
+            .text
+            .chars()
+            .take(35)
+            .map(|ch| if ch == '\n' { ' ' } else { ch })
+            .collect();
         Some(
             self.locale.render(
                 &UiMessage::new("tui.queue_summary")
-                    .arg("value1", (texts.len()).to_string())
+                    .arg("value1", count.to_string())
                     .arg("preview", (preview).to_string()),
             ),
         )

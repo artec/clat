@@ -50,6 +50,14 @@ impl App {
     /// 在 standalone / attached / dsh 三种模式下均纯本地生效，不触碰 Core/Host。
     pub(super) fn handle_local_presentation_command(&mut self, raw: &str) -> bool {
         let trimmed = raw.trim();
+        if trimmed == "/settings" {
+            self.open_settings();
+            return true;
+        }
+        if trimmed == "/worktree" {
+            self.open_worktree_panel();
+            return true;
+        }
         if trimmed == "/editor" {
             self.request_external_editor();
             return true;
@@ -110,7 +118,7 @@ impl App {
             self.flash_message(UiMessage::new("tui.copy_failed"));
         }
     }
-    fn apply_language_context(&mut self, locale: LocaleContext) {
+    pub(super) fn apply_language_context(&mut self, locale: LocaleContext) {
         self.locale = locale;
         if self.dsh_connect.is_some() {
             self.default_status = locale.text("tui.dsh_connecting").into();
@@ -180,25 +188,31 @@ impl App {
             "简体中文",
             "繁體中文",
         ];
-        let mut lines = names
+        let layout = DialogSize::Small.layout(area, 0, names.len(), 0);
+        let visible = usize::from(layout.body.height);
+        let first = selected_window_start(
+            self.language_picker.unwrap_or_default(),
+            names.len(),
+            visible,
+        );
+        let mut rows: Vec<_> = names
             .iter()
             .enumerate()
+            .skip(first)
+            .take(visible)
             .map(|(index, name)| {
-                super::popup::selectable_row(
-                    &format!(" {name}"),
-                    "",
-                    self.language_picker == Some(index),
-                )
+                popup::selectable_row(&format!(" {name}"), "", self.language_picker == Some(index))
             })
-            .collect::<Vec<_>>();
-        let rect = centered_rect(65, 8.min(popup_height_cap(area)), area);
-        super::popup::hover_selectable(&mut lines, popup_block("").inner(rect), &self.layout);
-        self.layout.modal(rect);
-        clear_popup_with_guards(frame, rect);
-        frame.render_widget(
-            Paragraph::new(lines).block(popup_block(self.locale.text("common.language"))),
-            rect,
+            .collect();
+        popup::hover_selectable(&mut rows, layout.body, &self.layout);
+        self.layout.modal(layout.outer);
+        paint_dialog(
+            frame,
+            layout.outer,
+            self.locale.text("common.language"),
+            false,
         );
+        frame.render_widget(Paragraph::new(rows), layout.body);
     }
 }
 

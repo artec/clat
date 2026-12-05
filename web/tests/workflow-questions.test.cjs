@@ -34,6 +34,12 @@ test('legacy model questions keep original content and free text is a custom ans
  f.language('zh-Hant');
  assert.ok(texts(card).includes('Keep SQLite?'));
  const input=walk(card).find(node=>node.tag==='textarea');input.value='Keep existing schema';
+ const row=walk(card).find(node=>node.cls==='question-submit');
+ const contains=(node,target)=>node===target||node.children?.some(child=>contains(child,target));
+ assert.ok(contains(row,input));
+ assert.ok(contains(row,walk(card).find(node=>node.type==='submit')));
+ assert.ok(contains(row,walk(card).find(node=>node.type==='button'&&node.cls==='ghost')));
+ assert.equal(contains(row,walk(card).find(node=>node.cls==='question-choices')),false);
  walk(card).find(node=>node.tag==='form').submit({preventDefault(){}});
  assert.deepEqual(f.answers,[{kind:'custom',value:'Keep existing schema'}]);
 });

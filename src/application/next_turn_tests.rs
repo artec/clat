@@ -74,6 +74,50 @@ fn queued_request() -> (
 }
 
 #[test]
+fn next_turn_promotion_keeps_fifo_when_cancelled_before_claim() {
+    let (mut app, storage, handle, result, _release) = queued_fixture("next-turn-promote");
+    app.enqueue_next_turn("queued-2".into(), "later task".into())
+        .unwrap();
+    let session = handle.session_id().unwrap().as_str();
+    let run = handle.replay_before_seq().unwrap();
+    assert!(
+        app.promote_next_turn("stale", "queued-2", session, run)
+            .is_err()
+    );
+    assert!(
+        app.promote_next_turn("wrong-run", "queued-1", session, run + 1)
+            .is_err()
+    );
+    app.promote_next_turn("gesture", "queued-1", session, run)
+        .unwrap();
+    app.promote_next_turn("gesture", "queued-1", session, run)
+        .unwrap();
+    assert_eq!(app.next_turn_queue()[0].id, "queued-2");
+    app.enqueue_next_turn("queued-1".into(), "next task".into())
+        .unwrap();
+    assert_eq!(app.next_turn_queue().len(), 1);
+    handle.cancel();
+    handle.join().unwrap();
+    result
+        .recv_timeout(crate::test_support::HANG)
+        .unwrap()
+        .unwrap();
+    assert!(app.settle_promoted_next_turn());
+    assert!(!app.settle_promoted_next_turn());
+    let queue = app.next_turn_queue();
+    assert_eq!(
+        queue
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["queued-1", "queued-2"]
+    );
+    assert!(app.committed_admission("queued-1").is_none());
+    app.close().unwrap();
+    std::fs::remove_dir_all(storage.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn next_turn_is_not_steering_and_dispatches_as_an_ordinary_turn() {
     let (mut app, storage, handle, result, release) = queued_fixture("next-turn-normal");
     assert_eq!(app.next_turn_queue().len(), 1);

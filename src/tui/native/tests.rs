@@ -791,6 +791,7 @@ fn native_help_combines_host_commands_with_terminal_help() {
         &app.discovery.help_commands,
         clat_core::client_ports::presentation::LocaleContext::default(),
         false,
+        &app.bindings,
     );
     let text = lines
         .iter()

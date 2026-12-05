@@ -8,8 +8,6 @@
 //! 等宽。
 
 use crate::tui::theme;
-#[cfg(test)]
-use crate::tui::theme::Role;
 use ratatui::text::{Line, Span};
 use std::io::{self, IsTerminal, Write};
 
@@ -21,36 +19,8 @@ const LOGO_LINES: [&str; 6] = [
     "╚██████╗███████╗██║  ██║   ██║  ",
     " ╚═════╝╚══════╝╚═╝  ╚═╝   ╚═╝  ",
 ];
-
-/// 空会话欢迎页（启动 / `/new` / `/clear` 后的会话区）：LOGO +
-/// 版本行 + 起步提示。横向居中由调用方按最宽行处理。
-#[cfg(test)]
-pub(crate) fn welcome_lines(version: &str) -> Vec<Line<'static>> {
-    welcome_lines_localized(
-        version,
-        clat_core::client_ports::presentation::LocaleContext::default(),
-    )
-}
-#[cfg(test)]
-pub(crate) fn welcome_lines_localized(
-    version: &str,
-    locale: clat_core::client_ports::presentation::LocaleContext,
-) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line<'static>> = LOGO_LINES
-        .iter()
-        .map(|text| Line::from(Span::styled((*text).to_owned(), theme::style(Role::Logo))))
-        .collect();
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        format!("v{version} · {}", locale.text("tui.runtime_tagline")),
-        theme::style(Role::Dim),
-    )));
-    lines.push(Line::from(Span::styled(
-        locale.text("tui.welcome_hint"),
-        theme::style(Role::Faint),
-    )));
-    lines
-}
+pub(super) const WIDTH: u16 = 32;
+pub(super) const HEIGHT: u16 = LOGO_LINES.len() as u16;
 
 pub(crate) fn animated(time: f64) -> Vec<Line<'static>> {
     let p = theme::current();
@@ -133,19 +103,17 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     /// LOGO 每行的字符数与显示列数（字模契约）。
-    const LOGO_WIDTH: usize = 32;
-
     #[test]
     fn logo_lines_form_a_rectangle() {
         for line in LOGO_LINES {
             assert_eq!(
                 line.chars().count(),
-                LOGO_WIDTH,
+                usize::from(WIDTH),
                 "glyph rows must have equal char counts"
             );
             assert_eq!(
                 line.width(),
-                LOGO_WIDTH,
+                usize::from(WIDTH),
                 "display width must equal char count (ambiguous-width glyphs stay narrow)"
             );
         }
@@ -165,25 +133,18 @@ mod tests {
     }
 
     #[test]
-    fn welcome_pairs_logo_with_startup_hints() {
-        let lines = welcome_lines(env!("CARGO_PKG_VERSION"));
-        assert_eq!(lines.len(), LOGO_LINES.len() + 3);
-        let logo: Vec<String> = lines
-            .iter()
-            .take(LOGO_LINES.len())
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect()
-            })
-            .collect();
-        assert_eq!(logo, LOGO_LINES);
-        let hint: String = lines[LOGO_LINES.len() + 2]
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect();
-        assert!(hint.contains("/help"), "welcome must point at /help");
+    fn welcome_flash_preserves_logo_glyphs() {
+        for time in [0.0, 0.6, 2.0] {
+            let logo: Vec<String> = animated(time)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect()
+                })
+                .collect();
+            assert_eq!(logo, LOGO_LINES);
+        }
     }
 }

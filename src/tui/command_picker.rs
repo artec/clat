@@ -117,7 +117,7 @@ impl CommandPicker {
                         .as_str()
                         .or_else(|| entry["usage"].as_str())
                         .map(PresentedText::from)
-                        .unwrap_or_else(|| UiMessage::new("tui.edit_arguments_hint").into()),
+                        .unwrap_or_default(),
                 });
             }
         }
@@ -262,9 +262,35 @@ impl CommandPicker {
                     }))
         })
     }
+
+    fn enter_executes(&self, input: &str) -> bool {
+        input.trim().strip_prefix('/').is_some_and(skill_command)
+            || self.selected_command_matches(input)
+    }
 }
 
 impl App {
+    pub(super) fn command_shortcut_hints(&self) -> Vec<shortcuts_bar::Hint> {
+        use shortcuts_bar::hints;
+        let mut items = hints(&[("Esc", "tui.shortcuts_close")]);
+        let Some(picker) = &self.discovery.picker else {
+            return items;
+        };
+        let can_insert = picker.selected_text().is_some();
+        if picker.enter_executes(self.input.text()) {
+            items.insert(0, shortcuts_bar::hint("Enter", "tui.shortcuts_execute"));
+        } else if can_insert {
+            items.insert(0, shortcuts_bar::hint("Enter", "tui.shortcuts_insert"));
+        }
+        if picker.filtered().len() > 1 {
+            items.push(shortcuts_bar::hint("↑/↓", "tui.shortcuts_select"));
+        }
+        if can_insert {
+            items.push(shortcuts_bar::hint("Tab", "tui.shortcuts_insert"));
+        }
+        items
+    }
+
     pub(super) fn open_command_picker(&mut self) {
         // DSH has no structured discovery feed. Keep '/' as ordinary input,
         // including after /help has populated its presentation-only catalog.
@@ -331,17 +357,7 @@ impl App {
                 // 裸 /skill(/skills)（无参数）本身是完整命令——空参打开技能
                 // 对话框；Enter 必须提交而不是把候选技能名填进参数位
                 // （CI 43693098030，skills_dialog_snapshot）。
-                let bare_skill = key.code == KeyCode::Enter
-                    && self
-                        .input
-                        .text()
-                        .trim()
-                        .strip_prefix('/')
-                        .is_some_and(skill_command);
-                if bare_skill
-                    || (key.code == KeyCode::Enter
-                        && picker.selected_command_matches(self.input.text()))
-                {
+                if key.code == KeyCode::Enter && picker.enter_executes(self.input.text()) {
                     self.discovery.picker = None;
                     return false;
                 }
@@ -376,51 +392,40 @@ impl App {
         let Some(picker) = &self.discovery.picker else {
             return;
         };
-        // 内容区宽度：弹框与输入框等宽（几何契约），扣除边框与左右内边距。
-        let inner = self.input_area.width.saturating_sub(2 + 2 * modal_h_pad()) as usize;
-        // 渲染候选（≤5 条）为物理行，并记录选中条目与其分组头的行号——
-        // R1-F2：折行后视口必须围绕选中条目，而不是按条目数取前 N 条。
+        // 横向内边距由列表行内部承担，高亮可以覆盖两条边框之间的整行。
+        let inner = self.input_area.width.saturating_sub(2) as usize;
+        // 每个候选只占一行，视口尽量同时保留当前候选和分组标题。
         let (body, anchor_section_head, anchor) = picker_body(picker, inner, self.locale);
         // 底部键位提示：正文与 footer 之间至少一个分隔空行（空间足够时），
         // footer 用现有对话框 footer 的 Dim 弱化（CMDPOP-1）。footer 自身
         // 超宽时按同一宽度折行（窄屏不截断键位语义）。
         let footer = self.locale.text("tui.commands_keys");
-        let footer_rows: Vec<String> = wrap_text(footer, inner.max(1));
+        let footer_rows = wrap_text(footer, inner.saturating_sub(MARKER_WIDTH).max(1));
         let chrome = 2 + usize::from(modal_v_pad());
         let wanted = (body.len() + chrome + footer_rows.len() + 1) as u16;
-        let height = wanted.min(self.input_area.y);
-        if height < 3 {
+        let rect = above_composer(self.input_area, frame.area(), wanted);
+        if rect.height < 3 {
             return;
         }
-        let avail = (height as usize).saturating_sub(chrome);
-        // 空间不足时保 footer（可操作键位语义）优先于正文尾部。
-        let with_separator = avail > footer_rows.len();
-        let body_rows =
-            avail.saturating_sub(footer_rows.len() + if with_separator { 1 } else { 0 });
-        // R1-F2：放不下全部行时，视口围绕选中条目（含其分组头）；选中
-        // 行与其高亮必须可见，否则导航与可见内容脱节。
+        let layout = composer_popup_sections(rect, body.len(), footer_rows.len());
+        let body_rows = usize::from(layout.body.height);
         let visible_body = viewport_rows(body, body_rows, anchor.min(anchor_section_head), anchor);
-        let mut lines: Vec<Line<'static>> = visible_body.into_iter().collect();
-        if with_separator {
-            lines.push(Line::from(""));
-        }
-        lines.extend(
-            footer_rows
-                .into_iter()
-                .map(|row| Line::from(Span::styled(row, theme::style(theme::Role::Dim)))),
-        );
-        let area = Rect::new(
-            self.input_area.x,
-            self.input_area.y - height,
-            self.input_area.width,
-            height,
-        );
-        self.layout.modal(area);
-        clear_popup_with_guards(frame, area);
+        self.layout.modal(rect);
+        clear_popup_with_guards(frame, rect);
         frame.render_widget(
-            Paragraph::new(lines).block(popup_block(self.locale.text("tui.commands_title"))),
-            area,
+            composer_popup_block(self.locale.text("tui.commands_title")),
+            rect,
         );
+        frame.render_widget(Paragraph::new(visible_body), layout.body);
+        let mut footer_rows = footer_rows;
+        if footer_rows.len() > usize::from(layout.footer.height) {
+            footer_rows = vec![self.locale.text("tui.esc_close").trim().to_owned()];
+        }
+        let footer: Vec<_> = footer_rows
+            .into_iter()
+            .map(|row| popup::shortcut_footer(&format!("  {row}")))
+            .collect();
+        frame.render_widget(Paragraph::new(footer), layout.footer);
     }
 }
 
@@ -446,72 +451,101 @@ fn viewport_rows(
     body.into_iter().skip(start).take(budget).collect()
 }
 
-/// 一条命令/技能的展示行：`label · description · hint` 在放得下时保持
-/// 原单行形态；放不下或含内部换行时按逻辑行拆分并按显示宽度折行——
-/// `\n` 永远是逻辑行边界（不是零宽拼接，且同字段的两个逻辑行不得用
-/// `·` 拼回一行），续行缩进两格，超宽用 unicode 宽度折行而不是水平
-/// 截断（CMDPOP-1）。字段**之间**（label/description/hint）才允许用
-/// `·` 合并到同一行。R1-F3：缩进与连接符计入宽度——所有行按
-/// `inner - INDENT` 折行，首行不加前缀、续行加 INDENT 前缀后仍 ≤ inner，
-/// 任何行都不再因隐藏前缀被 Paragraph 截断。
-fn entry_lines_localized(
+const MARKER_WIDTH: usize = 2;
+const COLUMN_GAP: usize = 3;
+const MIN_DESCRIPTION_WIDTH: usize = 8;
+
+fn entry_line(
     choice: &Choice,
     selected: bool,
     inner: usize,
+    name_width: usize,
     locale: LocaleContext,
-) -> Vec<Line<'static>> {
-    const INDENT: usize = 2;
-    let style = if selected {
-        theme::style(theme::Role::Selected)
+) -> Line<'static> {
+    let label = one_line(&choice.label.render(locale));
+    let hint = one_line(&choice.hint.render(locale));
+    let usage = if choice.unavailable || choice.skill {
+        None
+    } else {
+        hint.strip_prefix(&label)
+            .and_then(|suffix| suffix.strip_prefix(' '))
+    };
+    let (style, secondary) = picker_row_styles(selected);
+    let marker = if selected {
+        glyphs::prompt_arrow()
+    } else {
+        "  "
+    };
+    let mut line = Line::styled(truncate_display_width(marker, inner), style);
+    let name = truncate_display_width(&label, name_width);
+    let name_style = if selected {
+        theme::style(theme::Role::Bold)
     } else {
         Style::default()
     };
-    let wrap_width = inner.saturating_sub(INDENT).max(1);
-    let indent = " ".repeat(INDENT);
-    let mut rows: Vec<String> = Vec::new();
-    let mut current: Option<String> = None;
-    for (segment_index, segment) in [
-        choice.label.render(locale),
-        choice.description.render(locale),
-        choice.hint.render(locale),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        for (line_index, logical) in segment.split('\n').enumerate() {
-            for wrapped in wrap_text(logical, wrap_width) {
-                let joins_field = line_index == 0;
-                match (joins_field, current.take()) {
-                    (true, Some(prev)) => {
-                        let joined = format!("{prev} · {wrapped}");
-                        if joined.width() <= wrap_width {
-                            current = Some(joined);
-                        } else {
-                            rows.push(prev);
-                            current = Some(format!("{indent}{wrapped}"));
-                        }
-                    }
-                    (_, previous) => {
-                        // 字段内部的 \n 是硬换行：任何已有行先落盘。
-                        if let Some(previous) = previous {
-                            rows.push(previous);
-                        }
-                        current = Some(if segment_index == 0 && line_index == 0 {
-                            wrapped
-                        } else {
-                            format!("{indent}{wrapped}")
-                        });
-                    }
-                }
-            }
-        }
+    let budget = name_width.saturating_sub(name.width() + 1);
+    line.push_span(Span::styled(name, name_style));
+    if let Some(arguments) = usage.filter(|_| budget > 0) {
+        line.push_span(Span::styled(
+            format!(" {}", truncate_display_width(arguments, budget)),
+            secondary,
+        ));
     }
-    if let Some(final_row) = current.take() {
-        rows.push(final_row);
+
+    let detail_column = MARKER_WIDTH + name_width + COLUMN_GAP;
+    if detail_column < inner {
+        let description = one_line(&choice.description.render(locale));
+        let detail = if choice.unavailable && !hint.is_empty() {
+            hint
+        } else if hint.is_empty() || hint == label || hint == description || usage.is_some() {
+            description
+        } else if description.is_empty() {
+            hint
+        } else {
+            format!("{description} · {hint}")
+        };
+        line.push_span(Span::raw(
+            " ".repeat(detail_column.saturating_sub(line.width())),
+        ));
+        line.push_span(Span::styled(
+            truncate_display_width(&detail, inner - detail_column),
+            secondary,
+        ));
     }
-    rows.into_iter()
-        .map(|row| Line::from(Span::styled(row, style)))
-        .collect()
+    if selected {
+        line.push_span(Span::raw(" ".repeat(inner.saturating_sub(line.width()))));
+    }
+    line
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn picker_row_styles(selected: bool) -> (Style, Style) {
+    let palette = theme::current();
+    if !selected {
+        return (Style::default(), palette.muted());
+    }
+    let selection = palette.selection();
+    if palette.is_bandless() {
+        (selection, Style::default())
+    } else {
+        (
+            selection.remove_modifier(ratatui::style::Modifier::BOLD),
+            palette.muted(),
+        )
+    }
+}
+
+fn command_column(inner: usize) -> usize {
+    let available = inner.saturating_sub(MARKER_WIDTH);
+    if available < MIN_DESCRIPTION_WIDTH * 2 + COLUMN_GAP {
+        return available;
+    }
+    (inner / 4)
+        .clamp(18, 34)
+        .min(available - COLUMN_GAP - MIN_DESCRIPTION_WIDTH)
 }
 
 fn local_choices() -> Vec<Choice> {
@@ -520,18 +554,32 @@ fn local_choices() -> Vec<Choice> {
         .map(|command| Choice {
             text: format!("/{} ", command.name),
             label: format!("/{}", command.name).into(),
-            description: UiMessage::new("command.language.description").into(),
-            hint: UiMessage::new("tui.language_keys").into(),
+            description: UiMessage::new(&format!("command.{}.description", command.name)).into(),
+            hint: "".into(),
             aliases: String::new(),
             unavailable: false,
             skill: false,
         })
         .collect();
+    for (command, description) in [
+        ("/worktree", "worktree.description"),
+        ("/settings", "tui.settings_command"),
+    ] {
+        choices.push(Choice {
+            text: command.into(),
+            label: command.into(),
+            description: UiMessage::new(description).into(),
+            hint: "".into(),
+            aliases: String::new(),
+            unavailable: false,
+            skill: false,
+        });
+    }
     choices.push(Choice {
         text: "/share-session ".into(),
         label: "/share-session".into(),
-        description: UiMessage::new("input.share_session").into(),
-        hint: UiMessage::new("input.share_command_hint").into(),
+        description: UiMessage::new("input.share_command_hint").into(),
+        hint: "/share-session [N]".into(),
         aliases: String::new(),
         unavailable: false,
         skill: false,
@@ -540,7 +588,7 @@ fn local_choices() -> Vec<Choice> {
         text: "/copy ".into(),
         label: "/copy".into(),
         description: UiMessage::new("tui.command_copy").into(),
-        hint: UiMessage::new("tui.copy_usage").into(),
+        hint: "/copy [code]".into(),
         aliases: "code".into(),
         unavailable: false,
         skill: false,
@@ -581,42 +629,68 @@ fn picker_body(
     locale: LocaleContext,
 ) -> (Vec<Line<'static>>, usize, usize) {
     let filtered = picker.filtered();
-    let first = picker.selected.saturating_sub(3);
+    let first = picker
+        .selected
+        .saturating_sub(5)
+        .min(filtered.len().saturating_sub(8));
+    let choices = &filtered[first.min(filtered.len())..];
+    let choices = &choices[..choices.len().min(8)];
+    let name_width = command_column(inner);
     let mut body = Vec::new();
     let mut section = None;
     let mut anchor = 0;
     let mut section_head = 0;
-    for (index, choice) in filtered.iter().skip(first).take(5).enumerate() {
+    let mut selected_section_head = 0;
+    for (index, choice) in choices.iter().enumerate() {
         let selected = first + index == picker.selected;
         if section != Some(choice.skill) {
             section = Some(choice.skill);
-            if selected {
-                section_head = body.len();
-            }
-            body.push(Line::from(Span::styled(
-                locale.text(if choice.skill {
-                    "tui.skills"
-                } else {
-                    "tui.commands"
-                }),
+            section_head = body.len();
+            body.push(Line::styled(
+                format!(
+                    "  {}",
+                    locale.text(if choice.skill {
+                        "tui.skills"
+                    } else {
+                        "tui.commands"
+                    })
+                ),
                 theme::style(theme::Role::Faint),
-            )));
+            ));
         }
         if selected {
             anchor = body.len();
+            selected_section_head = section_head;
         }
-        body.extend(entry_lines_localized(choice, selected, inner, locale));
+        body.push(entry_line(choice, selected, inner, name_width, locale));
     }
     if body.is_empty() {
         body.push(Line::from(picker.status.render(locale)));
     }
-    (body, section_head, anchor)
+    (body, selected_section_head, anchor)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn command_picker_local_commands_use_their_own_descriptions() {
+        let locale = LocaleContext::default();
+        let choices = local_choices();
+        for (command, key) in [
+            ("/language", "command.language.description"),
+            ("/licenses", "command.licenses.description"),
+            ("/share-session", "input.share_command_hint"),
+        ] {
+            let choice = choices
+                .iter()
+                .find(|choice| choice.text.trim() == command)
+                .unwrap();
+            assert_eq!(choice.description.render(locale), locale.text(key));
+        }
+    }
+
     #[test]
     fn absent_builtin_choices_explain_unavailability_and_cannot_submit() {
         let mut picker = CommandPicker::new(1);

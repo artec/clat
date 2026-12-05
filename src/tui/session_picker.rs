@@ -10,6 +10,9 @@
 //! 光标定位到当前工作区组（活跃会话所属；无活跃会话→最近活跃组）。
 //! local 形态字节级不变（dsh 分支只在 `dsh = Some` 时激活）。
 
+use super::popup::{
+    DialogSections, DialogSize, dialog_sections, paint_dialog, selected_window_start,
+};
 use crate::SessionSummary;
 use crate::dsh::files::DshSessionRow;
 use crate::session::id::SessionId;
@@ -19,7 +22,8 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug)]
 pub(crate) enum ResumeAction {
@@ -351,8 +355,69 @@ impl SessionPicker {
         }
     }
 
-    pub(super) fn display_row_count(&self) -> usize {
-        self.row_count() + usize::from(self.filtering || !self.filter.is_empty())
+    fn header_rows(&self) -> usize {
+        usize::from(self.filtering || !self.filter.is_empty())
+    }
+
+    pub(super) fn dialog_layout(&self, area: Rect) -> DialogSections {
+        DialogSize::List.layout(area, self.header_rows(), self.row_count().max(1), 1)
+    }
+
+    pub(super) fn shortcut_hints(&self) -> Vec<super::shortcuts_bar::Hint> {
+        use super::shortcuts_bar::{hint, hints};
+        if self.filtering {
+            return hints(&[
+                ("Enter", "tui.shortcuts_keep_filter"),
+                ("Esc", "tui.shortcuts_clear_filter"),
+            ]);
+        }
+        let escape = if self.filter.is_empty() {
+            "tui.shortcuts_close"
+        } else {
+            "tui.shortcuts_clear_filter"
+        };
+        let mut items = hints(&[("/", "tui.shortcuts_query"), ("Esc", escape)]);
+        if self.row_count() > 0 {
+            items.splice(
+                0..0,
+                hints(&[
+                    ("Enter", "tui.shortcuts_open"),
+                    ("↑/↓", "tui.shortcuts_select"),
+                ]),
+            );
+        }
+        if self.dsh.is_none() {
+            items.push(hint("F2", "tui.shortcuts_archived"));
+            if !self.share_only
+                && let Some(session) = self.sessions.get(self.selected)
+            {
+                items.push(hint(
+                    "p",
+                    if session.pinned {
+                        "tui.shortcuts_unpin"
+                    } else {
+                        "tui.shortcuts_pin"
+                    },
+                ));
+                if session.archived {
+                    items.push(hint("a", "tui.shortcuts_restore"));
+                    let label = if self.delete_confirmation.as_ref() == Some(&session.id) {
+                        "tui.shortcuts_confirm_delete"
+                    } else {
+                        "tui.shortcuts_delete"
+                    };
+                    items.insert(0, hint("d", label));
+                } else {
+                    let label = if self.archive_confirmation.as_ref() == Some(&session.id) {
+                        "tui.shortcuts_confirm_archive"
+                    } else {
+                        "tui.shortcuts_archive"
+                    };
+                    items.push(hint("a", label));
+                }
+            }
+        }
+        items
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> ResumeAction {
@@ -446,18 +511,12 @@ impl SessionPicker {
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) || self.row_count() == 0 {
             return ResumeAction::Continue;
         }
-        if mouse.column < area.x || mouse.column >= area.x + area.width {
+        if !area.contains((mouse.column, mouse.row).into()) {
             return ResumeAction::Continue;
         }
-        // 跳过边框行（顶部标题 + 底部说明）。
-        if mouse.row <= area.y || mouse.row >= area.y + area.height.saturating_sub(1) {
-            return ResumeAction::Continue;
-        }
-        let header = u16::from(self.filtering || !self.filter.is_empty());
-        if mouse.row <= area.y + header {
-            return ResumeAction::Continue;
-        }
-        let row = mouse.row.saturating_sub(area.y + 1 + header) as usize;
+        let first =
+            selected_window_start(self.selected, self.row_count(), usize::from(area.height));
+        let row = first + usize::from(mouse.row - area.y);
         match self.dsh.as_deref() {
             Some(dsh) => match dsh.session_at(row) {
                 Some(row_data) => ResumeAction::OpenDsh(Box::new(row_data.clone())),
@@ -471,7 +530,6 @@ impl SessionPicker {
     }
 
     pub fn draw(&self, frame: &mut Frame, area: Rect, layout: &super::render::chrome::LayoutRects) {
-        crate::tui::clear_popup_with_guards(frame, area);
         let title = if self.share_only {
             self.locale.text("input.share_session")
         } else if self.show_archived {
@@ -479,29 +537,31 @@ impl SessionPicker {
         } else {
             "/resume"
         };
-        let block = crate::tui::popup_block(title);
-        let row_width = block.inner(area).width as usize;
+        let parts = dialog_sections(area, self.header_rows(), self.row_count().max(1), 1);
+        paint_dialog(frame, area, title, false);
+        if !parts.head.is_empty() {
+            let filter = self.locale.render(
+                &UiMessage::new("tui.message_filter_title_id_value_enter_browse_esc_clear")
+                    .arg("value1", self.filter.as_str()),
+            );
+            frame.render_widget(Paragraph::new(filter), parts.head);
+        }
         let mut lines = Vec::new();
-        if self.filtering || !self.filter.is_empty() {
-            lines.push(Line::from(
-                self.locale.render(
-                    &UiMessage::new("tui.message_filter_title_id_value_enter_browse_esc_clear")
-                        .arg("value1", (self.filter).to_string()),
-                ),
-            ));
-        }
+        let width = usize::from(parts.body.width);
         if let Some(dsh) = self.dsh.as_deref() {
-            self.draw_dsh(dsh, &mut lines, row_width);
+            self.draw_dsh(dsh, &mut lines, width);
         } else {
-            self.draw_local(&mut lines, row_width);
+            self.draw_local(&mut lines, width);
         }
-        super::popup::hover_selectable(&mut lines, block.inner(area), layout);
-        frame.render_widget(
-            Paragraph::new(lines)
-                .block(block)
-                .wrap(Wrap { trim: false }),
-            area,
-        );
+        if let Some(footer) = lines.pop() {
+            frame.render_widget(footer, parts.footer);
+        }
+        lines.pop(); // The shared layout supplies the separator.
+        let visible = usize::from(parts.body.height);
+        let first = selected_window_start(self.selected, self.row_count(), visible);
+        let mut lines: Vec<_> = lines.into_iter().skip(first).take(visible).collect();
+        super::popup::hover_selectable(&mut lines, parts.body, layout);
+        frame.render_widget(Paragraph::new(lines), parts.body);
     }
 
     fn highlight_title(
@@ -541,31 +601,39 @@ impl SessionPicker {
                 Style::default().add_modifier(Modifier::DIM),
             )));
         } else {
-            for (index, session) in self.sessions.iter().enumerate() {
+            let counts: Vec<_> = self
+                .sessions
+                .iter()
+                .map(|session| {
+                    self.locale.render(
+                        &UiMessage::new("tui.session_messages").arg("count", session.message_count),
+                    )
+                })
+                .collect();
+            let count_width = counts.iter().map(|count| count.width()).max().unwrap_or(0);
+            for (index, (session, count)) in self.sessions.iter().zip(&counts).enumerate() {
                 let number = if index < 9 {
                     format!("{}", index + 1)
                 } else {
                     " ".to_owned()
                 };
-                let title = format!(
-                    "{}{}{}",
-                    if session.pinned { "★ " } else { "" },
-                    session
-                        .title
-                        .as_deref()
-                        .unwrap_or(self.locale.text("tui.untitled")),
-                    if session.archived {
-                        self.locale.text("tui.session_archived_suffix")
-                    } else {
-                        ""
-                    }
-                );
+                let title = session
+                    .title
+                    .as_deref()
+                    .unwrap_or(self.locale.text("tui.untitled"));
+                let pin = if session.pinned { "★ " } else { "" };
+                let archive = if session.archived {
+                    self.locale.text("tui.session_archived_suffix")
+                } else {
+                    ""
+                };
                 let current = Some(&session.id) == self.current.as_ref();
                 // VP-3 四轮定稿：✓ 锚定名称——数字列之后、标题之前。
-                let body = self.locale.render(
-                    &UiMessage::new("tui.session_messages")
-                        .arg("title", format!("{title:<32}"))
-                        .arg("count", session.message_count),
+                let body = session_columns(
+                    &format!("{pin}{title}{archive}"),
+                    count,
+                    count_width,
+                    row_width,
                 );
                 let rendered = crate::tui::numbered_picker_row(
                     &number,
@@ -573,17 +641,8 @@ impl SessionPicker {
                     current,
                     row_width.saturating_sub(1),
                 );
-                let prefix = format!(
-                    "{number} {} {}",
-                    if current { "✓" } else { " " },
-                    if session.pinned { "★ " } else { "" }
-                );
-                let title = session
-                    .title
-                    .as_deref()
-                    .unwrap_or(self.locale.text("tui.untitled"))
-                    .to_owned();
-                lines.push(self.highlight_title(&rendered, &prefix, &title, index));
+                let prefix = format!("{number} {} {pin}", if current { "✓" } else { " " });
+                lines.push(self.highlight_title(&rendered, &prefix, title, index));
             }
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
@@ -607,7 +666,7 @@ impl SessionPicker {
     }
 
     /// dsh 行：分组头（Faint，不可选）+ 会话行
-    /// `{n} {✓| } {title:<32}{activity}`——工作区归属由分组头表达，
+    /// 会话标题和活跃时间分别对齐，工作区归属由分组头表达，
     /// 行内不再带标签；✓ 锚定名称，居数字列之后（VP-3 四轮定稿）。
     fn draw_dsh(&self, dsh: &DshResumeData, lines: &mut Vec<Line<'static>>, row_width: usize) {
         if dsh.rows.is_empty() {
@@ -642,11 +701,9 @@ impl SessionPicker {
                     session_ordinal += 1;
                     let current = dsh.current_session.as_deref() == Some(row.session_id.as_str());
                     // VP-3 四轮定稿：✓ 锚定名称——数字列之后、标题之前。
-                    let body = format!(
-                        "{:<32}{}",
-                        row.display_title(),
-                        format_activity(row.activity_ms)
-                    );
+                    let title = row.display_title();
+                    let activity = format_activity(row.activity_ms);
+                    let body = session_columns(&title, &activity, activity.width(), row_width);
                     let rendered = crate::tui::numbered_picker_row(
                         &number,
                         &body,
@@ -654,7 +711,6 @@ impl SessionPicker {
                         row_width.saturating_sub(1),
                     );
                     let prefix = format!("{number} {} ", if current { "✓" } else { " " });
-                    let title = row.display_title().to_owned();
                     lines.push(self.highlight_title(&rendered, &prefix, &title, index));
                 }
             }
@@ -666,6 +722,19 @@ impl SessionPicker {
             Style::default().add_modifier(Modifier::DIM),
         )));
     }
+}
+
+fn session_columns(title: &str, detail: &str, detail_width: usize, row_width: usize) -> String {
+    // One navigation column, followed by the four columns for the number and current marker.
+    let width = row_width.saturating_sub(5);
+    let gap = 2;
+    let title_width = width.saturating_sub(detail_width + gap);
+    if title_width == 0 {
+        return crate::tui::truncate_display_width(title, width);
+    }
+    let title = crate::tui::fit_display_width(title, title_width);
+    let padding = " ".repeat(gap + detail_width.saturating_sub(detail.width()));
+    format!("{title}{padding}{detail}")
 }
 
 impl SessionPicker {
@@ -768,6 +837,54 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn session_picker_aligns_counts_with_mixed_and_long_titles() {
+        use clat_core::client_ports::presentation::{Locale, LocaleContext};
+        let sessions = [
+            ("Rust", 7),
+            ("中英 Agent 混排", 106),
+            ("很长的会话标题 Rust 构建和项目排查记录 Tokyo Night", 1048),
+        ]
+        .into_iter()
+        .map(|(title, message_count)| SessionSummary {
+            id: SessionId::new(title),
+            title: Some(title.into()),
+            created_at_ms: 0,
+            last_activity_ms: 0,
+            message_count,
+            turns: 1,
+            pinned: message_count == 106,
+            archived: false,
+        })
+        .collect();
+        let mut picker = SessionPicker::new(sessions, None);
+        for locale in [Locale::English, Locale::Simplified, Locale::Traditional] {
+            picker.locale = LocaleContext::new(locale);
+            let label = picker
+                .locale
+                .text("tui.session_messages")
+                .split_once("{count}")
+                .unwrap()
+                .1;
+            for width in [24, 80] {
+                let mut lines = Vec::new();
+                picker.draw_local(&mut lines, width);
+                let columns: Vec<_> = lines[..picker.row_count()]
+                    .iter()
+                    .map(|line| {
+                        let text = line.to_string();
+                        let (before, _) = text.split_once(label).expect("message count fits");
+                        assert!(line.width() <= width);
+                        before.width()
+                    })
+                    .collect();
+                assert_eq!(columns, [columns[0]; 3]);
+            }
+        }
+    }
+
     #[test]
     fn session_filter_highlights_title_without_ordinal_or_message_count() {
         let mut picker = SessionPicker::new(

@@ -14,6 +14,8 @@ pub(super) struct PlanReview {
     pub selected: usize,
     continue_goal: Option<(String, u64)>,
     pub offset: usize,
+    page: usize,
+    max_scroll: usize,
     pub loading: bool,
     pub busy: bool,
     pub failed: bool,
@@ -36,6 +38,8 @@ impl PlanReview {
             selected: 0,
             continue_goal: None,
             offset: 0,
+            page: 1,
+            max_scroll: 0,
             loading: true,
             busy: false,
             failed: false,
@@ -109,8 +113,17 @@ impl PlanReview {
         true
     }
 
+    pub(super) fn can_submit(&self) -> bool {
+        !self.loading
+            && !self.busy
+            && !self.failed
+            && self.selected <= 2
+            && self.version.is_some()
+            && self.generation.is_some()
+    }
+
     pub fn action(&self, operation_id: String) -> Option<WorkflowRequest> {
-        if self.loading || self.busy || self.failed {
+        if !self.can_submit() {
             return None;
         }
         let intent = match self.selected {
@@ -357,8 +370,12 @@ impl App {
         match key.code {
             KeyCode::Up => plan.selected = plan.selected.saturating_sub(1),
             KeyCode::Down => plan.selected = (plan.selected + 1).min(2),
-            KeyCode::PageUp => plan.offset = plan.offset.saturating_sub(8),
-            KeyCode::PageDown => plan.offset = plan.offset.saturating_add(8),
+            KeyCode::PageUp => plan.offset = plan.offset.saturating_sub(plan.page),
+            KeyCode::PageDown => {
+                plan.offset = plan.offset.saturating_add(plan.page).min(plan.max_scroll)
+            }
+            KeyCode::Home => plan.offset = 0,
+            KeyCode::End => plan.offset = plan.max_scroll,
             KeyCode::Char('r' | 'R') if plan.failed => {
                 if self.native.is_some() {
                     self.request_plan_review_details();
@@ -525,67 +542,84 @@ impl App {
         }
     }
 
-    pub(super) fn draw_plan_review(&self, frame: &mut Frame) {
+    pub(super) fn draw_plan_review(&mut self, frame: &mut Frame) {
         let Some(plan) = self
             .pending_ask_user
-            .as_ref()
-            .and_then(|p| p.plan_review.as_ref())
+            .as_mut()
+            .and_then(|pending| pending.plan_review.as_mut())
         else {
             return;
         };
         let area = frame.area();
-        let dialog = centered_rect(78, 22.min(popup_height_cap(area)), area);
-        let width = dialog.width.saturating_sub(2 + 2 * modal_h_pad()) as usize;
-        let visible = (dialog.height as usize).saturating_sub(7);
-        let wrapped = wrap_text(&plan.text, width.max(1));
-        let offset = plan
-            .offset
-            .min(wrapped.len().saturating_sub(visible.max(1)));
-        let mut lines: Vec<Line<'static>> = wrapped
+        let size = DialogSize::Review;
+        let width = size.inner_width(area).max(1);
+        let wrapped = wrap_text(&plan.text, width);
+        let layout = size.layout(area, 0, wrapped.len(), 4);
+        let visible = usize::from(layout.body.height);
+        plan.page = visible.max(1);
+        plan.max_scroll = wrapped.len().saturating_sub(plan.page);
+        plan.offset = plan.offset.min(plan.max_scroll);
+        let text: Vec<_> = wrapped
             .into_iter()
-            .skip(offset)
+            .skip(plan.offset)
             .take(visible)
             .map(Line::from)
             .collect();
-        lines.push(Line::from(""));
-        for (i, key) in [
-            "workflow.revise",
-            "workflow.approve_only",
-            if plan.continue_goal.is_some() {
-                "workflow.approve_continue_goal"
-            } else {
-                "workflow.approve_execute"
-            },
-        ]
+        let title = format!(
+            "{} · {} · {}",
+            self.locale.text("workflow.plans"),
+            plan.title,
+            plan.revision
+        );
+        self.layout.modal(layout.outer);
+        paint_dialog(frame, layout.outer, &title, false);
+        frame.render_widget(Paragraph::new(text), layout.body);
+        let actions = plan_review_footer(plan, self.locale, usize::from(layout.footer.height));
+        frame.render_widget(Paragraph::new(actions), layout.footer);
+    }
+}
+
+fn plan_review_footer(
+    plan: &PlanReview,
+    locale: LocaleContext,
+    height: usize,
+) -> Vec<Line<'static>> {
+    let available = height.saturating_sub(1);
+    let keys = [
+        "workflow.revise",
+        "workflow.approve_only",
+        if plan.continue_goal.is_some() {
+            "workflow.approve_continue_goal"
+        } else {
+            "workflow.approve_execute"
+        },
+    ];
+    let first = selected_window_start(plan.selected, keys.len(), available);
+    let mut rows: Vec<_> = keys
         .iter()
         .enumerate()
-        {
-            let marker = if i == plan.selected { "● " } else { "○ " };
-            lines.push(Line::from(format!("{marker}{}", self.locale.text(key))));
-        }
-        let footer = if plan.loading || plan.busy {
-            self.locale.text("tui.workbench_loading")
-        } else if plan.failed {
-            self.locale.text("tui.plan_review_retry")
-        } else {
-            self.locale.text("tui.plan_review_controls")
-        };
-        lines.push(Line::from(Span::styled(
-            footer,
-            theme::style(theme::Role::Faint),
-        )));
-        self.layout.modal(dialog);
-        clear_popup_with_guards(frame, dialog);
-        frame.render_widget(
-            Paragraph::new(lines).block(popup_block(&format!(
-                "{} · {} · {}",
-                self.locale.text("workflow.plans"),
-                plan.title,
-                plan.revision
-            ))),
-            dialog,
-        );
+        .skip(first)
+        .take(available)
+        .map(|(i, key)| {
+            let selected = i == plan.selected;
+            let marker = if selected { "● " } else { "○ " };
+            selectable_row(&format!("{marker}{}", locale.text(key)), "", selected)
+        })
+        .collect();
+    let footer = if plan.loading || plan.busy {
+        "tui.workbench_loading"
+    } else if plan.failed {
+        "tui.plan_review_retry"
+    } else {
+        "tui.plan_review_controls"
+    };
+    if height == 1 {
+        let selected = locale.text(keys[plan.selected.min(keys.len() - 1)]);
+        rows.push(Line::from(format!("{selected} · {}", locale.text(footer))));
+    } else {
+        rows.push(shortcut_footer(locale.text(footer)));
     }
+    rows
 }
 
 impl App {

@@ -21,6 +21,16 @@ pub(super) fn accent_bar() -> &'static str {
 pub(super) fn prompt_arrow() -> &'static str {
     choose("❯ ", "> ")
 }
+/// Mid-turn steering. A hooked arrow, not the question prompt.
+pub(super) fn steer_mark() -> &'static str {
+    choose("↳ ", "> ")
+}
+pub(super) fn scroll_up_arrow() -> &'static str {
+    choose("▲", "^")
+}
+pub(super) fn scroll_down_arrow() -> &'static str {
+    choose("▼", "v")
+}
 pub(super) fn border_type() -> ratatui::widgets::BorderType {
     if legacy() {
         ratatui::widgets::BorderType::Plain

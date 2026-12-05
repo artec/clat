@@ -34,7 +34,9 @@ pub mod host {
     pub use crate::application::account_allowances::AccountAllowance;
     pub use crate::application::{WorkspaceDirectoryEntry, WorkspaceUpdate};
     pub use crate::host_client::PackagedBackend;
-    pub use crate::host_client::{HostNotification, NotificationCompletion, NotificationOutcome};
+    pub use crate::host_client::{
+        FocusReporter, HostNotification, NotificationCompletion, NotificationOutcome,
+    };
     pub use crate::host_client::{HostSessionSharePreview, HostSharedInput, PreparedSharedMessage};
     pub use crate::native_tools::ui_activity::{
         ComputerUseActivity, ComputerUseKind, ComputerUsePreview, ComputerUseSnapshot,

@@ -8,6 +8,8 @@ pub(in crate::tui) struct LayoutRects {
     pub sticky_row: usize,
     pub timeline: Vec<(Rect, usize)>,
     pub close: std::cell::Cell<Rect>,
+    pub earlier: std::cell::Cell<Rect>,
+    pub later: std::cell::Cell<Rect>,
     pub tabs: Vec<(Rect, usize)>,
     pub hover_rows: std::cell::RefCell<Vec<Rect>>,
     pub pointer: Option<(u16, u16)>,
@@ -132,7 +134,7 @@ impl App {
             .layout
             .pointer
             .is_some_and(|(x, y)| stop.contains((x, y).into()));
-        let line = if let Some(phase) = self.phases.phase {
+        let mut line = if let Some(phase) = self.phases.phase {
             phase_line_localized(
                 tick,
                 phase,
@@ -148,10 +150,14 @@ impl App {
             } else if self.pending_ask_user.is_some() {
                 "tui.question_wait"
             } else {
-                "tui.running_enter_steers_esc_cancels"
+                "tui.header_running"
             };
             Line::from(Span::styled(self.locale.text(key), p.muted()))
         };
+        if let Some(summary) = self.next_turn_summary() {
+            line.spans
+                .push(Span::styled(format!(" · {summary}"), p.muted()));
+        }
         let mut left = Rect::new(area.x, area.y, area.width - w, 1);
         if left.width >= 60 && self.run_usage_acc.output_tokens > 0 {
             let tokens = format!(
@@ -323,7 +329,8 @@ impl App {
 
 impl App {
     pub(in crate::tui) fn welcome_animating(&self) -> bool {
-        self.conversation.is_empty()
+        !self.appearance.reduce_motion
+            && self.conversation.is_empty()
             && self.layout.body.width >= 38
             && self.layout.body.height >= 14
             && !self.running
@@ -382,12 +389,15 @@ impl App {
                 Line::from(text)
             };
         };
-        let prefix = fit_status_suffix(other, budget);
-        if context.width() + prefix.width() + 3 * usize::from(!prefix.is_empty()) > budget
-            || prefix != other.join(" · ")
-        {
-            return Line::from(fit_status_suffix(other, budget));
+        if context.width() > budget {
+            return Line::default();
         }
+        let full_prefix = other.join(" · ");
+        let prefix = if full_prefix.width() + context.width() + 3 <= budget {
+            full_prefix
+        } else {
+            String::new()
+        };
         let fraction = (used as f64 / total.max(1) as f64).clamp(0.0, 1.0);
         let mut spans = Vec::new();
 

@@ -813,6 +813,7 @@ impl ServeShared {
                 "started": run.started_ms,
                 "model": run.model,
                 "turn_target": (run.round != 0).then(|| run.turn_target()),
+                "replay_before_seq": run.replay_before_seq,
             }),
             None => Value::Null,
         }
@@ -842,9 +843,12 @@ impl ServeShared {
     /// settler 收尾：同一锁内广播 settled 帧（恰一）并释放 run 账目
     ///（INV-S6）。broadcast 之后再清——晚到的订阅者看到 journal 重放
     /// 而非半截 run，不会拿到 settled 却没有前文。
-    fn finish_run(&self, settled_data: String) {
+    fn finish_run(&self, mut settled: Value) {
         super::workflow::apply_model_request(self);
-        self.finish_frame("prompt.settled", settled_data);
+        if self.completion_sound_suppressed() {
+            settled["sound_suppressed"] = Value::Bool(true);
+        }
+        self.finish_frame("prompt.settled", super::shapes::ctl_data(&settled));
     }
     pub(super) fn finish_automatic_notice(&self, data: String) {
         self.finish_frame("notice", data);
@@ -977,12 +981,15 @@ impl ServeShared {
                     Err(_) => settled,
                 };
                 let completed = settled["outcome"]["type"] == "completed";
-                shared
-                    .app
-                    .lock()
-                    .expect("application")
-                    .register_followup_run(&rpc_id, completed);
-                shared.finish_run(super::shapes::ctl_data(&settled));
+                let recovered_queue_head = {
+                    let mut app = shared.app.lock().expect("application");
+                    app.register_followup_run(&rpc_id, completed);
+                    app.settle_promoted_next_turn()
+                };
+                shared.finish_run(settled);
+                if recovered_queue_head {
+                    shared.notify_queue_changed();
+                }
                 let _ = handle.join();
                 shared
                     .app
@@ -991,7 +998,7 @@ impl ServeShared {
                     .workflow_input_settled(completed);
                 super::workflow::dispatch_ready(&shared);
                 super::inputs::settled(&shared);
-                if completed && !shared.is_shutting_down() {
+                if completed && !recovered_queue_head && !shared.is_shutting_down() {
                     super::next_turn::dispatch_next(&shared);
                 }
             })

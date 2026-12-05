@@ -1,6 +1,15 @@
 //! Presentation of the shared, ephemeral next-step suggestions.
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Navigation {
+    Open,
+    Close,
+    Previous,
+    Next,
+    Pick,
+}
+
 impl App {
     pub(super) fn clear_followups(&mut self) {
         if self.followup_owner.take().is_some() {
@@ -154,8 +163,19 @@ impl App {
     }
 
     pub(super) fn handle_followups_key(&mut self, key: KeyEvent) -> bool {
-        let Some(choice) = self.conversation.followups_key(key.code) else {
-            if key.code == KeyCode::F(8) {
+        let action = if self.bindings.matches(keymap::Action::Followups, key) {
+            Navigation::Open
+        } else {
+            match key.code {
+                KeyCode::Esc => Navigation::Close,
+                KeyCode::Up => Navigation::Previous,
+                KeyCode::Down => Navigation::Next,
+                KeyCode::Enter => Navigation::Pick,
+                _ => return false,
+            }
+        };
+        let Some(choice) = self.conversation.navigate_followups(action) else {
+            if action == Navigation::Open {
                 self.flash_message(UiMessage::new("tui.no_followups"));
                 return true;
             }
@@ -168,7 +188,7 @@ impl App {
             }
             self.input.insert_str(&text);
         }
-        if key.code == KeyCode::F(8) {
+        if action == Navigation::Open {
             self.conversation_scroll_from_bottom = 0;
         }
         true

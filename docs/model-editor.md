@@ -108,6 +108,12 @@ key from the platform you choose. The international entry uses
 The MiniMax M Plan heading has the same kind of **cn/io** entry choice
 (`https://api.minimax.cn/v1` China default, `https://api.minimax.io/v1`
 international; separate keys, official M Plan subscription keys only).
+The VA Coding Plan heading has a **Coding Plan / Agent Plan** choice:
+both subscriptions serve the same model table on the same gateway, but
+each issues its own dedicated API key — Coding uses
+`https://ark.cn-beijing.volces.com/api/coding/v3` (default), Agent uses
+`https://ark.cn-beijing.volces.com/api/plan/v3` (the AFP-metered
+multimodal subscription; its quota also follows the active entry).
 
 The same page has three more vendor-level controls. The Qwen Token Plan heading
 offers **Aliyun Bailian** (the default) or **Qianwen AI Platform**; the choice
@@ -124,8 +130,8 @@ one key and endpoint (the official "independent subscriptions"), so the
 radio switches only the selection surface — the Hy plan shows the Hunyuan
 pair, the Common plan additionally shows the eight third-party presets
 (`hy-`-prefixed ids; specs pinned per each model's own documentation).
-Quota credentials for Qianwen, Aliyun Bailian and Tencent are managed under
-**Settings → Authorizations**, not in the model editor.
+Quota credentials for Qianwen, Aliyun Bailian, Tencent and Volcengine are
+managed under **Settings → Authorizations**, not in the model editor.
 
 All use the OpenAI-compatible protocol. The catalog also owns request paths,
 reasoning parameters, usage streaming, context-window seeds, and vendor-specific

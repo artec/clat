@@ -18,6 +18,7 @@ fn main() {
             "desktop_install_update",
             "desktop_cancel_update",
             "desktop_preferences",
+            "desktop_shared_settings",
             "desktop_notification_sounds",
             "desktop_set_notification_sound",
             "desktop_preview_notification_sound",

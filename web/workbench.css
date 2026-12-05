@@ -215,7 +215,7 @@ html[data-native-frame="windows"] .application-toolbar { padding-right: 150px; }
 .interaction-dock-header { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
 .interaction-count { flex: 1; font-size: 12px; color: var(--text-muted); }
 .interaction-dock-header .shell-label { display: none; }
-.interaction-dock-content { max-height: min(46vh, 440px); overflow: auto; }
+.interaction-dock-content { max-height: min(64vh, 680px); overflow: auto; }
 .interaction-dock-content .question-card, .interaction-dock-content .approval-card { margin: 0; border: 0; background: transparent; padding: 16px; }
 .interaction-dock-content [hidden] { display: none; }
 .interaction-anchor { margin: 0 0 20px 36px; font-size: 12px; color: var(--accent); }

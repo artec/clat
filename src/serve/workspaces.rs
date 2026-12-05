@@ -32,6 +32,8 @@ pub(crate) const HOST_METHODS: &[&str] = &[
     "plugin.cancel",
     "plugin.remove",
     "host.describe",
+    "host.focus",
+    "host.focus.status",
     "host.runtime_status",
     "host.account_allowances",
     "host.stop",
@@ -58,6 +60,7 @@ pub(crate) struct WorkspaceHost {
     allowance_request: Mutex<()>,
     _runtime_lease: Mutex<Option<std::fs::File>>,
     pub(super) notifications: super::notifications::Notifications,
+    pub(super) attention: super::attention::FrontendAttention,
     pub(super) computer_use: Arc<crate::native_tools::ui_activity::Activity>,
 }
 
@@ -144,6 +147,7 @@ impl WorkspaceHost {
             description,
             _runtime_lease: Mutex::new(None),
             notifications: Default::default(),
+            attention: Default::default(),
             computer_use,
             shutdown,
             allowance_request: Mutex::new(()),
@@ -214,6 +218,9 @@ impl WorkspaceHost {
     ) -> Result<Value, RpcError> {
         if method == "terminal.directory" {
             return self.terminal_directory();
+        }
+        if matches!(method, "host.focus" | "host.focus.status") {
+            return self.attention.dispatch(method, params);
         }
         if method == "task.directory" {
             let reader = self
@@ -475,6 +482,69 @@ impl WorkspaceHost {
         shared.spawn_automatic();
         shared.spawn_acp_continuation();
         shared
+    }
+
+    pub(super) fn annotate_worktrees(&self, result: &mut Value) {
+        let Some(rows) = result["trees"].as_array_mut() else {
+            return;
+        };
+        let projects = self.projects.lock().expect("host projects");
+        for row in rows {
+            let Some(path) = row["path"].as_str().map(Path::new) else {
+                continue;
+            };
+            if row["removed"] == true {
+                continue;
+            }
+            let active = projects.routes.values().any(|shared| {
+                let root = shared
+                    .app
+                    .lock()
+                    .expect("application lock")
+                    .project()
+                    .root()
+                    .to_owned();
+                root.starts_with(path) && shared.has_running_work()
+            });
+            row["running"] = json!(active);
+        }
+    }
+
+    pub(super) fn with_worktree_removal(
+        self: &Arc<Self>,
+        path: &Path,
+        validate: impl FnOnce() -> Result<(), RpcError>,
+        remove: impl FnOnce() -> Result<Value, RpcError>,
+    ) -> Result<Value, RpcError> {
+        // workspace.open takes this same lock. It cannot mount the directory
+        // between the activity check and the Git removal.
+        let mut projects = self.projects.lock().expect("host projects");
+        let canonical = path.canonicalize().ok();
+        let id = projects.routes.iter().find_map(|(id, shared)| {
+            let app = shared.app.lock().expect("application lock");
+            let root = app.project().root();
+            canonical
+                .as_deref()
+                .filter(|path| root.starts_with(path))
+                .map(|path| (id.clone(), root == path))
+        });
+        if let Some((id, exact)) = id {
+            validate()?;
+            if !exact || !self.reclaim_route(&mut projects, &id)? {
+                return Err(RpcError::busy("worktree project is mounted")
+                    .with_presentation(crate::i18n::UiMessage::new("worktree.mounted")));
+            }
+            if projects.routes.values().any(|shared| {
+                let app = shared.app.lock().expect("application lock");
+                canonical
+                    .as_ref()
+                    .is_some_and(|path| app.project().root().starts_with(path))
+            }) {
+                return Err(RpcError::busy("a nested worktree project is mounted")
+                    .with_presentation(crate::i18n::UiMessage::new("worktree.mounted")));
+            }
+        }
+        remove()
     }
 
     pub(crate) fn close(&self) -> Result<(), String> {

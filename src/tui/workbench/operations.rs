@@ -17,8 +17,41 @@ pub(super) struct OperationsState {
     next_cursor: Option<String>,
     previous: Vec<Option<String>>,
     selection: usize,
-    offset: usize,
+    offset: std::cell::Cell<usize>,
     content: Value,
+}
+
+impl OperationsState {
+    pub(super) fn shortcut_hints(&self) -> Vec<crate::tui::shortcuts_bar::Hint> {
+        use super::shortcuts::{BACK, CLOSE, OPEN, PAGE, SELECT};
+        use crate::tui::shortcuts_bar::{hint, hints};
+        let escape = if self.detail { BACK } else { CLOSE };
+        if self.failed {
+            return hints(&[("r", "tui.shortcuts_retry"), escape]);
+        }
+        if self.loading {
+            return hints(&[escape]);
+        }
+        if self.detail {
+            return hints(&[BACK, PAGE]);
+        }
+        let mut items = if self.rows.is_empty() {
+            hints(&[CLOSE])
+        } else {
+            hints(&[OPEN, SELECT, CLOSE])
+        };
+        if self.next_cursor.is_some() {
+            items.push(hint("PgDn", "tui.shortcuts_next"));
+        }
+        if !self.previous.is_empty() {
+            items.push(hint("PgUp", "tui.shortcuts_prev"));
+        }
+        items.extend(hints(&[
+            ("t", "tui.shortcuts_filter_turn"),
+            ("s", "tui.shortcuts_filter_status"),
+        ]));
+        items
+    }
 }
 
 const STATUSES: [Option<&str>; 5] = [
@@ -155,7 +188,7 @@ impl App {
             state.failed = false;
             if state.detail {
                 state.detail = false;
-                state.offset = 0;
+                state.offset.set(0);
             } else {
                 self.workbench = None;
             }
@@ -174,10 +207,10 @@ impl App {
         }
         if state.detail {
             match key.code {
-                KeyCode::Up => state.offset = state.offset.saturating_sub(1),
-                KeyCode::Down => state.offset = state.offset.saturating_add(1),
-                KeyCode::PageUp => state.offset = state.offset.saturating_sub(10),
-                KeyCode::PageDown => state.offset = state.offset.saturating_add(10),
+                KeyCode::Up => state.offset.set(state.offset.get().saturating_sub(1)),
+                KeyCode::Down => state.offset.set(state.offset.get().saturating_add(1)),
+                KeyCode::PageUp => state.offset.set(state.offset.get().saturating_sub(10)),
+                KeyCode::PageDown => state.offset.set(state.offset.get().saturating_add(10)),
                 _ => {}
             }
             return;
@@ -195,7 +228,7 @@ impl App {
                     .map(str::to_owned)
                 {
                     state.detail = true;
-                    state.offset = 0;
+                    state.offset.set(0);
                     self.request_operations(Some(id));
                 }
             }
@@ -320,9 +353,9 @@ impl App {
                 self.locale.text("view.detail_truncated")
             ));
         }
-        let width = (area.width as usize * 84 / 100).saturating_sub(4).max(1);
+        let width = DialogSize::Detail.inner_width(area).max(1);
         let lines = wrap_text(&text, width);
-        let start = state.offset.min(lines.len().saturating_sub(1));
+        let start = workbench_page_start(&state.offset, lines.len(), visible.max(1));
         lines
             .into_iter()
             .skip(start)

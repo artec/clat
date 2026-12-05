@@ -79,8 +79,10 @@ function moneyExact(item){
 }
 // 额度窗口名（owner 2026-11-19）：单周/单月用"每周额度/每月额度"（中文
 // 习惯，不带数）；多周/多月带数；小时窗沿用既有形状，0 落回"剩余额度"。
+// 24 小时窗（Agent Plan AFP 日窗）同例用"每天额度"（owner 2026-12-05）。
 function railWindowLabel(hours,t){
   if(!(hours>0))return t('remaining');
+  if(hours===24)return t('window_daily');
   if(hours%720===0){
     const months=hours/720;
     return months===1?t('window_month'):t('window_months',{count:months});

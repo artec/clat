@@ -1,5 +1,6 @@
 //! Session RPC adaptation. Target validation and lifecycle stay in Application.
 use super::*;
+use std::path::Path;
 
 pub(super) fn dispatch(
     method: &str,
@@ -13,6 +14,7 @@ pub(super) fn dispatch(
         "session.info" => Ok(info(shared)),
         "session.new" => select(None, shared),
         "session.switch" => required_str(params, "id").and_then(|id| select(Some(id), shared)),
+        "session.fork_worktree" => fork_worktree(params, shared),
         "session.history" => dispatch_history(params, shared),
         "session.rename" => rename(params, shared),
         "session.rewind.check" | "session.rewind.send" => rewind(method, params, shared),
@@ -20,6 +22,20 @@ pub(super) fn dispatch(
         "session.delete" => delete(params, shared),
         _ => return None,
     })
+}
+
+fn fork_worktree(
+    params: &Map<String, Value>,
+    shared: &Arc<ServeShared>,
+) -> Result<Value, RpcError> {
+    let source = SessionId::new(required_str(params, "source")?);
+    let child = SessionId::new(required_str(params, "child")?);
+    let path = required_str(params, "path")?;
+    with_app(shared, |app| {
+        app.fork_worktree_session(&source, &child, Path::new(&path))
+    })
+    .map_err(app_error)?;
+    Ok(json!({"session_id":child}))
 }
 
 fn info(shared: &Arc<ServeShared>) -> Value {

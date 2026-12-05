@@ -1,11 +1,20 @@
 //! Process-local human followups. Only normal run admission creates durable facts.
-use super::{ApplicationError, ApplicationRunRequest, RunHandle, TrustedProjectApplication};
+use super::{
+    ApplicationError, ApplicationRunRequest, RunHandle, SteerOutcome, TrustedProjectApplication,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct NextTurnItem {
     pub id: String,
     pub text: String,
+}
+
+pub(super) struct PromotionReceipt {
+    operation: String,
+    item: String,
+    session: String,
+    run: u64,
 }
 
 impl TrustedProjectApplication {
@@ -22,7 +31,9 @@ impl TrustedProjectApplication {
                 "input.switch_blocked",
             )));
         }
-        if !self.transient_inputs.next_turn.is_empty() {
+        if !self.transient_inputs.next_turn.is_empty()
+            || !self.transient_inputs.promoted_next_turn.is_empty()
+        {
             return Err(ApplicationError::new(
                 "recall queued next-turn messages before switching sessions",
             ));
@@ -32,6 +43,13 @@ impl TrustedProjectApplication {
 
     pub fn next_turn_queue(&self) -> Vec<NextTurnItem> {
         self.transient_inputs.next_turn.iter().cloned().collect()
+    }
+
+    pub fn next_turn_head(&self) -> Option<(usize, &NextTurnItem)> {
+        self.transient_inputs
+            .next_turn
+            .front()
+            .map(|item| (self.transient_inputs.next_turn.len(), item))
     }
 
     pub fn enqueue_next_turn(&mut self, id: String, text: String) -> Result<(), ApplicationError> {
@@ -44,6 +62,7 @@ impl TrustedProjectApplication {
             .transient_inputs
             .next_turn
             .iter()
+            .chain(&self.transient_inputs.promoted_next_turn)
             .find(|item| item.id == id)
         {
             return if existing.text == text {
@@ -75,7 +94,10 @@ impl TrustedProjectApplication {
                 "queue requires an active run; send normally while idle",
             ));
         }
-        if self.transient_inputs.next_turn.len() >= 64 || text.len() > 64 * 1024 {
+        if self.transient_inputs.next_turn.len() + self.transient_inputs.promoted_next_turn.len()
+            >= 64
+            || text.len() > 64 * 1024
+        {
             return Err(ApplicationError::new(
                 "next-turn queue limit reached; draft retained",
             ));
@@ -84,6 +106,108 @@ impl TrustedProjectApplication {
             .next_turn
             .push_back(NextTurnItem { id, text });
         Ok(())
+    }
+
+    /// The operation identifies a user gesture, so a lost reply cannot promote a later queue item.
+    pub fn next_turn_promotion_receipt(
+        &self,
+        operation: &str,
+        item: &str,
+        session: &str,
+        run: u64,
+    ) -> Option<bool> {
+        self.transient_inputs
+            .promotion_receipts
+            .iter()
+            .find(|receipt| receipt.operation == operation)
+            .map(|receipt| receipt.item == item && receipt.session == session && receipt.run == run)
+    }
+
+    /// Convert exactly the visible head through the same admission as ordinary in-run steering.
+    pub fn promote_next_turn(
+        &mut self,
+        operation: &str,
+        item: &str,
+        session: &str,
+        run: u64,
+    ) -> Result<(), ApplicationError> {
+        if let Some(same) = self.next_turn_promotion_receipt(operation, item, session, run) {
+            return if same {
+                Ok(())
+            } else {
+                Err(ApplicationError::new(
+                    "queue promotion operation already used",
+                ))
+            };
+        }
+        if operation.is_empty() || operation.len() > 200 {
+            return Err(ApplicationError::new("invalid queue promotion operation"));
+        }
+        if !self.selected_run().is_some_and(|handle| {
+            !handle.is_finished()
+                && handle.replay_before_seq() == Some(run)
+                && handle.session_id().is_some_and(|id| id.as_str() == session)
+        }) {
+            return Err(ApplicationError::new("queue promotion run changed"));
+        }
+        let head = self
+            .transient_inputs
+            .next_turn
+            .front()
+            .filter(|head| head.id == item)
+            .ok_or_else(|| ApplicationError::new("queue promotion head changed"))?;
+        let message = crate::message::PendingMessage::from_front_end(
+            head.text.clone(),
+            Some(head.id.clone()),
+            Vec::new(),
+        );
+        match self.steer(message) {
+            SteerOutcome::Queued { .. } => {}
+            SteerOutcome::NotRunning { .. } => {
+                return Err(ApplicationError::new("queue promotion run ended"));
+            }
+            SteerOutcome::Refused { reason, .. } => return Err(ApplicationError::new(reason)),
+        }
+        let head = self
+            .transient_inputs
+            .next_turn
+            .pop_front()
+            .expect("admitted queue head");
+        self.transient_inputs.promoted_next_turn.push(head);
+        let receipts = &mut self.transient_inputs.promotion_receipts;
+        receipts.push_back(PromotionReceipt {
+            operation: operation.to_owned(),
+            item: item.to_owned(),
+            session: session.to_owned(),
+            run,
+        });
+        if receipts.len() > 128 {
+            receipts.pop_front();
+        }
+        Ok(())
+    }
+
+    /// Recall transfers custody to the caller. Settlement must not also restore that item.
+    pub fn release_recalled_promotion(&mut self, id: &str) -> bool {
+        let before = self.transient_inputs.promoted_next_turn.len();
+        self.transient_inputs
+            .promoted_next_turn
+            .retain(|item| item.id != id);
+        self.transient_inputs.promoted_next_turn.len() != before
+    }
+
+    /// Called once the run's worker has settled and the journal commit point is observable.
+    /// A recovered head waits for an explicit action instead of being dispatched automatically.
+    pub fn settle_promoted_next_turn(&mut self) -> bool {
+        let promoted = std::mem::take(&mut self.transient_inputs.promoted_next_turn);
+        let mut restored = false;
+        for item in promoted.into_iter().rev() {
+            if self.committed_admission(&item.id).is_none() {
+                self.transient_inputs.next_turn.push_front(item);
+                restored = true;
+            }
+        }
+        restored
     }
 
     pub fn recall_next_turn(&mut self) -> Option<NextTurnItem> {

@@ -67,7 +67,7 @@ fn configuration_state(config: &ModelConfig, credentials: &ProviderCredentials) 
     if !config.is_configured() {
         return "needs_model";
     }
-    if config.preset.is_some() && credentials.value(0).is_none_or(|key| key.trim().is_empty()) {
+    if config.needs_preset_credentials(credentials) {
         return "needs_credentials";
     }
     "configured"

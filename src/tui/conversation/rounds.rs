@@ -3,6 +3,9 @@ use super::*;
 
 /// 展开态探索组头的锚点高位标记，使其与首张工具卡的 `identity` 严格可区分。
 const EXPANDED_GROUP_ANCHOR_BIT: u64 = 1 << 63;
+/// 轮次折叠摘要行的锚点标记，避免和提问行或探索组头抢同一身份。
+const ROUND_FOLD_ANCHOR_BIT: u64 = 1 << 62;
+const ANCHOR_MARK_MASK: u64 = EXPANDED_GROUP_ANCHOR_BIT | ROUND_FOLD_ANCHOR_BIT;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RoundSummary {
@@ -31,6 +34,9 @@ pub(super) struct RoundHeader {
     expanded: bool,
     running: bool,
     estimated: bool,
+    /// Exclusive item index of this round. The fold summary counts members in
+    /// `start + 1..fold_end` with the same membership as the hide pass.
+    fold_end: usize,
 }
 
 pub(super) struct LiveRound {
@@ -38,13 +44,12 @@ pub(super) struct LiveRound {
     end: Option<u64>,
     started: std::time::Instant,
     elapsed_ms: Option<u64>,
-    expanded: bool,
+    expanded: Option<bool>,
 }
 
 impl RoundHeader {
-    pub(super) fn line(&self, locale: LocaleContext) -> Line<'static> {
-        let text = self
-            .elapsed_ms
+    fn phrase(&self, locale: LocaleContext) -> String {
+        self.elapsed_ms
             .map(|elapsed| {
                 let seconds = elapsed / 1000;
                 let duration = UiMessage::new("round.duration")
@@ -59,11 +64,17 @@ impl RoundHeader {
                 };
                 locale.render(&UiMessage::new(key).arg_message("duration", duration))
             })
-            .unwrap_or_else(|| locale.text("round.unknown").to_owned());
-        Line::from(Span::styled(
-            format!("{text} {}", if self.expanded { "▾" } else { "▸" }),
-            theme::style(theme::Role::Dim),
-        ))
+            .unwrap_or_else(|| locale.text("round.unknown").to_owned())
+    }
+
+    /// Duration that follows a settled turn's closing status.
+    pub(super) fn suffix(&self, locale: LocaleContext) -> String {
+        format!(" · {}", self.phrase(locale))
+    }
+
+    /// Settled rounds expose their fold summary. `expanded` selects `+` or `-`.
+    pub(in crate::tui::conversation) fn settled_fold(&self) -> Option<(bool, usize)> {
+        (!self.running).then_some((self.expanded, self.fold_end))
     }
 }
 
@@ -82,6 +93,45 @@ impl ConversationModel {
         true
     }
 
+    /// A user message inside a turn that already has an opening prompt.
+    /// Later turns stay questions. This is presentation only.
+    pub(crate) fn user_is_steering(&self, index: usize) -> bool {
+        let Some((ConversationItem::User { .. }, cache)) = self.items.get(index) else {
+            return false;
+        };
+        if self
+            .live_rounds
+            .iter()
+            .any(|round| round.start == cache.identity)
+        {
+            return false;
+        }
+        if let Some(turn) = cache.replay_turn {
+            return self.items[..index]
+                .iter()
+                .any(|(_, earlier)| earlier.replay_turn == Some(turn));
+        }
+        self.live_rounds.iter().any(|round| {
+            let Some(start) = self
+                .items
+                .iter()
+                .position(|(_, item)| item.identity == round.start)
+            else {
+                return false;
+            };
+            let end = round
+                .end
+                .and_then(|id| {
+                    self.items
+                        .iter()
+                        .position(|(_, item)| item.identity == id)
+                        .map(|at| at + 1)
+                })
+                .unwrap_or(self.items.len());
+            start < index && index < end
+        })
+    }
+
     pub(crate) fn begin_live_round(&mut self) {
         if self
             .live_rounds
@@ -98,7 +148,7 @@ impl ConversationModel {
             end: None,
             started: std::time::Instant::now(),
             elapsed_ms: None,
-            expanded: true,
+            expanded: None,
         });
     }
 
@@ -121,7 +171,6 @@ impl ConversationModel {
                 .min(u128::from(u64::MAX)) as u64,
         );
         round.end = Some(end);
-        round.expanded = false;
     }
 
     pub(crate) fn live_clock_running(&self) -> bool {
@@ -185,6 +234,9 @@ impl ConversationModel {
                     grouping::DisplaySlot::ExpandedGroupHeader { anchor_id, .. } => {
                         *anchor_id | EXPANDED_GROUP_ANCHOR_BIT
                     }
+                    grouping::DisplaySlot::RoundFold { start } => {
+                        self.items[*start].1.identity | ROUND_FOLD_ANCHOR_BIT
+                    }
                 };
                 return Some((id, target - row));
             }
@@ -199,24 +251,29 @@ impl ConversationModel {
         visibility: ToolCardVisibility,
     ) -> Option<usize> {
         let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
-        let raw_id = anchor.0 & !EXPANDED_GROUP_ANCHOR_BIT;
+        let raw_id = anchor.0 & !ANCHOR_MARK_MASK;
         let is_group_header = (anchor.0 & EXPANDED_GROUP_ANCHOR_BIT) != 0;
+        let is_fold_line = (anchor.0 & ROUND_FOLD_ANCHOR_BIT) != 0;
         let mut row = 0;
         for slot in &slots {
             let count =
                 grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
             let matches_anchor = match slot {
                 grouping::DisplaySlot::Item { index } => {
-                    !is_group_header && self.items[*index].1.identity == anchor.0
+                    !is_group_header && !is_fold_line && self.items[*index].1.identity == anchor.0
                 }
                 grouping::DisplaySlot::CollapsedGroup { indices, anchor_id } => {
-                    *anchor_id == raw_id
-                        || indices
-                            .clone()
-                            .any(|idx| self.items[idx].1.identity == raw_id)
+                    !is_fold_line
+                        && (*anchor_id == raw_id
+                            || indices
+                                .clone()
+                                .any(|idx| self.items[idx].1.identity == raw_id))
                 }
                 grouping::DisplaySlot::ExpandedGroupHeader { anchor_id, .. } => {
                     is_group_header && *anchor_id == raw_id
+                }
+                grouping::DisplaySlot::RoundFold { start } => {
+                    is_fold_line && self.items[*start].1.identity == raw_id
                 }
             };
             if matches_anchor && count > 0 {
@@ -241,13 +298,20 @@ impl ConversationModel {
             let Some(key) = self.items[round.start].1.replay_seq else {
                 continue;
             };
-            let expanded = self.round_expanded.get(&key).copied().unwrap_or(false);
-            desired[round.start].2 = Some(RoundHeader {
+            let expanded = self
+                .round_expanded
+                .get(&key)
+                .copied()
+                .unwrap_or(self.expand_settled_rounds);
+            let header = RoundHeader {
                 elapsed_ms: round.estimated_duration_ms,
                 expanded,
                 running: false,
                 estimated: true,
-            });
+                fold_end: round.end,
+            };
+            self.stamp_settled_duration(&mut desired, round.start, round.end, &header);
+            desired[round.start].2 = Some(header);
             if expanded {
                 continue;
             }
@@ -293,6 +357,25 @@ impl ConversationModel {
         }
     }
 
+    fn stamp_settled_duration(
+        &self,
+        desired: &mut [(bool, bool, Option<RoundHeader>)],
+        start: usize,
+        end: usize,
+        header: &RoundHeader,
+    ) {
+        if header.running {
+            return;
+        }
+        let Some(index) = (start..end.min(self.items.len()))
+            .rev()
+            .find(|index| matches!(self.items[*index].0, ConversationItem::TurnEnd { .. }))
+        else {
+            return;
+        };
+        desired[index].2 = Some(header.clone());
+    }
+
     fn apply_live_rounds(&self, desired: &mut [(bool, bool, Option<RoundHeader>)]) {
         for round in &self.live_rounds {
             let Some(start) = self
@@ -314,19 +397,24 @@ impl ConversationModel {
             let elapsed = round
                 .elapsed_ms
                 .unwrap_or_else(|| round.started.elapsed().as_secs().saturating_mul(1000));
-            desired[start].2 = Some(RoundHeader {
+            let header = RoundHeader {
                 elapsed_ms: Some(elapsed),
-                expanded: round.expanded,
+                expanded: round.end.is_none()
+                    || round.expanded.unwrap_or(self.expand_settled_rounds),
                 running: round.end.is_none(),
                 estimated: false,
-            });
+                fold_end: end,
+            };
+            self.stamp_settled_duration(desired, start, end, &header);
+            let expanded = header.expanded;
+            desired[start].2 = Some(header);
             // Live and replay facts can refer to the same DSH turn. Its live
             // expansion choice owns the whole range, including when reopening.
             for flags in &mut desired[start + 1..end] {
                 flags.0 = false;
                 flags.1 = false;
             }
-            if round.end.is_some() && !round.expanded {
+            if !expanded {
                 let final_answer = (start + 1..end).rev().find(|&index| matches!(&self.items[index].0, ConversationItem::Assistant { text, .. } if !text.trim().is_empty()));
                 for (offset, (flags, item)) in desired[start + 1..end]
                     .iter_mut()
@@ -370,7 +458,7 @@ impl ConversationModel {
     }
 
     fn expand_round_identity(&mut self, identity: u64, include_reasoning: bool) -> bool {
-        let raw_identity = identity & !EXPANDED_GROUP_ANCHOR_BIT;
+        let raw_identity = identity & !ANCHOR_MARK_MASK;
         let Some(index) = self.items.iter().position(|(_, cache)| {
             cache.identity == raw_identity
                 && (cache.round_hidden || include_reasoning && cache.round_hide_reasoning)
@@ -393,7 +481,7 @@ impl ConversationModel {
                 continue;
             };
             if (start..=end).contains(&index) {
-                round.expanded = true;
+                round.expanded = Some(true);
                 return true;
             }
         }
@@ -411,6 +499,42 @@ impl ConversationModel {
             return false;
         };
         self.round_expanded.insert(key, true);
+        true
+    }
+
+    /// Click on the fold summary toggles that round and refreshes hide flags.
+    pub(super) fn toggle_round_at_start(&mut self, start: usize) -> bool {
+        let Some(identity) = self.items.get(start).map(|(_, cache)| cache.identity) else {
+            return false;
+        };
+        let flipped = self
+            .live_rounds
+            .iter_mut()
+            .find(|round| round.start == identity)
+            .map(|round| {
+                if round.end.is_none() {
+                    false
+                } else {
+                    round.expanded = Some(!round.expanded.unwrap_or(self.expand_settled_rounds));
+                    true
+                }
+            });
+        if let Some(changed) = flipped {
+            if changed {
+                self.refresh_replay_rounds();
+            }
+            return changed;
+        }
+        let Some(key) = self.items[start].1.replay_seq else {
+            return false;
+        };
+        let expanded = self
+            .round_expanded
+            .get(&key)
+            .copied()
+            .unwrap_or(self.expand_settled_rounds);
+        self.round_expanded.insert(key, !expanded);
+        self.refresh_replay_rounds();
         true
     }
 
@@ -441,7 +565,11 @@ impl ConversationModel {
                 let cache = &self.items[round.start].1;
                 let key = cache.replay_seq?;
                 let anchor = row + cache.lines.len().saturating_sub(1);
-                let expanded = self.round_expanded.get(&key).copied().unwrap_or(false);
+                let expanded = self
+                    .round_expanded
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(self.expand_settled_rounds);
                 self.round_expanded.insert(key, !expanded);
                 return Some(anchor);
             }
@@ -464,7 +592,7 @@ impl ConversationModel {
             let row = prefix[first];
             if row < end && prefix[last + 1] > start {
                 let anchor = row + self.items[first].1.lines.len().saturating_sub(1);
-                round.expanded = !round.expanded;
+                round.expanded = Some(!round.expanded.unwrap_or(self.expand_settled_rounds));
                 return Some(anchor);
             }
         }
@@ -625,6 +753,7 @@ impl ConversationModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clat_core::client_ports::presentation::UiMessage;
 
     fn user(seq: u64, turn: u64, text: &str) -> ReplayEvent {
         ReplayEvent::UserMessage {
@@ -654,6 +783,29 @@ mod tests {
     }
 
     #[test]
+    fn settings_panel_process_default_keeps_manual_live_round_choice() {
+        let mut model = ConversationModel::default();
+        model.set_rounds_context(false);
+        model.push_user("question".into());
+        model.begin_live_round();
+        model.push_assistant_for_test("intermediate");
+        model.push_assistant_for_test("answer");
+        model.push_turn_end("completed".into());
+        model.finish_live_round();
+        model.ensure_rendered(80);
+        assert!(model.items[1].1.round_hidden);
+
+        model.set_reading_preferences((true, true));
+        model.ensure_rendered(80);
+        assert!(!model.items[1].1.round_hidden);
+        assert!(model.toggle_round_at_start(0));
+        model.set_reading_preferences((false, true));
+        model.ensure_rendered(80);
+        assert!(model.items[1].1.round_hidden);
+        assert!(!model.items[2].1.round_hidden);
+    }
+
+    #[test]
     fn live_round_folds_only_after_real_settlement_and_can_be_reopened() {
         let mut model = ConversationModel::default();
         model.push_user("question".into());
@@ -680,10 +832,200 @@ mod tests {
         assert!(model.items[1].1.round_hidden);
         assert!(!model.items[2].1.round_hidden);
         assert!(!model.items[3].1.round_hidden);
+        let lines = model.visible_lines(0, 40, 80, ToolCardVisibility::Collapsed);
+        let suffix = model.items[0]
+            .1
+            .round_header
+            .as_ref()
+            .unwrap()
+            .suffix(model.locale);
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        let status = rendered
+            .iter()
+            .find(|row| row.contains("completed"))
+            .expect("turn status");
+        assert!(
+            status.contains(&suffix),
+            "duration follows the closing status: {status}"
+        );
+        assert!(
+            rendered
+                .iter()
+                .take_while(|row| !row.contains("completed"))
+                .all(|row| !row.contains(suffix.trim())),
+            "the question no longer carries the duration line: {rendered:?}"
+        );
+        assert!(!status.contains('▸') && !status.contains('▾'));
+        let fold = rendered
+            .iter()
+            .position(|row| row.starts_with("+ "))
+            .expect("folded work is its own line");
+        assert!(rendered[fold - 1].is_empty(), "blank above the summary");
+        assert!(rendered[fold + 1].is_empty(), "blank below the summary");
+        assert!(rendered.iter().all(|row| !row.contains("intermediate")));
         let identity = model.items[1].1.identity;
         assert!(model.expand_round_for_identity(identity));
         model.ensure_rendered(80);
         assert!(!model.items[1].1.round_hidden);
+        let opened = plain_rows(&mut model);
+        assert!(opened.iter().any(|row| row.starts_with("- ")));
+        assert!(opened.iter().any(|row| row.contains("intermediate")));
+    }
+
+    #[test]
+    fn mid_turn_user_drops_the_question_band_and_the_next_turn_keeps_it() {
+        let mut model = ConversationModel::default();
+        model.push_user("question".into());
+        model.begin_live_round();
+        model.push_assistant_for_test("working");
+        model.push_user("wait".into());
+        model.ensure_rendered(40);
+        let question = line_text(&model.items[0].1.lines);
+        let steering = line_text(&model.items[2].1.lines);
+        assert!(question.contains(crate::tui::glyphs::prompt_arrow()));
+        assert!(question.contains(&" ".repeat(40)));
+        assert!(steering.contains(crate::tui::glyphs::steer_mark()));
+        assert!(!steering.contains(&" ".repeat(40)));
+        if crate::tui::glyphs::steer_mark() != crate::tui::glyphs::prompt_arrow() {
+            assert!(!steering.contains(crate::tui::glyphs::prompt_arrow()));
+        }
+        let band = theme::style(theme::Role::UserBlock);
+        assert!(
+            model.items[0]
+                .1
+                .lines
+                .iter()
+                .any(|line| line.spans.iter().any(|span| span.style == band))
+        );
+        assert!(
+            model.items[2]
+                .1
+                .lines
+                .iter()
+                .all(|line| line.spans.iter().all(|span| span.style != band))
+        );
+        let spans = model.block_spans(40, ToolCardVisibility::Collapsed);
+        let steer = spans
+            .iter()
+            .find(|span| span.index == 2)
+            .expect("steering block");
+        assert_eq!(
+            model.viewport_block(Some(steer), &[]).background,
+            crate::tui::scrollback::BlockBackground::None
+        );
+        let rails = model.accent_rails(0, 20, ToolCardVisibility::Collapsed, 0);
+        assert_eq!(
+            rails
+                .iter()
+                .filter(|(_, span)| span.content.contains(crate::tui::glyphs::accent_bar()))
+                .count(),
+            3,
+            "only the opening question keeps the accent rail"
+        );
+
+        let mut replay = ConversationModel::from_replay(&[
+            user(1, 7, "question"),
+            answer(2, 7, "working"),
+            user(3, 7, "wait"),
+            user(4, 8, "next question"),
+        ]);
+        replay.ensure_rendered(40);
+        assert!(line_text(&replay.items[2].1.lines).contains(crate::tui::glyphs::steer_mark()));
+        assert!(line_text(&replay.items[3].1.lines).contains(crate::tui::glyphs::prompt_arrow()));
+    }
+
+    #[test]
+    fn folded_round_counts_hidden_work_and_click_opens_it() {
+        let mut model = ConversationModel::default();
+        model.push_user("question".into());
+        model.begin_live_round();
+        model.push_assistant_for_test("intermediate");
+        for (id, tool) in [
+            ("r", "read_file"),
+            ("c", "run_command"),
+            ("s", "bash"),
+            ("q", "ask_user"),
+        ] {
+            model.push_item(ConversationItem::ToolCard {
+                call_id: id.into(),
+                tool: tool.into(),
+                arguments: serde_json::json!({}),
+                state: CardState::Settled {
+                    output: serde_json::json!({}),
+                    is_error: false,
+                },
+            });
+        }
+        model.push_assistant_for_test("final answer");
+        model.push_turn_end("completed".into());
+        model.finish_live_round();
+        model.set_rounds_context(false);
+        model.ensure_rendered(80);
+        let lines = plain_rows(&mut model);
+        let fold = lines
+            .iter()
+            .position(|row| row.starts_with("+ "))
+            .expect("summary");
+        let phrase = |key: &str| model.locale.render(&UiMessage::new(key).arg("count", 1u64));
+        let row = &lines[fold];
+        let at = |key: &str| row.find(phrase(key).as_str()).expect(key);
+        let thought = at("round.fold_thought");
+        let command = at("round.fold_command");
+        let shell = at("round.fold_shell");
+        let read = at("round.fold_read");
+        assert!(thought < command && command < shell && shell < read);
+        assert!(!row.contains(&phrase("round.fold_tool")));
+        assert!(lines[fold - 1].is_empty() && lines[fold + 1].is_empty());
+        let hidden = |name: &str| {
+            model.items.iter().any(|(item, cache)| {
+                matches!(item, ConversationItem::ToolCard { tool, .. } if tool == name)
+                    && cache.round_hidden
+            })
+        };
+        assert!(hidden("read_file") && hidden("run_command") && hidden("bash"));
+        assert!(!hidden("ask_user"));
+        assert!(
+            model
+                .toggle_tool_or_group_at_row(fold, ToolCardVisibility::Collapsed)
+                .is_some()
+        );
+        let opened = plain_rows(&mut model);
+        assert!(opened[fold].starts_with("- "));
+        assert!(opened.iter().any(|row| row.contains("intermediate")));
+    }
+
+    fn line_text(lines: &[ratatui::text::Line<'_>]) -> String {
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn plain_rows(model: &mut ConversationModel) -> Vec<String> {
+        model
+            .visible_lines(0, 80, 80, ToolCardVisibility::Collapsed)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect()
     }
 
     #[test]

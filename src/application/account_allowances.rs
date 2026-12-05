@@ -1,5 +1,5 @@
 //! Read-only Host summary for configured provider accounts.
-use super::console_quota::{ConsoleQuota, console_provider};
+use super::console_quota::{ConsoleQuota, console_credential_provider, console_provider};
 use super::run_execution::handoff_models::allowance_provider;
 use super::*;
 use crate::providers::{AllowanceItem, ProviderAllowance};
@@ -34,11 +34,12 @@ impl AccountAllowance {
 }
 
 fn vendor_provider(provider: &str) -> &str {
-    // The Models page groups both Qwen entry points under Qwen Token Plan.
-    if provider == "qianwen" {
-        "bailian"
-    } else {
-        provider
+    // The Models page groups both Qwen entry points under Qwen Token Plan
+    // and both VA plan entries under VA Coding Plan.
+    match provider {
+        "qianwen" => "bailian",
+        "volcengine-agent" => "volcengine",
+        other => other,
     }
 }
 
@@ -205,7 +206,7 @@ fn account_identity(routes: &[Route], control: &ControlStorage) -> [u8; 32] {
                 console.to_owned(),
                 "console".to_owned(),
                 control
-                    .read_console_credential(console)
+                    .read_console_credential(console_credential_provider(console))
                     .ok()
                     .flatten()
                     .map(|row| row.blob)
@@ -361,6 +362,9 @@ mod tests {
         }
         assert_eq!(rows.map(|(_, name)| name).as_slice(), expected.as_slice());
         assert_eq!(vendor("qianwen"), vendor("bailian"));
+        // VA Agent Plan 读数（volcengine-agent）同归 VA Coding Plan 行
+        //（2026-12-05 双入口；同一厂商一行，tray 不丢该读数）。
+        assert_eq!(vendor("volcengine-agent"), vendor("volcengine"));
     }
 
     #[test]

@@ -5,7 +5,32 @@ use clat_core::client_ports::history::{
     HistoryCommandRequest, HistoryEventsRequest, HistoryReadRequest,
 };
 use serde_json::{Value, json};
+
+fn history_rows_key(history: &Value) -> Option<&'static str> {
+    match history["kind"].as_str() {
+        Some("read") => None,
+        Some("search") => Some("hits"),
+        _ => Some("events"),
+    }
+}
+
 impl App {
+    pub(super) fn history_picker_has_items(&self) -> Option<bool> {
+        let Some(ContentView::Host {
+            title: "/history",
+            value,
+        }) = &self.content_view
+        else {
+            return None;
+        };
+        let history = &value["history"];
+        Some(
+            !history["data"][history_rows_key(history)?]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+        )
+    }
+
     pub(super) fn history_key(&mut self, key: KeyEvent) -> bool {
         if self.info_dialog.is_none() {
             return false;
@@ -17,18 +42,14 @@ impl App {
         else {
             return false;
         };
-        if value["history"]["kind"] == "read" {
-            return false;
-        }
         let history = &mut value["history"];
-        let rows = history["data"][if history["kind"] == "search" {
-            "hits"
-        } else {
-            "events"
-        }]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+        let Some(key_name) = history_rows_key(history) else {
+            return false;
+        };
+        let rows = history["data"][key_name]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         let selected = history["selected"].as_u64().unwrap_or(0) as usize;
         match key.code {
             KeyCode::Down => {

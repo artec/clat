@@ -3,6 +3,7 @@ use super::*;
 mod git;
 mod operations;
 pub(in crate::tui) mod rewind;
+mod shortcuts;
 mod tabs;
 mod workflow;
 
@@ -10,7 +11,7 @@ mod workflow;
 pub(super) struct Workbench {
     view: View,
     selection: usize,
-    offset: usize,
+    offset: std::cell::Cell<usize>,
     rounds: Vec<conversation::RoundSummary>,
     queue: Vec<crate::application::NextTurnItem>,
     queue_remove_selected: bool,
@@ -179,7 +180,7 @@ impl App {
         let native_context = self.native_plugin_context();
         let view = self.workbench.as_mut().expect("open workbench");
         view.view = View::Allowance;
-        view.offset = 0;
+        view.offset.set(0);
         view.allowance_request.clone_from(&request);
         view.allowance_route.clone_from(&route);
         view.allowance = None;
@@ -218,13 +219,13 @@ impl App {
             .workbench
             .as_ref()
             .filter(|view| matches!(view.view, View::Allowance))
-            .map(|view| view.offset)
+            .map(|view| view.offset.get())
         else {
             return;
         };
         self.open_workbench_allowance();
         if let Some(view) = self.workbench.as_mut() {
-            view.offset = offset;
+            view.offset.set(offset);
         }
     }
 
@@ -329,8 +330,9 @@ impl App {
     }
 
     pub(super) fn handle_workbench_key(&mut self, key: KeyEvent) -> bool {
+        let toggle = self.bindings.matches(keymap::Action::Workbench, key);
         if self.workbench.is_none() {
-            if key.code != KeyCode::F(6) {
+            if !toggle {
                 return false;
             }
             self.select_workbench_tab(0);
@@ -369,17 +371,19 @@ impl App {
             return false;
         };
         match (view.view, key.code) {
-            (
-                View::Rounds | View::Queue | View::Allowance | View::Workflow,
-                KeyCode::Esc | KeyCode::F(6),
-            ) => self.workbench = None,
+            (View::Rounds | View::Queue | View::Allowance | View::Workflow, _) if toggle => {
+                self.workbench = None;
+            }
+            (View::Rounds | View::Queue | View::Allowance | View::Workflow, KeyCode::Esc) => {
+                self.workbench = None
+            }
             (View::WorkflowDetail, KeyCode::Esc) => {
                 view.view = View::Workflow;
-                view.offset = 0;
+                view.offset.set(0);
             }
             (View::QueueDetail | View::QueueDelete, KeyCode::Esc) => {
                 view.view = View::Queue;
-                view.offset = 0;
+                view.offset.set(0);
             }
             (View::Rounds | View::Queue, KeyCode::Up) => {
                 view.selection = view.selection.saturating_sub(1);
@@ -408,7 +412,7 @@ impl App {
             }
             (View::Queue, KeyCode::Enter) if !view.queue.is_empty() => {
                 view.view = View::QueueDetail;
-                view.offset = 0;
+                view.offset.set(0);
                 view.queue_remove_selected = false;
             }
             (View::QueueDetail, KeyCode::Left) => view.queue_remove_selected = false,
@@ -423,12 +427,22 @@ impl App {
                     self.select_next_turn(&item, recall);
                 }
             }
-            (View::QueueDetail, KeyCode::Up) => view.offset = view.offset.saturating_sub(1),
-            (View::QueueDetail, KeyCode::Down) => view.offset = view.offset.saturating_add(1),
-            (View::QueueDetail, KeyCode::PageUp) => view.offset = view.offset.saturating_sub(10),
-            (View::QueueDetail, KeyCode::PageDown) => view.offset = view.offset.saturating_add(10),
-            (View::Allowance, KeyCode::Up) => view.offset = view.offset.saturating_sub(1),
-            (View::Allowance, KeyCode::Down) => view.offset = view.offset.saturating_add(1),
+            (View::QueueDetail, KeyCode::Up) => {
+                view.offset.set(view.offset.get().saturating_sub(1))
+            }
+            (View::QueueDetail, KeyCode::Down) => {
+                view.offset.set(view.offset.get().saturating_add(1))
+            }
+            (View::QueueDetail, KeyCode::PageUp) => {
+                view.offset.set(view.offset.get().saturating_sub(10))
+            }
+            (View::QueueDetail, KeyCode::PageDown) => {
+                view.offset.set(view.offset.get().saturating_add(10))
+            }
+            (View::Allowance, KeyCode::Up) => view.offset.set(view.offset.get().saturating_sub(1)),
+            (View::Allowance, KeyCode::Down) => {
+                view.offset.set(view.offset.get().saturating_add(1))
+            }
             (View::Workflow, KeyCode::Up) => view.selection = view.selection.saturating_sub(1),
             (View::Workflow, KeyCode::Down) => {
                 view.selection =
@@ -436,13 +450,19 @@ impl App {
             }
             (View::Workflow, KeyCode::Enter) if !view.workflow_entries.is_empty() => {
                 view.view = View::WorkflowDetail;
-                view.offset = 0;
+                view.offset.set(0);
             }
-            (View::WorkflowDetail, KeyCode::Up) => view.offset = view.offset.saturating_sub(1),
-            (View::WorkflowDetail, KeyCode::Down) => view.offset = view.offset.saturating_add(1),
-            (View::WorkflowDetail, KeyCode::PageUp) => view.offset = view.offset.saturating_sub(10),
+            (View::WorkflowDetail, KeyCode::Up) => {
+                view.offset.set(view.offset.get().saturating_sub(1))
+            }
+            (View::WorkflowDetail, KeyCode::Down) => {
+                view.offset.set(view.offset.get().saturating_add(1))
+            }
+            (View::WorkflowDetail, KeyCode::PageUp) => {
+                view.offset.set(view.offset.get().saturating_sub(10))
+            }
             (View::WorkflowDetail, KeyCode::PageDown) => {
-                view.offset = view.offset.saturating_add(10)
+                view.offset.set(view.offset.get().saturating_add(10))
             }
             (View::QueueDetail, KeyCode::Char('d' | 'D')) => view.view = View::QueueDelete,
             (View::QueueDetail, KeyCode::Char('r' | 'R'))
@@ -461,7 +481,17 @@ impl App {
 
     pub(super) fn draw_workbench(&mut self, frame: &mut Frame, area: Rect) {
         let Some(view) = &self.workbench else { return };
-        let visible = usize::from(popup_height_cap(area).saturating_sub(5)).max(1);
+        let confirming = matches!(view.view, View::QueueDelete);
+        let size = if confirming {
+            DialogSize::Small
+        } else {
+            DialogSize::Detail
+        };
+        let visible = usize::from(
+            size.layout(area, usize::from(!confirming), usize::MAX, 1)
+                .body
+                .height,
+        );
         let (title, mut rows) = match view.view {
             View::Rounds => {
                 let first = view.selection.saturating_add(1).saturating_sub(visible);
@@ -509,11 +539,11 @@ impl App {
             }
             View::QueueDetail | View::QueueDelete => (
                 self.locale.text("tui.workbench_queue"),
-                self.queue_detail_lines(view, area, visible),
+                self.queue_detail_lines(view, size.inner_width(area), visible),
             ),
             View::Allowance => {
                 let lines = self.allowance_lines(view);
-                let first = view.offset.min(lines.len().saturating_sub(1));
+                let first = workbench_page_start(&view.offset, lines.len(), visible);
                 (
                     self.locale.text("tui.workbench_allowance"),
                     lines.into_iter().skip(first).take(visible).collect(),
@@ -536,42 +566,47 @@ impl App {
                 self.rewind_lines(view, area, visible),
             ),
         };
-        let height = (rows.len() as u16 + 5).clamp(3, popup_height_cap(area).max(3));
-        let popup = centered_rect(84, height, area);
-        let inner = popup_block(title).inner(popup);
-        rows.insert(0, self.workbench_tab_bar(inner));
-        rows.insert(
-            1,
-            Line::from("─".repeat(inner.width as usize)).style(theme::style(theme::Role::Faint)),
-        );
-        rows.push(popup::shortcut_footer(
-            self.locale.text("tui.workbench_tab_footer"),
-        ));
-        popup::hover_selectable(&mut rows, inner, &self.layout);
-        self.layout.modal(popup);
-        clear_popup_with_guards(frame, popup);
-        frame.render_widget(Paragraph::new(rows).block(popup_block(title)), popup);
+        if rows.is_empty() {
+            rows.push(Line::styled(
+                self.locale.text("tui.workbench_empty"),
+                theme::style(theme::Role::Dim),
+            ));
+        }
+        let layout = size.layout(area, usize::from(!confirming), rows.len(), 1);
+        self.layout.modal(layout.outer);
+        paint_dialog(frame, layout.outer, title, confirming);
+        if !layout.head.is_empty() {
+            let tabs = self.workbench_tab_bar(layout.head);
+            frame.render_widget(tabs, layout.head);
+        }
+        popup::hover_selectable(&mut rows, layout.body, &self.layout);
+        frame.render_widget(Paragraph::new(rows), layout.body);
+        let key = if confirming {
+            "tui.queue_confirm_remove"
+        } else {
+            "tui.workbench_tab_footer"
+        };
+        frame.render_widget(popup::shortcut_footer(self.locale.text(key)), layout.footer);
     }
+
     fn queue_detail_lines(
         &self,
         view: &Workbench,
-        area: Rect,
+        width: usize,
         visible: usize,
     ) -> Vec<Line<'static>> {
         let item = &view.queue[view.selection];
-        let width = (area.width as usize * 84 / 100).saturating_sub(4).max(1);
-        let lines = wrap_text(&item.text, width);
-        let first = view.offset.min(lines.len().saturating_sub(1));
+        let lines = wrap_text(&item.text, width.max(1));
+        let room = if matches!(view.view, View::QueueDelete) {
+            visible
+        } else {
+            visible.saturating_sub(2)
+        };
+        let first = workbench_page_start(&view.offset, lines.len(), room.max(1));
         let mut rows: Vec<_> = lines
             .into_iter()
             .skip(first)
-            .take(
-                visible.saturating_sub(if matches!(view.view, View::QueueDelete) {
-                    1
-                } else {
-                    2
-                }),
-            )
+            .take(room)
             .map(Line::from)
             .collect();
         if matches!(view.view, View::QueueDetail) {
@@ -591,13 +626,15 @@ impl App {
                 self.locale.text("tui.queue_action_remove"),
             )));
         }
-        rows.push(Line::from(self.locale.text(
-            if matches!(view.view, View::QueueDelete) {
-                "tui.queue_confirm_remove"
-            } else {
-                "tui.queue_detail_keys"
-            },
-        )));
+        if matches!(view.view, View::QueueDetail) {
+            rows.push(Line::from(self.locale.text("tui.queue_detail_keys")));
+        }
         rows
     }
+}
+
+fn workbench_page_start(offset: &std::cell::Cell<usize>, total: usize, visible: usize) -> usize {
+    let start = offset.get().min(total.saturating_sub(visible.max(1)));
+    offset.set(start);
+    start
 }

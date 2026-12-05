@@ -61,6 +61,7 @@ impl WorkspaceHost {
                 project_root: row.root.clone().into(),
                 session_id: None,
                 completion: None,
+                sound_suppressed: false,
             });
         Ok(json!({"project":row}))
     }

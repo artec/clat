@@ -1,7 +1,7 @@
 //! 全屏块查看器。关闭时把打开前的对话滚动偏移交还调用方。
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -155,40 +155,12 @@ impl Viewer {
                         Span::styled(format!("{:>4} ", index + 1), theme::style(theme::Role::Dim)),
                     );
                 }
-                rows.extend(wrap_line(line, width));
+                rows.extend(popup::wrap_dialog_line(line, width));
             }
             self.cache.replace(Some(ViewerRows { key, rows }));
         }
         std::cell::Ref::map(self.cache.borrow(), |slot| &slot.as_ref().unwrap().rows)
     }
-}
-
-fn wrap_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
-    use unicode_segmentation::UnicodeSegmentation;
-    use unicode_width::UnicodeWidthStr;
-    if line.width() <= width {
-        return vec![line];
-    }
-    let mut result = Vec::new();
-    let mut row = Line::default().style(line.style);
-    let mut column = 0;
-    for span in line.spans {
-        for glyph in span.content.graphemes(true) {
-            if column > 0 && column + glyph.width() > width {
-                result.push(row);
-                row = Line::default().style(line.style);
-                column = 0;
-            }
-            if let Some(last) = row.spans.last_mut().filter(|s| s.style == span.style) {
-                last.content.to_mut().push_str(glyph);
-            } else {
-                row.spans.push(Span::styled(glyph.to_owned(), span.style));
-            }
-            column += glyph.width();
-        }
-    }
-    result.push(row);
-    result
 }
 
 impl super::App {
@@ -354,33 +326,34 @@ impl super::App {
         let Some(viewer) = self.layout.viewer.as_ref() else {
             return;
         };
-        let rect = viewer_rect(area);
-        self.layout.modal(rect);
+        let size = popup::DialogSize::Review;
+        let width = size.inner_width(area).saturating_sub(1) as u16;
+        viewer.note_viewport(width, 0);
+        let total = viewer.rows().len();
+        let layout = size.layout(area, 0, total, 1);
+        self.layout.modal(layout.outer);
         super::draw_pipeline::reset_cursor();
-        let title = self.locale.text("tui.block_viewer_title");
-        let hint = self.locale.text("tui.block_viewer_hint");
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(1)])
-            .split(rect.inner(ratatui::layout::Margin::new(1, 1)));
-        frame.render_widget(ratatui::widgets::Clear, rect);
-        frame.render_widget(popup::modal_block(title, false), rect);
-        fill_viewer_surface(frame, chunks[0]);
-        viewer.note_viewport(chunks[0].width.saturating_sub(1), chunks[0].height);
-        frame.render_widget(Paragraph::new(viewer.page()), chunks[0]);
+        popup::paint_dialog(
+            frame,
+            layout.outer,
+            self.locale.text("tui.block_viewer_title"),
+            false,
+        );
+        fill_viewer_surface(frame, layout.body);
+        viewer.note_viewport(width, layout.body.height);
+        let text = Rect::new(layout.body.x, layout.body.y, width, layout.body.height);
+        frame.render_widget(Paragraph::new(viewer.page()), text);
         super::subcell_scrollbar::paint(
             frame.buffer_mut(),
-            chunks[0],
-            viewer.rows().len(),
-            usize::from(chunks[0].height),
+            layout.body,
+            total,
+            usize::from(layout.body.height),
             viewer.scroll.min(viewer.max_scroll()),
             false,
         );
         frame.render_widget(
-            Line::from(hint)
-                .centered()
-                .style(theme::chrome_caption(false)),
-            chunks[1],
+            popup::shortcut_footer(self.locale.text("tui.block_viewer_hint")),
+            layout.footer,
         );
     }
 }
@@ -396,21 +369,6 @@ fn fill_viewer_surface(frame: &mut Frame, area: Rect) {
         enlargeable: false,
     };
     super::scrollback::paint_block(frame.buffer_mut(), area, &block, 1);
-}
-
-fn viewer_rect(area: Rect) -> Rect {
-    let width = ((u32::from(area.width) * 9 / 10) as u16)
-        .max(8)
-        .min(area.width);
-    let height = ((u32::from(area.height) * 9 / 10) as u16)
-        .max(4)
-        .min(area.height);
-    Rect {
-        x: area.x + area.width.saturating_sub(width) / 2,
-        y: area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
-    }
 }
 
 #[cfg(test)]

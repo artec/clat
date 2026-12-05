@@ -103,36 +103,42 @@ impl App {
         pref: ThemePreference,
         p: theme::Palette,
     ) {
-        if rect.width >= 54 {
-            let native = matches!(pref, ThemePreference::Fixed(ThemeMode::Terminal));
-            let used = spans.iter().map(Span::width).sum::<usize>();
-            let inner = popup_block("").inner(rect).width as usize;
-            if used + 10 <= inner {
-                spans.push(Span::raw(" ".repeat(inner - used - 10)));
-                if native {
-                    spans.push(Span::raw(self.locale.text("tui.theme_native_swatch")));
-                } else {
-                    spans.extend(
-                        [
-                            p.bg_light,
-                            p.accent_brand,
-                            p.accent_thinking,
-                            p.accent_success,
-                            p.accent_warning,
-                        ]
-                        .map(|c| Span::styled(glyphs::choose("■ ", "# "), Style::default().fg(c))),
-                    );
-                }
-            }
+        let native = matches!(pref, ThemePreference::Fixed(ThemeMode::Terminal));
+        let label = self.locale.text("tui.theme_native_swatch");
+        let swatch_width = if native {
+            UnicodeWidthStr::width(label)
+        } else {
+            10
+        };
+        let used = spans.iter().map(Span::width).sum::<usize>();
+        let inner = usize::from(popup_block("").inner(rect).width);
+        if used + swatch_width + 2 > inner {
+            return;
+        }
+        spans.push(Span::raw(" ".repeat(inner - used - swatch_width)));
+        if native {
+            spans.push(Span::raw(label));
+        } else {
+            spans.extend(
+                [
+                    p.bg_light,
+                    p.accent_brand,
+                    p.accent_thinking,
+                    p.accent_success,
+                    p.accent_warning,
+                ]
+                .map(|c| Span::styled(glyphs::choose("■ ", "# "), Style::default().fg(c))),
+            );
         }
     }
     pub(super) fn draw_theme_picker(&self, frame: &mut Frame, area: Rect) {
         let Some(picker) = self.theme_picker else {
             return;
         };
-        let rect = centered_rect(84, 11.min(popup_height_cap(area)), area);
-        let room = rect.height.saturating_sub(3).max(1) as usize;
-        let start = (picker.selected + 1).saturating_sub(room);
+        let layout = DialogSize::Small.layout(area, 0, 7, 1);
+        let rect = layout.outer;
+        let room = usize::from(layout.body.height);
+        let start = selected_window_start(picker.selected, 7, room);
         let mut rows = Vec::new();
         for i in (start..7).take(room) {
             let pref = entry(i);
@@ -183,15 +189,18 @@ impl App {
                 line
             });
         }
-        rows.push(popup::shortcut_footer(
-            self.locale.text("tui.theme_picker_footer"),
-        ));
-        popup::hover_selectable(&mut rows, popup_block("").inner(rect), &self.layout);
+        popup::hover_selectable(&mut rows, layout.body, &self.layout);
         self.layout.modal(rect);
-        clear_popup_with_guards(frame, rect);
-        frame.render_widget(
-            Paragraph::new(rows).block(popup_block(self.locale.text("tui.theme_picker_title"))),
+        paint_dialog(
+            frame,
             rect,
+            self.locale.text("tui.theme_picker_title"),
+            false,
+        );
+        frame.render_widget(Paragraph::new(rows), layout.body);
+        frame.render_widget(
+            popup::shortcut_footer(self.locale.text("tui.theme_picker_footer")),
+            layout.footer,
         );
     }
 }

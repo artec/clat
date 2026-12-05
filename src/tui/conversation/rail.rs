@@ -42,7 +42,7 @@ impl ConversationModel {
         let (item, cache) = &self.items[*index];
         let (color, animated) = match item {
             ConversationItem::User { .. } => {
-                if cache.round_header.is_some() && offset + 1 == cache.lines.len() {
+                if self.user_is_steering(*index) {
                     return None;
                 }
                 return Some(Span::styled(

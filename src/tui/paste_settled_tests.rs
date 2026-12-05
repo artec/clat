@@ -1923,6 +1923,27 @@ fn bell_host1_focus_tri_state_gates_the_settled_ring() {
     probe.wait_for_rings(1);
 }
 
+#[test]
+fn completion_sound_from_host_is_suppressed_when_other_frontend_has_focus() {
+    let mut harness = harness_native("bellhost-cross-frontend", true);
+    let probe = BellProbe::new("other-frontend");
+    probe.arm(&mut harness);
+    harness.event(UiEvent::Terminal(Event::FocusLost));
+    bell_run_frame(&mut harness, bell_run_started("desktop is foreground"));
+    settled(
+        &mut harness,
+        json!({"prompt_rpc_id":"foreground-desktop","outcome":{"type":"completed"},"sound_suppressed":true}),
+    );
+    probe.assert_silent();
+
+    bell_run_frame(&mut harness, bell_run_started("all frontends are background"));
+    settled(
+        &mut harness,
+        json!({"prompt_rpc_id":"no-foreground-client","outcome":{"type":"completed"}}),
+    );
+    probe.wait_for_rings(1);
+}
+
 /// CLAT_NO_BELL 语义不退化：Off 模式下结算静音。B-R1 F1（返工）：负控
 /// 必须观察**被禁止的出口**——同一 marker 命令作为 CLAT_BELL_COMMAND
 /// 同时在场，经与真实环境同一条 `bell_mode_from_env` 裁决链断言

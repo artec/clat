@@ -11,7 +11,7 @@
 //! 标签主标题不是状态。iTerm2 的会话名（默认即标签标题）来自图标名，
 //! 由 `OSC 0` 或 `OSC 1` 更新；只发 `OSC 2` 只会改窗口标题，标签仍显示
 //! 前台进程名，例如 `cargo (clat)`。回合进行中，标题前部带与状态行相同的
-//! 旋转字符和阶段文案，例如 `⠋ - Thinking… - 会话标题`。
+//! 旋转字符和阶段文案，例如 `⠋ Thinking… - 会话标题`。
 use std::cell::RefCell;
 use std::io::{IsTerminal, Write};
 
@@ -156,26 +156,34 @@ pub(super) fn clear_report(host: Host) -> Vec<u8> {
     out
 }
 
-/// 终端标签：`旋转字符 - 阶段 - 会话名`。空闲时只留会话名。
+/// 终端标签：`旋转字符 阶段 - 会话名`。空闲时只留会话名。
 pub(super) fn compose_tab_title(
     spinner: Option<&str>,
     activity: Option<&str>,
     name: &str,
 ) -> String {
-    let mut out = String::new();
-    for part in [spinner, activity, Some(name)] {
+    let mut prefix = String::new();
+    for part in [spinner, activity] {
         let Some(part) = part.map(str::trim).filter(|part| !part.is_empty()) else {
             continue;
         };
-        if !out.is_empty() {
-            out.push_str(" - ");
+        if !prefix.is_empty() {
+            prefix.push(' ');
         }
-        out.push_str(part);
+        prefix.push_str(part);
     }
-    if out.is_empty() {
-        out.push_str("CLAT");
+    let name = name.trim();
+    if prefix.is_empty() && name.is_empty() {
+        return "CLAT".to_owned();
     }
-    out
+    if prefix.is_empty() || name.is_empty() {
+        return if name.is_empty() {
+            prefix
+        } else {
+            name.to_owned()
+        };
+    }
+    format!("{prefix} - {name}")
 }
 
 pub(super) fn sanitize_title(text: &str) -> String {
@@ -495,11 +503,12 @@ mod tests {
     #[test]
     fn working_title_leads_with_the_spinner_and_phase() {
         let title = compose_tab_title(Some("⠋"), Some("Thinking…"), "始终允许专用地址段");
-        assert_eq!(title, "⠋ - Thinking… - 始终允许专用地址段");
+        assert_eq!(title, "⠋ Thinking… - 始终允许专用地址段");
         assert_eq!(compose_tab_title(None, None, "clat"), "clat");
         assert_eq!(compose_tab_title(Some(" "), Some(""), "clat"), "clat");
+        assert_eq!(compose_tab_title(Some("⠋"), None, "clat"), "⠋ - clat");
         let report = text(&title_report(&title));
-        assert!(report.starts_with("\u{1b}]0;⠋ - Thinking… - 始终允许专用地址段"));
+        assert!(report.starts_with("\u{1b}]0;⠋ Thinking… - 始终允许专用地址段"));
         assert!(report.ends_with("\u{1b}\\"));
         assert_eq!(report.matches('\u{1b}').count(), 2);
     }

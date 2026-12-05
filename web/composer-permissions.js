@@ -1,6 +1,6 @@
 /* Permission presentation only; the Host owns admission and persistence. */
 const COMPOSER_PERMISSIONS = [
-  { mode: 'read-only', icon: 'vision', label: 'read_only', detail: 'permission_read_only_short' },
+  { mode: 'read-only', icon: 'permission-read', label: 'read_only', detail: 'permission_read_only_short' },
   { mode: 'workspace-write', icon: 'permission-write', label: 'project_write', detail: 'permission_project_write_short' },
   { mode: 'danger-full-access', icon: 'permission-full', label: 'full_access', detail: 'permission_full_access_short' },
 ];

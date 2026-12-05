@@ -200,7 +200,9 @@ function positionUsagePopover(popup, trigger, alignment = 'center') {
     : Math.max(inset, Math.min(desired, innerWidth - popup.offsetWidth - inset));
   popup.style.left = `${left}px`;
   popup.style.bottom = `${innerHeight - anchor.top + 12}px`;
-  popup.style.maxHeight = `${Math.max(0, Math.min(innerHeight * .65, anchor.top - 24))}px`;
+  // 2026-12-05 负责人令：0.65 在小尺寸笔记本屏上不够（列表出滚动条），
+  // 提到 0.75；大屏上本就取上方空间项，不受影响。
+  popup.style.maxHeight = `${Math.max(0, Math.min(innerHeight * .75, anchor.top - 24))}px`;
 }
 function installUsagePopover(actions) {
   const seat = el('div', 'usage-seat');

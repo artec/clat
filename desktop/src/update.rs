@@ -1,5 +1,5 @@
 use crate::app::Desktop;
-use clat_core::client_ports::presentation::UiMessage;
+use clat_core::client_ports::presentation::{SharedUiSettings, UiMessage};
 use clat_core::client_ports::upgrade::discovery;
 use std::time::Duration;
 use tauri::Manager;
@@ -229,7 +229,10 @@ pub fn start_automatic_checks(app: tauri::AppHandle) {
             let should_check = {
                 let state = app.state::<Desktop>();
                 let updates = state.updates.lock().expect("updates");
-                updates.auto_check && !updates.busy() && updates.bytes.is_none()
+                let enabled = crate::localization::path(&app)
+                    .and_then(|path| SharedUiSettings::load(&path))
+                    .map_or(updates.auto_check, |settings| settings.auto_check);
+                enabled && !updates.busy() && updates.bytes.is_none()
             };
             if should_check {
                 let _ = check(&app).await;

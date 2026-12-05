@@ -9,7 +9,6 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::tui::command_palette::fuzzy_score;
-use crate::tui::popup::{clear_popup_with_guards, popup_block};
 
 const MAX_VISIBLE_FILES: usize = 8;
 
@@ -24,6 +23,7 @@ pub(in crate::tui) struct FilePickerUi {
     pub(super) selected: usize,
     pub(super) request_seq: u64,
     pub(super) loading: bool,
+    search_error: Option<UiMessage>,
     frecency: HashMap<String, (u32, u64)>,
     frecency_tick: u64,
 }
@@ -34,6 +34,7 @@ impl FilePickerUi {
         self.candidates.clear();
         self.selected = 0;
         self.loading = false;
+        self.search_error = None;
     }
 
     pub(super) fn record_pick(&mut self, path: &str) {
@@ -65,7 +66,8 @@ impl FilePickerUi {
                 Some((base + bonus, path))
             })
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        // Preserve the project browser's order for equally ranked completions.
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         self.candidates = scored.into_iter().map(|(_, p)| p).collect();
         if self.selected >= self.candidates.len() {
             self.selected = 0;
@@ -136,36 +138,59 @@ impl App {
         // 查询变更时立即停用旧候选，防止异步回包前误插上一轮路径（P2 · OC-08）。
         self.p1.file_picker.candidates.clear();
         self.p1.file_picker.loading = false;
+        self.p1.file_picker.search_error = None;
         self.p1.file_picker.request_seq = self.p1.file_picker.request_seq.wrapping_add(1);
         let seq = self.p1.file_picker.request_seq;
         if let Some(app) = &self.application {
-            if let Ok(value) = app.file_browser().search(&query) {
-                let paths = extract_paths(&value);
-                self.p1.file_picker.apply_ranked_paths(paths, &query);
-            }
+            let result = app.file_browser().search(&query).and_then(extract_paths);
+            self.apply_file_search_results(seq, result);
         } else if let (Some(native), Some(ui)) = (&self.native, self.event_sender.clone())
             && native.online
         {
             self.p1.file_picker.loading = true;
             let client = native.client.clone();
             thread::spawn(move || {
-                let paths = client
-                    .call("files.search", &serde_json::json!({"query": query}))
-                    .ok()
-                    .map(|val| extract_paths(&val))
-                    .unwrap_or_default();
-                let _ = ui.send(UiEvent::FileSearchLoaded { seq, paths });
+                // Older Hosts reject an explicitly empty query and accept an omitted one.
+                let params = if query.is_empty() {
+                    serde_json::json!({})
+                } else {
+                    serde_json::json!({"query": query})
+                };
+                let result = client.call("files.search", &params).and_then(extract_paths);
+                let _ = ui.send(UiEvent::FileSearchLoaded { seq, result });
             });
+        } else {
+            self.p1.file_picker.search_error = Some(UiMessage::new(if self.native.is_some() {
+                "tui.host_offline"
+            } else {
+                "tui.project_application_is_unavailable"
+            }));
         }
     }
 
-    pub(super) fn apply_file_search_results(&mut self, seq: u64, paths: Vec<String>) {
-        if !self.p1.file_picker.open || self.p1.file_picker.request_seq != seq {
+    pub(super) fn apply_file_search_results(
+        &mut self,
+        seq: u64,
+        result: Result<Vec<String>, String>,
+    ) {
+        let picker = &mut self.p1.file_picker;
+        if !picker.open || picker.request_seq != seq {
             return;
         }
-        self.p1.file_picker.loading = false;
-        let query = self.p1.file_picker.query.clone();
-        self.p1.file_picker.apply_ranked_paths(paths, &query);
+        picker.loading = false;
+        picker.search_error = None;
+        match result {
+            Ok(paths) => {
+                let query = picker.query.clone();
+                picker.apply_ranked_paths(paths, &query);
+            }
+            Err(error) => {
+                picker.search_error = Some(UiMessage::new("tui.file_picker_search_failed").arg(
+                    "error",
+                    error.split_whitespace().collect::<Vec<_>>().join(" "),
+                ));
+            }
+        }
     }
 
     pub(super) fn handle_file_picker_key(&mut self, key: KeyEvent) -> bool {
@@ -190,20 +215,11 @@ impl App {
             }
             // 补全打开期间始终消费 Tab/Enter，避免加载中或空候选时误触普通提交或插话。
             KeyCode::Tab | KeyCode::Enter => {
-                let picker = &self.p1.file_picker;
-                if !active_at_mention(self.input.text(), self.input.cursor()).is_some_and(
-                    |(start, end, query, suffix)| {
-                        start == picker.token_start
-                            && end == picker.token_end
-                            && query == picker.query
-                            && suffix == picker.line_suffix
-                    },
-                ) {
+                if !self.file_picker_token_is_current() {
                     self.update_file_picker();
                     return true;
                 }
-                if !self.p1.file_picker.loading && len > 0 {
-                    let path = self.p1.file_picker.candidates[self.p1.file_picker.selected].clone();
+                if let Some(path) = self.file_picker_selection().map(str::to_owned) {
                     let start = self.p1.file_picker.token_start;
                     let end = self.p1.file_picker.token_end;
                     let suffix = self.p1.file_picker.line_suffix.clone();
@@ -223,33 +239,75 @@ impl App {
         }
     }
 
+    fn file_picker_token_is_current(&self) -> bool {
+        let picker = &self.p1.file_picker;
+        active_at_mention(self.input.text(), self.input.cursor()).is_some_and(
+            |(start, end, query, suffix)| {
+                start == picker.token_start
+                    && end == picker.token_end
+                    && query == picker.query
+                    && suffix == picker.line_suffix
+            },
+        )
+    }
+
+    pub(super) fn file_picker_selection(&self) -> Option<&str> {
+        let picker = &self.p1.file_picker;
+        if picker.loading || !self.file_picker_token_is_current() {
+            return None;
+        }
+        picker.candidates.get(picker.selected).map(String::as_str)
+    }
+
     pub(super) fn draw_file_picker(&self, frame: &mut Frame) {
         if !self.p1.file_picker.open || self.input_area.width < 12 || self.input_area.y < 4 {
             return;
         }
         let picker = &self.p1.file_picker;
-        let rows = picker.candidates.len().clamp(1, MAX_VISIBLE_FILES);
-        let height = (rows as u16 + 4).min(self.input_area.y);
-        if height < 4 {
+        let status = if picker.candidates.is_empty() {
+            let width = usize::from(self.input_area.width).saturating_sub(4).max(1);
+            wrap_text(&picker.status_text(self.locale), width)
+        } else {
+            Vec::new()
+        };
+        let rows = picker
+            .candidates
+            .len()
+            .max(status.len())
+            .clamp(1, MAX_VISIBLE_FILES);
+        let rect = above_composer(
+            self.input_area,
+            frame.area(),
+            rows as u16 + 4 + modal_v_pad(),
+        );
+        if rect.height < 3 {
             return;
         }
-        let width = self.input_area.width.min(72);
-        let rect = Rect::new(self.input_area.x, self.input_area.y - height, width, height);
+        let layout = composer_popup_sections(rect, rows, 1);
         self.layout.modal(rect);
         clear_popup_with_guards(frame, rect);
-        let block = popup_block(self.locale.text("tui.file_picker_title"));
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
+        frame.render_widget(
+            composer_popup_block(self.locale.text("tui.file_picker_title")),
+            rect,
+        );
+        let inner = layout.body;
 
         let mut lines = Vec::new();
-        if picker.candidates.is_empty() {
-            lines.push(Line::from(Span::styled(
-                self.locale.text("tui.file_picker_empty").to_owned(),
-                theme::style(theme::Role::Dim),
-            )));
+        if !status.is_empty() {
+            let style = theme::style(if picker.search_error.is_some() {
+                theme::Role::Error
+            } else {
+                theme::Role::Dim
+            });
+            lines.extend(
+                status
+                    .into_iter()
+                    .take(usize::from(inner.height))
+                    .map(|line| Line::styled(format!("  {line}"), style)),
+            );
         } else {
-            let visible = (inner.height as usize).saturating_sub(2).max(1);
-            let scroll = picker.selected.saturating_add(1).saturating_sub(visible);
+            let visible = usize::from(inner.height);
+            let scroll = selected_window_start(picker.selected, picker.candidates.len(), visible);
             for (idx, path) in picker
                 .candidates
                 .iter()
@@ -257,29 +315,69 @@ impl App {
                 .skip(scroll)
                 .take(visible)
             {
-                lines.push(crate::tui::popup::selectable_row(
-                    &format!("@{path}"),
+                lines.push(file_choice_row(
+                    path,
                     &picker.query,
                     idx == picker.selected,
+                    usize::from(inner.width),
                 ));
             }
         }
-        lines.push(Line::from(""));
-        lines.push(popup::shortcut_footer(
-            self.locale.text("tui.file_picker_footer"),
-        ));
         popup::hover_selectable(&mut lines, inner, &self.layout);
         frame.render_widget(Paragraph::new(lines), inner);
+        let footer = self.locale.text("tui.file_picker_footer");
+        let footer = if UnicodeWidthStr::width(footer) <= usize::from(layout.footer.width) {
+            footer
+        } else {
+            self.locale.text("tui.esc_close")
+        };
+        frame.render_widget(popup::shortcut_footer(footer), layout.footer);
     }
 }
 
-fn extract_paths(value: &serde_json::Value) -> Vec<String> {
-    value["paths"]
+fn extract_paths(value: serde_json::Value) -> Result<Vec<String>, String> {
+    let paths = value["paths"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_owned))
+        .ok_or_else(|| "missing paths in file search response".to_owned())?;
+    paths
+        .iter()
+        .map(|path| {
+            path.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "invalid file search path".to_owned())
+        })
         .collect()
+}
+
+impl FilePickerUi {
+    fn status_text(&self, locale: LocaleContext) -> String {
+        if let Some(error) = &self.search_error {
+            return locale.render(error);
+        }
+        locale
+            .text(if self.loading {
+                "tui.file_picker_searching"
+            } else {
+                "tui.file_picker_empty"
+            })
+            .to_owned()
+    }
+}
+
+fn file_choice_row(path: &str, query: &str, selected: bool, width: usize) -> Line<'static> {
+    let marker = if selected {
+        glyphs::prompt_arrow()
+    } else {
+        "  "
+    };
+    let path = truncate_display_width(path, width.saturating_sub(marker.width()));
+    let mut row = popup::selectable_row(&path, query, selected);
+    row.spans[0] = Span::raw(marker);
+    if selected {
+        row.spans
+            .push(Span::raw(" ".repeat(width.saturating_sub(row.width()))));
+    }
+    row
 }
 
 #[cfg(test)]
@@ -308,6 +406,45 @@ mod tests {
         ui.record_pick("src/b.rs");
         ui.apply_ranked_paths(vec!["src/a.rs".into(), "src/b.rs".into()], "src/");
         assert_eq!(ui.candidates[0], "src/b.rs");
+    }
+
+    #[cfg(feature = "runtime-tests")]
+    #[test]
+    fn file_picker_bare_at_lists_files_and_accepts_one_without_sending() {
+        let mut tui = crate::tui::snapshot_tests::Harness::trusted("bare-at", 100, 24);
+        std::fs::create_dir_all(tui.project_root.join("a")).unwrap();
+        std::fs::write(tui.project_root.join("a/nested.rs"), "").unwrap();
+        std::fs::write(tui.project_root.join("z-root.txt"), "").unwrap();
+        tui.key(KeyCode::Char('@'));
+        assert_eq!(
+            tui.app.p1.file_picker.candidates,
+            ["z-root.txt", "a/nested.rs"]
+        );
+        tui.key(KeyCode::Tab);
+        assert_eq!(tui.app.input.text(), "@z-root.txt ");
+        assert!(!tui.app.running);
+    }
+
+    #[cfg(feature = "runtime-tests")]
+    #[test]
+    fn file_picker_pending_request_does_not_report_no_matches() {
+        let mut tui = crate::tui::snapshot_tests::Harness::trusted("at-loading", 100, 24);
+        tui.key(KeyCode::Char('@'));
+        tui.app.p1.file_picker.candidates.clear();
+        tui.app.p1.file_picker.loading = true;
+        assert!(
+            !tui.draw_projection()
+                .contains(tui.app.locale.text("tui.file_picker_empty"))
+        );
+        let seq = tui.app.p1.file_picker.request_seq;
+        tui.app
+            .apply_file_search_results(seq.wrapping_sub(1), Err("old request".into()));
+        assert!(tui.app.p1.file_picker.loading);
+        tui.app
+            .apply_file_search_results(seq, Err("fixture connection error".into()));
+        let screen = tui.draw_projection();
+        assert!(screen.contains("fixture connection error"));
+        assert!(!screen.contains(tui.app.locale.text("tui.file_picker_empty")));
     }
 
     #[cfg(feature = "runtime-tests")]

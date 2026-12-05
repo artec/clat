@@ -196,10 +196,10 @@ fn pasted_chip_renders_with_paste_badge_style_and_preserves_cursor_mapping() {
 }
 
 #[test]
-fn welcome_hero_card_switches_between_split_stacked_and_minimal_by_viewport() {
-    for (w, h, logo, shortcuts) in [
+fn welcome_frames_the_logo_when_it_fits_and_keeps_model_guidance_outside() {
+    for (w, h, logo, frame) in [
         (100, 30, true, true),
-        (76, 24, true, false),
+        (40, 20, true, false),
         (36, 10, false, false),
     ] {
         let mut ui = Harness::trusted("appearance-hero", w, h);
@@ -210,10 +210,14 @@ fn welcome_hero_card_switches_between_split_stacked_and_minimal_by_viewport() {
             .map(|y| picker_row_text(b, y, r.x, r.right()))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rows.contains("CLAT v"), "{rows}");
         assert_eq!(rows.contains("█"), logo, "{rows}");
-        assert_eq!(rows.contains("/theme"), shortcuts, "{rows}");
-        assert_eq!(rows.contains(glyphs::choose("╭", "┌")), shortcuts);
+        assert_eq!(rows.contains(glyphs::choose("╭", "┌")), frame, "{rows}");
+        assert!(rows.contains("/model"), "{rows}");
+        if frame {
+            let boundary = rows.find(glyphs::choose("╰", "└")).unwrap();
+            assert!(rows[..boundary].contains("█"));
+            assert!(rows.find("/model").unwrap() > boundary, "{rows}");
+        }
     }
 }
 
@@ -301,21 +305,102 @@ fn sticky_header_pins_active_turn_and_yields_to_next_turn() {
     );
     scroll_to(&mut h, anchors[0].0 + 5);
     let pin = h.app.layout.sticky;
-    assert_eq!(pin.height, 2);
+    assert_eq!(pin.height, 3);
     let body = h.app.layout.body;
     assert_eq!(
         h.app.unclamped_conversation_row(body.x, body.y),
-        Some(h.app.conversation_start + 2)
+        Some(h.app.conversation_start + 3)
+    );
+    let buffer = h.terminal.backend().buffer();
+    let pinned = picker_row_text(buffer, pin.y + 1, pin.x, pin.right());
+    assert!(
+        pinned.contains("question 0"),
+        "the question sits on the middle row of the pinned block"
     );
     assert!(
-        picker_row_text(h.terminal.backend().buffer(), pin.y, pin.x, pin.right())
-            .contains("question 0")
+        !pinned.contains('↑'),
+        "the pinned question has no corner mark"
+    );
+    assert!(
+        !picker_row_text(buffer, pin.y + 2, pin.x, pin.right()).contains('─'),
+        "the pinned question has no rule under it"
     );
     click(&mut h, pin);
     h.draw();
     assert_eq!(h.app.conversation_start, anchors[0].0);
     scroll_to(&mut h, anchors[1].0 - 1);
     assert!(h.app.layout.sticky.is_empty());
+}
+
+#[test]
+fn scroll_cues_mark_unloaded_and_unseen_rows_and_the_lower_one_jumps_to_the_tail() {
+    let mut h = rounds("appearance-scroll-cues", 2, 100);
+    assert!(h.app.layout.later.get().is_empty());
+    assert!(h.app.layout.earlier.get().is_empty());
+    let anchors = h.app.conversation.turn_anchors(h.app.card_visibility);
+    scroll_to(&mut h, anchors[0].0 + 5);
+    let later = h.app.layout.later.get();
+    let buffer = h.terminal.backend().buffer();
+    assert_eq!(
+        buffer[(later.x + 1, later.y)].symbol(),
+        glyphs::scroll_down_arrow()
+    );
+    click(&mut h, later);
+    assert_eq!(h.app.conversation_scroll_from_bottom, 0);
+    h.draw();
+    assert!(h.app.layout.later.get().is_empty());
+    h.app.conversation_has_more = true;
+    h.draw();
+    let earlier = h.app.layout.earlier.get();
+    let buffer = h.terminal.backend().buffer();
+    assert_eq!(
+        buffer[(earlier.x + 1, earlier.y)].symbol(),
+        glyphs::scroll_up_arrow()
+    );
+    let area = h.app.conversation_area;
+    assert_eq!(earlier.y + 1, area.y);
+    let top = picker_row_text(buffer, area.y, area.x, area.right());
+    assert!(
+        !top.contains(glyphs::scroll_up_arrow()),
+        "the cue stays above the transcript: {top}"
+    );
+}
+
+#[test]
+fn sticky_cover_drops_underlines_from_the_content_underneath() {
+    let mut h = Harness::trusted("appearance-sticky-underline", 80, 26);
+    h.app.conversation.push_user("pinned question".into());
+    h.app.conversation.begin_live_round();
+    h.app
+        .conversation
+        .push_assistant_for_test("see [budget.rs](https://example.com/budget.rs) in the diff");
+    for index in 0..8 {
+        h.app.conversation.push_user(format!("later {index}"));
+    }
+    h.app.conversation.finish_live_round();
+    h.app.conversation_has_more = true;
+    h.draw();
+    let link = (0..h.app.conversation_rows)
+        .find(|row| {
+            h.app
+                .conversation
+                .row_plain_text(*row, 76, h.app.card_visibility)
+                .contains("budget.rs")
+        })
+        .expect("link row");
+    scroll_to(&mut h, link);
+    let pin = h.app.layout.sticky;
+    assert_eq!(pin.y, h.app.conversation_area.y);
+    assert_eq!(h.app.layout.earlier.get().y + 1, pin.y);
+    let buffer = h.terminal.backend().buffer();
+    for y in pin.y..pin.bottom() {
+        for x in pin.x..pin.right() {
+            assert!(
+                !buffer[(x, y)].modifier.contains(Modifier::UNDERLINED),
+                "underline leaked onto the pinned row at ({x}, {y})"
+            );
+        }
+    }
 }
 
 #[test]

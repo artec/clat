@@ -11,8 +11,11 @@ pub(crate) struct Appearance {
     pub timeline: bool,
     pub sticky: bool,
     pub path: Option<PathBuf>,
-    dark: ThemeMode,
-    light: ThemeMode,
+    pub dark: ThemeMode,
+    pub light: ThemeMode,
+    pub wheel_rows: usize,
+    pub reduce_motion: bool,
+    pub completion_bell: bool,
     watcher: Option<std::sync::mpsc::Sender<()>>,
 }
 
@@ -26,6 +29,9 @@ impl Default for Appearance {
             path: None,
             dark: ThemeMode::Dark,
             light: ThemeMode::Light,
+            wheel_rows: 2,
+            reduce_motion: false,
+            completion_bell: true,
             watcher: None,
         }
     }
@@ -61,6 +67,9 @@ impl Appearance {
             compact: data["tuiCompact"].as_bool().unwrap_or(false),
             sticky: data["tuiStickyHeader"].as_bool().unwrap_or(true),
             timeline: data["tuiShowTimeline"].as_bool().unwrap_or(true),
+            wheel_rows: data["tuiWheelRows"].as_u64().unwrap_or(2).clamp(1, 12) as usize,
+            reduce_motion: data["tuiReduceMotion"].as_bool().unwrap_or(false),
+            completion_bell: data["tuiCompletionBell"].as_bool().unwrap_or(true),
             watcher: None,
         }
     }

@@ -27,6 +27,8 @@ mod desktop;
 mod reconcile;
 pub use reconcile::BackendConnection;
 mod computer_use;
+mod attention;
+pub use attention::FocusReporter;
 mod notification;
 mod workspace;
 pub use error::HostCallError;
@@ -254,12 +256,23 @@ impl HostClient {
     }
 
     pub fn open_project(&self, root: &Path, trust: bool) -> Result<Self, String> {
+        self.open_project_presented(root, trust)
+            .map_err(|error| error.raw)
+    }
+
+    pub fn open_project_presented(
+        &self,
+        root: &Path,
+        trust: bool,
+    ) -> Result<Self, crate::i18n::PresentedText> {
         let root = root
             .canonicalize()
-            .map_err(|_| "project directory is unavailable")?;
-        let opened = self.call("workspace.open", &json!({"root":root, "trust":trust}))?;
+            .map_err(|_| crate::i18n::UiMessage::new("host.project_unavailable"))?;
+        let opened = self
+            .call_with_receipt("workspace.open", &json!({"root":root,"trust":trust}))
+            .map_err(|error| error.presented())?;
         let id = opened["id"].as_str().ok_or("host omitted project route")?;
-        self.with_project_route(id)
+        self.with_project_route(id).map_err(Into::into)
     }
     fn with_project_route(&self, id: &str) -> Result<Self, String> {
         if id != "default"

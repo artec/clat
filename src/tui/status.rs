@@ -389,10 +389,6 @@ pub(super) fn status_telemetry_segments_localized(
     parts
 }
 
-/// 左侧常规状态（错误/取消/权限提示）的最小保留宽度（TUI-L02）：
-/// 右侧遥测宁可整段省略也不挤掉左侧。
-pub(super) const MIN_STATUS_LEFT: u16 = 20;
-
 /// 在 `budget` 显示宽度内按优先级保留遥测段：装不下低优先段时，它
 /// 及其后继全部省略；首段都装不下则整体让位（左侧状态优先）。
 pub(super) fn fit_status_suffix(segments: &[String], budget: usize) -> String {

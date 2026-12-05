@@ -117,16 +117,12 @@ impl App {
         }
     }
 
-    fn has_current_suggestion(&self) -> bool {
+    pub(super) fn has_current_suggestion(&self) -> bool {
         self.suggestions.preview.is_some() && self.suggestions.generation == self.input.generation()
     }
 
     pub(super) fn handle_suggestion_trigger_key(&mut self, key: KeyEvent) -> bool {
-        let primary = key.modifiers == KeyModifiers::CONTROL
-            && matches!(key.code, KeyCode::Char('g') | KeyCode::Char('G'));
-        let legacy = key.modifiers == KeyModifiers::ALT
-            && matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S'));
-        if !primary && !legacy {
+        if !self.bindings.matches(keymap::Action::Suggestion, key) {
             return false;
         }
         if self.dsh.is_some() {

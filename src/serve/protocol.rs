@@ -39,6 +39,10 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "editor.draft.save",
     "editor.draft.delete",
     "git.repositories",
+    "git.worktree.list",
+    "git.worktree.preview",
+    "git.worktree.apply",
+    "git.worktree.operation",
     "git.commit.files",
     "git.snapshot",
     "git.backups",
@@ -161,6 +165,7 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "session.info",
     "session.new",
     "session.switch",
+    "session.fork_worktree",
     "session.history",
     "session.rename",
     "session.organize",
@@ -240,6 +245,7 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "queue.enqueue",
     "queue.recall",
     "queue.select",
+    "queue.promote",
     "run.cancel",
     "approval.respond",
     "question.respond",
@@ -564,7 +570,7 @@ fn dispatch_guarded_project(
     }
     if matches!(
         method,
-        "queue.list" | "queue.enqueue" | "queue.recall" | "queue.select"
+        "queue.list" | "queue.enqueue" | "queue.recall" | "queue.select" | "queue.promote"
     ) {
         return super::next_turn::dispatch(
             method,
@@ -603,6 +609,11 @@ fn replay_after_selection_change(
     }
     if method.starts_with("input.")
         && let Some(receipt) = super::inputs::replay(method, params, shared)
+    {
+        return receipt;
+    }
+    if method == "queue.promote"
+        && let Some(receipt) = super::next_turn::replay_promotion(params, shared)
     {
         return receipt;
     }
@@ -1756,7 +1767,14 @@ fn dispatch_files(
     let browser = with_app(shared, |app| app.file_browser());
     let result = match method {
         "files.list" => browser.list(&optional_str(params, "directory")?.unwrap_or_default()),
-        "files.search" => browser.search(&optional_str(params, "query")?.unwrap_or_default()),
+        "files.search" => {
+            let query = match params.get("query") {
+                None | Some(Value::Null) => "",
+                Some(Value::String(query)) => query,
+                Some(_) => return Err(RpcError::bad_request("field 'query' must be a string")),
+            };
+            browser.search(query)
+        }
         "files.resolve" => {
             let paths = params
                 .get("paths")
@@ -2057,6 +2075,7 @@ fn project_mutation(method: &str) -> bool {
             | "skill.manage.remove"
             | "session.new"
             | "session.switch"
+            | "session.fork_worktree"
             | "session.rename"
             | "session.organize"
             | "session.delete"
@@ -2070,6 +2089,7 @@ fn project_mutation(method: &str) -> bool {
             | "queue.enqueue"
             | "queue.recall"
             | "queue.select"
+            | "queue.promote"
             | "run.cancel"
             | "model.overrides.set"
             | "turn.restore"

@@ -25,6 +25,8 @@ mod language_cli;
 mod schedule_cli;
 #[path = "cli/web.rs"]
 mod web_cli;
+#[path = "cli/worktree.rs"]
+mod worktree_cli;
 
 const NAME: &str = "clat";
 
@@ -89,6 +91,7 @@ where
         None => host_cli::run_default_tui(locale),
         Some("language") => language_cli::run(args, locale, preference),
         Some("web") => web_cli::run(args, locale),
+        Some("worktree") => worktree_cli::run(args, locale),
         Some("history") => history_cli::run(args, locale),
         Some("jobs") => jobs_cli::run(args, locale),
         Some("schedule") => schedule_cli::run(args, locale),

@@ -126,6 +126,34 @@ pub(super) fn advance_reviewed_through(reviewed_through: usize, start: usize, en
     }
 }
 
+pub(crate) fn wrap_dialog_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    if line.width() <= width {
+        return vec![line];
+    }
+    let mut result = Vec::new();
+    let mut row = Line::default().style(line.style);
+    let mut column = 0;
+    for span in line.spans {
+        for glyph in span.content.graphemes(true) {
+            if column > 0 && column + glyph.width() > width {
+                result.push(row);
+                row = Line::default().style(line.style);
+                column = 0;
+            }
+            if let Some(last) = row.spans.last_mut().filter(|s| s.style == span.style) {
+                last.content.to_mut().push_str(glyph);
+            } else {
+                row.spans.push(Span::styled(glyph.to_owned(), span.style));
+            }
+            column += glyph.width();
+        }
+    }
+    result.push(row);
+    result
+}
+
 pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
     if text.is_empty() {
         return vec![String::new()];
@@ -156,20 +184,13 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
 /// 分屏下会退化：94% 在 60 列下每侧仅 1 列、40 列下为 0，对话框
 /// 直接贴住左右墙。所有弹出窗共用这一下限，宽度不够时收缩对话框
 /// 并保持居中，而不是牺牲边距。
-pub(crate) const POPUP_H_MARGIN: u16 = 4;
+pub(crate) const POPUP_H_MARGIN: u16 = 2;
 
 /// 弹窗上下不贴屏幕上下沿的最少行数（与 `POPUP_H_MARGIN` 对称的垂直
 /// 边距；弹窗规范 2026-08-19：四边间距）。终端高度放不下时不硬挤
-/// 没——按旧钳制退化（见 `centered_rect`）。
+/// 没，小到无法同时显示正文和操作时才让出外边距。
 pub(crate) const POPUP_V_MARGIN: u16 = 2;
 thread_local! { pub(super) static COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-
-/// 垂直边距钳制生效所需的最低弹窗高度：更矮的终端保留旧行为。
-const MIN_POPUP_HEIGHT: u16 = 6;
-
-/// 钳制生效所需的最低对话框宽度：更窄的终端连"边距 + 可用宽度"
-/// 都放不下，保留百分比行为，不把对话框挤没。
-const MIN_POPUP_WIDTH: u16 = 16;
 
 /// 紧凑态水平内边距。标准态见 [`modal_h_pad`]。
 /// 手工换行必须扣除 `2 × modal_h_pad()`，与 `modal_block` 的 padding 同源。
@@ -216,6 +237,156 @@ pub(crate) fn modal_block(title: &str, risk: bool) -> Block<'static> {
         .padding(Padding::new(modal_h_pad(), modal_h_pad(), modal_v_pad(), 0))
 }
 
+/// Size limits for the different jobs a centered dialog can perform.
+#[derive(Clone, Copy)]
+pub(crate) enum DialogSize {
+    Small,
+    List,
+    Reference,
+    Detail,
+    Review,
+}
+
+impl DialogSize {
+    fn limits(self) -> (u16, u16) {
+        match self {
+            Self::Small => (52, 12),
+            Self::List => (80, 22),
+            Self::Reference => (80, 28),
+            Self::Detail => (96, 28),
+            Self::Review => (120, 36),
+        }
+    }
+
+    pub(crate) fn height_cap(self, area: Rect) -> u16 {
+        let margin = if COMPACT.get() { 1 } else { POPUP_V_MARGIN };
+        let budget = area.height.saturating_sub(2 * margin);
+        self.limits()
+            .1
+            .min(if budget >= 6 { budget } else { area.height })
+    }
+
+    pub(crate) fn width(self, area: Rect) -> u16 {
+        let budget = area.width.saturating_sub(2 * POPUP_H_MARGIN);
+        self.limits()
+            .0
+            .min(if budget >= 12 { budget } else { area.width })
+    }
+
+    pub(crate) fn inner_width(self, area: Rect) -> usize {
+        usize::from(self.width(area).saturating_sub(2 + 2 * modal_h_pad()))
+    }
+
+    pub(crate) fn rect(self, area: Rect, height: u16) -> Rect {
+        let width = self.width(area);
+        let height = height.min(self.height_cap(area));
+        Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        )
+    }
+
+    pub(crate) fn content_rect(self, area: Rect, lines: usize) -> Rect {
+        let lines = u16::try_from(lines).unwrap_or(u16::MAX);
+        self.rect(area, modal_outer_height(lines, self.height_cap(area)))
+    }
+
+    pub(crate) fn layout(
+        self,
+        area: Rect,
+        head: usize,
+        body: usize,
+        footer: usize,
+    ) -> DialogSections {
+        let separated = head
+            .saturating_add(usize::from(head > 0))
+            .saturating_add(body)
+            .saturating_add(footer)
+            .saturating_add(usize::from(footer > 0));
+        let outer = self.content_rect(area, separated);
+        dialog_sections(outer, head, body, footer)
+    }
+}
+
+pub(crate) fn dialog_sections(
+    outer: Rect,
+    head: usize,
+    body: usize,
+    footer: usize,
+) -> DialogSections {
+    split_dialog_sections(outer, popup_block("").inner(outer), head, body, footer)
+}
+
+pub(crate) fn composer_popup_block(title: &str) -> Block<'static> {
+    popup_block(title).padding(Padding::new(0, 0, modal_v_pad(), 0))
+}
+
+pub(crate) fn composer_popup_sections(outer: Rect, body: usize, footer: usize) -> DialogSections {
+    split_dialog_sections(
+        outer,
+        composer_popup_block("").inner(outer),
+        0,
+        body,
+        footer,
+    )
+}
+
+fn split_dialog_sections(
+    outer: Rect,
+    inner: Rect,
+    head: usize,
+    body: usize,
+    footer: usize,
+) -> DialogSections {
+    let min_body = u16::from(body > 0 && inner.height > 0);
+    let footer_height = u16::try_from(footer)
+        .unwrap_or(u16::MAX)
+        .min(inner.height.saturating_sub(min_body));
+    let head_height = u16::try_from(head)
+        .unwrap_or(u16::MAX)
+        .min(inner.height.saturating_sub(min_body + footer_height));
+    let free = inner.height - head_height - footer_height;
+    let gap_before = u16::from(head_height > 0 && free > min_body);
+    let gap_after = u16::from(footer_height > 0 && free - gap_before > min_body);
+    let part = |y, height| Rect::new(inner.x, y, inner.width, height);
+    DialogSections {
+        outer,
+        head: part(inner.y, head_height),
+        body: part(
+            inner.y + head_height + gap_before,
+            free - gap_before - gap_after,
+        ),
+        footer: part(inner.bottom() - footer_height, footer_height),
+    }
+}
+
+pub(crate) fn selected_window_start(selected: usize, count: usize, visible: usize) -> usize {
+    selected
+        .saturating_add(1)
+        .saturating_sub(visible)
+        .min(count.saturating_sub(visible))
+}
+
+pub(crate) struct DialogSections {
+    pub(crate) outer: Rect,
+    pub(crate) head: Rect,
+    pub(crate) body: Rect,
+    pub(crate) footer: Rect,
+}
+
+pub(crate) fn paint_dialog(frame: &mut Frame, rect: Rect, title: &str, warning: bool) {
+    clear_popup_with_guards(frame, rect);
+    let title = truncate_display_width(title, usize::from(rect.width.saturating_sub(8)));
+    frame.render_widget(modal_block(&title, warning), rect);
+}
+
+pub(crate) fn above_composer(composer: Rect, bounds: Rect, rows: u16) -> Rect {
+    let height = rows.min(composer.y.saturating_sub(bounds.y));
+    Rect::new(composer.x, composer.y - height, composer.width, height).intersection(bounds)
+}
+
 /// 弹窗清屏垫边（wide-glyph guard，CP-3 收窄 2026-09-02）：Clear 范围
 /// 左右各扩一列（钳制在终端区域内），上下不扩。跨在弹窗左边框起点上
 /// 的宽字符（CJK/emoji 占 2 列，起点格在 Clear 范围之外）会让 ratatui
@@ -246,144 +417,9 @@ pub(crate) fn clear_popup_with_guards(frame: &mut Frame, rect: Rect) {
     );
 }
 
-/// 弹窗在给定终端内的最大可用高度（垂直边距感知）：放得下边距时为
-/// `area.height - 2×POPUP_V_MARGIN`，终端过矮时退化为整屏高。这是
-/// 弹窗高度的唯一预算来源——`centered_rect` 的钳制与所有弹窗内容方
-/// 的分页/行数预算必须共用同一函数，否则预算与实际渲染高度错位
-/// （真实回归：权限弹窗分页按 `area.height - 2` 旧预算计算，而
-/// centered_rect 钳到 `area.height - 4`——End 翻到底时页底两行渲染
-/// 在框外，永远看不到最后两行）。
-pub(crate) fn popup_height_cap(area: Rect) -> u16 {
-    let bounded = area
-        .height
-        .saturating_sub(if COMPACT.get() { 2 } else { 2 * POPUP_V_MARGIN });
-    if bounded >= MIN_POPUP_HEIGHT {
-        bounded.min(area.height)
-    } else {
-        area.height
-    }
-}
-
-/// 弹窗水平切分的实际宽度（列）：与 [`centered_rect`] 同一 Layout 与
-/// `POPUP_H_MARGIN` 钳制，供"行数依赖内宽、而矩形高度又依赖行数"的
-/// 内容驱动弹窗先行取宽（一致性由
-/// `popup_width_matches_centered_rect` 锁定，不共代码路径是为了不动
-/// 既有渲染的百分比取整行为）。
-pub(crate) fn popup_width(percent_x: u16, area: Rect) -> u16 {
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(area);
-    let mut width = horizontal[1].width;
-    let bounded = area.width.saturating_sub(2 * POPUP_H_MARGIN);
-    if width > bounded && bounded >= MIN_POPUP_WIDTH {
-        width = bounded;
-    }
-    width
-}
-
-/// 内容驱动弹窗的内宽（列）：弹窗宽减边框 2 列与内边距
-/// 2×POPUP_TEXT_PADDING。内容折行宽度与实际渲染矩形必须同源，否则
-/// 预算行数与真实可放行数错位（权限弹窗分页曾因此翻不到底）。
-pub(crate) fn popup_inner_width(percent_x: u16, area: Rect) -> usize {
-    popup_width(percent_x, area).saturating_sub(2 + 2 * modal_h_pad()) as usize
-}
-
-/// 内容驱动弹窗高度：内容行数 + 边框 2 行 + 空行 1 行 + 脚注 1 行 +
-/// 顶部呼吸行，钳在 [`popup_height_cap`] 预算内。短内容得到小框，
-/// 长内容贴满预算后继续滚动。呼吸行只加在外框上，内文行数保持不变。
-pub(crate) fn content_dialog_height(content_lines: usize, area: Rect) -> u16 {
-    modal_outer_height(
-        (content_lines as u16).saturating_add(2),
-        popup_height_cap(area),
-    )
-}
-
 /// 内文行数换成外框高度：边框 2 行 + 顶部呼吸行，再钳到 `cap`。
 pub(crate) fn modal_outer_height(inner_lines: u16, cap: u16) -> u16 {
     inner_lines.saturating_add(2 + modal_v_pad()).min(cap)
-}
-
-/// 外框去掉边框和顶部呼吸行后，段落真正画得下的行数。
-pub(crate) fn modal_inner_rows(outer_height: u16) -> usize {
-    usize::from(outer_height.saturating_sub(2 + modal_v_pad()))
-}
-
-/// 再扣掉脚注前的空行和脚注本身。
-pub(crate) fn modal_body_rows(outer_height: u16) -> usize {
-    modal_inner_rows(outer_height).saturating_sub(2)
-}
-
-pub(crate) fn centered_rect(percent_x: u16, height: u16, area: Rect) -> Rect {
-    let height = height.min(popup_height_cap(area));
-    let top = area.height.saturating_sub(height) / 2;
-    let vertical = Rect::new(area.x, area.y + top, area.width, height.min(area.height));
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical);
-    let mut rect = horizontal[1];
-    let bounded = area.width.saturating_sub(2 * POPUP_H_MARGIN);
-    if rect.width > bounded && bounded >= MIN_POPUP_WIDTH {
-        rect.x = area.x + (area.width - bounded) / 2;
-        rect.width = bounded;
-    }
-    rect
-}
-
-/// 权限参数内容在给定终端区域内实际可用的列数。与
-/// `draw_permission_dialog` 共用同一矩形和边距计算，避免测试或
-/// 预览再次把百分比误当成固定列数。边框 2 列与弹窗内边距
-/// 2×POPUP_TEXT_PADDING 列必须先扣掉，预览行才不会贴框或右侧被裁。
-#[cfg(test)]
-pub(super) fn permission_argument_width(area: Rect) -> usize {
-    centered_rect(84, 1, area)
-        .width
-        .saturating_sub(2) // 边框
-        .saturating_sub(2 * modal_h_pad()) // 弹窗内边距
-        .saturating_sub(4) as usize // 参数缩进/留白
-}
-
-/// Shared content-driven popup with a multi-row bottom bar. `footer_lines`
-/// excludes the single separator blank; callers style their status/decision/
-/// navigation lines. Pagination must use `body.height`, never a second budget.
-pub(crate) struct ContentDialogLayout {
-    pub(crate) outer: Rect,
-    pub(crate) body: Rect,
-    pub(crate) footer: Rect,
-}
-
-pub(crate) fn content_dialog_layout(
-    percent_x: u16,
-    content_lines: usize,
-    footer_lines: usize,
-    area: Rect,
-) -> ContentDialogLayout {
-    let height = content_dialog_height(
-        content_lines.saturating_add(footer_lines.saturating_sub(1)),
-        area,
-    );
-    let outer = centered_rect(percent_x, height, area);
-    let inner = popup_block("").inner(outer);
-    let mut footer_height = footer_lines.saturating_add(1).min(inner.height as usize) as u16;
-    // 贴满高度预算时呼吸行会挤掉正文。至少留一行给可翻页内容。
-    if content_lines > 0 && inner.height > 0 && footer_height >= inner.height {
-        footer_height = inner.height - 1;
-    }
-    let visible = inner.height.saturating_sub(footer_height);
-    ContentDialogLayout {
-        outer,
-        body: Rect::new(inner.x, inner.y, inner.width, visible),
-        footer: Rect::new(inner.x, inner.y + visible, inner.width, footer_height),
-    }
 }
 
 pub(crate) fn selectable_line(spans: Vec<Span<'static>>, selected: bool) -> Line<'static> {
@@ -639,20 +675,23 @@ mod tests {
             Rect::new(0, 0, 40, 18),
             Rect::new(0, 0, 16, 6),
         ] {
-            let layout = content_dialog_layout(84, 200, 3, area);
+            let layout = DialogSize::Review.layout(area, 0, 200, 3);
             let inner = popup_block("").inner(layout.outer);
-            assert_eq!(layout.body.width as usize, popup_inner_width(84, area));
-            assert_eq!(layout.body.height + layout.footer.height, inner.height);
-            assert_eq!(layout.body.bottom(), layout.footer.y);
+            assert_eq!(
+                layout.body.width as usize,
+                DialogSize::Review.inner_width(area)
+            );
+            assert!(layout.body.height + layout.footer.height <= inner.height);
+            assert!(layout.body.bottom() <= layout.footer.y);
             assert_eq!(layout.footer.bottom(), inner.bottom());
-            assert!(layout.outer.height <= popup_height_cap(area));
+            assert!(layout.outer.height <= DialogSize::Review.height_cap(area));
         }
         let area = Rect::new(0, 0, 80, 24);
-        let short = content_dialog_layout(84, 4, 3, area);
+        let short = DialogSize::Review.layout(area, 0, 4, 3);
         assert_eq!(
             short.body.height, 4,
             "short content is not padded to full height"
         );
-        assert!(short.outer.height < popup_height_cap(area));
+        assert!(short.outer.height < DialogSize::Review.height_cap(area));
     }
 }

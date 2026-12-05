@@ -1,5 +1,5 @@
 use super::*;
-const TABS: [&str; 7] = [
+pub(super) const TABS: [&str; 7] = [
     "tui.workbench_rounds",
     "tui.workbench_queue",
     "tui.workbench_allowance",
@@ -9,7 +9,7 @@ const TABS: [&str; 7] = [
     "tui.rewind_title",
 ];
 impl View {
-    fn tab(self) -> usize {
+    pub(super) fn tab(self) -> usize {
         match self {
             Self::Rounds => 0,
             Self::Queue | Self::QueueDetail | Self::QueueDelete => 1,
@@ -22,14 +22,22 @@ impl View {
     }
 }
 impl Workbench {
-    fn tab_locked(&self) -> bool {
+    pub(super) fn tab_locked(&self) -> bool {
         matches!(self.view, View::QueueDelete)
             || (matches!(self.view, View::Operations) && self.operations.detail)
+    }
+
+    pub(super) fn tab_switching_allowed(&self) -> bool {
+        !self.tab_locked() && !(matches!(self.view, View::Rewind) && self.rewind.busy())
     }
 }
 impl App {
     pub(in crate::tui) fn select_workbench_tab(&mut self, index: usize) {
-        if self.workbench.as_ref().is_some_and(|w| w.tab_locked()) {
+        if self
+            .workbench
+            .as_ref()
+            .is_some_and(|w| !w.tab_switching_allowed())
+        {
             return;
         }
         if index >= 7 || (index > 0 && self.dsh.is_some()) {
@@ -38,9 +46,6 @@ impl App {
         if let Some(w) = self.workbench.as_ref()
             && matches!(w.view, View::Rewind)
         {
-            if w.rewind.busy() {
-                return;
-            }
             self.preserve_rewind_draft();
         }
         self.workbench = Some(Workbench::default());
@@ -70,7 +75,7 @@ impl App {
             return false;
         };
         let count = if self.dsh.is_some() { 1 } else { 7 };
-        if view.tab_locked() {
+        if count < 2 || !view.tab_switching_allowed() {
             return false;
         }
         let current = view.view.tab();

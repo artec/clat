@@ -5,7 +5,7 @@ use ratatui::style::Style;
 
 use crate::tui::theme;
 
-pub(super) const SUBCELL: u32 = 8;
+const SUBCELL: u32 = 8;
 const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 pub(super) fn thumb_subs(
@@ -28,6 +28,47 @@ pub(super) fn thumb_subs(
         (u64::from(offset.min(max_offset)) * u64::from(travel) / u64::from(max_offset)) as u32
     };
     Some((start, start + thumb))
+}
+
+pub(super) fn thumb_rows(
+    content: usize,
+    viewport: usize,
+    offset: usize,
+    track_rows: u16,
+) -> Option<std::ops::Range<u16>> {
+    if track_rows == 0 || content <= viewport {
+        return None;
+    }
+    let max_offset = content - viewport;
+    let length = ((viewport as u64 * u64::from(track_rows) / content as u64) as u16).max(1);
+    let travel = track_rows - length;
+    let start = (offset.min(max_offset) as u64 * u64::from(travel) / max_offset as u64) as u16;
+    Some(start..start + length)
+}
+
+pub(super) fn paint_transcript(
+    buffer: &mut Buffer,
+    area: Rect,
+    content: usize,
+    viewport: usize,
+    offset: usize,
+    following: bool,
+) {
+    let Some(rows) = thumb_rows(content, viewport, offset, area.height) else {
+        return;
+    };
+    let color = if following {
+        theme::style(theme::Role::ScrollThumb)
+    } else {
+        Style::default().fg(theme::current().gray)
+    };
+    // 终端可能把最右格的背景延伸到窗口留白。滑块只用等宽前景线条。
+    let glyph = super::glyphs::choose("┃", "|");
+    for row in rows {
+        if let Some(cell) = buffer.cell_mut((area.x, area.y + row)) {
+            cell.set_symbol(glyph).set_style(color);
+        }
+    }
 }
 
 pub(super) fn offset_for_track_row(

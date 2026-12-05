@@ -103,9 +103,11 @@ impl App {
                 project,
                 result,
             } => self.workbench_git_reply(&request, identity, session, &project, result),
+            UiEvent::Worktree(token, result) => self.on_worktree_reply(token, result),
             UiEvent::Appearance(mode) => {
                 theme::set_detected_mode(mode);
                 if self.theme_picker.is_none()
+                    && !self.settings_palette_preview()
                     && self.appearance.preference == theme::ThemePreference::Auto
                 {
                     self.preview_mode(self.appearance.resolve(self.appearance.preference));
@@ -124,7 +126,9 @@ impl App {
             UiEvent::Application(event) => self.handle_application_event(event),
             UiEvent::Native(event) => self.handle_native_event(event),
             UiEvent::UpdateNotice(version) => self.update_version = version,
-            UiEvent::FileSearchLoaded { seq, paths } => self.apply_file_search_results(seq, paths),
+            UiEvent::FileSearchLoaded { seq, result } => {
+                self.apply_file_search_results(seq, result)
+            }
             UiEvent::Followups {
                 epoch,
                 session,
@@ -211,7 +215,7 @@ impl App {
                         .arg("id", session_id)
                         .arg_message("state", state),
                 );
-                self.notify();
+                self.notify_completion();
             }
             // VP-1：custom 视觉探针判定——状态栏一行摘要（覆盖位已在
             // core 侧落盘，TUI 不触碰持久化）。
@@ -259,16 +263,20 @@ impl App {
     /// 全部吞掉——否则确权框后面还能滚动会话、往输入框粘贴内容，
     /// 甚至选区高亮会盖住对话框边框，看起来像边框被切掉。
     fn handle_terminal_event(&mut self, event: Event) {
-        // 焦点事件（B-1，DECSET 1004）：纯状态记录，先于一切门——确权
-        // 框/加载门后面焦点照样变化，铃铛判定需要如实的三态；不驱动
-        // 任何交互语义（无按键/鼠标语义可借道）。
-        match event {
-            Event::FocusGained => self.focused = Some(true),
-            Event::FocusLost => {
-                self.focused = Some(false);
-                self.layout.pointer = None;
+        if matches!(event, Event::FocusGained | Event::FocusLost) {
+            self.update_terminal_focus(matches!(event, Event::FocusGained));
+            return;
+        }
+        if self.shortcuts_help.is_some() {
+            match event {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    self.handle_shortcuts_help_key(key);
+                }
+                Event::Paste(text) => self.paste_shortcuts_help(&text),
+                Event::Mouse(mouse) => self.handle_shortcuts_help_mouse(mouse),
+                _ => {}
             }
-            _ => {}
+            return;
         }
         if self.trust_prompt {
             if let Event::Key(key) = event
@@ -306,9 +314,41 @@ impl App {
             }
             return;
         }
+        self.dispatch_terminal_input(event);
+    }
+
+    fn update_terminal_focus(&mut self, focused: bool) {
+        self.focused = Some(focused);
+        if let Some(reporter) = self.native.as_ref().and_then(|n| n.focus_reporter.as_ref()) {
+            reporter.set(focused);
+        }
+        if focused {
+            self.refresh_shared_settings();
+        } else {
+            self.layout.pointer = None;
+        }
+    }
+
+    fn dispatch_terminal_input(&mut self, event: Event) {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
+            Event::Mouse(mouse) if self.settings_mouse(mouse) => {}
+            Event::Mouse(mouse) if self.worktree_mouse(mouse) => {}
             Event::Mouse(mouse) if self.chrome_mouse(mouse) => {}
+            Event::Paste(text)
+                if self.settings.is_some()
+                    && self.pending_permission.is_none()
+                    && self.pending_ask_user.is_none() =>
+            {
+                self.paste_settings(&text);
+            }
+            Event::Paste(text)
+                if self.worktree_panel.is_some()
+                    && self.pending_permission.is_none()
+                    && self.pending_ask_user.is_none() =>
+            {
+                self.paste_worktree(&text);
+            }
             Event::Paste(_) if self.theme_picker.is_some() || self.layout.viewer.is_some() => {}
             Event::Paste(text) => self.handle_paste(&text),
             // 帮助弹窗模态期间吞掉鼠标：后面无可选内容，避免选区高亮
@@ -341,13 +381,16 @@ impl App {
             let at = now + Duration::from_millis(84);
             deadline = Some(deadline.map_or(at, |d| d.min(at)));
         }
-        if (self.phases.phase.is_some() || self.running)
+        if !self.appearance.reduce_motion
+            && (self.phases.phase.is_some() || self.running)
             && theme::level() != theme::ColorLevel::None
         {
             let frame = now + SPINNER_FRAME;
             deadline = Some(deadline.map_or(frame, |current| current.min(frame)));
         }
-        if self.conversation.live_clock_running() {
+        if self.conversation.live_clock_running()
+            || (self.appearance.reduce_motion && (self.running || self.phases.phase.is_some()))
+        {
             let clock = now + Duration::from_secs(1);
             deadline = Some(deadline.map_or(clock, |current| current.min(clock)));
         }
@@ -376,6 +419,10 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
+        self.finish_shortcut_help_intro();
+        if self.handle_shortcuts_help_key(key) {
+            return;
+        }
         if self.language_key(key) {
             return;
         }
@@ -386,6 +433,7 @@ impl App {
         // modal dialogs, then composer. Bracketed paste stays a separate event.
         if self.handle_global_key(key)
             || self.handle_trust_key(key)
+            || self.handle_worktree_key(key)
             || self.handle_copy_cut_key(key)
             || self.handle_modal_key(key)
         {
@@ -409,10 +457,12 @@ impl App {
         if self.handle_block_chrome_key(key) {
             return;
         }
-        if key.code == KeyCode::F(7) && self.toggle_round_at_viewport() {
+        if self.bindings.matches(keymap::Action::Round, key) && self.toggle_round_at_viewport() {
             return;
         }
-        if key.code == KeyCode::F(9) && self.toggle_compaction_at_viewport() {
+        if self.bindings.matches(keymap::Action::Compaction, key)
+            && self.toggle_compaction_at_viewport()
+        {
             return;
         }
         let opens = key.code == KeyCode::Char('/')
@@ -431,21 +481,17 @@ impl App {
     fn handle_global_key(&mut self, key: KeyEvent) -> bool {
         // Ctrl+O：工具卡三态循环（collapsed → expanded → hidden），任何
         // 时刻可用——纯呈现状态，不持久化（G5）。
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
+        if self.bindings.matches(keymap::Action::ToolCards, key) {
             self.card_visibility = self.card_visibility.next();
             self.flash_message(self.card_visibility.presentation());
             return true;
         }
         // Alt+O：原地展开/折叠视口内首个只读探索分组或单张工具卡（TUI-OC-06）。
-        if key.modifiers == KeyModifiers::ALT
-            && matches!(key.code, KeyCode::Char('o') | KeyCode::Char('O'))
-        {
+        if self.bindings.matches(keymap::Action::ToolAtViewport, key) {
             return self.toggle_tool_or_group_at_viewport();
         }
         // Ctrl+P：打开/关闭全局模糊 Command Palette（仅在无其他模态弹窗阻塞时打开，TUI-OC-09）。
-        if key.modifiers == KeyModifiers::CONTROL
-            && matches!(key.code, KeyCode::Char('p') | KeyCode::Char('P'))
-        {
+        if self.bindings.matches(keymap::Action::Palette, key) {
             if self.command_palette_active() {
                 self.p1.command_palette = None;
                 return true;
@@ -458,9 +504,7 @@ impl App {
         }
         // Ctrl+R：Think 披露行全局展开/折叠。与 Ctrl+O 同为纯呈现
         // 状态；本地与 dsh 共用 ConversationModel，行为天然一致。
-        if key.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(key.code, KeyCode::Char('r') | KeyCode::Char('R'))
-        {
+        if self.bindings.matches(keymap::Action::Reasoning, key) {
             let expanded = self.conversation.toggle_reasoning();
             self.flash_status(if expanded {
                 UiMessage::new("tui.reasoning_open")
@@ -502,6 +546,21 @@ impl App {
         // Enter/y（信任并持久化）与 Esc/n（直接退出 CLAT）。
         // 信任成功后才初始化项目资源（会话/历史/MCP），失败保持阻断。
         if self.trust_prompt {
+            self.trust_scroll = match key.code {
+                KeyCode::Up => self.trust_scroll.saturating_sub(1),
+                KeyCode::Down => self
+                    .trust_scroll
+                    .saturating_add(1)
+                    .min(self.trust_scroll_max),
+                KeyCode::PageUp => self.trust_scroll.saturating_sub(5),
+                KeyCode::PageDown => self
+                    .trust_scroll
+                    .saturating_add(5)
+                    .min(self.trust_scroll_max),
+                KeyCode::Home => 0,
+                KeyCode::End => self.trust_scroll_max,
+                _ => self.trust_scroll,
+            };
             let trust = matches!(
                 key.code,
                 KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y')
@@ -596,6 +655,9 @@ impl App {
     }
 
     fn handle_composer_key(&mut self, key: KeyEvent) {
+        if self.handle_running_enter(key) {
+            return;
+        }
         if self.handle_next_turn_key(key) {
             return;
         }
@@ -635,9 +697,7 @@ impl App {
             return;
         }
         // Alt+E：挂起 TUI 外呼 $EDITOR 编辑草稿（TUI-OC-08）。
-        if key.modifiers == KeyModifiers::ALT
-            && matches!(key.code, KeyCode::Char('e') | KeyCode::Char('E'))
-        {
+        if self.bindings.matches(keymap::Action::Editor, key) {
             self.request_external_editor();
             return;
         }
@@ -769,13 +829,24 @@ impl App {
         else {
             return false;
         };
+        let promoted = self.application.as_mut().is_some_and(|app| {
+            message
+                .message
+                .client_message_id
+                .as_deref()
+                .is_some_and(|id| app.release_recalled_promotion(id))
+        });
 
         // core 召回成功 ⇒ pending 区必含对应回显
         //（入队与回显同路径）；区侧同步弹出最后一条。
         // 回填按发送顺序排列、换行分隔（多次召回时
         // 先发的想法靠前——见 prepend_recalled_line）。
         self.conversation.recall_pending_steering();
-        let draft = self.pending_native_steering.pop_back();
+        let draft = if promoted {
+            None
+        } else {
+            self.pending_native_steering.pop_back()
+        };
         if let Some(draft) = draft.filter(|draft| !draft.shares.is_empty()) {
             self.input.prepend_recalled_line(&draft.prompt);
             self.share_drafts.restore(draft.share_owner, draft.shares);
@@ -1028,8 +1099,7 @@ impl App {
     /// Enter 选中，c 直接进输入，光标在自定义行时直接键入也进输入，Esc 拒绝。
     /// 输入模式由 `InputBuffer` 支撑（光标移动、词级编辑、撤销重做、粘贴）。
     fn handle_ask_dialog_key(&mut self, key: KeyEvent) {
-        if key.modifiers == KeyModifiers::CONTROL
-            && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F'))
+        if self.bindings.matches(keymap::Action::QuestionLayout, key)
             && let Some(pending) = self.pending_ask_user.as_mut()
         {
             pending.fullscreen = !pending.fullscreen;
@@ -1100,17 +1170,17 @@ impl App {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
-        if let (Some(picker), Some(area)) = (self.session_picker.as_mut(), self.editor_area) {
+        if let (Some(picker), Some(area)) = (self.session_picker.as_mut(), self.picker_rows_area) {
             let action = picker.handle_mouse(mouse, area);
             self.apply_resume_action(action);
             return;
         }
-        if let (Some(picker), Some(area)) = (self.picker.as_mut(), self.editor_area) {
+        if let (Some(picker), Some(area)) = (self.picker.as_mut(), self.picker_rows_area) {
             let action = picker.handle_mouse(mouse, area);
             self.apply_picker_action(action);
             return;
         }
-        if let (Some(editor), Some(area)) = (&mut self.editor, self.editor_area) {
+        if let (Some(editor), Some(area)) = (&mut self.editor, self.picker_rows_area) {
             let action = editor.handle_mouse(mouse, area);
             self.apply_editor_action(action);
             return;
@@ -1134,13 +1204,13 @@ impl App {
                 if self.scroll_permission_dock_wheel(mouse.column, mouse.row, -1) {
                     return;
                 }
-                self.scroll_up(WHEEL_SCROLL_ROWS);
+                self.scroll_up(self.appearance.wheel_rows);
             }
             MouseEventKind::ScrollDown => {
                 if self.scroll_permission_dock_wheel(mouse.column, mouse.row, 1) {
                     return;
                 }
-                self.scroll_down(WHEEL_SCROLL_ROWS);
+                self.scroll_down(self.appearance.wheel_rows);
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 // 在会话/输入框内按下：开始拖拽选区；点在其他位置清空。

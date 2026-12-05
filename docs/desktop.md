@@ -458,6 +458,16 @@ reported by `host.describe`; it refreshes when entering the page.
 
 ## Desktop updates
 
+Automatic update checks are shared with `/settings` in the local TUI.
+Desktop **Settings → Appearance** also shares message timestamps and the
+default process display for completed turns. Desktop reads the shared values
+when it starts, returns to the foreground, or opens Settings. Until either
+client saves a process display, Desktop keeps its existing choice.
+
+If Desktop and the attached TUI share a Host, task completion sounds are
+silent whenever either client is in the foreground. When only the TUI has
+focus, Desktop can still show a silent banner if enabled.
+
 The app checks on startup and every 24 hours; automatic checking can be disabled.
 A page indicator announces available updates. Checking never downloads or installs
 without a user action. The panel exposes download progress, install and cancellation.

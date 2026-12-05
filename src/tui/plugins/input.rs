@@ -1,5 +1,99 @@
 use super::*;
 
+const INSTALLED_ACTIONS: &[(&str, &str)] = &[
+    ("e", "web.enable"),
+    ("u", "web.update"),
+    ("c", "web.configure"),
+    ("b", "tui.shortcuts_plugin_rollback"),
+    ("d", "web.disable"),
+    ("x", "web.uninstall"),
+];
+
+impl App {
+    pub(in crate::tui) fn plugin_shortcut_hints(&self) -> Vec<crate::tui::shortcuts_bar::Hint> {
+        use crate::tui::shortcuts_bar::{hint, hints};
+        let Some(dialog) = &self.plugins.dialog else {
+            return Vec::new();
+        };
+        if dialog.pending {
+            return hints(&[("Esc", "tui.shortcuts_close")]);
+        }
+        if dialog.searching {
+            return hints(&[
+                ("Enter", "tui.shortcuts_keep_filter"),
+                ("Esc", "tui.shortcuts_close"),
+            ]);
+        }
+        match dialog.view {
+            View::BuiltinLeave => hints(&[
+                ("k", "tui.shortcuts_keep"),
+                ("d", "tui.shortcuts_discard"),
+                ("Esc", "tui.shortcuts_back"),
+            ]),
+            View::Config => hints(&[
+                ("Enter", "tui.shortcuts_back"),
+                ("Shift+Enter", "tui.key_newline"),
+                ("Esc", "tui.shortcuts_discard"),
+            ]),
+            View::Remove => hints(&[("y", "tui.shortcuts_remove"), ("Esc", "tui.shortcuts_back")]),
+            View::Review => {
+                let mut items = hints(&[("Esc", "tui.shortcuts_back")]);
+                if dialog.can_commit() {
+                    items.insert(0, hint("Enter", "tui.shortcuts_execute"));
+                }
+                if dialog.total > dialog.page {
+                    items.insert(0, hint("PgUp/PgDn", "tui.shortcuts_page"));
+                }
+                if dialog.total > 0 && dialog.reviewed >= dialog.total {
+                    items.push(hint("Space", "tui.shortcuts_allow"));
+                }
+                items
+            }
+            _ => dialog.browse_shortcut_hints(),
+        }
+    }
+
+    pub(in crate::tui) fn plugin_reference_hints(&self) -> Vec<crate::tui::shortcuts_bar::Hint> {
+        crate::tui::shortcuts_bar::hints(INSTALLED_ACTIONS)
+    }
+}
+
+impl PluginDialog {
+    fn browse_shortcut_hints(&self) -> Vec<crate::tui::shortcuts_bar::Hint> {
+        use crate::tui::shortcuts_bar::{hint, hints};
+        let mut items = hints(&[
+            ("Tab", "tui.shortcuts_tab"),
+            ("/", "tui.shortcuts_query"),
+            ("Esc", "tui.shortcuts_close"),
+            ("r", "tui.shortcuts_refresh"),
+        ]);
+        let rows = self.rows();
+        if rows.len() > 1 {
+            items.insert(0, hint("↑/↓", "tui.shortcuts_select"));
+        }
+        if rows.get(self.selected).is_some() {
+            match self.view {
+                View::Market => items.insert(0, hint("Enter", "tui.shortcuts_review")),
+                View::Installed => items.extend(hints(INSTALLED_ACTIONS)),
+                _ => {}
+            }
+        }
+        if self.view == View::Builtins && self.builtin.available && self.builtin.base.is_some() {
+            if !self.builtin.review {
+                items.push(hint("p", "extension.config_preview"));
+                if self.builtin.preview.is_some() {
+                    items.insert(0, hint("s", "extension.config_save"));
+                }
+            }
+            if self.builtin.dirty() {
+                items.push(hint("d", "extension.config_discard"));
+            }
+            items.push(hint("a", "extension.config_recheck"));
+        }
+        items
+    }
+}
+
 impl App {
     pub(in crate::tui) fn plugin_key(&mut self, key: KeyEvent) -> bool {
         let Some(dialog) = self.plugins.dialog.as_mut() else {

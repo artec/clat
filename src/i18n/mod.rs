@@ -2,6 +2,8 @@
 mod preferences;
 mod text;
 mod tool_action;
+mod ui_settings;
+pub use ui_settings::{ProcessView, SharedUiEdit, SharedUiSettings};
 pub use tool_action::{tool_action, tool_effect};
 pub(crate) mod views;
 pub use text::PresentedText;

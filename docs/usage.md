@@ -121,9 +121,14 @@ untrusted directory shows a full-screen trust prompt. Before you approve it,
 CLAT does not create a session, read project files, start MCP servers, or call a
 model.
 
-After trust is accepted, run `/model`, choose a built-in preset or Custom, and
-enter the provider credential. The setting is reused by `clat exec` and
-`clat serve` for the same local installation. In the model picker and title
+After trust is accepted, an empty conversation without a configured model
+points to `/model`. Enter the command, choose a built-in preset or Custom, and
+enter a provider credential if required. The welcome screen centers the CLAT
+logo and shows the setup guidance next to the composer. With a model configured,
+a short reminder near the composer lists `/resume`, `/model`, and `F1` as
+space permits.
+The model setting is reused by `clat exec` and `clat serve` for the same local
+installation. In the model picker and title
 bar, `⧉` means **accepts images**; the `✓` immediately before an entry's
 name marks the currently configured item.
 
@@ -238,8 +243,9 @@ contain no spinner control codes. This command updates the CLI executable;
 Desktop retains its independent updater. The TUI uses the same automatic-check
 preference, schedule and signed release index as Desktop. When the index
 announces a newer stable version, the TUI shows it at the right of its title bar
-and displays a `Ctrl+U` upgrade hint on the top-left border of the idle composer.
-Pressing `Ctrl+U` while idle cleanly exits the TUI, restores the terminal, and
+when space allows. When the composer is idle and has no draft or attachments,
+the shortcuts row gives `Ctrl+U` Upgrade first priority. Pressing it in that
+state cleanly exits the TUI, restores the terminal, and
 runs the signed `clat upgrade` flow in the same process before returning to the
 shell.
 
@@ -283,8 +289,8 @@ the conversation becomes interactive.
 The TUI materializes the newest 50 messages first for both local sessions and
 `clat dsh`. When you scroll to within roughly one screen of the loaded top, it
 loads one earlier message-aligned page and keeps the current reading line in
-place. A slim line above the transcript shows when earlier messages remain or
-are being loaded.
+place. A centered ▲ in the blank row under the title shows when earlier
+messages remain or are being loaded; click it to jump to the loaded top.
 
 User messages show their local time for today and an approximate age for older
 messages. Messages without a reliable timestamp have no time label.
@@ -294,9 +300,9 @@ The main screen has three surfaces:
 - **Top bar** — one quiet row: branch, working directory, and the CLAT host
   mark. A blank row separates it from the transcript.
 - **Conversation** — durable user and assistant messages, tool activity, and a
-  sub-cell scrollbar at the terminal's right edge, outside the transcript.
+  scrollbar at the terminal's right edge, outside the transcript.
   Drag the bar, or the column just to its left, to scroll. When enabled, the
-  turn timeline adds clickable dots to the same track. Streaming responses
+  turn timeline adds clickable ticks to the same track. Streaming responses
   use an animated marker. `Alt+↑` / `Alt+↓` (or `Alt+j` / `Alt+k`) focuses a
   block; while one is focused, `j` / `k` move to the next or previous block.
   The focused block shows `[⧉]` and `[↗]`, and a hovered button is highlighted.
@@ -311,13 +317,114 @@ The main screen has three surfaces:
   mode appear on the lower right border.
 - **Shortcuts** — a short, context-sensitive key list. Status notices,
   including run results, occupy this space for five seconds. The right side
-  shows wallet, cache, and numeric context usage as available.
+  shows wallet, cache, and numeric context usage as available. The row fits up
+  to five actions. After the first-visit hint, **F1** uses a spare slot when
+  space allows.
+
+### TUI settings
+
+Open **Settings** with `/settings` or from the command palette. Use `/` to
+filter by setting or group, **Space** to save a switch, and **Enter** to
+choose and confirm a value. Browsing theme choices previews them. **Esc**
+cancels the edit. Press **d** to see the current value, default and scope
+before confirming a reset. **F1** opens shortcuts for the settings dialog.
+
+Automatic update checks, message timestamps, and the default process display
+for completed turns are shared with Desktop on the same machine. Changes apply
+in the editing client after saving. The other client reads them when it returns
+to the foreground or opens Settings. Existing clients keep their process
+display until either client explicitly saves that setting. New installations
+show summaries of completed turns. A manually opened or folded turn keeps its
+selection.
+
+Terminal appearance, wheel scroll lines, reduced motion, and completion
+sounds are local to the TUI. Reduced motion uses static indicators and retains
+elapsed time. The completion sound switch applies to finished turns and
+background commands. Approval and question alerts keep their existing
+behavior. When Desktop and attached TUI share a Host, having either client in
+the foreground silences the Host's completion sounds.
+
+### Git worktrees
+
+Use `/worktree`, the command palette, or **W** in the **F6 → Git** tab to
+list linked Git worktrees and switch to another project in the same terminal.
+Use **Alt+N** to create one. The default branch is `clat/<name>` and the default
+destination is a sibling directory named `<repo>-worktrees/<name>`. Choose a
+base ref, existing branch, or destination in the form. Creation starts clean.
+Enable **Alt+C** to carry staged, unstaged, and non-ignored untracked changes from
+the current HEAD. Review the affected paths before confirming. **Alt+F**
+forks the current native conversation at its last completed turn.
+The new conversation has its own history, attachments, and project permissions.
+Host mode keeps other projects running during switches. Standalone mode
+waits for the current project's active work to finish before switching.
+
+Use **Alt+D** to remove an idle, unlocked worktree created by CLAT. Move or save
+local files first, including ignored files. Removal keeps the Git branch and the
+CLAT conversations. Select the removed entry and press **Enter** to restore the
+directory and reopen its last conversation. If the branch advanced, choose its
+current tip or enter a new branch name for the saved commit. If the original
+branch is gone or checked out elsewhere, enter a new branch name.
+
+```sh
+clat worktree list
+clat worktree create feature --base main --open
+clat worktree create experiment --carry
+clat worktree create follow-up --fork SESSION_ID --open
+clat worktree open feature
+clat worktree remove feature
+clat worktree restore feature
+clat worktree restore feature --at-removed-head --branch recovered
+```
+
+Targets can be exact paths, branch names, or unambiguous directory names.
+Use `--json` for machine-readable output and `--yes` to confirm a filesystem
+change without a prompt. Interactive restore opens the recovered project.
+Use `--accept-branch-tip` to select the moved branch tip explicitly.
+Opening an untrusted destination requires separate project trust. Supply
+`--operation-id UUID` to retry a write with the same operation and options
+after a lost response.
 
 ### Keyboard
 
+Press **F1** to open the shortcuts for the focused TUI surface. Press **Tab** in
+help to switch between the current surface and the full reference. Type a key,
+an action, or a surface name to filter. The dialog fits the results and scrolls
+the list when it is longer than the available space. Press **Esc** or click the
+close button to return to your draft or previous selection. An approval or
+question that arrives while help is open waits until you close it.
+
+Centered TUI dialogs size to their contents, with more room for forms and
+expanded review. In a narrow terminal, text details can wrap and long lists
+or documents scroll inside the dialog. The command and file suggestions stay
+above the composer and keep the highlighted candidate visible.
+The first time the conversation footer introduces **F1**, it stays visible
+until the next key press. CLAT remembers the introduction across launches.
+
+The TUI reads custom bindings from the `keybindings` object in
+`~/.clat/ui/terminal.json` at startup. For example, to use F10 for conversation
+search, add this field to the existing JSON object:
+
+```json
+{ "keybindings": { "conversation.find": ["F10"] } }
+```
+
+The list replaces the default keys for that action. Use an empty list to
+unbind it or remove the entry to restore its defaults. The first key in the
+list is used in the bottom bar. The help lists all effective keys. Invalid
+overrides activate the default bindings and display a diagnostic.
+
+The configurable actions include `conversation.find`, `palette.toggle`,
+`workbench.toggle`, `composer.editor`, `composer.suggest`, `queue.add`,
+`queue.recall`, `conversation.round`, `conversation.followups`,
+`conversation.compaction`, `conversation.tool_cards`,
+`conversation.tool_at_viewport`, and `conversation.reasoning`. Use a
+replacement function key from F10 through F24, or keep any of the action's
+default keys.
+
 | Key | Action |
 |---|---|
-| `Enter` | submit; during a run, queue steering for the next model boundary |
+| `Enter` | submit when idle. During a CLAT run, queue text for the next turn, or send the oldest queued message as steering when the input is empty. With DSH, submit steering directly during a run |
+| `Ctrl+Enter` | send the current draft as steering during a run on terminals that report this chord |
 | `Ctrl+Q` | explicitly queue text for the next ordinary turn while a CLAT run is active |
 | `Alt+Q` | recall the newest next-turn item into the composer, preserving existing text |
 | `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | insert a line break |
@@ -428,7 +535,10 @@ Hold `Shift` while dragging if you want the terminal's own selection
 behavior instead of CLAT's mouse handling.
 
 Typing `/` opens commands and a separate Skills section from the current host's
-read-only catalog. Narrow the name or description, use ↑/↓, and select with
+read-only catalog. The selected entry has a leading arrow and a full-width
+highlight. Each entry uses one row, with arguments beside the command and the
+description aligned to the right. Long text is shortened with an ellipsis.
+Narrow the name or description, use ↑/↓, and select with
 Tab/Enter. Tab always fills editable input; Enter fills an incomplete choice
 without executing it. If the input already exactly matches the selected
 available command or its alias (for example `/quit` or `/exit`), Enter submits
@@ -437,6 +547,13 @@ editing to submit, or Esc to dismiss. A trailing space
 also dismisses discovery, so `/help ` followed by Enter directly runs `/help`.
 Skill rows show their source and `requires-execution` constraint; unavailable
 rows explain why. Pasted paths and input-history recall do not open discovery.
+
+In the CLAT TUI, type `@` to browse files in the current project. Type a few
+characters immediately after it, such as `@README`, to narrow the list. Use
+↑/↓ and then Tab or Enter to insert the relative path into the draft. Press
+Enter after adding your question to send the message. A complete project-relative
+path can also be typed directly, such as `@src/main.rs`.
+
 In `clat dsh`, `/` stays ordinary input and does not open a candidate panel:
 structured discovery is not exposed by that host. Use `/help` for the existing
 DSH-mode command list, or type a complete command and press Enter.
@@ -522,15 +639,17 @@ The tab and window title follow the session through OSC 0. iTerm2 uses that
 icon title as the session name, which is the tab label above the status
 subtitle. While a turn is in a phase, the title leads with the same spinner
 and phase label as the status line, in the interface language, for example
-`⠋ - Thinking… - <session>`. Compaction uses the same spinner with its own
+`⠋ Thinking… - <session>`. Compaction uses the same spinner with its own
 label. With nothing in flight, the title is the session title, or the project
 folder name when the session has none. The title is cleared when the TUI exits.
 
 The composer shows the session title and model or mode badges in its border.
 During a turn, click the stop control above the composer to invoke Esc. Scroll
-up in a long conversation to pin its current question. Block buttons stay
-below that pinned row, so they do not take its clicks. Click the pinned
-question or a timeline dot on the scrollbar to jump to the start of a turn.
+up in a long conversation to pin its current question as a three-row block.
+When the view is not at the latest row, a centered ▼ in the gap above the
+composer marks content below; click it to jump to the tail. Block buttons stay
+below that pinned block, so they do not take its clicks. Click the pinned
+question or a timeline tick on the scrollbar to jump to the start of a turn.
 Ctrl+P includes actions for themes, compact layout and the timeline.
 
 Long drafts beyond 14 visible lines scroll inside the composer viewport while
@@ -2140,7 +2259,10 @@ carry a 5-hour rolling/periodic window (currently GLM Coding Plan, Kimi Coding P
 OpenCode Go, MiniMax M Plan and VA Coding Plan — MiniMax since 2026-12-04 through the
 official `GET /v1/token_plan/remains` quota endpoint, with one target per cn/io entry,
 and VA the same day through the Volcengine control-plane `GetCodingPlanUsage` after the
-owner approved collecting account Access Keys in **Settings → Authorizations**; DeepSeek
+owner approved collecting account Access Keys in **Settings → Authorizations**; since
+2026-12-05 the VA card's Agent Plan entry joins as a second activation target
+(`va:agent`), its AFP quota read by the control-plane `GetAFPUsage` with the same
+Volcengine Access Key; DeepSeek
 is balance-based, while Qwen Token Plan and Hy Token Plan are monthly plans; future
 5-hour vendors with a quota endpoint appear automatically).
 
@@ -3279,9 +3401,15 @@ than in this terminal. Plain `clat` opens this
 attached mode by default — it discovers or starts the background host before
 showing the TUI — while `clat standalone` keeps the traditional in-process TUI.
 
-During a live foreground turn, the transcript shows elapsed time and keeps the
-process visible. After the run has actually settled, F7 can expand or collapse
-that turn; steering messages, failure details and the final reply remain visible.
+During a live foreground turn, elapsed time stays on the status row above the
+composer and the process stays visible. After the run has actually settled,
+that duration follows the turn's closing status. Folded work is one line of its
+own, with a blank line above and below: a `+` and the counts of what was
+folded, such as thoughts, commands, shell and reads. Click that line, or press
+F7, to open it; the mark becomes `-` and the work shows underneath. Steering
+messages, failure details and the final reply stay visible either way. A
+steering message that lands inside the turn has no question band; its mark is
+`↳` rather than the prompt arrow.
 A disconnected run is not treated as completed. F6 lists loaded replay turns
 and turns observed in the current terminal session. Use Tab, Shift+Tab or
 click a tab to switch Workbench sections. The DSH connection exposes Rounds.

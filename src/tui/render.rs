@@ -94,32 +94,43 @@ fn split_at_display_col(row: &str, target_col: usize) -> (String, Option<String>
 }
 
 impl App {
-    /// Resolve presentation inputs before measuring or wrapping text.
-    pub(super) fn render_version(&self) -> &'static str {
-        #[cfg(test)]
-        if let Some(version) = self.fixture.version {
-            return version;
-        }
-        env!("CARGO_PKG_VERSION")
-    }
-
     pub(super) fn scroll_up(&mut self, amount: usize) {
-        self.conversation_scroll_from_bottom =
-            self.conversation_scroll_from_bottom.saturating_add(amount);
+        self.conversation_scroll_from_bottom = self
+            .conversation_scroll_from_bottom
+            .saturating_add(amount)
+            .min(self.max_conversation_scroll());
         self.maybe_load_older_conversation();
     }
 
     pub(super) fn scroll_down(&mut self, amount: usize) {
-        self.conversation_scroll_from_bottom =
-            self.conversation_scroll_from_bottom.saturating_sub(amount);
+        self.conversation_scroll_from_bottom = self
+            .conversation_scroll_from_bottom
+            .min(self.max_conversation_scroll())
+            .saturating_sub(amount);
     }
 
-    pub(super) fn conversation_indicator_rows(&self) -> usize {
-        usize::from(self.conversation_history_windowed || self.conversation_history_loading)
+    pub(super) fn jump_to_latest(&mut self) {
+        self.conversation_scroll_from_bottom = 0;
+    }
+
+    /// Land on the loaded top. That position is inside the page-load window,
+    /// so one click both reveals the edge and requests the previous page.
+    pub(super) fn jump_to_earlier(&mut self) {
+        self.conversation_scroll_from_bottom = self.max_conversation_scroll();
+        self.maybe_load_older_conversation();
+    }
+
+    fn max_conversation_scroll(&self) -> usize {
+        self.conversation_rows
+            .saturating_sub(self.conversation_visible_rows())
+    }
+
+    fn earlier_history_pending(&self) -> bool {
+        self.conversation_has_more || self.conversation_history_loading
     }
 
     pub(super) fn conversation_visible_rows(&self) -> usize {
-        (self.conversation_area.height as usize).saturating_sub(self.conversation_indicator_rows())
+        self.conversation_area.height as usize
     }
 
     /// Trigger a single older-page load once the reading position is within
@@ -341,8 +352,8 @@ impl App {
         let compact = super::layout_v2::effective_compact(self.appearance.compact, area.height);
         let hpad = if compact { 1 } else { 2 };
         let inset = area.inner(Margin::new(hpad, 0));
-        let composer_rows = if self.inline_dock_active() {
-            self.inline_dock_rows(area)
+        let composer_rows = if self.inline_dock_active() && self.shortcuts_help.is_none() {
+            self.inline_dock_rows(inset)
         } else {
             self.composer_rows(inset)
         };
@@ -367,18 +378,44 @@ impl App {
         popup::COMPACT.set(frame_compact);
         let _restore_compact = RestoreCompact(self.appearance.compact);
         self.prepare_frame(frame);
+        if self.language_picker.is_some() || self.trust_prompt {
+            self.draw_startup_dialog(frame, area);
+        } else {
+            self.paint_main(frame, area);
+        }
+        if self.shortcuts_help.is_some() {
+            super::draw_pipeline::reset_cursor();
+            self.draw_shortcuts_help(frame, area);
+        }
+    }
+
+    fn draw_startup_dialog(&mut self, frame: &mut Frame, area: Rect) {
+        let footer = self.screen_layout(area).shortcuts.intersection(area);
+        let dialog_area = Rect::new(
+            area.x,
+            area.y,
+            area.width,
+            if footer.height > 0 {
+                footer.y.saturating_sub(area.y)
+            } else {
+                area.height
+            },
+        );
         if self.language_picker.is_some() {
-            self.draw_language(frame, area);
+            self.draw_language(frame, dialog_area);
             self.layout.draw_close(frame);
-            return;
-        }
-        // 未确权：不渲染主界面，清屏后只画确权对话框。
-        if self.trust_prompt {
+        } else {
             frame.render_widget(Clear, area);
-            render_trust_dialog(frame, area, self.project.root(), self.locale);
-            return;
+            self.trust_scroll_max = render_trust_dialog(
+                frame,
+                dialog_area,
+                self.project.root(),
+                self.locale,
+                self.trust_scroll,
+            );
+            self.trust_scroll = self.trust_scroll.min(self.trust_scroll_max);
         }
-        self.paint_main(frame, area);
+        frame.render_widget(self.shortcut_line(usize::from(footer.width)), footer);
     }
 
     fn paint_main(&mut self, frame: &mut Frame, area: Rect) {
@@ -389,23 +426,36 @@ impl App {
         self.conversation.set_stream_marker(streaming);
         self.expire_status();
         let screen = self.screen_layout(area);
-        let dock_active = self.inline_dock_active();
+        let dock_active = self.inline_dock_active() && self.shortcuts_help.is_none();
         self.conversation_area = screen.scrollback;
         self.prepare_transcript_layout();
+        self.sync_transcript_preferences();
         self.assign_dock_or_input(screen, dock_active);
-        self.sync_find_anchor();
+        if self.shortcuts_help.is_none() {
+            self.sync_find_anchor();
+        }
         self.draw_header(frame, screen.top);
+        self.draw_earlier_cue(frame, screen.top);
         self.draw_conversation(frame, self.conversation_area);
+        self.draw_later_cue(frame, screen.gap);
         self.draw_turn_status(frame, screen.turn, tick);
         if !dock_active {
-            self.sync_input_scroll(self.input_area);
+            if self.shortcuts_help.is_none() {
+                self.sync_input_scroll(self.input_area);
+            }
             self.draw_input(frame, self.input_area);
+        }
+        if self.shortcuts_help.is_some() {
+            return;
+        }
+        if !dock_active {
             self.draw_command_picker(frame);
             self.draw_file_picker(frame);
         }
         self.draw_conversation_find(frame);
-        self.draw_status_bar(frame, screen.shortcuts, tick);
         self.draw_modal_layer(frame, area);
+        // Dialog painting updates the current review window before its keys are advertised.
+        self.draw_status_bar(frame, screen.shortcuts, tick);
         if !self.discovery_modal_open() && self.workbench.is_none() {
             self.paint_block_viewer(frame, area);
         }
@@ -436,6 +486,9 @@ impl App {
             );
         }
         self.layout.close.set(Rect::default());
+        self.layout.earlier.set(Rect::default());
+        self.layout.later.set(Rect::default());
+        self.picker_rows_area = None;
         self.layout.tabs.clear();
         self.layout.hover_rows.borrow_mut().clear();
         if let Some(picker) = self.session_picker.as_mut() {
@@ -481,11 +534,25 @@ impl App {
             .saturating_sub(10)
             .max(6)
             .min(((area.height as usize) * 45 / 100).max(14));
-        if self.inline_permission_dock() {
-            max_budget
-        } else {
-            max_budget.min(12)
+        let inner = usize::from(popup_block("").inner(area).width).max(1);
+        if let Some(pending) = self
+            .pending_permission
+            .as_ref()
+            .filter(|_| self.inline_permission_dock())
+        {
+            let width = inner.saturating_sub(2).max(1);
+            let (arguments, _, escalation, reject) =
+                permission_review_content(pending, width, self.locale);
+            let headers = permission_dock_headers(&pending.request, self.locale).len();
+            let chrome = permission_chrome_rows(false, arguments.len(), width, self.locale);
+            return (headers + chrome + arguments.len() + escalation + reject).min(max_budget);
         }
+        let Some(pending) = self.pending_ask_user.as_ref() else {
+            return 1;
+        };
+        let (body, _) = build_ask_body_lines(pending, inner, self.locale);
+        let footer = wrap_keeping_phrases(ask_controls(pending, self.locale), inner);
+        (body.len() + footer.len() + 3 + usize::from(modal_v_pad())).min(max_budget.min(12))
     }
 
     pub(super) fn composer_rail_rows(&self) -> usize {
@@ -535,35 +602,21 @@ impl App {
         self.dim_modal_background(frame);
 
         if let Some(picker) = &self.session_picker {
-            let height = (picker.display_row_count() as u16 + 4).min(popup_height_cap(area));
-            let picker_area = centered_rect(84, height.max(6), area);
-            self.layout.modal(picker_area);
-            self.editor_area = Some(picker_area);
-            picker.draw(frame, picker_area, &self.layout);
+            let layout = picker.dialog_layout(area);
+            self.layout.modal(layout.outer);
+            self.picker_rows_area = Some(layout.body);
+            picker.draw(frame, layout.outer, &self.layout);
         } else if let Some(picker) = &self.picker {
-            // 高度=内容精确高度（行 + 空行 + 说明/图例 + 双边框）：不设
-            // max 兜底——此前 max(8) 把小列表（单模型二级/短档案列表）
-            // 人为撑高，钉底的说明行与内容之间出现多余空行、各级弹框
-            // 观感不一（2026-08-22 用户反馈）。超高列表由 draw 内部的
-            // 钉底布局裁剪内容行，说明行永不丢失。
-            let height = (picker.row_count() as u16 + 4).min(popup_height_cap(area));
-            // 84%：与其余弹窗统一（弹窗规范 2026-08-19）。94% 在宽终端
-            // 上每边仅留 3%，视觉上与贴墙无异（用户实测报告撞墙）。
-            let picker_area = centered_rect(84, height, area);
-            self.layout.modal(picker_area);
-            self.editor_area = Some(picker_area);
-            picker.draw(frame, picker_area);
+            let layout = DialogSize::List.layout(area, 0, picker.row_count().max(1), 1);
+            self.layout.modal(layout.outer);
+            self.picker_rows_area = Some(layout.body);
+            picker.draw(frame, layout.outer);
         } else if let Some(editor) = &self.editor {
-            // 同上：内容精确高度（编辑器收起时也有 7 行，无需 min 兜底）。
-            let height = (editor.row_count() as u16 + 4).min(popup_height_cap(area));
-            // 84%：同上——选择器与编辑器是仅有的两个 94% 弹窗，统一后
-            // 全部弹窗同宽族、同最小边距（POPUP_H_MARGIN 钳制兜底）。
-            let editor_area = centered_rect(84, height, area);
-            self.layout.modal(editor_area);
-            self.editor_area = Some(editor_area);
-            editor.draw(frame, editor_area);
+            let rect = editor.dialog_rect(area);
+            self.layout.modal(editor.edit_rect(area).unwrap_or(rect));
+            self.picker_rows_area = Some(editor.body_rect(rect));
+            editor.draw(frame, rect);
         } else {
-            self.editor_area = None;
             // 运行中也显示光标：输入框此时是 steering 编辑器；加载中
             // 输入被禁用，不显示光标（不暗示可输入）。
             if self.input_area.width > 2
@@ -589,6 +642,8 @@ impl App {
         }
 
         self.draw_workbench(frame, area);
+        self.draw_worktree_panel(frame, area);
+        self.draw_settings(frame, area);
         self.draw_runtime_dialogs(frame, area);
     }
 
@@ -613,6 +668,10 @@ impl App {
             || self.workbench.is_some()
             || self.theme_picker.is_some()
             || self.command_palette_active()
+            || self.worktree_panel.is_some()
+            || (self.settings.is_some()
+                && self.pending_permission.is_none()
+                && self.pending_ask_user.is_none())
         {
             frame.render_widget(
                 Block::default().style(Style::default().add_modifier(Modifier::DIM)),
@@ -627,8 +686,8 @@ impl App {
         if self.command_palette_active() {
             self.draw_command_palette(frame, area);
         }
-        if let Some(picker) = &self.permission_picker {
-            let current = self.current_permission_mode();
+        let current = self.current_permission_mode();
+        if let Some(picker) = &mut self.permission_picker {
             self.layout.modal(picker.draw(frame, area, current));
         }
         if self.rename_dialog.is_some() {
@@ -647,7 +706,9 @@ impl App {
     }
 
     pub(super) fn discovery_modal_open(&self) -> bool {
-        self.theme_picker.is_some()
+        self.worktree_panel.is_some()
+            || self.settings.is_some()
+            || self.theme_picker.is_some()
             || self.pending_permission.is_some()
             || self.pending_ask_user.is_some()
             || self.session_picker.is_some()
@@ -680,147 +741,46 @@ impl App {
         }
     }
 
-    /// /help 帮助弹窗（2026-08-19）：黄框 + 压暗 + 四边边距（弹窗规范
-    /// 同其余弹窗）；内容按内宽折行，超出可视高度滚动（↑/↓/PgUp/PgDn），
-    /// 脚注常驻提示键位与是否还有下文。滚动位与翻页步长在绘制期
-    /// 记录，供按键钳制。
-    ///
-    /// 高度内容驱动（2026-08-19 第三轮反馈）：行数 + 边框 + 脚注，钳在
-    /// 高度预算内——短内容得到小框、上下留出真实边距；只有内容超长
-    /// 时才贴满预算（旧实现恒取满额高度，内容再少也是整屏框）。
     pub(super) fn draw_help_dialog(&mut self, frame: &mut Frame) {
-        let area = frame.area();
-        let inner_width = popup_inner_width(84, area);
-        let commands = self.discovery.help_commands.clone();
-        let lines = help_dialog_lines(inner_width, &commands, self.locale, self.dsh.is_some());
-        let dialog = centered_rect(84, content_dialog_height(lines.len(), area), area);
-        // 可视行数：内框（去边框）减空行与脚注各一行。
-        let visible = modal_body_rows(dialog.height);
-        let max_scroll = lines.len().saturating_sub(visible);
-        self.info_scroll_max = max_scroll;
-        self.info_page = visible.max(1);
-        let offset = self
-            .info_dialog
-            .as_ref()
-            .map(|dialog| dialog.offset)
-            .unwrap_or(0)
-            .min(max_scroll);
-        let mut body: Vec<Line<'static>> = lines.into_iter().skip(offset).take(visible).collect();
-        let footer = if max_scroll > 0 {
-            if offset < max_scroll {
-                self.locale
-                    .text("tui.pgup_pgdn_scroll_more_below_esc_close")
-            } else {
-                self.locale.text("tui.pgup_pgdn_scroll_end_esc_close")
-            }
-        } else {
-            self.locale.text("tui.esc_close")
-        };
-        // 空行钉在脚注上方（2026-08-21 统一：与其余弹窗的内容/脚注节奏
-        // 一致），不占滚动内容窗口。
-        body.push(Line::from(""));
-        body.push(Line::from(Span::styled(
-            footer.trim(),
-            theme::style(theme::Role::Faint),
-        )));
-        self.layout.modal(dialog);
-        clear_popup_with_guards(frame, dialog);
-        frame.render_widget(Paragraph::new(body).block(popup_block("/help")), dialog);
+        let lines = help_dialog_lines(
+            DialogSize::Detail.inner_width(frame.area()),
+            &self.discovery.help_commands,
+            self.locale,
+            self.dsh.is_some(),
+            &self.bindings,
+        );
+        self.draw_readonly_dialog(frame, "/help", lines, false);
     }
 
-    /// /mcp 状态弹窗：连接概览 + 每服务器一行（名称 · 传输 · 协议 ·
-    /// 版本 · 工具数）+ 失败条目（含 stderr 尾部，按内宽折行——它们是
-    /// 用户来排查的正文）。骨架与 /help 相同：内容驱动高度、超预算滚
-    /// 动、脚注键位（多一个 `r` 刷新）。数据是打开/刷新时缓存的
-    /// `McpStatusDto`，弹窗自身不触碰会话与注册表。
     pub(super) fn draw_mcp_dialog(&mut self, frame: &mut Frame) {
-        let area = frame.area();
-        let inner_width = popup_inner_width(84, area);
         let view = self.mcp_view.clone().unwrap_or_default();
-        let lines = mcp_dialog_lines(&view, inner_width, self.locale);
-        let dialog = centered_rect(84, content_dialog_height(lines.len(), area), area);
-        let visible = modal_body_rows(dialog.height);
-        let max_scroll = lines.len().saturating_sub(visible);
-        self.info_scroll_max = max_scroll;
-        self.info_page = visible.max(1);
-        let offset = self
-            .info_dialog
-            .as_ref()
-            .map(|dialog| dialog.offset)
-            .unwrap_or(0)
-            .min(max_scroll);
-        let mut body: Vec<Line<'static>> = lines.into_iter().skip(offset).take(visible).collect();
-        let footer = if max_scroll > 0 {
-            if offset < max_scroll {
-                self.locale
-                    .text("tui.pgup_pgdn_scroll_more_below_r_refresh_esc_close")
-            } else {
-                self.locale
-                    .text("tui.pgup_pgdn_scroll_end_r_refresh_esc_close")
-            }
-        } else {
-            self.locale.text("tui.r_refresh_esc_close")
-        };
-        // 空行钉在脚注上方（2026-08-21 统一，同 /help）。
-        body.push(Line::from(""));
-        body.push(Line::from(Span::styled(
-            footer.trim(),
-            theme::style(theme::Role::Faint),
-        )));
-        self.layout.modal(dialog);
-        clear_popup_with_guards(frame, dialog);
-        frame.render_widget(Paragraph::new(body).block(popup_block("/mcp")), dialog);
+        let lines = mcp_dialog_lines(
+            &view,
+            DialogSize::Detail.inner_width(frame.area()),
+            self.locale,
+        );
+        self.draw_readonly_dialog(frame, "/mcp", lines, true);
     }
 
     pub(super) fn draw_context_dialog(&mut self, frame: &mut Frame) {
-        let area = frame.area();
-        let inner_width = popup_inner_width(84, area);
-        let Some(view) = self.context_view.as_ref() else {
+        let Some(view) = &self.context_view else {
             return;
         };
-        let lines = context_dialog_lines(view, inner_width, self.locale);
-        let dialog = centered_rect(84, content_dialog_height(lines.len(), area), area);
-        let visible = modal_body_rows(dialog.height);
-        let max_scroll = lines.len().saturating_sub(visible);
-        self.info_scroll_max = max_scroll;
-        self.info_page = visible.max(1);
-        let offset = self
-            .info_dialog
-            .as_ref()
-            .map(|dialog| dialog.offset)
-            .unwrap_or(0)
-            .min(max_scroll);
-        let mut body: Vec<Line<'static>> = lines.into_iter().skip(offset).take(visible).collect();
-        let footer = if max_scroll > 0 {
-            if offset < max_scroll {
-                self.locale
-                    .text("tui.pgup_pgdn_scroll_more_below_esc_close")
-            } else {
-                self.locale.text("tui.pgup_pgdn_scroll_end_esc_close")
-            }
-        } else {
-            self.locale.text("tui.esc_close")
-        };
-        body.push(Line::from(""));
-        body.push(Line::from(Span::styled(
-            footer.trim(),
-            theme::style(theme::Role::Faint),
-        )));
-        self.layout.modal(dialog);
-        clear_popup_with_guards(frame, dialog);
-        frame.render_widget(Paragraph::new(body).block(popup_block("/context")), dialog);
+        let width = DialogSize::Detail.inner_width(frame.area());
+        let lines = context_dialog_lines(view, width, self.locale);
+        self.draw_readonly_dialog(frame, "/context", lines, false);
     }
 
     /// /skill 列表弹窗（SC-2）：每技能一行（名称 · 来源层 · 约束 — 描述）
     /// + 发现诊断节。一次性快照（无 `r` 刷新），骨架同 /help 与 /context。
     pub(super) fn draw_skills_dialog(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        let inner_width = popup_inner_width(84, area);
+        let inner_width = DialogSize::Detail.inner_width(area);
         let Some(view) = self.skills_view.as_ref() else {
             return;
         };
         let lines = skills_dialog_lines(view, inner_width, self.locale);
-        self.draw_readonly_dialog(frame, "/skill", lines);
+        self.draw_readonly_dialog(frame, "/skill", lines, false);
     }
 
     pub(super) fn draw_content_dialog(&mut self, frame: &mut Frame) {
@@ -831,45 +791,19 @@ impl App {
             self.draw_notice_dialog(frame);
             return;
         }
-        let lines = view.lines(popup_inner_width(84, frame.area()), self.locale);
-        self.draw_readonly_dialog(frame, view.title(), lines);
+        let lines = view.lines(DialogSize::Detail.inner_width(frame.area()), self.locale);
+        self.draw_readonly_dialog(frame, view.title(), lines, self.native_info_refreshable());
     }
 
     fn draw_notice_dialog(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        let width = popup_inner_width(84, area);
-        let dialog = centered_rect(84, content_dialog_height(usize::MAX, area), area);
-        let visible = modal_body_rows(dialog.height).max(1);
-        let requested = self
-            .info_dialog
-            .as_ref()
-            .map(|item| item.offset)
-            .unwrap_or(0);
-        let page = super::notices::page(width, requested, visible);
-        self.info_scroll_max = page.total.saturating_sub(visible);
-        self.info_page = visible;
-        if let Some(item) = self.info_dialog.as_mut() {
-            item.offset = page.offset;
-        }
-        let mut body: Vec<Line<'static>> = page.lines.into_iter().map(Line::from).collect();
-        let footer = if self.info_scroll_max > 0 {
-            if page.offset < self.info_scroll_max {
-                self.locale
-                    .text("tui.pgup_pgdn_scroll_more_below_esc_close")
-            } else {
-                self.locale.text("tui.pgup_pgdn_scroll_end_esc_close")
-            }
-        } else {
-            self.locale.text("tui.esc_close")
-        };
-        body.push(Line::from(""));
-        body.push(Line::from(Span::styled(
-            footer.trim().to_owned(),
-            theme::style(theme::Role::Faint),
-        )));
-        self.layout.modal(dialog);
-        clear_popup_with_guards(frame, dialog);
-        frame.render_widget(Paragraph::new(body).block(popup_block("/licenses")), dialog);
+        let width = DialogSize::Detail.inner_width(area);
+        let total = super::notices::page(width, 0, 1).total;
+        let layout = DialogSize::Detail.layout(area, 0, total, 1);
+        let (offset, visible) = self.info_viewport(total, layout.body);
+        let page = super::notices::page(width, offset, visible);
+        let lines = page.lines.into_iter().map(Line::from).collect();
+        self.paint_readonly_dialog(frame, "/licenses", layout, lines, offset, false);
     }
 
     fn draw_info_dialog(&mut self, frame: &mut Frame) {
@@ -891,45 +825,61 @@ impl App {
     fn draw_readonly_dialog(
         &mut self,
         frame: &mut Frame,
-        title: &'static str,
+        title: &str,
         lines: Vec<Line<'static>>,
+        refresh: bool,
     ) {
-        let area = frame.area();
-        let dialog = centered_rect(84, content_dialog_height(lines.len(), area), area);
-        let visible = modal_body_rows(dialog.height);
-        let max_scroll = lines.len().saturating_sub(visible);
-        self.info_scroll_max = max_scroll;
+        let size = DialogSize::Detail;
+        let width = size.inner_width(frame.area());
+        let lines: Vec<_> = lines
+            .into_iter()
+            .flat_map(|line| wrap_dialog_line(line, width))
+            .collect();
+        let layout = size.layout(frame.area(), 0, lines.len(), 1);
+        let (offset, visible) = self.info_viewport(lines.len(), layout.body);
+        let lines = lines.into_iter().skip(offset).take(visible).collect();
+        self.paint_readonly_dialog(frame, title, layout, lines, offset, refresh);
+    }
+
+    fn info_viewport(&mut self, len: usize, body: Rect) -> (usize, usize) {
+        let visible = usize::from(body.height);
         self.info_page = visible.max(1);
-        let offset = self
-            .info_dialog
-            .as_ref()
-            .map(|dialog| dialog.offset)
-            .unwrap_or(0)
-            .min(max_scroll);
-        let mut body: Vec<Line<'static>> = lines.into_iter().skip(offset).take(visible).collect();
-        let footer = if max_scroll > 0 {
-            if offset < max_scroll {
-                self.locale
-                    .text("tui.pgup_pgdn_scroll_more_below_esc_close")
-            } else {
-                self.locale.text("tui.pgup_pgdn_scroll_end_esc_close")
-            }
-        } else {
-            self.locale.text("tui.esc_close")
+        self.info_scroll_max = len.saturating_sub(self.info_page);
+        let offset = self.info_dialog.as_mut().map_or(0, |dialog| {
+            dialog.offset = dialog.offset.min(self.info_scroll_max);
+            dialog.offset
+        });
+        (offset, visible)
+    }
+
+    fn paint_readonly_dialog(
+        &self,
+        frame: &mut Frame,
+        title: &str,
+        layout: DialogSections,
+        lines: Vec<Line<'static>>,
+        offset: usize,
+        refresh: bool,
+    ) {
+        let key = match (
+            self.info_scroll_max > 0,
+            offset < self.info_scroll_max,
+            refresh,
+        ) {
+            (true, true, true) => "tui.pgup_pgdn_scroll_more_below_r_refresh_esc_close",
+            (true, false, true) => "tui.pgup_pgdn_scroll_end_r_refresh_esc_close",
+            (true, true, false) => "tui.pgup_pgdn_scroll_more_below_esc_close",
+            (true, false, false) => "tui.pgup_pgdn_scroll_end_esc_close",
+            (false, _, true) => "tui.r_refresh_esc_close",
+            (false, _, false) => "tui.esc_close",
         };
-        let footer = if self.native_info_refreshable() {
-            format!("{} · r refresh", footer.trim())
-        } else {
-            footer.trim().to_owned()
-        };
-        body.push(Line::from(""));
-        body.push(Line::from(Span::styled(
-            footer,
-            theme::style(theme::Role::Faint),
-        )));
-        self.layout.modal(dialog);
-        clear_popup_with_guards(frame, dialog);
-        frame.render_widget(Paragraph::new(body).block(popup_block(title)), dialog);
+        self.layout.modal(layout.outer);
+        paint_dialog(frame, layout.outer, title, false);
+        frame.render_widget(Paragraph::new(lines), layout.body);
+        frame.render_widget(
+            popup::shortcut_footer(self.locale.text(key).trim()),
+            layout.footer,
+        );
     }
 
     /// ask-user 对话框：问题原文 + 选项列表（视口自动跟随当前高亮项）+ 钉底脚注。
@@ -950,61 +900,53 @@ impl App {
         };
         let area = frame.area();
         let docked = !pending.fullscreen && dock_area.width > 0 && dock_area.height > 0;
-        let dialog = if docked {
-            dock_area
-        } else if pending.fullscreen {
-            centered_rect(84, popup_height_cap(area), area)
+        let size = if pending.fullscreen {
+            DialogSize::Review
         } else {
-            centered_rect(
-                72,
-                12_u16
-                    .saturating_add(modal_v_pad())
-                    .min(popup_height_cap(area)),
-                area,
-            )
+            DialogSize::Small
         };
-        let inner_width = dialog.width.saturating_sub(2 + 2 * modal_h_pad()) as usize;
-        let visible = modal_inner_rows(dialog.height);
+        let inner_width = if docked {
+            usize::from(popup_block("").inner(dock_area).width)
+        } else {
+            size.inner_width(area)
+        };
         let (body_lines, focus_range) = build_ask_body_lines(pending, inner_width, locale);
         pending.selected_line = focus_range.map(|(start, _)| start);
-        let body_visible = visible.saturating_sub(2).max(1);
+        let footer = wrap_keeping_phrases(ask_controls(pending, locale), inner_width.max(1));
+        let layout = if docked {
+            dialog_sections(dock_area, 0, body_lines.len(), footer.len())
+        } else {
+            size.layout(area, 0, body_lines.len(), footer.len())
+        };
+        let body_visible = usize::from(layout.body.height);
         let max_scroll = body_lines.len().saturating_sub(body_visible);
         pending.max_scroll = max_scroll;
-        pending.page_size = body_visible;
+        pending.page_size = body_visible.max(1);
         if pending.follow_selection
             && let Some((sel_start, sel_end)) = focus_range
         {
             pending.scroll = keep_range_in_view(pending.scroll, body_visible, sel_start, sel_end);
         }
         pending.scroll = pending.scroll.min(max_scroll);
-        let mut spans: Vec<Line<'static>> = body_lines
+        let spans: Vec<_> = body_lines
             .into_iter()
             .skip(pending.scroll)
             .take(body_visible)
             .collect();
-        let footer = if pending.custom.is_some() {
-            locale.text("tui.enter_send_esc_back_decline")
-        } else {
-            locale.text("tui.select_enter_confirm_c_custom_esc_decline")
-        };
-        if visible >= 2 {
-            spans.push(Line::from(""));
-            spans.push(Line::from(Span::styled(
-                footer,
-                theme::style(theme::Role::Faint),
-            )));
-        }
+        self.layout.modal(layout.outer);
+        let title = locale.text("tui.question");
         if docked {
-            self.layout.modal(dialog);
-            frame.render_widget(Clear, dialog);
+            frame.render_widget(Clear, layout.outer);
+            frame.render_widget(popup_block(title), layout.outer);
         } else {
-            self.layout.modal(dialog);
-            clear_popup_with_guards(frame, dialog);
+            paint_dialog(frame, layout.outer, title, false);
         }
-        frame.render_widget(
-            Paragraph::new(spans).block(popup_block(locale.text("tui.question"))),
-            dialog,
-        );
+        frame.render_widget(Paragraph::new(spans), layout.body);
+        let footer: Vec<_> = footer
+            .iter()
+            .map(|line| popup::shortcut_footer(line))
+            .collect();
+        frame.render_widget(Paragraph::new(footer), layout.footer);
     }
 
     pub(super) fn draw_permission_dialog(&mut self, frame: &mut Frame) {
@@ -1057,7 +999,7 @@ impl App {
             dock_area
         } else {
             let height = modal_outer_height(lines.len() as u16, max_dialog_height);
-            centered_rect(84, height.max(10), area)
+            DialogSize::Review.rect(area, height)
         };
         self.layout.modal(dialog);
         if !docked {
@@ -1081,39 +1023,33 @@ impl App {
             return;
         };
         let area = frame.area();
-        let inner_width = popup_inner_width(72, area);
-        let mut lines: Vec<Line<'static>> = dialog
-            .buffer
-            .visual_rows(inner_width)
+        let width = DialogSize::Small.inner_width(area).max(1);
+        let rows = dialog.buffer.visual_rows(width);
+        let footer = wrap_keeping_phrases(self.locale.text("tui.enter_rename_esc_cancel"), width);
+        let layout = DialogSize::Small.layout(area, 0, rows.len(), footer.len());
+        let visible = usize::from(layout.body.height);
+        let (row, column) = dialog.buffer.cursor_position(width);
+        let offset = selected_window_start(row, rows.len(), visible);
+        self.layout.modal(layout.outer);
+        paint_dialog(frame, layout.outer, "/rename", false);
+        let lines: Vec<_> = rows
             .into_iter()
+            .skip(offset)
+            .take(visible)
             .map(Line::from)
             .collect();
-        lines.push(Line::from(""));
-        // 脚注键位说明用 Faint 灰——与 /help /mcp /perm 弹窗统一
-        //（2026-08-19 用户反馈：Bold 亮白与其他弹窗脚注不一致）。
-        lines.push(Line::from(Span::styled(
-            self.locale.text("tui.enter_rename_esc_cancel"),
-            theme::style(theme::Role::Faint),
-        )));
-        let height = modal_outer_height(lines.len() as u16, popup_height_cap(area));
-        // 高度 = 内容精确高度（输入行 + 空行 + 脚注 + 双边框）——旧的
-        // `.max(6)` 最小高在单行输入时多出一行空行（2026-08-23 负责人
-        // 报 bug）；多行输入随行数自然长高。
-        let dialog_area = centered_rect(72, height, area);
-        self.layout.modal(dialog_area);
-        clear_popup_with_guards(frame, dialog_area);
-        frame.render_widget(
-            Paragraph::new(lines).block(popup_block("/rename")),
-            dialog_area,
-        );
-        // popup_block：边框 1 列 + 水平 padding 1 列。
-        let (row, column) = dialog.buffer.cursor_position(inner_width);
-        let visible_rows = modal_inner_rows(dialog_area.height);
-        let row = row.min(visible_rows.saturating_sub(1));
-        let cursor_x = dialog_area.x + 1 + modal_h_pad() + column as u16;
-        let cursor_y = dialog_area.y + 1 + modal_v_pad() + row as u16;
-        frame.set_cursor_position((cursor_x, cursor_y));
-        super::draw_pipeline::note_cursor(cursor_x, cursor_y);
+        frame.render_widget(Paragraph::new(lines), layout.body);
+        let footer: Vec<_> = footer
+            .iter()
+            .map(|line| popup::shortcut_footer(line))
+            .collect();
+        frame.render_widget(Paragraph::new(footer), layout.footer);
+        if !layout.body.is_empty() {
+            let x = layout.body.x + (column as u16).min(layout.body.width - 1);
+            let y = layout.body.y + ((row - offset) as u16).min(layout.body.height - 1);
+            frame.set_cursor_position((x, y));
+            super::draw_pipeline::note_cursor(x, y);
+        }
     }
 
     pub(super) fn draw_header(&self, frame: &mut Frame, area: Rect) {
@@ -1192,32 +1128,19 @@ impl App {
     }
 
     fn draw_conversation_body(&mut self, frame: &mut Frame, area: Rect) {
-        let inner = area;
-        let indicator_rows = self.conversation_indicator_rows() as u16;
-        let content_area = Rect {
-            x: inner.x,
-            y: inner.y.saturating_add(indicator_rows),
-            width: inner.width,
-            height: inner.height.saturating_sub(indicator_rows),
-        };
+        let content_area = area;
         // 空会话：LOGO 欢迎页接管会话区（启动 / `/new` / `/clear` 后的
         // 起步画面）。0 行内容与画面一致——无滚动、无选区映射。
         if self.conversation.is_empty() {
             self.conversation_start = 0;
             self.conversation_rows = 0;
+            self.conversation_scroll_from_bottom = 0;
             self.layout.block_hits.clear();
             self.layout.scroll_track = None;
             self.layout.copy_button = None;
             self.layout.enlarge_button = None;
             self.layout.body = content_area;
-            self.draw_history_indicator(frame, inner);
-            draw_welcome(
-                frame,
-                content_area,
-                self.render_version(),
-                self.locale,
-                self.welcome_time(),
-            );
+            self.draw_welcome(frame, content_area);
             self.draw_dsh_banner(frame, area);
             return;
         }
@@ -1225,7 +1148,8 @@ impl App {
         let total = self.conversation_total_lines(inner_width);
         let visible = content_area.height as usize;
         let max_start = total.saturating_sub(visible);
-        let start = max_start.saturating_sub(self.conversation_scroll_from_bottom.min(max_start));
+        self.conversation_scroll_from_bottom = self.conversation_scroll_from_bottom.min(max_start);
+        let start = max_start - self.conversation_scroll_from_bottom;
         // 记录视口信息，供鼠标事件把屏幕坐标映射回内容行。
         self.conversation_start = start;
         self.conversation_rows = total;
@@ -1235,7 +1159,6 @@ impl App {
                 .visible_lines(start, visible, inner_width, self.card_visibility);
         self.decorate_transcript(start, &mut visible_lines);
         self.layout.body = content_area;
-        self.draw_history_indicator(frame, inner);
         let spans = self
             .conversation
             .block_spans(inner_width, self.card_visibility);
@@ -1335,7 +1258,7 @@ impl App {
             visible,
         });
         let max_start = total.saturating_sub(visible);
-        super::subcell_scrollbar::paint(
+        super::subcell_scrollbar::paint_transcript(
             frame.buffer_mut(),
             area,
             total,
@@ -1445,21 +1368,35 @@ impl App {
             }
         }
     }
-    fn draw_history_indicator(&self, frame: &mut Frame, inner: Rect) {
-        if self.conversation_indicator_rows() == 0 || inner.height == 0 {
+    /// The blank row under the title. It is not part of the transcript, so the
+    /// pinned question can sit on the first content row.
+    fn draw_earlier_cue(&self, frame: &mut Frame, header: Rect) {
+        if header.height < 2 || !self.earlier_history_pending() {
             return;
         }
-        let text = if self.conversation_history_loading {
-            self.locale.text("tui.loading_earlier_messages")
-        } else if self.conversation_has_more {
-            self.locale.text("tui.scroll_up_for_earlier_messages")
-        } else {
-            self.locale.text("tui.start_of_conversation")
+        let row = Rect {
+            y: header.y + 1,
+            height: 1,
+            ..header
         };
-        frame.render_widget(
-            Paragraph::new(Span::styled(text, theme::style(theme::Role::Faint))),
-            Rect { height: 1, ..inner },
-        );
+        self.layout.earlier.set(paint_scroll_cue(
+            frame,
+            row,
+            glyphs::scroll_up_arrow(),
+            &self.layout,
+        ));
+    }
+
+    fn draw_later_cue(&self, frame: &mut Frame, gap: Rect) {
+        if self.conversation_scroll_from_bottom == 0 || self.conversation.is_empty() {
+            return;
+        }
+        self.layout.later.set(paint_scroll_cue(
+            frame,
+            gap,
+            glyphs::scroll_down_arrow(),
+            &self.layout,
+        ));
     }
 
     /// dsh 断线/重连中/流错误通知条（§2.2）：会话区顶部第一内行，
@@ -1490,8 +1427,7 @@ impl App {
     }
 
     fn input_block(&self) -> Block<'static> {
-        let title =
-            self.append_upgrade_title_hint(self.suggestion_input_title(self.input_notice()));
+        let title = self.suggestion_input_title(self.input_notice());
         let mut block = Block::default().borders(Borders::ALL);
         if !title.spans.is_empty() {
             block = block.title_top(title);
@@ -1516,13 +1452,6 @@ impl App {
             self.locale.text("tui.conversation_read_only_legacy_update")
         } else if local.is_some_and(|app| app.session_is_read_only()) {
             self.locale.text("tui.conversation_read_only_v4_new")
-        } else if self.running {
-            if self.dsh.is_some() {
-                self.locale.text("tui.running_enter_steers_esc_cancels")
-            } else {
-                self.locale
-                    .text("tui.running_enter_steers_esc_recalls_queued_then_cancels")
-            }
         } else {
             ""
         }
@@ -1719,7 +1648,7 @@ impl App {
         rail
     }
 
-    fn draw_status_bar(&self, frame: &mut Frame, area: Rect, _tick: u64) {
+    fn draw_status_bar(&mut self, frame: &mut Frame, area: Rect, _tick: u64) {
         let segments = if self.dsh.is_some() {
             self.dsh_status_segments()
         } else if self.native.is_some() {
@@ -1733,10 +1662,11 @@ impl App {
                 self.locale,
             )
         };
-        let budget = area.width.saturating_sub(MIN_STATUS_LEFT + 2) as usize;
+        let left = self.status_left(area.width as usize);
+        let budget = usize::from(area.width).saturating_sub(left.width() + 2);
         let suffix = self.context_suffix(&segments, budget);
         if suffix.spans.is_empty() {
-            frame.render_widget(Paragraph::new(self.status_left(area.width as usize)), area);
+            frame.render_widget(Paragraph::new(left), area);
             return;
         }
         let suffix_width = suffix.width() as u16;
@@ -1745,42 +1675,26 @@ impl App {
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(status_width), Constraint::Min(0)])
             .split(area);
-        frame.render_widget(
-            Paragraph::new(self.status_left(status_width as usize)).wrap(Wrap { trim: false }),
-            columns[0],
-        );
+        frame.render_widget(Paragraph::new(left), columns[0]);
         frame.render_widget(Paragraph::new(suffix).right_aligned(), columns[1]);
     }
 
-    fn status_left(&self, width: usize) -> Line<'static> {
-        if self.loading.is_some()
-            || (self.status_until.is_some() && self.status != self.default_status)
+    fn status_left(&mut self, width: usize) -> Line<'static> {
+        if self.pending_permission.is_none()
+            && self.pending_ask_user.is_none()
+            && (self.loading.is_some()
+                || (self.status_until.is_some() && self.status != self.default_status))
         {
-            let mut line = Line::from(self.status.clone());
-            if let Some(summary) = self.next_turn_summary() {
-                line.spans.push(Span::raw(format!(" · {summary}")));
-            }
-            return line;
+            return Line::from(self.status.clone());
         }
-        if let Some(summary) = self.next_turn_summary() {
-            return Line::from(summary);
-        }
-        let locale = self.locale;
-        let context = self.shortcut_context();
-        super::shortcuts_bar::shortcuts_line(
-            context,
-            context == super::shortcuts_bar::ShortcutContext::Composer
-                && self.show_suggestion_shortcut(),
-            move |key| super::shortcuts_bar::localized_label(locale, key),
-            width,
-        )
+        self.shortcut_line(width)
     }
 
-    fn shortcut_context(&self) -> super::shortcuts_bar::ShortcutContext {
-        if self.running {
-            super::shortcuts_bar::ShortcutContext::Running
-        } else if self.layout.block_focus.is_some() {
+    pub(super) fn shortcut_context(&self) -> super::shortcuts_bar::ShortcutContext {
+        if self.layout.block_focus.is_some() {
             super::shortcuts_bar::ShortcutContext::Block
+        } else if self.running {
+            super::shortcuts_bar::ShortcutContext::Running
         } else {
             super::shortcuts_bar::ShortcutContext::Composer
         }
@@ -1903,7 +1817,7 @@ fn permission_hint_width(argument_width: usize) -> usize {
 }
 
 /// 在 ` · ` 处折行，避免把 `Ctrl+F dock` 这类键位拆到两行。
-fn wrap_keeping_phrases(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_keeping_phrases(text: &str, width: usize) -> Vec<String> {
     if width == 0 || UnicodeWidthStr::width(text) <= width {
         return vec![text.to_owned()];
     }
@@ -1951,7 +1865,7 @@ fn permission_review_dimensions(docked: bool, dock_area: Rect, area: Rect) -> (u
     let target_width = if docked {
         dock_area.width
     } else {
-        centered_rect(84, popup_height_cap(area), area).width
+        DialogSize::Review.width(area)
     };
     let argument_width = target_width
         .saturating_sub(2 + 2 * modal_h_pad() + 2)
@@ -1959,7 +1873,9 @@ fn permission_review_dimensions(docked: bool, dock_area: Rect, area: Rect) -> (u
     let max_dialog_height = if docked {
         dock_area.height
     } else {
-        popup_height_cap(area).min(area.height.saturating_sub(2))
+        DialogSize::Review
+            .height_cap(area)
+            .min(area.height.saturating_sub(2))
     };
     (argument_width, max_dialog_height)
 }
@@ -2023,6 +1939,14 @@ fn permission_headers(request: &PermissionRequest, locale: LocaleContext) -> Vec
         )));
     }
     lines
+}
+
+fn ask_controls(pending: &PendingAskUser, locale: LocaleContext) -> &'static str {
+    locale.text(if pending.custom.is_some() {
+        "tui.enter_send_esc_back_decline"
+    } else {
+        "tui.select_enter_confirm_c_custom_esc_decline"
+    })
 }
 
 fn custom_question_option(selected: bool, locale: LocaleContext, width: usize) -> Line<'static> {
@@ -2173,8 +2097,10 @@ fn render_compact_permission_warning(
     let dialog = if docked {
         dock_area
     } else {
-        let max_h = popup_height_cap(area).min(area.height.saturating_sub(2));
-        centered_rect(84, modal_outer_height(compact.len() as u16, max_h), area)
+        let max_h = DialogSize::Review
+            .height_cap(area)
+            .min(area.height.saturating_sub(2));
+        DialogSize::Review.rect(area, modal_outer_height(compact.len() as u16, max_h))
     };
     if !docked {
         clear_popup_with_guards(frame, dialog);
@@ -2297,6 +2223,39 @@ fn keep_range_in_view(scroll: usize, visible: usize, start: usize, end: usize) -
     } else {
         scroll
     }
+}
+
+/// Center one scroll cue on `area`'s first row. The hit is three columns wide,
+/// matching the glyph plus a cell of slop on each side, and is empty when the
+/// row cannot hold it.
+fn paint_scroll_cue(
+    frame: &mut Frame,
+    area: Rect,
+    symbol: &str,
+    layout: &chrome::LayoutRects,
+) -> Rect {
+    if area.width < 3 || area.height == 0 {
+        return Rect::default();
+    }
+    let x = area.x + area.width / 2;
+    let y = area.y;
+    let hit = Rect::new(x.saturating_sub(1), y, 3, 1);
+    let palette = theme::current();
+    let hover = layout
+        .pointer
+        .is_some_and(|point| hit.contains(point.into()));
+    frame.render_widget(
+        Span::styled(
+            symbol,
+            Style::default().fg(if hover {
+                palette.gray_bright
+            } else {
+                palette.gray
+            }),
+        ),
+        Rect::new(x, y, 1, 1),
+    );
+    hit
 }
 
 /// 扣除顶部 Sticky 占用的行，返回允许绘制块边框、按钮与热区的可见窗口。

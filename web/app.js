@@ -585,8 +585,10 @@ const ICON_PATHS = {
     'M15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0Z',
   ],
   plan: ['M9 18h6m-6 3h6M8 14c-5-5-2-11 4-11s9 6 4 11l-1 2H9z'],
-  'permission-write': ['M12 2 20 6v6c0 5-4 8-8 10-4-2-8-5-8-10V6z', 'm9 14 1-4 5-5 3 3-5 5-4 1Zm4-7 3 3'],
-  'permission-full': ['M5 10h14v11H5z', 'M8 10V7a4 4 0 0 1 7.5-2M12 14v3'],
+  // 权限三档：闭锁 / 盾牌+铅笔 / 开锁；只读不复用 vision（视觉能力徽标、Markdown 预览共用）。
+  'permission-read': ['M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z', 'M8 11V7a4 4 0 0 1 8 0v4', 'M12 15v2'],
+  'permission-write': ['M12 2 20 6v6c0 5-4 8-8 10-4-2-8-5-8-10V6z', 'M7.8 15.1 8.5 11.1 13.2 6.4l3.3 3.3-4.7 4.7Z', 'M10.9 8.7l3.3 3.3'],
+  'permission-full': ['M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z', 'M8 11V7a4 4 0 0 1 7.86-1.04', 'M12 15v2'],
   pending: ['M3 3h18v14H8l-5 4V3Z', 'M7 8h10M7 12h7'],
   help: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z', 'M9 9a3 3 0 1 1 4 3l-1 2m0 3h.01'],
   previous: ['m14 6-6 6 6 6'], next: ['m10 6 6 6-6 6'],
@@ -743,11 +745,12 @@ function savePresentationPreference() {
     inspector: state.inspector,
     inspectorWidth: state.inspectorWidth,
     messageLayout: state.messageLayout,
-    processView: state.processView,
+    processView: window.__TAURI__ ? originalProcessView : state.processView,
   }));
 }
 
 const presentation = readPresentationPreference();
+const originalProcessView = presentation.processView === 'expanded' ? 'expanded' : 'summaries';
 const state = {
   token: '',
   connected: false,
@@ -778,7 +781,8 @@ const state = {
     : (presentation.inspector === 'open' ? 'open' : 'closed'),
   messageLayout: presentation.messageLayout === 'column' ? 'column' : 'bubbles',
   inspectorWidth: Number.isFinite(presentation.inspectorWidth) ? Math.max(280, Math.min(640, presentation.inspectorWidth)) : 312,
-  processView: presentation.processView === 'expanded' ? 'expanded' : 'summaries',
+  processView: originalProcessView,
+  showMessageTime: true,
   marketPackages: [],
   marketLoaded: false,
   marketFallback: false,
@@ -855,7 +859,7 @@ for (const id of [
   'composer-permission-label', 'plan-mode-badge', 'inspector', 'inspector-toggle', 'inspector-close',
   'detail-run', 'detail-seq', 'detail-session', 'detail-model', 'detail-protocol',
   'detail-context', 'detail-budget', 'compact-session', 'capability-list', 'detail-mcp', 'mcp-servers',
-  'settings-open', 'settings-dialog', 'theme-options', 'reading-options', 'permission-options',
+  'settings-open', 'settings-dialog', 'theme-options', 'reading-options', 'reading-settings-error', 'permission-options',
   'utility-naming-enabled', 'utility-summary-enabled', 'utility-suggestions-enabled', 'utility-followups-enabled',
   'utility-settings-error', 'utility-settings-saved',
   'full-access-confirm-row', 'full-access-confirm', 'settings-error', 'settings-saved',
@@ -885,6 +889,8 @@ function applyPresentation() {
   dom.app.dataset.inspector = state.inspector;
   dom.app.style.setProperty('--inspector-width', state.inspectorWidth + 'px');
   dom.app.dataset.messageLayout = state.messageLayout;
+  dom.app.dataset.showMessageTime = String(state.showMessageTime);
+  dom['reading-options'].querySelector('[name="showMessageTime"]').checked = state.showMessageTime;
   dom['sessions-open'].setAttribute('aria-expanded', String(state.sidebar === 'expanded'));
   dom['inspector-toggle'].setAttribute('aria-expanded', String(state.inspector === 'open'));
   const themeRadio = document.querySelector(`input[name="theme"][value="${state.theme}"]`);
@@ -1878,20 +1884,24 @@ function createQuestionCard(payload) {
     optionButtons.push(button); choices.appendChild(button);
   }
   if (options.length) actions.append(choices);
+  const submit = el('div', 'question-submit');
   if (question.allow_custom || options.length === 0) {
-    const label = el('label', 'question-custom', () => (CLATI18n.msg("web.your_answer", {}, "Your answer")));
+    const label = el('label', 'question-custom');
     input = el('textarea');
     input.rows = 1;
+    const answerLabel = () => CLATI18n.msg("web.your_answer", {}, "Your answer");
+    CLATI18n.attribute(input, 'aria-label', answerLabel);
+    CLATI18n.attribute(input, 'placeholder', answerLabel);
     input.addEventListener('input', () => {
       if (!input.value.trim()) return;
       selected = null;
       for (const choice of optionButtons) choice.setAttribute('aria-pressed', 'false');
     });
     label.appendChild(input);
-    actions.append(label);
+    submit.append(label);
   }
   const send = el('button', 'primary', () => (CLATI18n.msg("web.send_answer", {}, "Send answer")));
-  send.type = 'submit'; actions.append(send);
+  send.type = 'submit';
   actions.addEventListener('submit', (event) => {
       event.preventDefault();
       if (selected !== null) return submitQuestionAnswer(card, { kind: 'selected', value: selected });
@@ -1905,7 +1915,8 @@ function createQuestionCard(payload) {
   const decline = el('button', 'ghost', () => (CLATI18n.msg("web.decline_short",{},"Decline")));
   decline.type = 'button';
   decline.addEventListener('click', () => submitQuestionAnswer(card, { kind: 'declined' }));
-  actions.appendChild(decline);
+  submit.append(decline, send);
+  actions.append(submit);
   return card;
 }
 
@@ -3901,7 +3912,74 @@ function openSettings(category = currentSettingsCategory) {
   CLATI18n.bind(dom['settings-error'], "textContent", () => '');
   CLATI18n.bind(dom['settings-saved'], "textContent", () => '');
   if (!pageIsOpen(dom['settings-dialog'])) presentPage(dom['settings-dialog']);
+  void refreshDesktopReadingSettings();
+  window.dispatchEvent(new Event('clat-desktop-settings-open'));
   refreshModelSettings();
+}
+
+let desktopReadingRequest = 0;
+let desktopReadingSavePending = false;
+
+function applyDesktopReadingSettings(settings) {
+  if (typeof settings?.showMessageTime !== 'boolean') return;
+  for (const nativeSetting of dom['reading-options'].querySelectorAll('[data-native-reading]')) {
+    nativeSetting.hidden = false;
+  }
+  const nextProcessView = settings.processView ?? originalProcessView;
+  const processChanged = nextProcessView !== state.processView;
+  const timeChanged = state.showMessageTime !== settings.showMessageTime;
+  if (!processChanged && !timeChanged) return;
+  const anchor = viewportAnchor();
+  preserveHistoryPosition(() => {
+    state.processView = nextProcessView;
+    state.showMessageTime = settings.showMessageTime;
+    applyPresentation();
+    if (processChanged) {
+      conversationRounds.refresh();
+      if (anchor) conversationRounds.reveal(anchor);
+    }
+  }, anchor);
+}
+
+async function refreshDesktopReadingSettings() {
+  if (!window.__TAURI__ || desktopReadingSavePending || !context.isActive()) return;
+  const request = ++desktopReadingRequest;
+  try {
+    const settings = await window.__TAURI__.core.invoke('desktop_shared_settings');
+    if (request === desktopReadingRequest && context.isActive()) applyDesktopReadingSettings(settings);
+  } catch (error) {
+    if (request === desktopReadingRequest && context.isActive() && pageIsOpen(dom['settings-dialog'])) {
+      CLATI18n.bind(dom['reading-settings-error'], 'textContent', () => CLATI18n.present(error));
+    }
+  }
+}
+
+async function saveDesktopReadingSetting(control, edit) {
+  if (desktopReadingSavePending) {
+    applyPresentation();
+    return;
+  }
+  desktopReadingSavePending = true;
+  ++desktopReadingRequest;
+  const inputs = Array.from(dom['reading-options'].querySelectorAll('[name="processView"], [name="showMessageTime"]'));
+  applyPresentation();
+  for (const input of inputs) input.disabled = true;
+  CLATI18n.bind(dom['reading-settings-error'], 'textContent', () => '');
+  try {
+    const settings = await window.__TAURI__.core.invoke('desktop_shared_settings', { edit });
+    applyDesktopReadingSettings(settings);
+  } catch (error) {
+    CLATI18n.bind(dom['reading-settings-error'], 'textContent', () => CLATI18n.present(error));
+  } finally {
+    desktopReadingSavePending = false;
+    for (const input of inputs) input.disabled = false;
+    if (context.isActive() && pageIsOpen(dom['settings-dialog'])) control.focus();
+  }
+}
+
+if (window.__TAURI__) {
+  window.addEventListener('focus', refreshDesktopReadingSettings);
+  window.addEventListener('clat:activated', refreshDesktopReadingSettings);
 }
 
 const modelField = (name) => document.getElementById('model-' + name);
@@ -4292,7 +4370,11 @@ dom['theme-options'].addEventListener('change', () => {
 });
 
 dom['reading-options'].addEventListener('change', (event) => {
-  const { name, value } = event.target;
+  const { name, value, checked } = event.target;
+  if (window.__TAURI__ && (name === 'processView' || name === 'showMessageTime')) {
+    void saveDesktopReadingSetting(event.target, { key: name, value: name === 'processView' ? value : checked });
+    return;
+  }
   if (!['messageLayout', 'processView'].includes(name)) return;
   state[name] = value;
   if (name === 'processView') conversationRounds.preference();
@@ -5031,6 +5113,7 @@ function enterWorkbench() {
   show(dom.app);
   syncInteractionControls();
   restoreWorkbenchPage();
+  void refreshDesktopReadingSettings();
   connect();
 }
 

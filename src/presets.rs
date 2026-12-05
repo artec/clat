@@ -17,7 +17,7 @@ use hy_plan::{
 };
 mod entry;
 pub(crate) use entry::{
-    GlmCodingEntry, MiniMaxPlanEntry, preset_entry_endpoint, qwen_entry_endpoint,
+    GlmCodingEntry, MiniMaxPlanEntry, VaPlanEntry, preset_entry_endpoint, qwen_entry_endpoint,
     vendor_credential_slot,
 };
 pub use entry::{QWEN_TOKEN_PLAN_ALIYUN_ENDPOINT, QWEN_TOKEN_PLAN_QIANWEN_ENDPOINT};
@@ -1368,6 +1368,25 @@ mod tests {
         assert_eq!(
             pro.endpoint,
             "https://ark.cn-beijing.volces.com/api/coding/v3"
+        );
+        // 双入口（2026-12-05 负责人令）：预设接受 Agent Plan 端点
+        //（api/plan/v3，同一份模型表）；按量 /api/v3 不接受（防串道）。
+        assert!(preset_accepts_endpoint(
+            pro,
+            "https://ark.cn-beijing.volces.com/api/plan/v3"
+        ));
+        assert!(!preset_accepts_endpoint(
+            pro,
+            "https://ark.cn-beijing.volces.com/api/v3"
+        ));
+        // 已在 Agent 入口上的配置 apply 不回弹（入口切换后重进不丢）。
+        let mut agent_config = ModelConfig::default();
+        pro.apply(&mut agent_config);
+        agent_config.endpoint = "https://ark.cn-beijing.volces.com/api/plan/v3".into();
+        pro.apply(&mut agent_config);
+        assert_eq!(
+            agent_config.endpoint,
+            "https://ark.cn-beijing.volces.com/api/plan/v3"
         );
         assert_eq!(pro.request_path, "/chat/completions");
         assert_eq!(pro.context_window, 1_048_576);

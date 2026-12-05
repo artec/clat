@@ -225,7 +225,11 @@ impl ConversationModel {
             .and_then(|s| self.items.get(s.index))
             .map(|pair| &pair.0);
         let background = match item {
-            Some(ConversationItem::User { .. }) => BlockBackground::Elevated,
+            Some(ConversationItem::User { .. })
+                if span.is_none_or(|span| !self.user_is_steering(span.index)) =>
+            {
+                BlockBackground::Elevated
+            }
             Some(ConversationItem::ToolCard { tool, .. })
                 if tool.rsplit(":host:").next() == Some("run_command") =>
             {
@@ -272,9 +276,13 @@ impl ConversationModel {
                     | grouping::DisplaySlot::ExpandedGroupHeader { anchor_id, .. } => {
                         (anchor_id << 1) | 1
                     }
+                    grouping::DisplaySlot::RoundFold { start } => {
+                        (self.items[*start].1.identity << 1) | 1
+                    }
                 },
                 count: match slot {
-                    grouping::DisplaySlot::Item { .. } => 1,
+                    grouping::DisplaySlot::Item { .. }
+                    | grouping::DisplaySlot::RoundFold { .. } => 1,
                     grouping::DisplaySlot::CollapsedGroup { indices, .. }
                     | grouping::DisplaySlot::ExpandedGroupHeader { indices, .. } => indices.len(),
                 },
@@ -289,7 +297,8 @@ impl ConversationModel {
 
 fn slot_focus_index(slot: &grouping::DisplaySlot) -> usize {
     match slot {
-        grouping::DisplaySlot::Item { index } => *index,
+        grouping::DisplaySlot::Item { index }
+        | grouping::DisplaySlot::RoundFold { start: index } => *index,
         grouping::DisplaySlot::CollapsedGroup { indices, .. }
         | grouping::DisplaySlot::ExpandedGroupHeader { indices, .. } => indices.start,
     }
@@ -364,6 +373,8 @@ pub(crate) struct ConversationModel {
     first_replay_seq: Option<u64>,
     round_history_more: Option<bool>,
     round_expanded: std::collections::BTreeMap<u64, bool>,
+    expand_settled_rounds: bool,
+    hide_message_time: bool,
     live_rounds: Vec<rounds::LiveRound>,
     /// 未 claim 的 steering 回显尾部区（纯视图状态，INV-SV1）：FIFO 与
     /// core 队列同序，渲染在全部 items 之后（流式 assistant 仍是最后
@@ -395,6 +406,16 @@ pub(crate) struct ConversationModel {
 }
 
 impl ConversationModel {
+    pub(super) fn reading_preferences(&self) -> (bool, bool) {
+        (!self.hide_message_time, self.expand_settled_rounds)
+    }
+
+    pub(super) fn set_reading_preferences(&mut self, (show_time, expanded): (bool, bool)) {
+        self.expand_settled_rounds = expanded;
+        self.hide_message_time = !show_time;
+        self.invalidate_theme_cache();
+    }
+
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -404,6 +425,10 @@ impl ConversationModel {
             self.compact = value;
             self.invalidate_theme_cache();
         }
+    }
+
+    pub(super) fn is_compact(&self) -> bool {
+        self.compact
     }
     pub(crate) fn set_locale(&mut self, locale: LocaleContext) {
         if self.locale.locale == locale.locale {
@@ -468,11 +493,18 @@ impl ConversationModel {
         }
     }
 
-    pub(crate) fn followups_key(
+    pub(super) fn followup_focus(&self) -> Option<bool> {
+        self.items.iter().rev().find_map(|(item, _)| match item {
+            ConversationItem::Followups { selected, .. } => Some(selected.is_some()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn navigate_followups(
         &mut self,
-        key: crossterm::event::KeyCode,
+        action: super::followups::Navigation,
     ) -> Option<Option<String>> {
-        use crossterm::event::KeyCode;
+        use super::followups::Navigation;
         let (item, cache) = self
             .items
             .iter_mut()
@@ -481,16 +513,16 @@ impl ConversationModel {
         let ConversationItem::Followups { items, selected } = item else {
             unreachable!()
         };
-        match key {
-            KeyCode::F(8) => *selected = Some(0),
-            KeyCode::Esc if selected.is_some() => *selected = None,
-            KeyCode::Up if selected.is_some() => {
+        match action {
+            Navigation::Open => *selected = Some(0),
+            Navigation::Close if selected.is_some() => *selected = None,
+            Navigation::Previous if selected.is_some() => {
                 *selected = Some(selected.unwrap().saturating_sub(1))
             }
-            KeyCode::Down if selected.is_some() => {
+            Navigation::Next if selected.is_some() => {
                 *selected = Some((selected.unwrap() + 1).min(items.len() - 1))
             }
-            KeyCode::Enter if selected.is_some() => {
+            Navigation::Pick if selected.is_some() => {
                 let text = items[selected.unwrap()].clone();
                 self.clear_followups();
                 return Some(Some(text));
@@ -1084,72 +1116,91 @@ impl ConversationModel {
         let now = jiff::Zoned::now();
         let open_index = self.open_assistant_index();
         for index in 0..self.items.len() {
-            let marker = if Some(index) == open_index {
-                self.stream_marker
-            } else {
-                None
-            };
-            let needs = {
-                let (_, cache) = &self.items[index];
-                cache.dirty
-                    || cache.width != Some(width)
-                    || cache.marker != marker
-                    || (matches!(self.items[index].0, ConversationItem::User { .. })
-                        && cache.rendered_day != Some(now.date()))
-            };
-            if needs {
-                let (mut rendered, links) = super::osc8::capture(|| {
-                    render_item(
-                        &self.items[index].0,
-                        width,
-                        marker,
-                        self.reasoning_expanded,
-                        self.items[index].1.round_hide_reasoning,
-                        self.locale,
-                    )
-                });
-                if matches!(self.items[index].0, ConversationItem::User { .. }) {
-                    timestamp::append(
-                        &mut rendered,
-                        width,
-                        self.items[index].1.replay_time_ms,
-                        &now,
-                        self.locale,
-                    );
-                }
-                if matches!(self.items[index].0, ConversationItem::User { .. }) && !self.compact {
-                    let pad = Line::from(Span::styled(
-                        " ".repeat(width),
-                        theme::style(theme::Role::UserBlock),
-                    ));
-                    rendered.insert(0, pad.clone());
-                    rendered.push(pad);
-                }
-                if let Some(header) = &self.items[index].1.round_header {
-                    rendered.push(header.line(self.locale));
-                }
-                let (_, cache) = &mut self.items[index];
-                cache.links = links;
-                cache.lines = rendered;
-                cache.width = Some(width);
-                cache.marker = marker;
-                cache.rendered_day = Some(now.date());
-                cache.dirty = false;
-            }
+            let marker = (Some(index) == open_index)
+                .then_some(self.stream_marker)
+                .flatten();
+            self.refresh_item_cache(index, width, marker, &now);
         }
-        // pending 区缓存：内容代数或宽度变化才重建（与 items 的 G3 纪律
-        // 同构；变更只来自用户动作与 claim，低频）。
-        if self.pending_rendered_generation != self.pending_generation
-            || self.pending_width != Some(width)
+        self.refresh_pending_lines(width);
+    }
+
+    fn refresh_item_cache(
+        &mut self,
+        index: usize,
+        width: usize,
+        marker: Option<&'static str>,
+        now: &jiff::Zoned,
+    ) {
+        let steering = self.user_is_steering(index);
+        let needs = {
+            let (_, cache) = &self.items[index];
+            cache.dirty
+                || cache.width != Some(width)
+                || cache.marker != marker
+                || (matches!(self.items[index].0, ConversationItem::User { .. })
+                    && cache.rendered_day != Some(now.date()))
+        };
+        if !needs {
+            return;
+        }
+        let (mut rendered, links) = super::osc8::capture(|| {
+            render_item(
+                &self.items[index].0,
+                width,
+                marker,
+                self.reasoning_expanded,
+                self.items[index].1.round_hide_reasoning,
+                self.locale,
+                steering,
+            )
+        });
+        if !self.hide_message_time && matches!(self.items[index].0, ConversationItem::User { .. }) {
+            timestamp::append(
+                &mut rendered,
+                width,
+                self.items[index].1.replay_time_ms,
+                now,
+                self.locale,
+            );
+        }
+        if matches!(self.items[index].0, ConversationItem::User { .. })
+            && !steering
+            && !self.compact
         {
-            self.pending_lines = self
-                .pending_steering
-                .iter()
-                .map(|text| render_pending_steering(text, width, self.locale))
-                .collect();
-            self.pending_width = Some(width);
-            self.pending_rendered_generation = self.pending_generation;
+            let pad = Line::from(Span::styled(
+                " ".repeat(width),
+                theme::style(theme::Role::UserBlock),
+            ));
+            rendered.insert(0, pad.clone());
+            rendered.push(pad);
         }
+        if matches!(self.items[index].0, ConversationItem::TurnEnd { .. })
+            && let Some(header) = &self.items[index].1.round_header
+        {
+            append_round_duration(&mut rendered, header, self.locale);
+        }
+        let (_, cache) = &mut self.items[index];
+        cache.links = links;
+        cache.lines = rendered;
+        cache.width = Some(width);
+        cache.marker = marker;
+        cache.rendered_day = Some(now.date());
+        cache.dirty = false;
+    }
+
+    fn refresh_pending_lines(&mut self, width: usize) {
+        if self.pending_rendered_generation == self.pending_generation
+            && self.pending_width == Some(width)
+        {
+            return;
+        }
+        self.pending_lines = self
+            .pending_steering
+            .iter()
+            .map(|text| render_pending_steering(text, width, self.locale))
+            .collect();
+        self.pending_width = Some(width);
+        self.pending_rendered_generation = self.pending_generation;
     }
 
     /// 流式 assistant 项的开放下标（assistant_open ⇒ 末项为 assistant）。
@@ -1237,6 +1288,10 @@ impl ConversationModel {
             let count =
                 grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
             if count > 0 && target_row >= row && target_row < row + count {
+                if let grouping::DisplaySlot::RoundFold { start } = slot {
+                    self.toggle_round_at_start(*start);
+                    return Some(row);
+                }
                 return self.toggle_display_slot(slot, row, visibility);
             }
             row += count + usize::from(count > 0);
@@ -1619,6 +1674,20 @@ fn item_row_count(
     cache.lines.len()
 }
 
+fn append_round_duration(
+    lines: &mut [Line<'static>],
+    header: &rounds::RoundHeader,
+    locale: LocaleContext,
+) {
+    let Some(line) = lines.last_mut() else {
+        return;
+    };
+    line.spans.push(Span::styled(
+        header.suffix(locale),
+        theme::style(theme::Role::Dim),
+    ));
+}
+
 fn render_item(
     item: &ConversationItem,
     width: usize,
@@ -1626,8 +1695,10 @@ fn render_item(
     reasoning_expanded: bool,
     hide_reasoning: bool,
     locale: LocaleContext,
+    steering: bool,
 ) -> Vec<Line<'static>> {
     match item {
+        ConversationItem::User { text } if steering => render_steering_block(text, width),
         ConversationItem::User { text } => render_user_block(text, width),
         ConversationItem::Compaction {
             text,
@@ -2274,6 +2345,30 @@ fn render_pending_steering(text: &str, width: usize, locale: LocaleContext) -> V
         .collect()
 }
 
+/// Applied steering stays in the transcript without the question band.
+fn render_steering_block(text: &str, width: usize) -> Vec<Line<'static>> {
+    let style = theme::style(theme::Role::Dim);
+    let text_width = width.saturating_sub(2).max(1);
+    wrap_text(text, text_width.saturating_sub(2).max(1))
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let prefix = if index == 0 {
+                crate::tui::glyphs::steer_mark()
+            } else {
+                "  "
+            };
+            let used = UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(line.as_str());
+            let padding = " ".repeat(width.saturating_sub(used));
+            Line::from(vec![
+                Span::styled(prefix.to_owned(), style),
+                Span::styled(line, style),
+                Span::styled(padding, style),
+            ])
+        })
+        .collect()
+}
+
 fn render_user_block(text: &str, width: usize) -> Vec<Line<'static>> {
     let style = theme::style(theme::Role::UserBlock);
     let marker = theme::style(theme::Role::UserMarker);
@@ -2445,24 +2540,24 @@ fn reasoning_summary(
 mod tests {
     #[test]
     fn followup_selection_requires_explicit_confirmation_and_new_turn_clears_it() {
-        use crossterm::event::KeyCode;
         let mut model = super::ConversationModel::new();
         model.set_followups(vec!["one".into(), "two".into(), "three".into()]);
-        assert_eq!(model.followups_key(KeyCode::Down), None);
-        assert_eq!(model.followups_key(KeyCode::F(8)), Some(None));
-        assert_eq!(model.followups_key(KeyCode::Down), Some(None));
-        assert_eq!(model.followups_key(KeyCode::Esc), Some(None));
-        assert_eq!(model.followups_key(KeyCode::Enter), None);
-        assert_eq!(model.followups_key(KeyCode::F(8)), Some(None));
-        assert_eq!(model.followups_key(KeyCode::Down), Some(None));
+        use crate::tui::followups::Navigation;
+        assert_eq!(model.navigate_followups(Navigation::Next), None);
+        assert_eq!(model.navigate_followups(Navigation::Open), Some(None));
+        assert_eq!(model.navigate_followups(Navigation::Next), Some(None));
+        assert_eq!(model.navigate_followups(Navigation::Close), Some(None));
+        assert_eq!(model.navigate_followups(Navigation::Pick), None);
+        assert_eq!(model.navigate_followups(Navigation::Open), Some(None));
+        assert_eq!(model.navigate_followups(Navigation::Next), Some(None));
         assert_eq!(
-            model.followups_key(KeyCode::Enter),
+            model.navigate_followups(Navigation::Pick),
             Some(Some("two".into()))
         );
-        assert_eq!(model.followups_key(KeyCode::F(8)), None);
+        assert_eq!(model.navigate_followups(Navigation::Open), None);
         model.set_followups(vec!["stale".into()]);
         model.push_user("new turn".into());
-        assert_eq!(model.followups_key(KeyCode::F(8)), None);
+        assert_eq!(model.navigate_followups(Navigation::Open), None);
     }
 
     #[test]

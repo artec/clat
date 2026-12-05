@@ -656,23 +656,54 @@ Flash snapshots ignore the switch and return usage on their
 percentage.
 
 The Lite and Pro plans share one model table (quota and TPM differ), so
-no preset carries a plan-tier gate. `ModelVendor::Volcengine` owns one
-API-key memory slot. All eight presets send CLAT's own identity User-Agent
+no preset carries a plan-tier gate. All eight presets send CLAT's own
+identity User-Agent
 `clat/<version>` (owner ruling 2026-12-04, same ruling as MiniMax): the
 console's usage source attribution reads the request User-Agent, and CLAT
 identifies itself by its own name — no UA whitelist is enforced (verified
 2026-12-03: the official tool-config pages carry no UA item), and a custom
 User-Agent in Extra Headers still wins.
 
-Console-credential quota (2026-12-04, owner-approved): the plan's inference
-key cannot read quota — the usage query lives on Volcengine's control-plane
+**Dual entry: Coding Plan / Agent Plan** (owner mandate, 2026-12-05).
+Volcengine Ark sells two subscriptions on the same gateway: the Coding
+Plan above and the newer **Agent Plan** — an upgraded subscription aimed
+at agent/multimodal workloads with four tiers (Small ¥40 / Medium ¥200 /
+Large ¥500 / Max ¥1000 per month) metered in **AFP fuel points** rather
+than request windows. Its OpenAI-compatible base URL is
+`https://ark.cn-beijing.volces.com/api/plan/v3` (Anthropic leg
+`/api/plan`; official [other-tools
+page](https://docs.volcengine.com/docs/ark/agent-plan-personal-other-tools?lang=zh)),
+and it issues a **dedicated API key that is not interchangeable** with
+the Coding Plan key or a regular Ark key. The language-model table is
+identical to the Coding Plan's (doubao-seed / glm / deepseek / kimi
+rows), so the same eight presets ride both entries; the Agent Plan's
+video (Seedance, Large/Max only), image (Seedream) and voice models are
+outside CLAT's scope. **Settings → Models** shows a Coding/Agent radio on
+the VA card exactly like the GLM/MiniMax entry radios: the choice is
+remembered per vendor, survives model changes and restarts, and each
+entry keeps its own API-key memory slot (`Volcengine` /
+`VolcengineAgent`). Unlike GLM/MiniMax the two entries share one domain,
+so slot routing distinguishes them by path (`/api/coding` vs `/api/plan`);
+the pay-as-you-go `/api/v3` keeps falling back to the plain vendor slot.
+
+Console-credential quota (2026-12-04, owner-approved): the plans' inference
+keys cannot read quota — the usage query lives on Volcengine's control-plane
 OpenAPI and only accepts account Access Key (AK/SK) HMAC-SHA256 V4 request
 signing (official [Base URL and
 authentication](https://docs.volcengine.com/docs/ark/base-url-and-authentication)
-policy). CLAT reads `GetCodingPlanUsage` on `open.volcengineapi.com`
-(service `ark`, region from the endpoint host), which reports the
-`session` (5-hour), weekly and monthly windows as used percentages with
-second-resolution reset timestamps. The rail quota icon offers the same
+policy). CLAT reads the usage action on `open.volcengineapi.com`
+(service `ark`, region from the endpoint host). The Coding Plan's
+`GetCodingPlanUsage` reports the `session` (5-hour), weekly and monthly
+windows as used percentages with second-resolution reset timestamps; the
+Agent Plan's `GetAFPUsage` (2026-12-05; official [GetAFPUsage
+doc](https://docs.volcengine.com/docs/ark/get-afp-usage-api?lang=zh))
+reports the 5-hour/daily/weekly/monthly AFP windows as `Quota`/`Used`
+point strings with millisecond `ResetTime`, from which CLAT derives the
+used percentage — the entry that is active decides which action the rail
+**and the Volcengine authorization card** read (owner ruling 2026-12-05:
+whichever entry is selected is the one shown, never both side by side),
+and both share the one Volcengine authorization (same account
+AK/SK) while keeping separate read caches. The rail quota icon offers the same
 key-glyph ring as Tencent Hy on this route: click it to open
 **Settings → Authorizations** and paste a Volcengine **Access Key ID /
 Secret Access Key** pair. Main-account keys come from the console's
@@ -684,9 +715,10 @@ sub-account's Access Key ID / Secret Access Key pair is available
 The signer reproduces
 Volcengine's own SDK signatures (pinned against SDK-captured vectors). With
 a readable quota source the vendor is registered in the five-hour
-activation catalog (target `va-coding-plan`, light activation model
-`va-doubao-seed-2.1-lite`); the pair is stored locally encrypted like the
-Tencent key, and the same removal flow deletes it.
+activation catalog with one target per entry (`va:coding` and `va:agent`,
+light activation model `va-doubao-seed-2.1-lite`); the pair is stored
+locally encrypted like the Tencent key, and the same removal flow deletes
+it.
 
 **Terms-of-use note**: the plan overview states the allowance is valid
 only inside supported AI coding tools and that using the plan Base URL and

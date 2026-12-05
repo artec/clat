@@ -137,8 +137,7 @@ pub(crate) enum Role {
     ThinkingGlyph,
     /// 标题栏模型名段。
     ModelAccent,
-    /// 静态 ASCII LOGO（欢迎页 + 退出告别）。
-    #[cfg(test)]
+    /// 欢迎页窄屏字标。
     Logo,
     /// 成功态（工具卡 ✓、settled 卡头）。
     Success,
@@ -209,9 +208,7 @@ fn role_style(role: Role, p: Palette) -> Style {
         CodeHeader => s.fg(p.gray_bright).bg(p.bg_dark).add_modifier(bold),
         Strikethrough => s.fg(p.gray).add_modifier(Modifier::CROSSED_OUT),
         Link => s.fg(p.accent_user).add_modifier(Modifier::UNDERLINED),
-        #[cfg(test)]
-        Logo => s.fg(p.accent_brand),
-        ThinkingGlyph => s.fg(p.accent_brand),
+        Logo | ThinkingGlyph => s.fg(p.accent_brand),
         ModelAccent => s.fg(p.accent_model),
         TaskDone | Success | AlertTip | GoalBadge => s.fg(p.accent_success),
         Warning | AlertWarning => s.fg(p.accent_warning),

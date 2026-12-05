@@ -11,6 +11,7 @@ mod admission;
 mod attachments;
 mod background;
 mod folding_journal;
+mod fork;
 mod history;
 mod output_speed;
 pub(crate) use output_speed::OutputSpeedStats;

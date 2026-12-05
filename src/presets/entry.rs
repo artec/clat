@@ -67,6 +67,82 @@ impl MiniMaxPlanEntry {
     }
 }
 
+/// VA Coding/Agent Plan 双入口（2026-12-05 负责人令）：同一份预设表、
+/// 同一 ark 网关域名下的两个订阅端点——Coding Plan
+/// `ark.cn-beijing.volces.com/api/coding/v3` 与 Agent Plan
+/// `ark.cn-beijing.volces.com/api/plan/v3`（官方 agent-plan
+/// 其他工具页）。两套餐**各自发专属 API Key**（官方明示不通用），语言
+/// 模型 id 完全同表（Agent Plan 另含视频/生图/语音模态，CLAT 范围外）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum VaPlanEntry {
+    #[default]
+    Coding,
+    Agent,
+}
+
+impl VaPlanEntry {
+    const ALL: [Self; 2] = [Self::Coding, Self::Agent];
+
+    pub(crate) const fn endpoint(self) -> &'static str {
+        match self {
+            Self::Coding => "https://ark.cn-beijing.volces.com/api/coding/v3",
+            Self::Agent => "https://ark.cn-beijing.volces.com/api/plan/v3",
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Coding => "coding",
+            Self::Agent => "agent",
+        }
+    }
+
+    pub(crate) fn from_endpoint(endpoint: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|entry| entry.endpoint() == endpoint)
+    }
+
+    pub(crate) fn from_preset_config(config: &ModelConfig) -> Option<Self> {
+        let preset = preset_by_id(config.preset.as_deref()?)?;
+        Self::from_endpoint(preset.endpoint)?;
+        if preset.model != config.model
+            || preset.protocol != config.protocol
+            || preset.request_path != config.request_path
+        {
+            return None;
+        }
+        Self::from_endpoint(&config.endpoint)
+    }
+
+    /// 两入口同源（ark.<region>.volces.com），与 GLM/MiniMax 的按源分辨
+    /// 不同——这里按**路径前缀**分辨（/api/coding 与 /api/plan）。只认
+    /// 两个官方路径；按量 `/api/v3` 等其它路径返回 None（回到厂商
+    /// 默认槽，见 `vendor_credential_slot`）。
+    pub(crate) fn from_gateway(endpoint: &str) -> Option<Self> {
+        let url = url::Url::parse(endpoint).ok()?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return None;
+        }
+        let origin = url::Url::parse(Self::Coding.endpoint())
+            .ok()?
+            .origin()
+            .ascii_serialization();
+        if url.origin().ascii_serialization() != origin {
+            return None;
+        }
+        let path = url.path();
+        if path.starts_with("/api/coding") {
+            Some(Self::Coding)
+        } else if path.starts_with("/api/plan") {
+            Some(Self::Agent)
+        } else {
+            None
+        }
+    }
+}
+
 pub const QWEN_TOKEN_PLAN_ALIYUN_ENDPOINT: &str =
     "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
 pub const QWEN_TOKEN_PLAN_QIANWEN_ENDPOINT: &str =
@@ -174,6 +250,15 @@ pub(crate) fn vendor_credential_slot(endpoint: &str) -> Option<&'static str> {
             MiniMaxPlanEntry::Io => Some("MiniMaxIo"),
         };
     }
+    if vendor == ModelVendor::Volcengine {
+        // VA Coding/Agent Plan 各自发专属 Key（2026-12-05）：Coding 沿用
+        // 厂商默认槽（存量不迁移）；按量 /api/v3 等未识别路径回落默认槽。
+        return match VaPlanEntry::from_gateway(endpoint) {
+            Some(VaPlanEntry::Coding) => Some("Volcengine"),
+            Some(VaPlanEntry::Agent) => Some("VolcengineAgent"),
+            None => vendor.storage_key(),
+        };
+    }
     vendor.storage_key()
 }
 
@@ -186,6 +271,12 @@ pub(crate) fn preset_entry_endpoint(preset: &ModelPreset, entry: &str) -> Option
             .into_iter()
             .find(|candidate| candidate.as_str() == entry)
             .map(MiniMaxPlanEntry::endpoint);
+    }
+    if VaPlanEntry::from_endpoint(preset.endpoint).is_some() {
+        return VaPlanEntry::ALL
+            .into_iter()
+            .find(|candidate| candidate.as_str() == entry)
+            .map(VaPlanEntry::endpoint);
     }
     GlmCodingEntry::from_endpoint(preset.endpoint)?;
     GlmCodingEntry::ALL
@@ -202,6 +293,8 @@ pub fn preset_accepts_endpoint(preset: &ModelPreset, endpoint: &str) -> bool {
             && GlmCodingEntry::from_endpoint(endpoint).is_some())
         || (MiniMaxPlanEntry::from_endpoint(preset.endpoint).is_some()
             && MiniMaxPlanEntry::from_endpoint(endpoint).is_some())
+        || (VaPlanEntry::from_endpoint(preset.endpoint).is_some()
+            && VaPlanEntry::from_endpoint(endpoint).is_some())
 }
 
 #[cfg(test)]
@@ -256,4 +349,34 @@ fn minimax_entry_credential_slots_require_the_official_gateway() {
         None
     );
     assert_eq!(vendor_credential_slot("http://api.minimax.io/v1"), None);
+}
+
+/// VA 双入口分槽（2026-12-05）：同源不同路径——按 /api/coding 与
+/// /api/plan 前缀分辨；按量 /api/v3 等未识别路径回落厂商默认槽
+///（存量按量配置不丢 Key 记忆），相似域名 fail-closed 无槽。
+#[cfg(test)]
+#[test]
+fn va_entry_credential_slots_split_by_gateway_path() {
+    assert_eq!(
+        vendor_credential_slot("https://ark.cn-beijing.volces.com/api/coding/v3"),
+        Some("Volcengine")
+    );
+    assert_eq!(
+        vendor_credential_slot("https://ark.cn-beijing.volces.com/api/plan/v3"),
+        Some("VolcengineAgent")
+    );
+    // Anthropic 腿（/api/plan、/api/coding 无 /v3）同入口同槽。
+    assert_eq!(
+        vendor_credential_slot("https://ark.cn-beijing.volces.com/api/plan"),
+        Some("VolcengineAgent")
+    );
+    // 按量端点沿用厂商默认槽（VA 双入口接入前的行为不变）。
+    assert_eq!(
+        vendor_credential_slot("https://ark.cn-beijing.volces.com/api/v3"),
+        Some("Volcengine")
+    );
+    assert_eq!(
+        vendor_credential_slot("https://ark.cn-beijing.volces.example.com/api/plan/v3"),
+        None
+    );
 }

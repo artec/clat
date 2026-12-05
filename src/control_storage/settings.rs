@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::json_file::{self, Loaded, UnitTag};
-use crate::presets::{GlmCodingEntry, MiniMaxPlanEntry};
+use crate::presets::{GlmCodingEntry, MiniMaxPlanEntry, VaPlanEntry};
 
 pub(crate) const SETTINGS_NAME: &str = "settings.json";
 pub(crate) const SETTINGS_UNIT: (&str, u64) = ("settings", 1);
@@ -57,6 +57,10 @@ pub(crate) struct SettingsFile {
     /// 不变）或国际 io（GLM 同款持久化厂商偏好）。
     #[serde(default, rename = "minimaxEntry")]
     pub minimax_entry: MiniMaxPlanEntry,
+    /// VA Coding/Agent Plan 入口（2026-12-05）：coding（缺省，存量
+    /// 视图不变）或 agent——同一份预设表、两个订阅端点各自发 Key。
+    #[serde(default, rename = "vaEntry")]
+    pub va_entry: VaPlanEntry,
 }
 
 impl SettingsFile {
@@ -72,6 +76,7 @@ impl SettingsFile {
             hy_tier: HyTier::default(),
             glm_entry: GlmCodingEntry::default(),
             minimax_entry: MiniMaxPlanEntry::default(),
+            va_entry: VaPlanEntry::default(),
         }
     }
 }

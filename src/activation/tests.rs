@@ -153,7 +153,11 @@ fn settings_validation_enforces_intervals_known_vendors_and_non_empty_active_tar
     assert!(known.contains("opencode"));
     assert!(known.contains("minimax:cn"));
     assert!(known.contains("minimax:io"));
-    assert!(known.contains("va-coding-plan"));
+    // 2026-12-05 双入口：VA Coding/Agent Plan 各一个激活目标（替换原
+    // 单目标 va-coding-plan）。
+    assert!(known.contains("va:coding"));
+    assert!(known.contains("va:agent"));
+    assert!(!known.contains("va-coding-plan"));
     assert!(!known.contains("qwen"));
     assert!(!known.contains("deepseek"));
 

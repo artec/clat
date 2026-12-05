@@ -3,78 +3,53 @@ use super::*;
 
 impl App {
     pub(super) fn handle_modal_key(&mut self, key: KeyEvent) -> bool {
-        if self.handle_permission_dialog_key(key) {
-            return true;
-        }
+        use crate::tui::shortcuts_bar::Surface;
 
-        // ask-user 对话框独占按键（S9）：worker 阻塞等待应答，直到选择、
-        // 自定义提交或拒绝。
-        if self.pending_ask_user.is_some() {
-            if self
-                .pending_ask_user
-                .as_ref()
-                .is_some_and(|pending| pending.plan_review.is_some())
-            {
-                self.handle_plan_review_key(key);
-                return true;
+        match self.modal_shortcut_surface() {
+            Some(Surface::Approval) => return self.handle_permission_dialog_key(key),
+            Some(Surface::Question) => {
+                if self
+                    .pending_ask_user
+                    .as_ref()
+                    .is_some_and(|pending| pending.plan_review.is_some())
+                {
+                    self.handle_plan_review_key(key);
+                } else {
+                    self.handle_ask_dialog_key(key);
+                }
             }
-            self.handle_ask_dialog_key(key);
-            return true;
-        }
-
-        if self.theme_key(key) {
-            return true;
-        }
-        if self.plugin_key(key) {
-            return true;
-        }
-        if self.handle_command_palette_key(key) {
-            return true;
-        }
-
-        if self.history_key(key) {
-            return true;
-        }
-        if self.handle_info_dialog_key(key) {
-            return true;
-        }
-
-        // /perm 选择器：独占按键直到选择或取消。
-        if self.permission_picker.is_some() {
-            self.handle_permission_picker_key(key);
-            return true;
-        }
-
-        // /rename 弹框：独占按键（完整文本编辑 + Enter 提交 / Esc 取消）。
-        if self.rename_dialog.is_some() {
-            self.handle_rename_dialog_key(key);
-            return true;
-        }
-
-        // /resume 会话选择器：独占按键直到恢复或取消。
-        if self.session_picker.is_some() {
-            if let Some(picker) = self.session_picker.as_mut() {
-                let action = picker.handle_key(key);
-                self.apply_resume_action(action);
+            Some(Surface::Theme) => return self.theme_key(key),
+            Some(Surface::Settings) => return self.handle_settings_key(key),
+            Some(Surface::Plugin) => return self.plugin_key(key),
+            Some(Surface::Palette) => return self.handle_command_palette_key(key),
+            Some(Surface::Info) => {
+                return self.history_key(key) || self.handle_info_dialog_key(key);
             }
-            return true;
+            Some(Surface::PermissionMode) => self.handle_permission_picker_key(key),
+            Some(Surface::Rename) => self.handle_rename_dialog_key(key),
+            Some(Surface::Session) => {
+                if let Some(picker) = self.session_picker.as_mut() {
+                    let action = picker.handle_key(key);
+                    self.apply_resume_action(action);
+                }
+            }
+            Some(Surface::ModelPicker) => {
+                if let Some(picker) = self.picker.as_mut() {
+                    let action = picker.handle_key(key);
+                    self.apply_picker_action(action);
+                }
+            }
+            Some(Surface::ModelEditor) => {
+                if let Some(editor) = &mut self.editor {
+                    let action = editor.handle_key(key);
+                    self.apply_editor_action(action);
+                }
+            }
+            _ => return false,
         }
-
-        // 二级选择器优先于编辑器接管按键。
-        if let Some(picker) = self.picker.as_mut() {
-            let action = picker.handle_key(key);
-            self.apply_picker_action(action);
-            return true;
-        }
-
-        if let Some(editor) = &mut self.editor {
-            let action = editor.handle_key(key);
-            self.apply_editor_action(action);
-            return true;
-        }
-
-        false
+        true
     }
+
     fn handle_permission_picker_key(&mut self, key: KeyEvent) {
         // 档位数据源（D-2 §2.6）：dsh = preset 投影（sandbox/mode
         // latest-wins fold 的 journal 值）；local = application 直读。
@@ -136,9 +111,7 @@ impl App {
             self.handle_permission_reject_input_key(key);
             return true;
         }
-        if key.modifiers == KeyModifiers::CONTROL
-            && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F'))
-        {
+        if self.bindings.matches(keymap::Action::ApprovalLayout, key) {
             if let Some(pending) = self.pending_permission.as_mut() {
                 pending.fullscreen = !pending.fullscreen;
                 pending.argument_scroll = 0;
@@ -152,7 +125,9 @@ impl App {
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
         if plain
-            && matches!(key.code, KeyCode::Char('r') | KeyCode::Char('R'))
+            && self
+                .bindings
+                .matches_code(keymap::Action::ApprovalReason, key.code)
             && self
                 .pending_permission
                 .as_ref()
@@ -173,10 +148,16 @@ impl App {
             && let Some(buffer) = pending.reject_input.as_mut()
         {
             match key.code {
-                KeyCode::Esc => {
+                code if self
+                    .bindings
+                    .matches_code(keymap::Action::ApprovalCloseReason, code) =>
+                {
                     pending.reject_input = None;
                 }
-                KeyCode::Enter => {
+                code if self
+                    .bindings
+                    .matches_code(keymap::Action::ApprovalSubmitReason, code) =>
+                {
                     let trimmed = buffer.take().trim().to_owned();
                     submit_reason = Some(if trimmed.is_empty() {
                         "denied by user".into()
@@ -202,20 +183,30 @@ impl App {
 
     fn handle_permission_review_and_decision_key(&mut self, key: KeyEvent, plain: bool) {
         let requested_allow = match key.code {
-            KeyCode::Enter => key.modifiers.is_empty(),
-            KeyCode::Char('y') | KeyCode::Char('Y') => plain,
+            KeyCode::Char(_) => {
+                plain
+                    && self
+                        .bindings
+                        .matches_code(keymap::Action::ApprovalAllow, key.code)
+            }
+            KeyCode::Enter => self.bindings.matches(keymap::Action::ApprovalAllow, key),
             _ => false,
         };
-        let deny = matches!(key.code, KeyCode::Esc)
-            || (plain && matches!(key.code, KeyCode::Char('n') | KeyCode::Char('N')));
+        let deny = (key.code == KeyCode::Esc || plain)
+            && self
+                .bindings
+                .matches_code(keymap::Action::ApprovalReject, key.code);
         let escalate_write = plain && matches!(key.code, KeyCode::Char('w') | KeyCode::Char('W'));
         let escalate_full = plain && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F'));
+        let next_page = self
+            .bindings
+            .matches_code(keymap::Action::ApprovalContinue, key.code);
         let mut blocked_allow = false;
         let mut allow = false;
         let mut escalation: Option<PermissionMode> = None;
         if let Some(pending) = self.pending_permission.as_mut() {
-            scroll_permission_arguments(pending, key.code);
-            let can_allow = pending.reviewed_to_end && pending.argument_page_size > 0;
+            scroll_permission_arguments(pending, key.code, next_page);
+            let can_allow = pending.can_allow();
             if requested_allow {
                 allow = can_allow;
                 blocked_allow = !allow;
@@ -290,7 +281,7 @@ impl App {
     }
 }
 
-fn scroll_permission_arguments(pending: &mut PendingPermission, code: KeyCode) {
+fn scroll_permission_arguments(pending: &mut PendingPermission, code: KeyCode, next_page: bool) {
     let max_scroll = pending
         .argument_line_count
         .saturating_sub(pending.argument_page_size.max(1));
@@ -299,7 +290,7 @@ fn scroll_permission_arguments(pending: &mut PendingPermission, code: KeyCode) {
             pending.argument_scroll = pending.argument_scroll.saturating_add(1).min(max_scroll);
         }
         KeyCode::Up => pending.argument_scroll = pending.argument_scroll.saturating_sub(1),
-        KeyCode::PageDown => {
+        _ if next_page => {
             pending.argument_scroll = pending
                 .argument_scroll
                 .saturating_add(pending.argument_page_size.max(1))

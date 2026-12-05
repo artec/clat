@@ -12,7 +12,7 @@ use crate::permission::PermissionMode;
 use crate::tui::theme;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
 /// 三档的说明文案（弹框行 + /help 共用）。
@@ -46,6 +46,8 @@ pub(crate) struct PermissionPicker {
     selected: usize,
     /// FA 确认子态：true 时 Enter 生效、Esc 退回列表。
     confirming_full_access: bool,
+    scroll: usize,
+    scroll_max: usize,
     source: PermissionSource,
 }
 
@@ -56,6 +58,22 @@ pub(crate) enum PermissionPickerAction {
 }
 
 impl PermissionPicker {
+    pub(super) fn shortcut_hints(&self) -> Vec<super::shortcuts_bar::Hint> {
+        use super::shortcuts_bar::hints;
+        if self.confirming_full_access {
+            hints(&[
+                ("Enter", "tui.shortcuts_confirm_full_access"),
+                ("Esc", "tui.shortcuts_back"),
+            ])
+        } else {
+            hints(&[
+                ("Enter", "tui.shortcuts_select"),
+                ("↑/↓", "tui.shortcuts_select"),
+                ("Esc", "tui.shortcuts_close"),
+            ])
+        }
+    }
+
     pub(crate) fn new(current: PermissionMode) -> Self {
         Self {
             locale: clat_core::client_ports::presentation::LocaleContext::default(),
@@ -64,6 +82,8 @@ impl PermissionPicker {
                 .position(|mode| *mode == current)
                 .unwrap_or_default(),
             confirming_full_access: false,
+            scroll: 0,
+            scroll_max: 0,
             source: PermissionSource::Local,
         }
     }
@@ -78,6 +98,8 @@ impl PermissionPicker {
                 .position(|mode| *mode == current)
                 .unwrap_or_default(),
             confirming_full_access: false,
+            scroll: 0,
+            scroll_max: 0,
             source: PermissionSource::Dsh,
         }
     }
@@ -139,8 +161,18 @@ impl PermissionPicker {
             // Esc 只退出确认，回列表（用户可能想改选别的档）。
             if plain_esc {
                 self.confirming_full_access = false;
+                self.scroll = 0;
                 return PermissionPickerAction::Continue;
             }
+            self.scroll = match key.code {
+                KeyCode::Up | KeyCode::PageUp => self.scroll.saturating_sub(1),
+                KeyCode::Down | KeyCode::PageDown => {
+                    self.scroll.saturating_add(1).min(self.scroll_max)
+                }
+                KeyCode::Home => 0,
+                KeyCode::End => self.scroll_max,
+                _ => self.scroll,
+            };
             return PermissionPickerAction::Continue;
         }
         match key.code {
@@ -188,77 +220,61 @@ impl PermissionPicker {
             Line::from(row)
         }
     }
-    pub(crate) fn draw(&self, frame: &mut Frame, area: Rect, current: PermissionMode) -> Rect {
-        // 行预算与弹框实际内宽一致（popup_inner_width 与 centered_rect
-        // 的宽度钳制同源，见 popup_width_matches_centered_rect 锁）——
-        // 预折行取代 Paragraph 的自动换行，行数即内容高度，页脚永不被
-        // 二次折行挤出框外。
-        let width = crate::tui::popup_inner_width(84, area);
-        let lines: Vec<Line<'static>> = if self.confirming_full_access {
-            let mut lines = vec![
-                Line::from(Span::styled(
-                    self.locale.text("tui.enable_full"),
-                    theme::style(theme::Role::Bold),
-                )),
-                Line::from(""),
-            ];
-            for wrapped in [
-                self.locale.text("tui.full_warning"),
-                self.locale.text("tui.full_advice"),
-            ]
-            .iter()
-            .flat_map(|text| crate::tui::wrap_text(text, width))
-            {
-                lines.push(Line::from(wrapped));
+    pub(crate) fn draw(&mut self, frame: &mut Frame, area: Rect, current: PermissionMode) -> Rect {
+        use super::popup::{
+            DialogSize, paint_dialog, selected_window_start, shortcut_footer, wrap_text,
+        };
+        let size = DialogSize::Small;
+        let width = size.inner_width(area).max(1);
+        let confirming = self.confirming_full_access;
+        let mut lines = if confirming {
+            let mut lines = vec![Line::styled(
+                self.locale.text("tui.enable_full"),
+                theme::style(theme::Role::Bold),
+            )];
+            for key in ["tui.full_warning", "tui.full_advice"] {
+                lines.extend(
+                    wrap_text(self.locale.text(key), width)
+                        .into_iter()
+                        .map(Line::from),
+                );
             }
-            lines.push(Line::from(""));
-            // 脚注键位说明用 Faint 灰——与 /help /mcp 弹窗的脚注样式
-            // 统一（2026-08-19 用户反馈：Bold 亮白与其他弹窗不一致）。
-            lines.push(Line::from(Span::styled(
-                self.locale.text("tui.full_confirm"),
-                theme::style(theme::Role::Faint),
-            )));
             lines
         } else {
-            let mut lines = Vec::new();
-            // 标签列宽：local 14（既有布局，快照零回归）；dsh 16
-            //（"Workspace Write" 15 字符）。
-            let label_width = match self.source {
-                PermissionSource::Local => 14,
-                PermissionSource::Dsh => 16,
+            let label_width = if self.source == PermissionSource::Local {
+                14
+            } else {
+                16
             };
-            for (index, mode) in MODES.iter().enumerate() {
-                // 五轮微调（2026-09-04）：前导空格交给 `picker_row`
-                //（` ✓ 名称`）——名称恒定第 3 列，✓ 不顶左缘、与名称
-                // 恰隔一空格。
-                lines.push(self.mode_line(
-                    *mode,
-                    current,
-                    width,
-                    label_width,
-                    index == self.selected,
-                ));
-            }
-            lines.push(Line::from(""));
-            // 脚注键位说明用 Faint 灰（同上，弹窗脚注样式统一）。
-            lines.push(Line::from(Span::styled(
-                self.locale.text("tui.mode_footer"),
-                theme::style(theme::Role::Faint),
-            )));
-            lines
+            MODES
+                .iter()
+                .enumerate()
+                .map(|(index, mode)| {
+                    self.mode_line(*mode, current, width, label_width, index == self.selected)
+                })
+                .collect()
         };
-        let height =
-            crate::tui::modal_outer_height(lines.len() as u16, crate::tui::popup_height_cap(area));
-        let dialog = crate::tui::centered_rect(84, height.max(7), area);
-        crate::tui::clear_popup_with_guards(frame, dialog);
-        frame.render_widget(
-            Paragraph::new(lines).block(crate::tui::popup::modal_block(
-                "/perm",
-                self.confirming_full_access,
-            )),
-            dialog,
-        );
-        dialog
+        let key = if confirming {
+            "tui.full_confirm"
+        } else {
+            "tui.mode_footer"
+        };
+        let footer = super::render::wrap_keeping_phrases(self.locale.text(key), width);
+        let layout = size.layout(area, 0, lines.len(), footer.len());
+        let visible = usize::from(layout.body.height);
+        self.scroll_max = lines.len().saturating_sub(visible.max(1));
+        self.scroll = self.scroll.min(self.scroll_max);
+        let offset = if confirming {
+            self.scroll
+        } else {
+            selected_window_start(self.selected, lines.len(), visible)
+        };
+        let page: Vec<_> = lines.drain(offset..).take(visible).collect();
+        paint_dialog(frame, layout.outer, "/perm", confirming);
+        frame.render_widget(Paragraph::new(page), layout.body);
+        let footer: Vec<_> = footer.iter().map(|row| shortcut_footer(row)).collect();
+        frame.render_widget(Paragraph::new(footer), layout.footer);
+        layout.outer
     }
 }
 

@@ -16,47 +16,65 @@ impl WorkspaceHost {
             .collect();
         candidates.sort();
         for (_, id) in candidates {
-            let shared = projects.routes.remove(&id).expect("candidate route");
-            let shared = match Arc::try_unwrap(shared) {
-                Ok(shared) => shared,
-                Err(shared) => {
-                    projects.routes.insert(id, shared);
-                    continue;
-                }
-            };
-            let root = shared
-                .app
-                .lock()
-                .expect("application lock")
-                .project()
-                .root()
-                .to_path_buf();
-            shared.mark_shutting_down();
-            shared.drain_connections();
-            shared.drain_workers();
-            drop(shared);
-            if projects
-                .application
-                .unmount_idle(&root)
-                .map_err(|error| RpcError::internal(error.to_string()))?
-            {
+            if self.reclaim_route(projects, &id)? {
                 return Ok(());
             }
-            // An Application Weak reference became strong during extraction.
-            // Restore its route rather than dismantling a now-attached domain.
-            let app = projects
-                .application
-                .attach(Project::new(root))
-                .map_err(|error| RpcError::internal(error.to_string()))?;
-            let shared = self.shared_for(projects, app);
-            *shared
-                .notification_scope
-                .lock()
-                .expect("notification scope") = id.clone();
-            projects.routes.insert(id, shared);
         }
         Err(RpcError::busy(
             "mounted project limit reached; all project domains are active",
         ))
+    }
+
+    pub(super) fn reclaim_route(
+        self: &Arc<Self>,
+        projects: &mut Projects,
+        id: &str,
+    ) -> Result<bool, RpcError> {
+        if id == "default"
+            || !projects.routes.get(id).is_some_and(|shared| {
+                Arc::strong_count(shared) == 1 && shared.is_idle_for_reclaim()
+            })
+        {
+            return Ok(false);
+        }
+        let shared = projects.routes.remove(id).expect("candidate route");
+        let shared = match Arc::try_unwrap(shared) {
+            Ok(shared) => shared,
+            Err(shared) => {
+                projects.routes.insert(id.into(), shared);
+                return Ok(false);
+            }
+        };
+        let root = shared
+            .app
+            .lock()
+            .expect("application lock")
+            .project()
+            .root()
+            .to_path_buf();
+        shared.mark_shutting_down();
+        shared.drain_connections();
+        shared.drain_workers();
+        drop(shared);
+        if projects
+            .application
+            .unmount_idle(&root)
+            .map_err(|error| RpcError::internal(error.to_string()))?
+        {
+            return Ok(true);
+        }
+        // An Application Weak reference became strong during extraction.
+        // Restore its route rather than dismantling a now-attached domain.
+        let app = projects
+            .application
+            .attach(Project::new(root))
+            .map_err(|error| RpcError::internal(error.to_string()))?;
+        let shared = self.shared_for(projects, app);
+        *shared
+            .notification_scope
+            .lock()
+            .expect("notification scope") = id.to_owned();
+        projects.routes.insert(id.into(), shared);
+        Ok(false)
     }
 }

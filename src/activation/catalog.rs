@@ -4,9 +4,9 @@ use crate::control_storage::ControlStorage;
 use crate::model::{ModelConfig, ProviderCredentials, internal_text_config};
 use crate::plugins::services::ConfigStore;
 use crate::presets::{
-    GlmCodingEntry, MiniMaxPlanEntry, ModelPreset, cheapest_vendor_preset, preset_vendors,
-    qwen_entry_endpoint, qwen_entry_for_key, qwen_token_plan_entry, vendor_credential_slot,
-    vendor_has_five_hour_limit,
+    GlmCodingEntry, MiniMaxPlanEntry, ModelPreset, VaPlanEntry, cheapest_vendor_preset,
+    preset_vendors, qwen_entry_endpoint, qwen_entry_for_key, qwen_token_plan_entry,
+    vendor_credential_slot, vendor_has_five_hour_limit,
 };
 use std::collections::HashSet;
 
@@ -96,6 +96,19 @@ fn dual_entry_pair(preset: &ModelPreset) -> Option<[(String, Option<String>, &'s
                 MiniMaxPlanEntry::Io.endpoint(),
             ),
         ])
+    } else if VaPlanEntry::from_endpoint(preset.endpoint).is_some() {
+        Some([
+            (
+                "va:coding".to_owned(),
+                Some("coding".to_owned()),
+                VaPlanEntry::Coding.endpoint(),
+            ),
+            (
+                "va:agent".to_owned(),
+                Some("agent".to_owned()),
+                VaPlanEntry::Agent.endpoint(),
+            ),
+        ])
     } else {
         None
     }
@@ -170,7 +183,7 @@ fn build_entry_target(
     let quota_auth = quota_console_provider(endpoint);
     let quota_ready = match quota_auth {
         Some(provider) => control
-            .read_console_credential(provider)
+            .read_console_credential(console_credential_slot(provider))
             .ok()
             .flatten()
             .is_some(),
@@ -268,8 +281,20 @@ fn quota_console_provider(endpoint: &str) -> Option<&'static str> {
     } else if lower.contains("volces.com/api/coding") {
         // VA Coding Plan 数据面端点；额度读数在火山管控面（账号 AK/SK）。
         Some("volcengine")
+    } else if lower.contains("volces.com/api/plan") {
+        // VA Agent Plan 数据面端点（2026-12-05）；额度走 GetAFPUsage，
+        // 凭据与 Coding Plan 同一把账号 AK/SK（console_credential_slot）。
+        Some("volcengine-agent")
     } else {
         None
+    }
+}
+
+/// provider 串 → 授权中心凭据槽（火山两套餐共用 "volcengine" 槽）。
+fn console_credential_slot(provider: &str) -> &str {
+    match provider {
+        "volcengine-agent" => "volcengine",
+        other => other,
     }
 }
 

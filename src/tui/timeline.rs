@@ -1,5 +1,7 @@
 use super::*;
 
+const STICKY_ROWS: u16 = 3;
+
 impl App {
     pub(super) fn prepare_transcript_layout(&mut self) {
         self.layout.timeline.clear();
@@ -10,11 +12,6 @@ impl App {
         let gutter = self.conversation_area.width.min(2);
         self.conversation_area.x += gutter;
         self.conversation_area.width -= gutter;
-        self.conversation
-            .set_compact(super::layout_v2::effective_compact(
-                self.appearance.compact,
-                super::layout_v2::frame_rows(),
-            ));
     }
     pub(super) fn draw_navigation(&mut self, frame: &mut Frame, body: Rect, start: usize) -> u16 {
         if !self.appearance.timeline && !self.appearance.sticky {
@@ -41,36 +38,79 @@ impl App {
             && start > *row + usize::from(!self.appearance.compact)
             && anchors
                 .get(active + 1)
-                .is_none_or(|(next, _)| *next > start + 2)
+                .is_none_or(|(next, _)| *next > start + usize::from(STICKY_ROWS))
         {
-            let strip = Rect::new(
-                body.x.saturating_sub(2),
-                body.y,
-                body.width.saturating_add(1),
-                2,
-            );
-            self.layout.sticky = strip;
-            self.layout.sticky_row = *row;
-            let p = theme::current();
-            let width = usize::from(strip.width);
-            let text = format!(" {}{}", glyphs::prompt_arrow(), prompt);
-            let text = popup::fit_display_width(&text, width.saturating_sub(2));
-            let line = Line::from(vec![
-                Span::styled(glyphs::accent_bar(), Style::default().fg(p.accent_user)),
-                Span::raw(text),
-                Span::raw("↑"),
-            ])
-            .style(theme::style(theme::Role::UserBlock));
-            frame.render_widget(line, Rect { height: 1, ..strip });
-            frame.render_widget(
-                Span::styled("─".repeat(width), p.dim()),
-                Rect::new(strip.x, strip.y + 1, strip.width, 1),
-            );
-            2
+            self.paint_sticky_question(frame, body, *row, prompt)
         } else {
             0
         }
     }
+    fn paint_sticky_question(
+        &mut self,
+        frame: &mut Frame,
+        body: Rect,
+        row: usize,
+        prompt: &str,
+    ) -> u16 {
+        let strip = sticky_strip(frame.area(), body);
+        clear_cells(frame, strip);
+        self.layout.sticky = strip;
+        self.layout.sticky_row = row;
+        let style = theme::style(theme::Role::UserBlock);
+        let width = usize::from(strip.width);
+        let bar = Span::styled(
+            glyphs::accent_bar(),
+            Style::default().fg(theme::current().accent_user),
+        );
+        let pad = Line::from(vec![
+            bar.clone(),
+            Span::styled(" ".repeat(width.saturating_sub(1)), style),
+        ])
+        .style(style);
+        let room = width.saturating_sub(1);
+        let text =
+            popup::fit_display_width(&format!(" {}{}", glyphs::prompt_arrow(), prompt), room);
+        let gap = room.saturating_sub(unicode_width::UnicodeWidthStr::width(text.as_str()));
+        let question = Line::from(vec![
+            bar,
+            Span::styled(format!("{text}{}", " ".repeat(gap)), style),
+        ])
+        .style(style);
+        for (offset, line) in [pad.clone(), question, pad].into_iter().enumerate() {
+            frame.render_widget(
+                line,
+                Rect::new(strip.x, strip.y + offset as u16, strip.width, 1),
+            );
+        }
+        STICKY_ROWS
+    }
+}
+
+fn sticky_strip(frame: Rect, body: Rect) -> Rect {
+    let x = body.x.saturating_sub(2).max(frame.x);
+    let right = body.right().min(frame.right());
+    Rect {
+        x,
+        y: body.y,
+        width: right.saturating_sub(x),
+        height: STICKY_ROWS.min(body.height),
+    }
+}
+
+/// Ratatui patches modifiers onto the cell already drawn underneath. A link's
+/// underline otherwise stays visible on the pinned question.
+fn clear_cells(frame: &mut Frame, area: Rect) {
+    let buffer = frame.buffer_mut();
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.reset();
+            }
+        }
+    }
+}
+
+impl App {
     fn draw_ticks(
         &mut self,
         frame: &mut Frame,
@@ -78,30 +118,24 @@ impl App {
         active: usize,
         anchors: &[(usize, String)],
     ) {
-        use super::subcell_scrollbar::{SUBCELL, thumb_subs};
-
         let Some(track) = self.layout.scroll_track else {
             return;
         };
         let rail = track.area;
-        let Some((thumb_start, thumb_end)) = thumb_subs(
-            track.total as u32,
-            track.visible as u32,
-            start as u32,
-            u32::from(rail.height),
-        ) else {
+        let Some(thumb_rows) =
+            super::subcell_scrollbar::thumb_rows(track.total, track.visible, start, rail.height)
+        else {
             return;
         };
-        let thumb_rows = thumb_start / SUBCELL..thumb_end.div_ceil(SUBCELL);
         let max_start = track.total - track.visible;
         let mut last_row = None;
         for (i, (anchor, _)) in anchors.iter().enumerate() {
-            let row = (*anchor).min(max_start) * usize::from(rail.height - 1) / max_start;
-            if last_row == Some(row) || thumb_rows.contains(&(row as u32)) {
+            let row = ((*anchor).min(max_start) * usize::from(rail.height - 1) / max_start) as u16;
+            if last_row == Some(row) || thumb_rows.contains(&row) {
                 continue;
             }
             last_row = Some(row);
-            let hit = Rect::new(rail.x, rail.y + row as u16, rail.width, 1);
+            let hit = Rect::new(rail.x, rail.y + row, rail.width, 1);
             let hover = self
                 .layout
                 .pointer
@@ -110,9 +144,9 @@ impl App {
             let style = if hover || i == active {
                 Style::default().fg(palette.accent_brand)
             } else {
-                palette.dim()
+                Style::default().fg(palette.gray)
             };
-            frame.render_widget(Span::styled(glyphs::choose("·", "."), style), hit);
+            frame.render_widget(Span::styled(glyphs::choose("━", "-"), style), hit);
             self.layout.timeline.push((hit, *anchor));
         }
     }
@@ -134,7 +168,15 @@ impl App {
             return false;
         }
         if centered_modal {
-            return true;
+            use super::shortcuts_bar::Surface;
+            let accepts_rows = matches!(
+                self.modal_shortcut_surface(),
+                Some(Surface::Session | Surface::ModelPicker | Surface::ModelEditor)
+            );
+            return !accepts_rows
+                || self
+                    .picker_rows_area
+                    .is_none_or(|body| !body.contains(point.into()));
         }
         if self.discovery.picker.is_some() || self.p1.file_picker.open {
             return false;
@@ -148,6 +190,16 @@ impl App {
             {
                 self.select_workbench_tab(*i);
             }
+            return true;
+        }
+        if self.layout.earlier.get().contains(point.into()) {
+            self.jump_to_earlier();
+            self.selection = None;
+            return true;
+        }
+        if self.layout.later.get().contains(point.into()) {
+            self.jump_to_latest();
+            self.selection = None;
             return true;
         }
         if self.layout.stop.contains(point.into()) && self.running {

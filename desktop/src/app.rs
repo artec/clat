@@ -1,4 +1,4 @@
-use clat_core::client_ports::host::{HostClient, PackagedBackend};
+use clat_core::client_ports::host::{FocusReporter, HostClient, PackagedBackend};
 use std::collections::BTreeMap;
 use std::sync::{
     Arc, Mutex,
@@ -14,6 +14,7 @@ pub struct Desktop {
     pub connection: Mutex<()>,
     pub startup: crate::startup::Startup,
     pub host: Mutex<Option<HostClient>>,
+    pub focus_reporter: Mutex<Option<(String, FocusReporter)>>,
     pub updates: Mutex<crate::update::Updates>,
     pub language: Mutex<clat_core::client_ports::presentation::LanguagePreference>,
     pub notification_sounds: crate::notification_sounds::SoundState,
@@ -64,6 +65,7 @@ pub fn connected_at(
         url.query_pairs_mut()
             .append_pair("host", client.instance_id());
     }
+    crate::notifications::bind_focus(app, &client);
     *app.state::<Desktop>()
         .host
         .lock()
@@ -121,6 +123,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         connection: Mutex::new(()),
         startup: crate::startup::Startup::default(),
         host: Mutex::new(None),
+        focus_reporter: Mutex::new(None),
         updates: Mutex::new(crate::update::Updates::new(auto_check)),
         language: Mutex::new(crate::localization::load(app.handle())),
         notification_sounds: crate::notification_sounds::SoundState::new(
@@ -363,6 +366,7 @@ pub fn run() {
             crate::commands::desktop_install_update,
             crate::commands::desktop_cancel_update,
             crate::commands::desktop_preferences,
+            crate::commands::desktop_shared_settings,
             crate::notification_sounds::desktop_notification_sounds,
             crate::notification_sounds::desktop_set_notification_sound,
             crate::notification_sounds::desktop_preview_notification_sound,
@@ -384,15 +388,7 @@ pub fn run() {
                 crate::tray::activate(app, event.id().as_ref());
             }
         })
-        .on_window_event(|window, event| {
-            crate::window_frame::sync_fullscreen(window, event);
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event
-                && !window.state::<Desktop>().quitting.load(Ordering::Acquire)
-            {
-                api.prevent_close();
-                let _ = window.hide();
-            }
-        })
+        .on_window_event(handle_window_event)
         .setup(setup);
     builder
         .build(context())
@@ -404,6 +400,23 @@ pub(super) fn context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    crate::window_frame::sync_fullscreen(window, event);
+    let main = window.label() == "main";
+    if main && let tauri::WindowEvent::Focused(foreground) = event {
+        crate::notifications::update_focus(window.app_handle(), *foreground);
+    }
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event
+        && !window.state::<Desktop>().quitting.load(Ordering::Acquire)
+    {
+        api.prevent_close();
+        let _ = window.hide();
+        if main {
+            crate::notifications::update_focus(window.app_handle(), false);
+        }
+    }
+}
+
 fn run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     match event {
         tauri::RunEvent::ExitRequested { code, api, .. } => {
@@ -412,6 +425,7 @@ fn run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         tauri::RunEvent::Exit => {
             let state = app.state::<Desktop>();
             state.quitting.store(true, Ordering::Release);
+            state.focus_reporter.lock().expect("focus reporter").take();
             state.notification_sounds.stop_preview();
             #[cfg(target_os = "macos")]
             crate::quit_ipc::close(app);

@@ -817,3 +817,164 @@ fn project_organization_rpc_preserves_routes_and_emits_transient_invalidation() 
     crate::test_support::cleanup_tree(&storage);
     crate::test_support::cleanup_tree(&project);
 }
+
+#[test]
+fn worktree_host_restore_reopens_the_same_conversation() {
+    use super::super::protocol::dispatch;
+    use std::time::Duration;
+
+    let (host, storage, project) = fixture("worktree-restore-conversation");
+    let git = |args: &[&str]| {
+        let mut command = crate::project::git::command(&Project::new(&project)).unwrap();
+        command.args(args);
+        let output =
+            crate::process::capture_command(command, 64 * 1024, Duration::from_secs(5)).unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--template=", "-q"]);
+    std::fs::write(project.join("file.txt"), "git fixture\n").unwrap();
+    git(&["add", "--", "file.txt"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+
+    let source = host.route("default").unwrap();
+    let (_, completions, _) = host.notifications.subscribe();
+    dispatch(
+        "prompt.send",
+        &json!({"text":"keep this conversation"}),
+        &source,
+    )
+    .unwrap();
+    let completion = completions.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(completion.kind, "completed");
+    let source_session =
+        dispatch("session.info", &json!({}), &source).unwrap()["session_id"].clone();
+    let review = |id, intent: Value| {
+        let preview = dispatch("git.worktree.preview", &intent, &source).unwrap();
+        json!({"operationId":id,"intent":intent,"confirmation":preview["confirmation"]})
+    };
+    let add = review("create", json!({"action":"create","name":"feature"}));
+    let target = dispatch("git.worktree.apply", &add, &source).unwrap()["path"].clone();
+    let route = |trust| {
+        let opened = host
+            .dispatch("workspace.open", &json!({"root":target,"trust":trust}))
+            .unwrap();
+        host.route(opened["id"].as_str().unwrap()).unwrap()
+    };
+    let target_route = route(true);
+    let child = uuid::Uuid::new_v4().to_string();
+    dispatch(
+        "session.fork_worktree",
+        &json!({"source":source_session,"child":child,"path":target}),
+        &source,
+    )
+    .unwrap();
+    dispatch("session.switch", &json!({"id":child}), &target_route).unwrap();
+
+    let remove = review("remove", json!({"action":"remove","path":target}));
+    assert!(
+        dispatch("git.worktree.apply", &remove, &source).is_err(),
+        "an attached client keeps the target live"
+    );
+    drop(target_route);
+    dispatch("git.worktree.apply", &remove, &source).unwrap();
+
+    let restore = review("restore", json!({"action":"restore","path":target}));
+    dispatch("git.worktree.apply", &restore, &source).unwrap();
+    let restored = route(false);
+    assert_eq!(
+        dispatch("session.info", &json!({}), &restored).unwrap()["session_id"],
+        child
+    );
+    assert_eq!(
+        dispatch("session.info", &json!({}), &source).unwrap()["session_id"],
+        source_session
+    );
+
+    drop(restored);
+    drop(source);
+    host.close().unwrap();
+    drop(host);
+    let mut standalone =
+        crate::BootstrapApplication::open(Project::new(target.as_str().unwrap()), storage.clone())
+            .unwrap()
+            .into_trusted()
+            .unwrap();
+    let standalone_child = crate::SessionId::generate();
+    standalone
+        .fork_worktree_from(
+            &project,
+            &crate::SessionId::new(source_session.as_str().unwrap()),
+            &standalone_child,
+        )
+        .unwrap();
+    assert_eq!(standalone.current_session_id(), Some(standalone_child));
+    standalone.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
+}
+
+#[test]
+fn completion_sound_is_suppressed_while_any_host_client_is_foreground() {
+    let (host, storage, project) = fixture("completion-foreground");
+    let route = host.route("default").unwrap();
+    let (_, queue, initial) = host.notifications.subscribe();
+    drop(initial);
+    let (subscriber, frames, _) = route.register_subscriber();
+    let desktop = uuid::Uuid::new_v4();
+    let tui = uuid::Uuid::new_v4();
+    let set = |client: uuid::Uuid, foreground| {
+        super::super::protocol::dispatch(
+            "host.focus",
+            &json!({"client":client.to_string(),"foreground":foreground}),
+            &route,
+        )
+        .unwrap();
+    };
+    set(desktop, true);
+    set(tui, false);
+    super::super::protocol::dispatch("prompt.send", &json!({"text":"first"}), &route).unwrap();
+    let notice = queue
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(notice.kind, "completed");
+    assert_eq!(
+        serde_json::to_value(&notice).unwrap()["sound_suppressed"],
+        true
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let settled = loop {
+        let frame = frames.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+        if frame.event == "prompt.settled" {
+            break serde_json::from_str::<Value>(&frame.data).unwrap();
+        }
+    };
+    assert_eq!(settled["ctl"]["sound_suppressed"], true);
+
+    set(tui, true);
+    set(desktop, false);
+    let status = super::super::protocol::dispatch("host.focus.status", &json!({}), &route).unwrap();
+    assert_eq!(status["foreground"], true);
+    set(tui, false);
+    let status = super::super::protocol::dispatch("host.focus.status", &json!({}), &route).unwrap();
+    assert_eq!(status["foreground"], false);
+    route.remove_subscriber(subscriber);
+
+    drop(route);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}

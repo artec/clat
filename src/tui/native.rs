@@ -1,6 +1,7 @@
 //! Native host state is client-local presentation and transport ownership only.
 use super::*;
 use crate::host::{HostCallError, HostClient, HostEvent, HostEventsInterrupt, decode_host_event};
+use clat_core::client_ports::host::FocusReporter;
 use serde_json::{Value, json};
 
 mod info;
@@ -72,6 +73,12 @@ pub(super) enum NativeEvent {
         bool,
         Result<Value, String>,
     ),
+    PromotedNextTurn(
+        u64,
+        u64,
+        super::next_turn::PromotionRequest,
+        Result<Value, String>,
+    ),
     ApprovalReply(Result<Value, String>),
     Sessions(u64, u64, Result<Vec<crate::SessionSummary>, String>),
     PaletteSessions(u64, u64, Result<Vec<crate::SessionSummary>, String>),
@@ -106,6 +113,7 @@ pub(super) struct NativeState {
     vendor: crate::ModelVendor,
     context_window: Option<u64>,
     pub(super) client: HostClient,
+    pub(super) focus_reporter: Option<FocusReporter>,
     upgrade_pending_version: Option<String>,
     pub(super) epoch: u64,
     interrupt: Option<HostEventsInterrupt>,
@@ -122,6 +130,8 @@ pub(super) struct NativeState {
     pending_early_abort_token: Option<u64>,
     pub(super) cached_sessions: Vec<crate::SessionSummary>,
     pub(super) next_turn: Vec<crate::application::NextTurnItem>,
+    pub(super) queue_run: Option<u64>,
+    pub(super) queue_promotion: Option<super::next_turn::PromotionRequest>,
     pub(super) selected_queue_retry: Option<super::next_turn::SelectedQueueRetry>,
     pub(super) queue_pending: bool,
     pub(super) queue_retry: Option<(String, String)>,
@@ -152,6 +162,12 @@ pub(super) struct NativeState {
     /// CF8（r4）：本连接内 RunStarted 帧递增的本地 run 序号，标识取
     /// 消请求的归属。
     pub(super) run_seq: u64,
+}
+
+impl NativeState {
+    pub(super) fn has_worktree_handoff_inflight(&self) -> bool {
+        self.pending.is_some() || self.queue_pending || self.queue_promotion.is_some()
+    }
 }
 
 impl NativeState {
@@ -201,6 +217,7 @@ impl App {
             vendor: crate::ModelVendor::Other,
             context_window: None,
             client,
+            focus_reporter: None,
             upgrade_pending_version,
             epoch: 0,
             interrupt: None,
@@ -213,6 +230,8 @@ impl App {
             pending_early_abort_token: None,
             cached_sessions: Vec::new(),
             next_turn: Vec::new(),
+            queue_run: None,
+            queue_promotion: None,
             selected_queue_retry: None,
             queue_pending: false,
             queue_retry: None,
@@ -263,6 +282,12 @@ impl App {
         let (Some(native), Some(ui)) = (&mut self.native, self.event_sender.clone()) else {
             return;
         };
+        native.focus_reporter.get_or_insert_with(|| {
+            FocusReporter::start(
+                native.client.clone(),
+                self.focused == Some(true),
+            )
+        });
         native.epoch += 1;
         native.queue_pending = false;
         native.queue_retry = None;
@@ -337,6 +362,10 @@ impl App {
     }
 
     fn native_local_command(&mut self, text: &str) -> bool {
+        if text == "/worktree" {
+            self.open_worktree_panel();
+            return true;
+        }
         if self.handle_acp_command(text) || self.handle_share_command(text) {
             return true;
         }
@@ -785,6 +814,9 @@ impl App {
             NativeEvent::NextTurn(epoch, selection, session, text, recall, result) => {
                 self.native_next_turn_reply((epoch, selection, session), text, recall, result);
             }
+            NativeEvent::PromotedNextTurn(epoch, selection, request, result) => {
+                self.native_queue_promoted(epoch, selection, request, result);
+            }
             NativeEvent::ApprovalReply(Err(error)) => self.flash_status(error),
             NativeEvent::CancelReply(issued_for, result) => {
                 // CF7-B/r4：成功回执**不解除**在途门——宿主 run.cancel
@@ -1002,6 +1034,7 @@ impl App {
                 }
             }
             native.snapshot_selection = Some(native.selection);
+            native.queue_run = value["active_run"]["replay_before_seq"].as_u64();
         }
         self.restore_share_retry_draft();
         if self.running
@@ -1034,6 +1067,7 @@ impl App {
             }
         }
         self.restore_native_queue_drafts();
+        self.restore_worktree_draft();
         self.session_title = value["session"]["title"].as_str().map(str::to_owned);
         self.config.model = value["model"]["model"].as_str().unwrap_or_default().into();
         // preset 也随快照回填：标题按 preset 查显示名（缺了就退回
@@ -1267,8 +1301,11 @@ impl App {
         // CLAT_BELL_COMMAND 由 notify/should_ring 单点裁决；同 RPC 重复帧
         // 已被上面的去重门拦截，实际结算至多一响。AFK 语义：提醒“本次
         // Run 已结束/需人工处理”，不代言业务目标验收成功。
-        if was_running && matches!(outcome_type.as_str(), "completed" | "failed") {
-            self.notify();
+        if was_running
+            && matches!(outcome_type.as_str(), "completed" | "failed")
+            && payload["sound_suppressed"].as_bool() != Some(true)
+        {
+            self.notify_completion();
         }
         let should_suggest = was_running && outcome_type == "completed";
         self.apply_settled_accounting(outcome_type);

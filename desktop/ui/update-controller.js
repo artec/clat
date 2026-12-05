@@ -41,6 +41,10 @@
       }).finally(() => { refreshing = null; });
       return refreshing;
     }
+    async function refreshAfterCurrent() {
+      if (refreshing) await refreshing.catch(() => {});
+      await refresh();
+    }
     async function act(action, automatic = false) {
       if (action !== 'cancel' && (request || info.updateBusy)) return;
       if (action === 'host' && !canActivateHost()) return;
@@ -59,15 +63,14 @@
       finally {
         cleanup();
         if (successful && action === 'host') activatedHost = info.hostInstance || null;
-        if (refreshing) await refreshing.catch(() => {});
-        await refresh().catch(() => {}); if (tracked) request = null; emit();
+        await refreshAfterCurrent().catch(() => {}); if (tracked) request = null; emit();
       }
     }
     async function openUpdate() {
       await refresh();
       if (!info.updateAvailable && !info.downloaded) await act('check');
     }
-    return {snapshot, refresh, act, openUpdate,
+    return {snapshot, refresh, refreshAfterCurrent, act, openUpdate,
       subscribe(listener) { listeners.add(listener); listener(snapshot()); return () => listeners.delete(listener); },
       start() { if (timer !== null) return; void refresh().catch(() => {}); timer = setInterval(() => {
         ticks++; if (request || info.updateBusy || visible() || ticks % 10 === 0) void refresh().catch(() => {});

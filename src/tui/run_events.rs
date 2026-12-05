@@ -465,13 +465,19 @@ impl App {
             return;
         }
         self.settle_finished_run(epoch, result);
+        let restored_queue = self
+            .application
+            .as_mut()
+            .is_some_and(|app| app.settle_promoted_next_turn());
         self.conversation.finish_live_round();
         if self.dispatch_review_handoff() {
             return;
         }
         if dispatch_next {
             self.apply_model_workflow_boundary();
-            self.dispatch_next_turn();
+            if !restored_queue {
+                self.dispatch_next_turn();
+            }
             self.start_local_followups();
         }
     }
@@ -557,7 +563,7 @@ impl App {
             self.p1.early_abort.clear();
             self.conversation
                 .push_turn_end_message(UiMessage::new("tui.turn_completed"));
-            self.notify();
+            self.notify_completion();
         }
     }
 
@@ -667,7 +673,7 @@ impl App {
                         .arg("value2", (failure.error).to_string()),
                 );
                 // 失败也是"对话结束"——AFK 下同样需要知道。
-                self.notify();
+                self.notify_completion();
             }
         }
         let discarded = self.conversation.discard_pending_steering();

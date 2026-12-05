@@ -12,7 +12,6 @@ static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 pub(super) struct NoticePage {
     pub(super) lines: Vec<String>,
     pub(super) total: usize,
-    pub(super) offset: usize,
 }
 
 pub(super) fn page(width: usize, offset: usize, visible: usize) -> NoticePage {
@@ -33,6 +32,5 @@ pub(super) fn page(width: usize, offset: usize, visible: usize) -> NoticePage {
     NoticePage {
         lines: lines.get(offset..end).unwrap_or(&[]).to_vec(),
         total,
-        offset,
     }
 }
