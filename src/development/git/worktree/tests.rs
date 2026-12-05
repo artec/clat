@@ -10,6 +10,13 @@ fn confirmed(service: &Arc<GitService>, id: &str, intent: Value) -> Value {
     json!({"operationId":id,"intent":intent,"confirmation":preview["confirmation"]})
 }
 
+fn init_repo(project: &Project) {
+    git(project, ["init", "-q", "--template="]).unwrap();
+    // A runner core.autocrlf=true checkout rewrites LF to CRLF. Pin the
+    // disposable repository so assertions see the bytes this test wrote.
+    git(project, ["config", "core.autocrlf", "false"]).unwrap();
+}
+
 #[test]
 fn worktree_clean_create_remove_restore_keeps_source_and_is_idempotent() {
     let root = std::env::temp_dir().join(format!("clat-worktree-{}", uuid::Uuid::new_v4()));
@@ -17,7 +24,7 @@ fn worktree_clean_create_remove_restore_keeps_source_and_is_idempotent() {
     let source = root.join("source");
     std::fs::create_dir_all(&source).unwrap();
     let project = Project::new(&source);
-    git(&project, ["init", "-q", "--template="]).unwrap();
+    init_repo(&project);
     std::fs::write(source.join("file.txt"), "before\n").unwrap();
     git(&project, ["add", "--", "file.txt"]).unwrap();
     git(
@@ -152,7 +159,7 @@ fn worktree_carry_keeps_staged_unstaged_and_untracked_files_separate() {
     let source = root.join("source");
     std::fs::create_dir_all(&source).unwrap();
     let project = Project::new(&source);
-    git(&project, ["init", "-q", "--template="]).unwrap();
+    init_repo(&project);
     std::fs::write(source.join(".gitignore"), "/private.local\n").unwrap();
     std::fs::write(source.join("file.txt"), "base\n").unwrap();
     std::fs::write(source.join("delete.txt"), "remove\n").unwrap();
