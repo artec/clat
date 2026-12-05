@@ -112,9 +112,10 @@ fn limited_color_theme_picker_explains_restriction_and_restores_original() {
     assert_eq!(theme::current_mode(), theme::ThemeMode::Light);
     h.key(KeyCode::Down);
     assert_eq!(theme::current_mode(), theme::ThemeMode::Dark);
+    let projection = h.draw_projection();
     assert!(
-        h.draw_projection()
-            .contains("requires a truecolor terminal")
+        projection.contains("requires a truecolor terminal"),
+        "{projection}"
     );
     theme::test_color_level(theme::ColorLevel::TrueColor);
 }
@@ -525,4 +526,75 @@ fn workbench_tabs_switch_by_tab_key_and_mouse_click_preserving_dsh_restriction()
     dsh.draw();
     assert_eq!(dsh.app.layout.tabs.len(), 1);
     assert!(active(&dsh, 0));
+}
+
+#[test]
+fn new_question_stays_at_the_top_and_leaves_the_tail_blank() {
+    let mut h = rounds("page-flip", 1, 80);
+    h.app.conversation.push_user("fresh question".into());
+    h.app.pin_latest_question();
+    h.draw();
+    let question = question_row(&mut h);
+    let visible = h.app.conversation_visible_rows();
+    assert_eq!(h.app.conversation_start, question);
+    assert!(
+        question + visible > h.app.conversation_rows,
+        "a short new turn must not fill the viewport"
+    );
+    let area = h.app.conversation_area;
+    let bottom = picker_row_text(
+        h.terminal.backend().buffer(),
+        area.y + area.height - 1,
+        area.x,
+        area.right().saturating_sub(1),
+    );
+    assert!(
+        bottom.trim().is_empty(),
+        "the viewport tail stays blank: {bottom:?}"
+    );
+
+    h.app.conversation.push_assistant_for_test("still short");
+    h.app.conversation_scroll_from_bottom = 0;
+    h.draw();
+    let short = question_row(&mut h);
+    assert_eq!(h.app.conversation_start, short);
+
+    h.app
+        .conversation
+        .push_assistant_for_test(&"line\n".repeat(80));
+    h.app.conversation_scroll_from_bottom = 0;
+    h.draw();
+    let held = question_row(&mut h);
+    assert_eq!(h.app.conversation_start, held);
+    assert!(h.app.conversation_scroll_from_bottom > 0);
+
+    h.app.jump_to_latest();
+    h.draw();
+    let max_start = h
+        .app
+        .conversation_rows
+        .saturating_sub(h.app.conversation_visible_rows());
+    assert_eq!(h.app.conversation_start, max_start);
+    assert!(h.app.conversation_start > held);
+}
+
+#[test]
+fn scrolling_releases_the_pinned_question() {
+    let mut h = rounds("page-flip-scroll", 1, 80);
+    h.app.conversation.push_user("fresh question".into());
+    h.app.pin_latest_question();
+    h.draw();
+    let pinned = h.app.conversation_start;
+    h.app.scroll_up(1);
+    h.draw();
+    assert!(h.app.conversation_start < pinned);
+}
+
+fn question_row(h: &mut Harness) -> usize {
+    let id = h.app.conversation.last_user_identity().expect("question");
+    let width = crate::tui::selection::conversation_wrap_width(h.app.conversation_area);
+    h.app
+        .conversation
+        .item_row(id, width, h.app.card_visibility)
+        .expect("row")
 }

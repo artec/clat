@@ -205,7 +205,7 @@ impl App {
             .is_some_and(|id| id.as_str() == session)
         {
             self.conversation.push_user(text);
-            self.conversation_scroll_from_bottom = 0;
+            self.pin_latest_question();
         }
         self.run_epoch += 1;
         let epoch = self.run_epoch;

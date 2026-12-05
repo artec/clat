@@ -301,6 +301,10 @@ The main screen has three surfaces:
   mark. A blank row separates it from the transcript.
 - **Conversation** — durable user and assistant messages, tool activity, and a
   scrollbar at the terminal's right edge, outside the transcript.
+  Sending a question places it at the top of the conversation and leaves the
+  rest of the viewport blank until the reply fills the screen. Scrolling, or
+  jumping to the latest row, returns to ordinary following. A message sent
+  inside the running turn does not move the view.
   Drag the bar, or the column just to its left, to scroll. When enabled, the
   turn timeline adds clickable ticks to the same track. Streaming responses
   use an animated marker. `Alt+↑` / `Alt+↓` (or `Alt+j` / `Alt+k`) focuses a

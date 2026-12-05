@@ -61,7 +61,9 @@ impl Setting {
             Self::Wheel => ("wheel", "input", "mouse wheel scroll lines"),
             Self::Motion => ("motion", "appearance", "animation reduced motion"),
             Self::Bell => ("bell", "input", "bell sound notification completion"),
-            Self::SuggestionStatus => ("suggestions", "input", "suggestions autocomplete companion"),
+            Self::SuggestionStatus => {
+                ("suggestions", "input", "suggestions autocomplete companion")
+            }
             Self::Shortcuts => ("shortcuts", "input", "keymap keybindings keyboard F1"),
         }
     }
@@ -294,7 +296,9 @@ impl App {
             Some(native.suggestions_enabled)
         } else {
             self.application.as_ref().and_then(|app| {
-                app.utility_settings_view().ok().map(|settings| settings.suggestions_enabled)
+                app.utility_settings_view()
+                    .ok()
+                    .map(|settings| settings.suggestions_enabled)
             })
         };
         self.settings = Some(SettingsDialog {
@@ -492,7 +496,9 @@ impl App {
             && dialog.searching
         {
             let available = 256usize.saturating_sub(dialog.query.chars().count());
-            dialog.query.extend(text.chars().filter(|ch| !ch.is_control()).take(available));
+            dialog
+                .query
+                .extend(text.chars().filter(|ch| !ch.is_control()).take(available));
             dialog.selected = 0;
         }
     }
@@ -545,12 +551,18 @@ mod tests {
             },
             answer_tx,
         }));
-        assert!(matches!(terminal.app.modal_shortcut_surface(), Some(shortcuts_bar::Surface::Question)));
+        assert!(matches!(
+            terminal.app.modal_shortcut_surface(),
+            Some(shortcuts_bar::Surface::Question)
+        ));
         terminal.key(KeyCode::Enter);
         assert!(answer_rx.try_recv().is_ok());
         assert!(terminal.app.pending_ask_user.is_none());
         assert_eq!(terminal.app.settings.as_ref().unwrap().selected, selection);
-        assert!(matches!(terminal.app.modal_shortcut_surface(), Some(shortcuts_bar::Surface::Settings)));
+        assert!(matches!(
+            terminal.app.modal_shortcut_surface(),
+            Some(shortcuts_bar::Surface::Settings)
+        ));
     }
 
     #[test]
@@ -562,7 +574,12 @@ mod tests {
             terminal.key(KeyCode::End);
             terminal.draw_projection();
             let dialog = terminal.app.settings.as_ref().unwrap();
-            assert!(dialog.hits.iter().any(|(_, index)| *index == dialog.selected));
+            assert!(
+                dialog
+                    .hits
+                    .iter()
+                    .any(|(_, index)| *index == dialog.selected)
+            );
 
             terminal.key(KeyCode::Char('/'));
             terminal.app.paste_settings("wheel");
@@ -571,12 +588,19 @@ mod tests {
             terminal.key(KeyCode::Char('d'));
             let screen = terminal.draw_projection();
             for key in ["tui.settings_scope_terminal", "tui.settings_edit_keys"] {
-                assert!(screen.contains(LocaleContext::default().text(key)), "{screen}");
+                assert!(
+                    screen.contains(LocaleContext::default().text(key)),
+                    "{screen}"
+                );
             }
             assert!(
-                screen.contains(&LocaleContext::default().render(
-                    &UiMessage::new("tui.settings_reset_confirm").arg("current", 7).arg("default", 2)
-                )),
+                screen.contains(
+                    &LocaleContext::default().render(
+                        &UiMessage::new("tui.settings_reset_confirm")
+                            .arg("current", 7)
+                            .arg("default", 2)
+                    )
+                ),
                 "{screen}"
             );
         }
@@ -594,7 +618,17 @@ mod tests {
         terminal.app.paste_settings("wheel");
         terminal.key(KeyCode::Enter);
         terminal.key(KeyCode::Char('d'));
-        assert!(terminal.app.settings.as_ref().unwrap().edit.as_ref().unwrap().reset);
+        assert!(
+            terminal
+                .app
+                .settings
+                .as_ref()
+                .unwrap()
+                .edit
+                .as_ref()
+                .unwrap()
+                .reset
+        );
         assert_eq!(terminal.app.appearance.wheel_rows, 7);
         terminal.key(KeyCode::Esc);
         assert_eq!(load_ui_preferences(&profile).unwrap()["tuiWheelRows"], 7);

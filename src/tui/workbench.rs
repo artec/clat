@@ -404,6 +404,7 @@ impl App {
                         .conversation
                         .row_for_anchor((identity, 0), self.card_visibility)
                     {
+                        self.pinned_question = None;
                         self.conversation_scroll_from_bottom =
                             total.saturating_sub(visible_rows).saturating_sub(row);
                     }

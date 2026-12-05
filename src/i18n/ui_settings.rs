@@ -76,8 +76,13 @@ mod tests {
         assert!(!before.auto_check);
 
         std::thread::scope(|scope| {
-            scope.spawn(|| SharedUiSettings::save(&path, SharedUiEdit::ShowMessageTime(false)).unwrap());
-            scope.spawn(|| SharedUiSettings::save(&path, SharedUiEdit::ProcessView(ProcessView::Expanded)).unwrap());
+            scope.spawn(|| {
+                SharedUiSettings::save(&path, SharedUiEdit::ShowMessageTime(false)).unwrap()
+            });
+            scope.spawn(|| {
+                SharedUiSettings::save(&path, SharedUiEdit::ProcessView(ProcessView::Expanded))
+                    .unwrap()
+            });
         });
         let reopened = SharedUiSettings::load(&path).unwrap();
         assert_eq!(reopened.process_view, Some(ProcessView::Expanded));

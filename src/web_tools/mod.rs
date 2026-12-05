@@ -1,4 +1,5 @@
 //! First-party web capability. The model vendor never selects a web provider.
+mod ark;
 mod budget;
 mod ceramic;
 pub(crate) mod command;

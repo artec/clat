@@ -29,6 +29,7 @@ impl CommandHandler for Handler {
             let key = match result.search_route {
                 "api" => "webtool.search_deepseek",
                 "messages" => "webtool.search_messages_active",
+                "ark" => "webtool.search_ark",
                 _ => "webtool.search_shared",
             };
             return Ok(CommandOutcome::Status(UiMessage::new(key).into()));

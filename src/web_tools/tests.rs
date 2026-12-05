@@ -1244,3 +1244,134 @@ fn native_web_messages_credential_prefers_the_conversation_key() {
         );
     }
 }
+
+// ── VA plan 原生搜索（2026-12-05 负责人令 + 探针实测）──
+
+/// 注入任意端点的模型态（plan 两腿与按量腿的判据只需 endpoint/model）。
+fn set_model_at(f: &Fixture, endpoint: &str, model: &str, key: &str) {
+    let mut config = crate::model::ModelConfig::default();
+    config.endpoint = endpoint.into();
+    config.model = model.into();
+    let mut credentials = crate::ProviderCredentials::for_protocol(config.protocol);
+    credentials.set_value(0, key.to_owned());
+    f.service
+        .control
+        .save_model_state(&config, &credentials)
+        .unwrap();
+}
+
+const AGENT_PLAN: &str = "https://ark.cn-beijing.volces.com/api/plan/v3";
+
+/// 一条 Responses 腿应答：正文不是结果来源，只有 `url_citation` 注解是。
+fn plan_reply(annotations: &str) -> String {
+    format!(
+        r#"{{"output":[{{"type":"message","content":[{{"type":"output_text","text":"prose never scraped","annotations":[{annotations}]}}]}}]}}"#
+    )
+}
+
+/// INV-WD1 同款判别（plan 腿）：VA plan 模型 + 无 web key → Responses 腿
+/// 原生搜索，Ceramic 零暴露；端点/请求体/凭据身份按实测钉死。
+#[test]
+fn native_web_va_plan_model_without_key_uses_plan_native_search_and_never_touches_ceramic() {
+    let f = Fixture::new();
+    set_model_at(&f, AGENT_PLAN, "deepseek-v4.1-flash", "plan-key");
+    assert_eq!(
+        f.tool(Operation::Search).capability_availability(),
+        Some(("available", "plan_native_search"))
+    );
+    f.reply(
+        200,
+        &plan_reply(
+            r#"{"type":"url_citation","url":"https://example.com/rust","title":"Rust","summary":"fast language","publish_time":"2026-11-12T00:00:00+08:00"}"#,
+        ),
+        "application/json",
+        None,
+    );
+    let result = invoke(&f.tool(Operation::Search), json!({"query":"Rust"})).unwrap();
+    assert_eq!(result["provider"], "ark-search");
+    assert_eq!(result["external_untrusted"], true);
+    assert_eq!(
+        result["sources"][0]["source"]["url"],
+        "https://example.com/rust"
+    );
+    assert_eq!(result["sources"][0]["source"]["title"], "Rust");
+    assert_eq!(
+        result["sources"][0]["source"]["published_at"],
+        "2026-11-12T00:00:00+08:00"
+    );
+    assert_eq!(result["sources"][0]["text"], "fast language");
+    let requests = f.wire.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1, "exactly one plan-native search call");
+    assert_eq!(requests[0].url, format!("{AGENT_PLAN}/responses"));
+    assert_eq!(requests[0].method, "POST");
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.url.contains("search.dengcb.net")),
+        "a paid plan subscription must never fall through to Ceramic"
+    );
+    let header = |name: &str| {
+        requests[0]
+            .headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .unwrap()
+    };
+    assert_eq!(header("authorization"), "Bearer plan-key");
+    assert_eq!(header("user-agent"), crate::presets::CLAT_UA);
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["model"], "deepseek-v4.1-flash");
+    assert_eq!(body["tools"], json!([{"type": "web_search"}]));
+    assert_eq!(body["max_output_tokens"], 1024);
+    assert_eq!(body["input"], "Perform a web search for the query: Rust");
+}
+
+/// INV-WD5 同款：没有 `url_citation` 就诚实失败，绝不静默回落 Ceramic。
+#[test]
+fn native_web_va_plan_without_citation_fails_instead_of_falling_back() {
+    let f = Fixture::new();
+    set_model_at(&f, AGENT_PLAN, "deepseek-v4.1-flash", "plan-key");
+    f.reply(200, &plan_reply(""), "application/json", None);
+    let error = invoke(&f.tool(Operation::Search), json!({"query":"q"})).unwrap_err();
+    assert_eq!(error.recovery().unwrap()["code"], "provider_failed");
+    assert_eq!(f.calls(), 1, "the shared proxy is never a silent fallback");
+}
+
+/// 结构解析：URL 去重保首现、超 count 截断置 truncated、只读注解字段。
+#[test]
+fn native_web_va_plan_parser_dedups_truncates_and_reads_structured_fields() {
+    let payload = json!({"output":[
+        {"type":"message","content":[{"type":"output_text","text":"prose","annotations":[
+            {"type":"url_citation","url":"https://example.com/a","title":"A","summary":"first"},
+            {"type":"url_citation","url":"https://example.com/a","title":"A dup","summary":"dup ignored"},
+            {"type":"url_citation","url":"https://example.com/b","title":"B","summary":"second"},
+        ]}]},
+        {"type":"web_search_call"},
+    ]});
+    let result = super::ark::parse_ark_search(&payload, 1).unwrap();
+    assert_eq!(result["provider"], "ark-search");
+    assert_eq!(result["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        result["sources"][0]["source"]["url"],
+        "https://example.com/a"
+    );
+    assert_eq!(result["sources"][0]["text"], "first");
+    assert_eq!(result["truncated"], true);
+}
+
+/// 范围判别：同域的按量 `/api/v3` 不是订阅入口，仍走共享 Ceramic。
+#[test]
+fn native_web_pay_as_you_go_volces_endpoint_stays_on_shared_ceramic() {
+    let f = Fixture::new();
+    set_model_at(
+        &f,
+        "https://ark.cn-beijing.volces.com/api/v3",
+        "deepseek-v4.1-flash",
+        "ark-key",
+    );
+    f.reply(200, &ceramic::test_blob("tok"), "text/plain", None);
+    f.reply(200, r#"{"items":[]}"#, "application/json", None);
+    let result = invoke(&f.tool(Operation::Search), json!({"query":"q"})).unwrap();
+    assert_eq!(result["provider"], "ceramic");
+}

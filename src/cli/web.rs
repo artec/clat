@@ -30,6 +30,7 @@ fn execute(args: Vec<String>, locale: LocaleContext) -> Result<String, String> {
             .text(match view["search_route"].as_str() {
                 Some("api") => "webtool.search_deepseek",
                 Some("messages") => "webtool.search_messages_active",
+                Some("ark") => "webtool.search_ark",
                 _ if view["search_available"] == true => "webtool.search_shared",
                 _ => "webtool.not_configured",
             })

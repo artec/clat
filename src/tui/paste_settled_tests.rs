@@ -579,6 +579,10 @@ fn late_replayed_settlement_cannot_override_active_run() {
         harness.app.running,
         "a late replay of an already-settled prompt must not end the active run"
     );
+    // 提问钉在视口顶，更早的终态卡在钉点之上，加高终端也看不见。
+    // 这里数的是转录里的终态卡，所以先松开钉再按底部对齐绘制。
+    harness.app.pinned_question = None;
+    harness.app.conversation_scroll_from_bottom = 0;
     // 顶栏、输入框和快捷键栏的留白占掉几行，80x24 会把更早的终态卡卷出视口。
     harness.terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 48))
         .expect("taller terminal");
@@ -1936,7 +1940,10 @@ fn completion_sound_from_host_is_suppressed_when_other_frontend_has_focus() {
     );
     probe.assert_silent();
 
-    bell_run_frame(&mut harness, bell_run_started("all frontends are background"));
+    bell_run_frame(
+        &mut harness,
+        bell_run_started("all frontends are background"),
+    );
     settled(
         &mut harness,
         json!({"prompt_rpc_id":"no-foreground-client","outcome":{"type":"completed"}}),

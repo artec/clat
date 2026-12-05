@@ -21,7 +21,12 @@ Search and DeepSeek Fetch may incur charges from the provider.
   the Anthropic-compatible Messages endpoint — free per search, each search
   costs one auxiliary model call (`deepseek-v4-flash`) in latency and
   tokens, reusing the conversation key (or the dedicated Web key when the
-  model has none); every other keyless configuration falls back to the
+  model has none); a Volcengine Ark **Agent/Coding Plan** entry
+  (`ark.<region>.volces.com/api/plan/v3` or `/api/coding/v3`) uses the
+  subscription's **plan-native search** on the same endpoint's Responses leg
+  (`{endpoint}/responses` with the built-in `web_search` tool), billed inside
+  the plan allowance and also costing one auxiliary model call; every other
+  keyless configuration falls back to the
   project-operated shared Ceramic search service (`search.dengcb.net`).
 - **Shared Ceramic proxy** — always use the shared service, even with a key
   configured (explicit choice).
@@ -61,13 +66,16 @@ next call; a call already prepared for permission review retains its snapshot.
 
 `web_search` sends only the search query and returns up to ten results by
 default. Routing follows the frozen prepare-time snapshot: a configured Web
-key uses DeepSeek Search; a keyless direct-DeepSeek conversation uses the
-Messages native search; otherwise the shared Ceramic service. The Search API
-and shared routes query a search service directly without a separate model
-request. The Messages route runs the search inside one auxiliary DeepSeek
-model turn on the server and reads only structured `web_search_tool_result`
-blocks — reply prose is never scraped for URLs, and a response without a
-result block fails with an explicit error (never a silent fallback to
+key uses DeepSeek Search; a keyless Volcengine plan conversation uses the
+plan's Responses-leg native search; a keyless direct-DeepSeek conversation
+uses the Messages native search; otherwise the shared Ceramic service. The
+Search API and shared routes query a search service directly without a
+separate model request. The Messages and plan-native routes run the search
+inside one auxiliary model turn on the server and read only structured
+result blocks — DeepSeek's `web_search_tool_result`, the plan's
+`url_citation` annotations — reply prose is never scraped for URLs, and a
+response without a result block fails with an explicit error (never a
+silent fallback to
 another route). Its search endpoint is independent of the chat endpoint
 (`https://api.deepseek.com/anthropic/v1/messages`). The shared route
 fetches a short-lived encrypted access token from the same origin and

@@ -189,6 +189,7 @@ impl App {
             self.input.insert_str(&text);
         }
         if action == Navigation::Open {
+            self.pinned_question = None;
             self.conversation_scroll_from_bottom = 0;
         }
         true

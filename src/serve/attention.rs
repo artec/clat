@@ -1,10 +1,10 @@
 //! Transient, Host-wide knowledge of whether a frontend has the user's focus.
+use super::protocol::RpcError;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use super::protocol::RpcError;
-use serde_json::{Value, json};
 
 const FOCUS_LEASE: Duration = Duration::from_secs(18);
 const MAX_CLIENTS: usize = 128;

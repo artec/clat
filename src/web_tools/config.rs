@@ -30,6 +30,9 @@ pub(super) enum SearchRoute {
     Shared,
     /// DeepSeek Messages 原生搜索（免费，成本=一次辅助模型 turn）。
     Messages,
+    /// VA plan（火山方舟 Agent/Coding Plan）Responses 腿原生搜索
+    /// （订阅额度内计费，成本=一次辅助模型 turn）。
+    Ark,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -47,7 +50,7 @@ pub struct WebSettingsView {
     pub credential_set: bool,
     pub search_available: bool,
     pub fetch_available: bool,
-    /// 当前生效的搜索路径（展示用）：`api` / `messages` / `shared`。
+    /// 当前生效的搜索路径（展示用）：`api` / `messages` / `ark` / `shared`。
     pub search_route: &'static str,
 }
 #[derive(Deserialize)]
@@ -80,6 +83,16 @@ pub(crate) struct WebService {
 
 /// 解析缝签名:主机名 → 候选地址(见 consent.rs)。
 pub(super) type ResolveHook = Arc<dyn Fn(&str) -> Option<Vec<std::net::IpAddr>> + Send + Sync>;
+/// VA plan 原生搜索的冻结参数（INV-WD2：prepare 期取值，执行期不复核）。
+#[derive(Clone, Debug)]
+pub(super) struct ArkSearch {
+    /// plan 数据面端点（`…/api/coding/v3` 或 `…/api/plan/v3`）。
+    pub endpoint: String,
+    /// 对话模型 id（辅助 turn 复用同一模型）。
+    pub model: String,
+    /// 该 plan 入口自己的专属 API Key。
+    pub key: String,
+}
 #[derive(Clone)]
 pub(super) struct Snapshot {
     pub provider: FetchProvider,
@@ -89,6 +102,8 @@ pub(super) struct Snapshot {
     /// Messages 路径凭据（INV-WD3 顺序：当前 DeepSeek 模型对话 key →
     /// `web:deepseek` vendor key；对话 key 即搜索 key，DSH 同款）。
     pub messages_key: Option<String>,
+    /// VA plan 原生搜索参数；None = 当前模型不骑 plan 数据面。
+    pub ark: Option<ArkSearch>,
 }
 impl WebService {
     pub(crate) fn new(
@@ -155,7 +170,7 @@ impl WebService {
     fn routing(
         &self,
         s: &Settings,
-    ) -> Result<(SearchRoute, Option<String>, Option<String>), WebError> {
+    ) -> Result<(SearchRoute, Option<String>, Option<String>, Option<ArkSearch>), WebError> {
         let key = self.key(s)?;
         let model = self
             .control
@@ -164,12 +179,29 @@ impl WebService {
         let deepseek_model = model.as_ref().is_some_and(|(config, _)| {
             crate::model::endpoint_vendor(&config.endpoint) == crate::model::ModelVendor::DeepSeek
         });
+        // VA plan 判据复用 presets 的入口分辨（同源按路径前缀：/api/coding
+        // 与 /api/plan）；按量 /api/v3 等其它路径不是订阅入口，不进此路。
+        let plan_endpoint = model.as_ref().map(|(config, _)| config.endpoint.clone());
+        let plan_model = model.as_ref().map(|(config, _)| config.model.clone());
         let model_key = model.and_then(|(_, credentials)| {
             credentials
                 .value(0)
                 .filter(|k| !k.trim().is_empty())
                 .map(str::to_owned)
         });
+        let ark = match (plan_endpoint, plan_model, model_key.clone()) {
+            (Some(endpoint), Some(model), Some(key))
+                if !model.trim().is_empty()
+                    && crate::presets::VaPlanEntry::from_gateway(&endpoint).is_some() =>
+            {
+                Some(ArkSearch {
+                    endpoint,
+                    model,
+                    key,
+                })
+            }
+            _ => None,
+        };
         let messages_key = match model_key {
             some @ Some(_) => some,
             None => self.web_key()?,
@@ -182,6 +214,10 @@ impl WebService {
             SearchProvider::Smart => {
                 if key.is_some() {
                     SearchRoute::Api
+                } else if ark.is_some() {
+                    // plan 订阅自带服务端搜索：优先于厂商兜底，且绝不触达
+                    // Ceramic（用户的订阅额度已经付过这份钱）。
+                    SearchRoute::Ark
                 } else if deepseek_model {
                     SearchRoute::Messages
                 } else {
@@ -189,12 +225,12 @@ impl WebService {
                 }
             }
         };
-        Ok((search_route, key, messages_key))
+        Ok((search_route, key, messages_key, ark))
     }
     pub(crate) fn view(&self) -> Result<WebSettingsView, WebError> {
         let _guard = self.control.web_update_lock();
         let s = self.settings()?;
-        let (search_route, key, _) = self.routing(&s)?;
+        let (search_route, key, _, _) = self.routing(&s)?;
         let set = key.is_some();
         Ok(WebSettingsView {
             fetch_provider: s.fetch_provider,
@@ -206,6 +242,7 @@ impl WebService {
             search_route: match search_route {
                 SearchRoute::Api => "api",
                 SearchRoute::Messages => "messages",
+                SearchRoute::Ark => "ark",
                 SearchRoute::Shared => "shared",
             },
         })
@@ -241,12 +278,13 @@ impl WebService {
     pub(super) fn snapshot(&self) -> Result<Snapshot, WebError> {
         let _guard = self.control.web_update_lock();
         let s = self.settings()?;
-        let (search_route, key, messages_key) = self.routing(&s)?;
+        let (search_route, key, messages_key, ark) = self.routing(&s)?;
         Ok(Snapshot {
             provider: s.fetch_provider,
             key,
             search_route,
             messages_key,
+            ark,
         })
     }
     pub(super) fn transport(&self) -> &dyn WebTransport {

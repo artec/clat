@@ -1561,6 +1561,7 @@ impl App {
                 // 纯本地：清空会话视图（与 local /clear 语义一致，零 API）。
                 self.conversation = self.discovery.reset_conversation(&[]);
                 self.conversation_scroll_from_bottom = 0;
+                self.pinned_question = None;
                 self.conversation_has_more = false;
                 self.conversation_history_loading = false;
                 self.conversation_history_windowed = false;

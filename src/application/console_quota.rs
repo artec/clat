@@ -124,7 +124,7 @@ pub(super) fn console_provider(endpoint: &str) -> Option<&'static str> {
 
 /// provider 串 → 授权中心凭据槽。火山两套餐共用同一把账号 AK/SK，
 /// Agent Plan 的读数也落在 "volcengine" 槽。
-pub(super) fn console_credential_provider<'a>(provider: &'a str) -> &'a str {
+pub(super) fn console_credential_provider(provider: &str) -> &str {
     match provider {
         "volcengine-agent" => "volcengine",
         other => other,

@@ -239,10 +239,8 @@ impl App {
             Surface::Settings => match self.settings_editing() {
                 None => settings_hints(),
                 Some(reset) => {
-                    let mut keys = hints(&[
-                        ("Enter", "common.confirm"),
-                        ("Esc", "tui.shortcuts_back"),
-                    ]);
+                    let mut keys =
+                        hints(&[("Enter", "common.confirm"), ("Esc", "tui.shortcuts_back")]);
                     if !reset {
                         keys.insert(0, hint("↑/↓", "tui.shortcuts_select"));
                     }

@@ -91,9 +91,10 @@ impl GitService {
         settings_owner: &Self,
     ) -> Result<Value, String> {
         match method {
-            "git.worktree.list" | "git.worktree.preview" | "git.worktree.apply" | "git.worktree.operation" => {
-                self.worktree_request(method, value)
-            }
+            "git.worktree.list"
+            | "git.worktree.preview"
+            | "git.worktree.apply"
+            | "git.worktree.operation" => self.worktree_request(method, value),
             "git.snapshot" => self.snapshot(),
             "git.backups" => self.backups(),
             "git.diff" => self.diff(value),

@@ -410,6 +410,7 @@ impl App {
             self.conversation_has_more = page.has_more;
             self.conversation_history_windowed = page.has_more;
             self.conversation_scroll_from_bottom = 0;
+            self.pinned_question = None;
         }
     }
 

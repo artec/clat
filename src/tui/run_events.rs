@@ -160,6 +160,7 @@ impl App {
                 self.p1.early_abort.arm(prompt.clone());
                 if share_ids.is_empty() {
                     self.conversation.push_user(prompt);
+                    self.pin_latest_question();
                 } else {
                     self.workflow_starting = true;
                 }
@@ -318,6 +319,7 @@ impl App {
             if self.workflow_starting {
                 if !message.is_empty() {
                     self.conversation.push_user(message.plain_text());
+                    self.pin_latest_question();
                 }
                 self.workflow_starting = false;
             }

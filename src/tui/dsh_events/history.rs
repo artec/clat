@@ -210,6 +210,7 @@ impl App {
         // （fresh transcript 的 gap_before 恒 None），形成跨会话串线。
         self.conversation = self.discovery.reset_conversation(&[]);
         self.conversation_scroll_from_bottom = 0;
+        self.pinned_question = None;
         self.conversation_has_more = false;
         self.conversation_history_loading = true;
         self.conversation_history_windowed = false;

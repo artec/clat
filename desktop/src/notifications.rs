@@ -179,7 +179,10 @@ pub fn bind_focus(app: &tauri::AppHandle, client: &HostClient) {
     let foreground = main_window_in_foreground(app);
     let state = app.state::<Desktop>();
     let mut binding = state.focus_reporter.lock().expect("focus reporter");
-    if binding.as_ref().is_some_and(|(id, _)| id == client.instance_id()) {
+    if binding
+        .as_ref()
+        .is_some_and(|(id, _)| id == client.instance_id())
+    {
         return;
     }
     *binding = Some((
@@ -189,7 +192,13 @@ pub fn bind_focus(app: &tauri::AppHandle, client: &HostClient) {
 }
 
 pub fn update_focus(app: &tauri::AppHandle, foreground: bool) {
-    if let Some((_, reporter)) = app.state::<Desktop>().focus_reporter.lock().expect("focus reporter").as_ref() {
+    if let Some((_, reporter)) = app
+        .state::<Desktop>()
+        .focus_reporter
+        .lock()
+        .expect("focus reporter")
+        .as_ref()
+    {
         reporter.set(foreground);
     }
 }

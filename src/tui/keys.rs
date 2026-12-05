@@ -1343,10 +1343,12 @@ impl App {
         let Some(track) = self.layout.scroll_track else {
             return;
         };
-        let max_start = track.total.saturating_sub(track.visible);
         let offset =
             super::subcell_scrollbar::offset_from_row(track.area, row, track.total, track.visible);
-        self.conversation_scroll_from_bottom = max_start.saturating_sub(offset);
+        self.pinned_question = None;
+        let content_max = self.conversation_rows.saturating_sub(track.visible);
+        let start = offset.min(content_max);
+        self.conversation_scroll_from_bottom = content_max.saturating_sub(start);
     }
 
     /// 鼠标指针落在底部审批 Inline Dock 内时，滚轮滚动审批参数；落在上方对话区则滚动对话。

@@ -100,6 +100,7 @@ impl Tool for WebTool {
             }
             Ok(s) if matches!(self.operation, Operation::Search) => match s.search_route {
                 super::config::SearchRoute::Messages => ("available", "messages_search"),
+                super::config::SearchRoute::Ark => ("available", "plan_native_search"),
                 super::config::SearchRoute::Api => ("available", "credential_configured"),
                 super::config::SearchRoute::Shared => ("available", "shared_search"),
             },

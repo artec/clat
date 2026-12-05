@@ -600,6 +600,9 @@ struct App {
     /// 帧画了多少东西"漂移。真实时间驱动的帧号对重绘次数彻底不敏感。
     animation_epoch: Instant,
     conversation_scroll_from_bottom: usize,
+    /// User message held at the top of the viewport after it is sent.
+    /// Virtual rows below it keep that pose while the answer is still short.
+    pinned_question: Option<u64>,
     /// Older message-aligned pages exist before the materialized window.
     conversation_has_more: bool,
     /// Single-flight guard for older-page loads.
@@ -882,6 +885,7 @@ impl App {
             phases: PhaseTracker::default(),
             animation_epoch: Instant::now(),
             conversation_scroll_from_bottom: 0,
+            pinned_question: None,
             conversation_has_more: false,
             conversation_history_loading: false,
             conversation_history_windowed: false,

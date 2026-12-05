@@ -220,10 +220,7 @@ impl App {
             marker.map(|(_, row)| *row)
         };
         if let Some(row) = target {
-            self.conversation_scroll_from_bottom = self
-                .conversation_rows
-                .saturating_sub(self.conversation_visible_rows())
-                .saturating_sub(row);
+            self.place_conversation_start(row);
             self.selection = None;
             return true;
         }

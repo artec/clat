@@ -178,6 +178,7 @@ impl App {
         let row = self.reveal_find_target(target).unwrap_or(hit.row);
         self.discovery.find.as_mut().unwrap().active = Some(target);
         let total = self.conversation.total_lines(self.card_visibility);
+        self.pinned_question = None;
         self.conversation_scroll_from_bottom =
             total.saturating_sub(self.conversation_visible_rows() + row);
     }
@@ -236,7 +237,10 @@ impl App {
         let footer = self
             .locale
             .render(&UiMessage::new("tui.find_footer").arg("scope", scope));
-        frame.render_widget(popup::shortcut_footer(&footer), layout.footer);
+        let mut footer = popup::shortcut_footer(&footer);
+        // 居中会裁掉左侧的检索范围。范围在句首，左对齐后只裁右侧重复的快捷键。
+        footer.alignment = None;
+        frame.render_widget(footer, layout.footer);
     }
 
     fn find_layout(&self, bounds: Rect) -> DialogSections {

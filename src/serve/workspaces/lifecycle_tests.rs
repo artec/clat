@@ -956,7 +956,9 @@ fn completion_sound_is_suppressed_while_any_host_client_is_foreground() {
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let settled = loop {
-        let frame = frames.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+        let frame = frames
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .unwrap();
         if frame.event == "prompt.settled" {
             break serde_json::from_str::<Value>(&frame.data).unwrap();
         }

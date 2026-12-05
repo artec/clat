@@ -153,11 +153,9 @@ impl App {
                 theme::level(),
             );
             let unavailable = matches!(pref, ThemePreference::Fixed(k) if !k.supported());
-            let restriction = self
-                .locale
-                .render(&UiMessage::new("tui.theme_requires_truecolor").arg("name", name));
+            let restriction = self.locale.text("tui.theme_truecolor_required");
             let description = if unavailable {
-                restriction.as_str()
+                restriction
             } else if i == 0 {
                 self.locale.text(kind.label_key())
             } else {

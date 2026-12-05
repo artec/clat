@@ -699,7 +699,16 @@ Agent Plan's `GetAFPUsage` (2026-12-05; official [GetAFPUsage
 doc](https://docs.volcengine.com/docs/ark/get-afp-usage-api?lang=zh))
 reports the 5-hour/daily/weekly/monthly AFP windows as `Quota`/`Used`
 point strings with millisecond `ResetTime`, from which CLAT derives the
-used percentage — the entry that is active decides which action the rail
+used percentage. Per the official overview the **daily** window only meters
+image/video/voice models and Harness (they carry no 5-hour/weekly limits),
+while text and embedding models are bound to the 5-hour/weekly/monthly
+windows only — so a coding-only workload keeps the daily readout at 100%,
+which is faithful accounting, not a misattributed bucket. The monthly pool
+is shared by both kinds of traffic (multimodal usage draws it without
+touching the 5-hour/weekly coding windows), and the daily cap is a rate
+limit, not a reservation: coding-only workloads can spend the whole
+monthly quota. The entry that
+is active decides which action the rail
 **and the Volcengine authorization card** read (owner ruling 2026-12-05:
 whichever entry is selected is the one shown, never both side by side),
 and both share the one Volcengine authorization (same account
@@ -719,6 +728,20 @@ activation catalog with one target per entry (`va:coding` and `va:agent`,
 light activation model `va-doubao-seed-2.1-lite`); the pair is stored
 locally encrypted like the Tencent key, and the same removal flow deletes
 it.
+
+**Plan-native search** (2026-12-05, owner mandate + probe): both plan
+entries expose 火山方舟's server-side web search, but only on the **Responses
+leg** of the same base URL (`/api/plan/v3/responses`, `/api/coding/v3/responses`).
+The Chat Completions leg used for conversations rejects built-in tools
+outright — `{"type":"web_search"}` returns `MissingParameter tools.function`,
+the same error as any other non-function tool, while a function tool
+succeeds. A live probe against Agent Plan with `{"type":"web_search"}`
+returned `usage.tool_usage.web_search` / `tool_usage_details.web_search.doubao`
+counts and structured `url_citation` annotations (url/title/site_name/
+publish_time/summary), so keyless plan conversations route there instead of
+the shared Ceramic proxy (see [Web tools](web.md)). The Coding Plan leg is
+wired through the same path-prefix rule but could not be verified: the
+stored `Volcengine` key was rejected with HTTP 401 on `/api/coding/v3`.
 
 **Terms-of-use note**: the plan overview states the allowance is valid
 only inside supported AI coding tools and that using the plan Base URL and

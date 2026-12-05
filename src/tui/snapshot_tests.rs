@@ -1297,7 +1297,8 @@ fn ux_find_keys_and_paste_preserve_composer_and_navigate_loaded_message_data() {
     harness.key_with_modifiers(KeyCode::Enter, KeyModifiers::SHIFT);
     assert!(harness.draw_projection().contains("1/2"));
     harness.app.conversation_has_more = true;
-    assert!(harness.draw_projection().contains("loaded window only"));
+    let projection = harness.draw_projection();
+    assert!(projection.contains("loaded window only"), "{projection}");
     harness.key(KeyCode::Esc);
     assert!(harness.app.discovery.find.is_none());
     assert_eq!(harness.app.input.text(), "未发送草稿");
@@ -4645,7 +4646,7 @@ fn attachment_steering_admission_handoff_keeps_active_run_live() {
     std::fs::write(&image, test_png(40, 30)).unwrap();
     harness.event(UiEvent::Terminal(Event::Paste(image.display().to_string())));
     harness.type_text("also run the tests");
-    harness.key(KeyCode::Enter);
+    harness.key_with_modifiers(KeyCode::Enter, KeyModifiers::CONTROL);
     assert!(harness.app.run_start_pending);
     assert!(harness.app.application.is_none());
     // The existing run stays active, but the temporary owner handoff gates
@@ -4736,7 +4737,7 @@ fn cancelled_unclaimed_image_steering_restores_the_exact_retry_draft() {
         .add_paths(&harness.project_root, [second.clone()])
         .unwrap();
     harness.type_text("retry these images after cancellation");
-    harness.key(KeyCode::Enter);
+    harness.key_with_modifiers(KeyCode::Enter, KeyModifiers::CONTROL);
 
     let admitted = loop {
         let event = events

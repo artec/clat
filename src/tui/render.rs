@@ -95,14 +95,22 @@ fn split_at_display_col(row: &str, target_col: usize) -> (String, Option<String>
 
 impl App {
     pub(super) fn scroll_up(&mut self, amount: usize) {
-        self.conversation_scroll_from_bottom = self
-            .conversation_scroll_from_bottom
-            .saturating_add(amount)
-            .min(self.max_conversation_scroll());
+        if self.pinned_question.is_some() {
+            self.place_conversation_start(self.conversation_start.saturating_sub(amount));
+        } else {
+            self.conversation_scroll_from_bottom = self
+                .conversation_scroll_from_bottom
+                .saturating_add(amount)
+                .min(self.max_conversation_scroll());
+        }
         self.maybe_load_older_conversation();
     }
 
     pub(super) fn scroll_down(&mut self, amount: usize) {
+        if self.pinned_question.is_some() {
+            self.place_conversation_start(self.conversation_start.saturating_add(amount));
+            return;
+        }
         self.conversation_scroll_from_bottom = self
             .conversation_scroll_from_bottom
             .min(self.max_conversation_scroll())
@@ -110,12 +118,29 @@ impl App {
     }
 
     pub(super) fn jump_to_latest(&mut self) {
+        self.pinned_question = None;
         self.conversation_scroll_from_bottom = 0;
+    }
+
+    /// Hold the latest user message at the top and leave the remainder blank.
+    /// New-turn submits call this. A mid-turn steering message does not.
+    pub(super) fn pin_latest_question(&mut self) {
+        self.pinned_question = self.conversation.last_user_identity();
+    }
+
+    pub(super) fn place_conversation_start(&mut self, start: usize) {
+        self.pinned_question = None;
+        let max_start = self
+            .conversation_rows
+            .saturating_sub(self.conversation_visible_rows());
+        let start = start.min(max_start);
+        self.conversation_scroll_from_bottom = max_start.saturating_sub(start);
     }
 
     /// Land on the loaded top. That position is inside the page-load window,
     /// so one click both reveals the edge and requests the previous page.
     pub(super) fn jump_to_earlier(&mut self) {
+        self.pinned_question = None;
         self.conversation_scroll_from_bottom = self.max_conversation_scroll();
         self.maybe_load_older_conversation();
     }
@@ -1135,6 +1160,7 @@ impl App {
             self.conversation_start = 0;
             self.conversation_rows = 0;
             self.conversation_scroll_from_bottom = 0;
+            self.pinned_question = None;
             self.layout.block_hits.clear();
             self.layout.scroll_track = None;
             self.layout.copy_button = None;
@@ -1147,9 +1173,7 @@ impl App {
         let inner_width = conversation_wrap_width(area);
         let total = self.conversation_total_lines(inner_width);
         let visible = content_area.height as usize;
-        let max_start = total.saturating_sub(visible);
-        self.conversation_scroll_from_bottom = self.conversation_scroll_from_bottom.min(max_start);
-        let start = max_start - self.conversation_scroll_from_bottom;
+        let (start, track_total) = self.conversation_window(inner_width, visible, total);
         // 记录视口信息，供鼠标事件把屏幕坐标映射回内容行。
         self.conversation_start = start;
         self.conversation_rows = total;
@@ -1165,7 +1189,7 @@ impl App {
         self.paint_viewport(frame, content_area, start, &visible_lines, &spans);
         self.paint_rails(frame, content_area, start);
         if !self.viewer_active() {
-            self.paint_scrollbar(frame, content_area, total, start);
+            self.paint_scrollbar(frame, content_area, track_total, start);
         } else {
             self.layout.scroll_track = None;
             self.layout.scrollbar_drag = false;
@@ -1209,6 +1233,31 @@ impl App {
                 super::osc8::queue_path(area, row, &lines[row], &self.project.root().join(path));
             }
         }
+    }
+
+    fn conversation_window(
+        &mut self,
+        inner_width: usize,
+        visible: usize,
+        total: usize,
+    ) -> (usize, usize) {
+        let question = self.pinned_question.and_then(|identity| {
+            self.conversation
+                .item_row(identity, inner_width, self.card_visibility)
+        });
+        let Some(question) = question else {
+            self.pinned_question = None;
+            let max_start = total.saturating_sub(visible);
+            self.conversation_scroll_from_bottom =
+                self.conversation_scroll_from_bottom.min(max_start);
+            return (max_start - self.conversation_scroll_from_bottom, total);
+        };
+        let pad = question.saturating_add(visible).saturating_sub(total);
+        let extent = total.saturating_add(pad);
+        let max_start = extent.saturating_sub(visible);
+        let start = question.min(max_start);
+        self.conversation_scroll_from_bottom = max_start - start;
+        (start, extent)
     }
 
     fn paint_viewport(

@@ -216,6 +216,7 @@ impl App {
         self.input = InputBuffer::new(snapshot.input_history);
         self.p1.early_abort.clear();
         self.conversation_scroll_from_bottom = 0;
+        self.pinned_question = None;
         // 用量指标归属会话（TUI-L04）：恢复目标会话的 journal 统计
         // （与挂载路径同源），Cache/Context 切换即有值；路由桶同源
         // 还原（INV-C1）。
@@ -863,6 +864,7 @@ impl App {
         self.session_title = None;
         self.conversation = self.discovery.reset_conversation(&[]);
         self.conversation_scroll_from_bottom = 0;
+        self.pinned_question = None;
         self.conversation_has_more = false;
         self.conversation_history_loading = false;
         self.conversation_history_windowed = false;
@@ -1420,7 +1422,7 @@ impl App {
             self.p1.early_abort.arm(prompt.clone());
         }
         self.conversation.push_user(prompt);
-        self.conversation_scroll_from_bottom = 0;
+        self.pin_latest_question();
         self.run_handle = Some(handle);
         self.running = true;
         // CONT-1（C1）：新 run 开工即清上一 run 的常驻终态。
@@ -1488,6 +1490,7 @@ impl App {
         let epoch = self.run_epoch;
         if !prompt.is_empty() {
             self.conversation.push_user(prompt);
+            self.pin_latest_question();
         }
         self.conversation_scroll_from_bottom = 0;
         self.run_handle = Some(handle);

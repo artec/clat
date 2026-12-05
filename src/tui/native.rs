@@ -283,10 +283,7 @@ impl App {
             return;
         };
         native.focus_reporter.get_or_insert_with(|| {
-            FocusReporter::start(
-                native.client.clone(),
-                self.focused == Some(true),
-            )
+            FocusReporter::start(native.client.clone(), self.focused == Some(true))
         });
         native.epoch += 1;
         native.queue_pending = false;
@@ -1114,6 +1111,7 @@ impl App {
                     if !text.is_empty() || message.has_images() {
                         self.conversation
                             .push_user(image_message_label(&text, &message.blocks));
+                        self.pin_latest_question();
                     }
                     self.refresh_native();
                 }

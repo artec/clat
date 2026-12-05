@@ -60,7 +60,7 @@ pub(super) struct Panel {
 enum Page {
     #[default]
     List,
-    Create(Form),
+    Create(Box<Form>),
     Confirm {
         intent: Value,
         preview: Value,
@@ -96,7 +96,7 @@ pub(in crate::tui) enum Reply {
     List(Value),
     Preview(Value, Value),
     Applied(Value),
-    Opened(Switch),
+    Opened(Box<Switch>),
     Trust(OpenTarget),
 }
 
@@ -189,9 +189,9 @@ impl App {
             Ok(Reply::Trust(target)) => panel.page = Page::Trust(target),
             Ok(Reply::Opened(target)) => {
                 if self.pending_permission.is_some() || self.pending_ask_user.is_some() {
-                    panel.page = Page::Ready(target);
+                    panel.page = Page::Ready(*target);
                 } else {
-                    self.switch_worktree(target);
+                    self.switch_worktree(*target);
                 }
             }
         }
@@ -316,7 +316,7 @@ impl App {
             Some(Action::Preview(intent)) => self.worktree_preview(intent),
             Some(Action::Apply(request)) => self.worktree_request("apply", request, Reply::Applied),
             Some(Action::Open(target, trust)) => self.open_worktree_target(target, trust),
-            Some(Action::Switch(target)) => self.switch_worktree(target),
+            Some(Action::Switch(target)) => self.switch_worktree(*target),
             None => {}
         }
         true
@@ -584,12 +584,12 @@ fn open_target(
                 .call_with_receipt("session.new", &json!({}))
                 .map_err(|error| error.presented())?;
         }
-        return Ok(Reply::Opened(Switch {
+        return Ok(Reply::Opened(Box::new(Switch {
             project,
             client: Some(target),
             standalone: None,
             problem: None,
-        }));
+        })));
     }
     let bootstrap = if let Some(storage) = storage {
         BootstrapApplication::open(project.clone(), storage)
@@ -604,7 +604,7 @@ fn open_target(
     {
         return Ok(Reply::Trust(intent));
     }
-    Ok(Reply::Opened(Switch {
+    Ok(Reply::Opened(Box::new(Switch {
         project,
         client: None,
         problem: None,
@@ -614,14 +614,14 @@ fn open_target(
             fresh: intent.fresh,
             fork: intent.fork,
         }),
-    }))
+    })))
 }
 
 enum Action {
     Preview(Value),
     Apply(Value),
     Open(OpenTarget, bool),
-    Switch(Switch),
+    Switch(Box<Switch>),
 }
 
 impl Panel {
@@ -732,7 +732,7 @@ impl Panel {
                 Some(Action::Open(target.clone(), *trust))
             }
             Page::Ready(target) if key.code == KeyCode::Enter => {
-                Some(Action::Switch(target.clone()))
+                Some(Action::Switch(Box::new(target.clone())))
             }
             Page::OpenRetry(_, _) | Page::Ready(_) => None,
         }
@@ -746,7 +746,7 @@ impl Panel {
                     (self.selected + 1).min(self.matching(locale).count().saturating_sub(1))
             }
             KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::ALT) => {
-                self.page = Page::Create(Form::default())
+                self.page = Page::Create(Box::default())
             }
             KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::ALT) => {
                 let row = self.matching(locale).nth(self.selected)?;

@@ -275,6 +275,7 @@ impl super::App {
         let max_start = total.saturating_sub(visible);
         let view = max_start.saturating_sub(self.conversation_scroll_from_bottom.min(max_start));
         let start = super::scrollback::reveal_start(span.start, span.end, view, visible);
+        self.pinned_question = None;
         self.conversation_scroll_from_bottom = max_start.saturating_sub(start);
     }
 

@@ -21,6 +21,7 @@
 
 mod acp;
 pub(crate) mod approver;
+mod attention;
 mod auth;
 mod automatic;
 mod computer_use;
@@ -33,7 +34,6 @@ mod mcp_settings;
 mod model_setup;
 mod models;
 mod next_turn;
-mod attention;
 mod notifications;
 mod page_queries;
 mod plugins;

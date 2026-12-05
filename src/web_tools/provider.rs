@@ -52,6 +52,9 @@ impl WebService {
             super::config::SearchRoute::Messages => {
                 self.search_messages(query.trim(), count, snapshot, req_cancel, run_cancel)
             }
+            super::config::SearchRoute::Ark => {
+                self.search_ark(query.trim(), count, snapshot, req_cancel, run_cancel)
+            }
         }
     }
 

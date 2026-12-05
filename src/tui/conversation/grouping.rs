@@ -342,8 +342,8 @@ fn fold_counts(items: &[(ConversationItem, ItemCache)], start: usize, end: usize
     let final_answer = (start + 1..end).rev().find(|&index| {
         matches!(&items[index].0, ConversationItem::Assistant { text, .. } if !text.trim().is_empty())
     });
-    for index in start + 1..end {
-        match &items[index].0 {
+    for (index, item) in items.iter().enumerate().take(end).skip(start + 1) {
+        match &item.0 {
             ConversationItem::Assistant { reasoning, .. } if Some(index) == final_answer => {
                 if reasoning
                     .as_ref()

@@ -89,11 +89,19 @@ impl App {
         for (index, &setting) in settings.iter().enumerate() {
             let heading = setting.group(locale);
             if group != Some(heading) {
-                rows.push((None, Line::styled(heading, theme::style(theme::Role::Faint))));
+                rows.push((
+                    None,
+                    Line::styled(heading, theme::style(theme::Role::Faint)),
+                ));
                 group = Some(heading);
             }
             let value = setting.value_label(&self.setting_value(setting, dialog), locale);
-            let line = setting_row(setting.label(locale), &value, width, index == dialog.selected);
+            let line = setting_row(
+                setting.label(locale),
+                &value,
+                width,
+                index == dialog.selected,
+            );
             rows.push((Some(index), line));
         }
         if rows.is_empty() {
@@ -155,7 +163,11 @@ impl App {
         if let Some(detail) = &dialog.error {
             let message =
                 locale.render(&UiMessage::new("common.error").arg("detail", detail.as_str()));
-            footer.extend(wrap_dialog_line(Line::raw(message), width).into_iter().take(2));
+            footer.extend(
+                wrap_dialog_line(Line::raw(message), width)
+                    .into_iter()
+                    .take(2),
+            );
         }
         footer.extend(wrap_dialog_line(
             Line::raw(locale.text("tui.settings_edit_keys")),

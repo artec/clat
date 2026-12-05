@@ -446,6 +446,12 @@ impl ConversationModel {
         self.pending_width = None;
     }
 
+    pub(super) fn last_user_identity(&self) -> Option<u64> {
+        self.items.iter().rev().find_map(|(item, cache)| {
+            matches!(item, ConversationItem::User { .. }).then_some(cache.identity)
+        })
+    }
+
     /// 最近一条非空助手回答原文（供 `/copy` 与 `Alt+C` 一键复制）。
     pub(crate) fn latest_assistant_text(&self) -> Option<&str> {
         self.items.iter().rev().find_map(|(item, _)| match item {
@@ -1355,6 +1361,36 @@ impl ConversationModel {
     /// 空会话（无 items 且无 pending）：draw 以 LOGO 欢迎页接管会话区。
     pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty() && self.pending_steering.is_empty()
+    }
+
+    pub(super) fn item_row(
+        &mut self,
+        identity: u64,
+        width: usize,
+        visibility: ToolCardVisibility,
+    ) -> Option<usize> {
+        self.ensure_rendered(width);
+        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
+        let mut row = 0usize;
+        for slot in &slots {
+            let count =
+                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
+            if count == 0 {
+                continue;
+            }
+            let hit = match slot {
+                grouping::DisplaySlot::Item { index }
+                | grouping::DisplaySlot::RoundFold { start: index } => {
+                    self.items[*index].1.identity == identity
+                }
+                _ => false,
+            };
+            if hit {
+                return Some(row);
+            }
+            row += count + 1;
+        }
+        None
     }
 
     /// 内容总行数（空会话为 0——空态由欢迎页渲染，不占内容行）。

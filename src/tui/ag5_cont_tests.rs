@@ -142,7 +142,7 @@ fn ag5_completed_run_with_open_todos_keeps_accounting_and_restores_shortcuts() {
     let expired = harness.draw_projection();
     let footer = expired.lines().rev().take(2).collect::<Vec<_>>().join("\n");
     assert!(
-        footer.contains("^P") && !footer.contains("todos unfinished"),
+        footer.contains("Ctrl+P") && !footer.contains("todos unfinished"),
         "expired terminal status must restore the shortcut bar: {footer}"
     );
 
