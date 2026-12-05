@@ -298,6 +298,7 @@
         <li><strong>Qianwen AI Platform</strong> — sign in through the platform's device flow: you approve in the browser, and the resulting credential is stored locally, encrypted at rest with an embedded key; the model API key is never involved</li>
         <li><strong>Aliyun Bailian</strong> — the browser calls back to a local listener on this machine and hands CLAT the console access token; the listener exists only during sign-in (cancelling closes it at once), and a callback arriving afterwards is never stored</li>
         <li><strong>Tencent Hunyuan</strong> — you save a Tencent Cloud API key, used only for TC3-signed quota reads against the Tencent Cloud endpoint</li>
+        <li><strong>Volcengine Ark</strong> — you save a Volcengine Access Key, used only for signed quota reads against the Volcengine Ark endpoints</li>
       </ul>
       <p>Authorizations are shared across projects on the same Host and can be reviewed or removed any time in <strong>Settings → Authorizations</strong>; removing one deletes the stored credential.</p>
 
