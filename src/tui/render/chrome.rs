@@ -22,6 +22,9 @@ pub(in crate::tui) struct LayoutRects {
     pub scrollbar_drag: bool,
     pub block_hits: Vec<(u64, Rect)>,
     pub scroll_track: Option<ScrollTrack>,
+    pub links: Vec<(Rect, std::sync::Arc<str>)>,
+    pub followups: Vec<(Rect, u64, usize)>,
+    pub pressed_content: Option<super::super::click::Press>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -37,6 +40,8 @@ impl LayoutRects {
             .into_iter()
             .chain(self.timeline.iter().map(|v| v.0))
             .chain(self.hover_rows.borrow().iter().copied())
+            .chain(self.links.iter().map(|(rect, _)| *rect))
+            .chain(self.followups.iter().map(|(rect, _, _)| *rect))
             .find(|r| r.contains(p))
     }
     pub(in crate::tui) fn modal(&self, rect: Rect) {

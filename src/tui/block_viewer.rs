@@ -24,6 +24,7 @@ pub(super) struct Viewer {
 struct ViewerRows {
     key: (u16, bool, bool, theme::ThemeMode, theme::ColorLevel),
     rows: Vec<Line<'static>>,
+    links: Vec<super::osc8::LinkRun>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -139,27 +140,45 @@ impl Viewer {
             .is_none_or(|cached| cached.key != key)
         {
             let width = usize::from(if key.0 == 0 { 80 } else { key.0 });
-            let source = if self.raw || !self.markdown {
-                self.text
-                    .split('\n')
-                    .map(|line| Line::from(line.to_owned()))
-                    .collect()
-            } else {
-                super::markdown::render_markdown(&self.text, width)
-            };
-            let mut rows = Vec::new();
-            for (index, mut line) in source.into_iter().enumerate() {
-                if self.numbers {
-                    line.spans.insert(
-                        0,
-                        Span::styled(format!("{:>4} ", index + 1), theme::style(theme::Role::Dim)),
-                    );
-                }
-                rows.extend(popup::wrap_dialog_line(line, width));
-            }
-            self.cache.replace(Some(ViewerRows { key, rows }));
+            let (rows, links) = super::osc8::capture(|| self.render_rows(width));
+            self.cache.replace(Some(ViewerRows { key, rows, links }));
         }
         std::cell::Ref::map(self.cache.borrow(), |slot| &slot.as_ref().unwrap().rows)
+    }
+
+    fn render_rows(&self, width: usize) -> Vec<Line<'static>> {
+        let source = if self.raw || !self.markdown {
+            self.text
+                .split('\n')
+                .map(|line| Line::from(line.to_owned()))
+                .collect()
+        } else {
+            super::markdown::render_markdown(&self.text, width)
+        };
+        let mut rows = Vec::new();
+        for (index, mut line) in source.into_iter().enumerate() {
+            if self.numbers {
+                line.spans.insert(
+                    0,
+                    Span::styled(format!("{:>4} ", index + 1), theme::style(theme::Role::Dim)),
+                );
+            }
+            super::osc8::tag_plain_links(&mut line);
+            rows.extend(popup::wrap_dialog_line(line, width));
+        }
+        rows
+    }
+
+    fn queue_links(&self, area: Rect) {
+        if let Some(cache) = self.cache.borrow().as_ref() {
+            let start = self.scroll.min(
+                cache
+                    .rows
+                    .len()
+                    .saturating_sub(usize::from(area.height).max(1)),
+            );
+            super::osc8::queue_item(&cache.links, 0, start, area, 0);
+        }
     }
 }
 
@@ -344,6 +363,7 @@ impl super::App {
         viewer.note_viewport(width, layout.body.height);
         let text = Rect::new(layout.body.x, layout.body.y, width, layout.body.height);
         frame.render_widget(Paragraph::new(viewer.page()), text);
+        viewer.queue_links(text);
         super::subcell_scrollbar::paint(
             frame.buffer_mut(),
             layout.body,

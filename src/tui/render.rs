@@ -412,6 +412,8 @@ impl App {
             super::draw_pipeline::reset_cursor();
             self.draw_shortcuts_help(frame, area);
         }
+        self.layout.links = super::osc8::visible_web_links(frame.buffer_mut());
+        self.paint_content_hover(frame);
     }
 
     fn draw_startup_dialog(&mut self, frame: &mut Frame, area: Rect) {
@@ -511,6 +513,7 @@ impl App {
             );
         }
         self.layout.close.set(Rect::default());
+        self.layout.followups.clear();
         self.layout.earlier.set(Rect::default());
         self.layout.later.set(Rect::default());
         self.picker_rows_area = None;
@@ -1201,6 +1204,7 @@ impl App {
             && self.layout.viewer.is_none()
             && self.discovery.picker.is_none()
             && !self.p1.file_picker.open
+            && self.shortcuts_help.is_none()
         {
             self.queue_transcript_links(
                 &spans,
@@ -1216,17 +1220,40 @@ impl App {
     }
 
     fn queue_transcript_links(
-        &self,
+        &mut self,
         spans: &[super::scrollback::BlockSpan],
         area: Rect,
         start: usize,
         lines: &[Line<'static>],
         skip: usize,
     ) {
+        let width = conversation_wrap_width(area);
         for span in spans.iter().filter(|span| {
             span.end > start && span.start < start + lines.len() && span.key & 1 == 0
         }) {
-            self.conversation.queue_block_links(span, start, area, skip);
+            self.conversation
+                .queue_block_links(span, start, area, skip, lines);
+            for (offset, choice) in self
+                .conversation
+                .followup_row_choices(span.index, width)
+                .enumerate()
+            {
+                let Some(row) = (span.start + 1 + offset)
+                    .checked_sub(start)
+                    .filter(|&row| row >= skip)
+                else {
+                    continue;
+                };
+                if let Some(line) = lines.get(row) {
+                    let rect = Rect::new(
+                        area.x,
+                        area.y + row as u16,
+                        line.width().min(usize::from(area.width)) as u16,
+                        1,
+                    );
+                    self.layout.followups.push((rect, span.key, choice));
+                }
+            }
             if let Some(row) = span.start.checked_sub(start).filter(|r| *r >= skip)
                 && let Some(path) = self.conversation.file_target(span.index)
             {

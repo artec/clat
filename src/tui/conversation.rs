@@ -150,7 +150,18 @@ impl ConversationModel {
         view: usize,
         area: ratatui::layout::Rect,
         skip: usize,
+        visible_lines: &[Line<'static>],
     ) {
+        if matches!(self.items[span.index].0, ConversationItem::ToolCard { .. }) {
+            // Collapsing a tool card can keep the tail but drop its middle rows.
+            // Scan the projected rows so hidden links cannot move onto other text.
+            let first = span.start.saturating_sub(view).max(skip);
+            let end = span.end.saturating_sub(view).min(visible_lines.len());
+            for row in first..end {
+                super::osc8::queue_plain_row(area, row, &visible_lines[row]);
+            }
+            return;
+        }
         super::osc8::queue_item(
             &self.items[span.index].1.links,
             span.start,
@@ -158,6 +169,20 @@ impl ConversationModel {
             area,
             skip,
         );
+    }
+
+    pub(super) fn followup_row_choices(
+        &self,
+        block: usize,
+        width: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let items = match self.items.get(block).map(|(item, _)| item) {
+            Some(ConversationItem::Followups { items, .. }) => items.as_slice(),
+            _ => &[],
+        };
+        items.iter().enumerate().flat_map(move |(index, text)| {
+            std::iter::repeat_n(index, wrap_followup(text, width).len())
+        })
     }
 
     pub(super) fn file_target(&self, index: usize) -> Option<&std::path::Path> {
@@ -533,6 +558,11 @@ impl ConversationModel {
             }
             Navigation::Pick if selected.is_some() => {
                 let text = items[selected.unwrap()].clone();
+                self.clear_followups();
+                return Some(Some(text));
+            }
+            Navigation::Click { block, index } if block == cache.identity << 1 => {
+                let text = items.get(index)?.clone();
                 self.clear_followups();
                 return Some(Some(text));
             }
@@ -1152,17 +1182,35 @@ impl ConversationModel {
         if !needs {
             return;
         }
-        let (mut rendered, links) = super::osc8::capture(|| {
-            render_item(
-                &self.items[index].0,
-                width,
-                marker,
-                self.reasoning_expanded,
-                self.items[index].1.round_hide_reasoning,
-                self.locale,
-                steering,
-            )
-        });
+        let (rendered, links) =
+            super::osc8::capture(|| self.render_cached_rows(index, width, marker, now, steering));
+        let (_, cache) = &mut self.items[index];
+        cache.links = links;
+        cache.lines = rendered;
+        cache.width = Some(width);
+        cache.marker = marker;
+        cache.rendered_day = Some(now.date());
+        cache.dirty = false;
+    }
+
+    fn render_cached_rows(
+        &self,
+        index: usize,
+        width: usize,
+        marker: Option<&'static str>,
+        now: &jiff::Zoned,
+        steering: bool,
+    ) -> Vec<Line<'static>> {
+        let (item, cache) = &self.items[index];
+        let mut rendered = render_item(
+            item,
+            width,
+            marker,
+            self.reasoning_expanded,
+            cache.round_hide_reasoning,
+            self.locale,
+            steering,
+        );
         if !self.hide_message_time && matches!(self.items[index].0, ConversationItem::User { .. }) {
             timestamp::append(
                 &mut rendered,
@@ -1188,13 +1236,7 @@ impl ConversationModel {
         {
             append_round_duration(&mut rendered, header, self.locale);
         }
-        let (_, cache) = &mut self.items[index];
-        cache.links = links;
-        cache.lines = rendered;
-        cache.width = Some(width);
-        cache.marker = marker;
-        cache.rendered_day = Some(now.date());
-        cache.dirty = false;
+        rendered
     }
 
     fn refresh_pending_lines(&mut self, width: usize) {
@@ -1769,12 +1811,11 @@ fn render_item(
             state,
             ..
         } => render_tool_card_localized(tool, arguments, state, width, locale),
-        ConversationItem::ProcessNotice { message, .. } => {
-            wrap_text(&locale.render(message), width.max(1))
-                .into_iter()
-                .map(|line| Line::from(Span::styled(line, theme::style(theme::Role::Dim))))
-                .collect()
-        }
+        ConversationItem::ProcessNotice { message, .. } => super::osc8::wrap_plain(
+            &locale.render(message),
+            width.max(1),
+            theme::style(theme::Role::Dim),
+        ),
         ConversationItem::Followups { items, selected } => {
             render_followups(items, *selected, width, locale)
         }
@@ -1810,10 +1851,7 @@ fn render_followups(
         } else {
             "  "
         };
-        for (line_index, line) in wrap_text(text, width.saturating_sub(2).max(1))
-            .into_iter()
-            .enumerate()
-        {
+        for (line_index, line) in wrap_followup(text, width).into_iter().enumerate() {
             lines.push(Line::from(format!(
                 "{}{line}",
                 if line_index == 0 { marker } else { "  " }
@@ -1821,6 +1859,10 @@ fn render_followups(
         }
     }
     lines
+}
+
+fn wrap_followup(text: &str, width: usize) -> Vec<String> {
+    wrap_text(text, width.saturating_sub(2).max(1))
 }
 
 fn compaction_matches(
@@ -2388,7 +2430,7 @@ fn render_pending_steering(text: &str, width: usize, locale: LocaleContext) -> V
 fn render_steering_block(text: &str, width: usize) -> Vec<Line<'static>> {
     let style = theme::style(theme::Role::Dim);
     let text_width = width.saturating_sub(2).max(1);
-    wrap_text(text, text_width.saturating_sub(2).max(1))
+    super::osc8::wrap_plain(text, text_width.saturating_sub(2).max(1), style)
         .into_iter()
         .enumerate()
         .map(|(index, line)| {
@@ -2397,13 +2439,12 @@ fn render_steering_block(text: &str, width: usize) -> Vec<Line<'static>> {
             } else {
                 "  "
             };
-            let used = UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(line.as_str());
+            let used = UnicodeWidthStr::width(prefix) + line.width();
             let padding = " ".repeat(width.saturating_sub(used));
-            Line::from(vec![
-                Span::styled(prefix.to_owned(), style),
-                Span::styled(line, style),
-                Span::styled(padding, style),
-            ])
+            let mut spans = vec![Span::styled(prefix.to_owned(), style)];
+            spans.extend(line.spans);
+            spans.push(Span::styled(padding, style));
+            Line::from(spans)
         })
         .collect()
 }
@@ -2412,7 +2453,7 @@ fn render_user_block(text: &str, width: usize) -> Vec<Line<'static>> {
     let style = theme::style(theme::Role::UserBlock);
     let marker = theme::style(theme::Role::UserMarker);
     let text_width = width.saturating_sub(2).max(1);
-    wrap_text(text, text_width.saturating_sub(2).max(1))
+    super::osc8::wrap_plain(text, text_width.saturating_sub(2).max(1), style)
         .into_iter()
         .enumerate()
         .map(|(index, line)| {
@@ -2421,19 +2462,25 @@ fn render_user_block(text: &str, width: usize) -> Vec<Line<'static>> {
             } else {
                 ("  ", style)
             };
-            let used = UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(line.as_str());
+            let used = UnicodeWidthStr::width(prefix) + line.width();
             let padding = " ".repeat(width.saturating_sub(used));
             let mut spans = vec![Span::styled(prefix.to_owned(), prefix_style)];
-            for word in line.split_inclusive(char::is_whitespace) {
-                let token = word.trim_end();
-                if token.len() > 1 && token.starts_with(['/', '@']) {
-                    spans.push(Span::styled(
-                        token.to_owned(),
-                        style.fg(theme::current().accent_thinking),
-                    ));
-                    spans.push(Span::styled(word[token.len()..].to_owned(), style));
-                } else {
-                    spans.push(Span::styled(word.to_owned(), style))
+            for span in line.spans {
+                if super::theme::link_span_tag(span.style).is_some() {
+                    spans.push(span);
+                    continue;
+                }
+                for word in span.content.split_inclusive(char::is_whitespace) {
+                    let token = word.trim_end();
+                    if token.len() > 1 && token.starts_with(['/', '@']) {
+                        spans.push(Span::styled(
+                            token.to_owned(),
+                            style.fg(theme::current().accent_thinking),
+                        ));
+                        spans.push(Span::styled(word[token.len()..].to_owned(), style));
+                    } else {
+                        spans.push(Span::styled(word.to_owned(), style))
+                    }
                 }
             }
             spans.push(Span::styled(padding, style));
@@ -2474,19 +2521,12 @@ fn render_assistant(
             locale,
         ));
         if reasoning_expanded {
-            for line in wrap_text(reasoning, width.max(1)) {
-                lines.push(Line::from(vec![
-                    Span::styled("", theme::style(theme::Role::ThinkingGlyph)),
-                    Span::styled(
-                        line,
-                        theme::style(theme::Role::Faint).add_modifier(if super::glyphs::legacy() {
-                            Modifier::empty()
-                        } else {
-                            Modifier::ITALIC
-                        }),
-                    ),
-                ]));
-            }
+            let style = theme::style(theme::Role::Faint).add_modifier(if super::glyphs::legacy() {
+                Modifier::empty()
+            } else {
+                Modifier::ITALIC
+            });
+            lines.extend(super::osc8::wrap_plain(reasoning, width.max(1), style));
         }
         // Think 是回答前的独立披露区：只在回答正文已经出现时留一行
         // 呼吸空间。纯思考阶段不凭空增加尾部空行，展开态则在完整推理

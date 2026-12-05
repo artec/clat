@@ -326,6 +326,7 @@ impl App {
             self.refresh_shared_settings();
         } else {
             self.layout.pointer = None;
+            self.layout.pressed_content = None;
         }
     }
 
@@ -1250,6 +1251,7 @@ impl App {
 
     fn route_block_mouse(&mut self, mouse: &MouseEvent) -> bool {
         if self.layout.viewer.is_some() {
+            self.route_content_click(mouse);
             match mouse.kind {
                 MouseEventKind::ScrollUp => self.scroll_viewer(-3),
                 MouseEventKind::ScrollDown => self.scroll_viewer(3),
@@ -1259,7 +1261,9 @@ impl App {
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                self.layout.pressed_content = None;
                 self.press_transcript_chrome(mouse.column, mouse.row)
+                    || self.route_content_click(mouse)
             }
             MouseEventKind::Drag(MouseButton::Left) if self.layout.scrollbar_drag => {
                 self.scroll_from_track_row(mouse.row);
@@ -1268,9 +1272,9 @@ impl App {
             MouseEventKind::Up(MouseButton::Left) => {
                 let dragging = self.layout.scrollbar_drag;
                 self.layout.scrollbar_drag = false;
-                dragging
+                dragging || self.route_content_click(mouse)
             }
-            _ => false,
+            _ => self.route_content_click(mouse),
         }
     }
 

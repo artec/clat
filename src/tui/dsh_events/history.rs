@@ -150,8 +150,7 @@ impl App {
         }
     }
 
-    /// 会话切换（§2.6 七步的 ③④⑤⑥⑦ 骨干；② 由调用方先发 Create
-    /// 收养任务、Created 回执进入此处；①在途弹框关闭且不 respond）。
+    /// 会话切换。/resume 直接进入；/new 等 Created 回执进入。
     pub(super) fn dsh_switch_session(&mut self, session: String) {
         // 拍板 A：切换即记住（下次启动优先回它；写失败 fail-soft，
         // 下次回落列表头）。restore/收养//new 全部经此，单点写入。

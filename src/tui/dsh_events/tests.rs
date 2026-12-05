@@ -224,10 +224,11 @@ fn usage_projection_uses_the_dsh_disjoint_counts() {
     assert!(segments[1].starts_with("Context: 400/"), "{}", segments[1]);
 }
 
-/// §2.6 步骤 ②（create 收养式判别）：收养任务在 App 侧携带目标
-/// 会话自己的 workspace_path 作为 cwd。
+/// DSH 0.2.2-rc.5：`session/create` 遇到已有 `turn/start` 的 id 会另铸
+/// 空白会话。/resume 必须直接打开所选 id，并带上它自己的 workspace。
+/// 再发 Create 即红。
 #[test]
-fn adopt_session_sends_create_with_the_target_workspace_cwd() {
+fn adopt_session_opens_the_existing_id_without_create() {
     let (mut app, task_rx) = dsh_app();
     app.dsh_adopt_session(crate::tui::session_picker::DshResumeRow {
         session_id: "session-target".into(),
@@ -236,13 +237,20 @@ fn adopt_session_sends_create_with_the_target_workspace_cwd() {
         title: None,
         activity_ms: 0,
     });
-    match task_rx.try_recv() {
-        Ok(DshTask::Create { session_id, cwd }) => {
-            assert_eq!(session_id.as_deref(), Some("session-target"));
-            assert_eq!(cwd.as_deref(), Some("/w/beta"));
+    assert_eq!(app.dsh.as_ref().unwrap().cwd(), "/w/beta");
+    assert_eq!(
+        app.dsh.as_ref().unwrap().current_session(),
+        Some("session-target")
+    );
+    let mut saw_history = false;
+    while let Ok(task) = task_rx.try_recv() {
+        match task {
+            DshTask::History { session } if session == "session-target" => saw_history = true,
+            DshTask::Create { .. } => panic!("resume must not call session/create"),
+            _ => {}
         }
-        other => panic!("adoption sends Create: {other:?}"),
     }
+    assert!(saw_history, "resume loads history for the selected session");
 }
 
 /// §2.6 步骤 ③-⑥（Created 回执驱动切换）：转录重置、preset 投影
@@ -1541,12 +1549,10 @@ fn restored_session_carries_its_workspace_display() {
     }
 }
 
-/// B-4 判别：/resume 收养的 workspace 经 pending_adoption 按回执
-/// id 匹配跟随；失败（session-conflict）与不匹配回执都不残留。
+/// 历史页失败不得把已经打开的会话 workspace 清掉。
 #[test]
-fn adoption_follows_the_workspace_and_failures_do_not_leak() {
+fn history_failure_after_adopt_keeps_the_selected_workspace() {
     let (mut app, _task_rx) = dsh_app();
-    // 成功收养：workspace 跟随目标会话。
     app.dsh_adopt_session(crate::tui::session_picker::DshResumeRow {
         session_id: "session-x".into(),
         workspace_title: "x".into(),
@@ -1556,44 +1562,12 @@ fn adoption_follows_the_workspace_and_failures_do_not_leak() {
     });
     event(
         &mut app,
-        DshEvent::Reply(TaskReply::Created("session-x".into())),
+        DshEvent::Reply(TaskReply::Failed("invalid history event: boom".into())),
     );
     assert_eq!(app.dsh.as_ref().unwrap().cwd(), "/w/x");
-
-    // 失败收养（session-conflict）：停留原会话，workspace 不动。
-    app.dsh_adopt_session(crate::tui::session_picker::DshResumeRow {
-        session_id: "session-y".into(),
-        workspace_title: "y".into(),
-        workspace_path: "/w/y".into(),
-        title: None,
-        activity_ms: 0,
-    });
-    event(
-        &mut app,
-        DshEvent::Reply(TaskReply::Failed("session-conflict".into())),
-    );
     assert_eq!(
-        app.dsh.as_ref().unwrap().cwd(),
-        "/w/x",
-        "a failed adoption must not move the workspace"
-    );
-
-    // 不匹配回执（/new 的新 id 等）：pending 清空、不跟随。
-    app.dsh_adopt_session(crate::tui::session_picker::DshResumeRow {
-        session_id: "session-z".into(),
-        workspace_title: "z".into(),
-        workspace_path: "/w/z".into(),
-        title: None,
-        activity_ms: 0,
-    });
-    event(
-        &mut app,
-        DshEvent::Reply(TaskReply::Created("session-unrelated".into())),
-    );
-    assert_eq!(
-        app.dsh.as_ref().unwrap().cwd(),
-        "/w/x",
-        "a non-matching Created reply must not adopt the pending workspace"
+        app.dsh.as_ref().unwrap().current_session(),
+        Some("session-x")
     );
 }
 

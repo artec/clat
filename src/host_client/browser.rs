@@ -34,8 +34,24 @@ fn graphical_session() -> bool {
 }
 
 pub(crate) fn open(url: &str, no_open: bool) {
-    if no_open || !graphical_session() {
-        return;
+    if !no_open {
+        handoff(url);
+    }
+}
+
+pub fn open_web_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && !raw.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        && handoff(url.as_str())
+}
+
+fn handoff(url: &str) -> bool {
+    if !graphical_session() {
+        return false;
     }
     #[cfg(target_os = "macos")]
     let mut command = Command::new("open");
@@ -54,13 +70,15 @@ pub(crate) fn open(url: &str, no_open: bool) {
         .stderr(Stdio::null());
     // Reap outside the startup path; an unavailable browser is a URL-only fallback.
     // Spawn before returning: host start may exit before a new thread runs.
-    if let Ok(mut child) = command.spawn() {
-        let _ = std::thread::Builder::new()
-            .name("browser-handoff".into())
-            .spawn(move || {
-                let _ = child.wait();
-            });
-    }
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    let _ = std::thread::Builder::new()
+        .name("browser-handoff".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    true
 }
 
 #[cfg(test)]

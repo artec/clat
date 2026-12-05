@@ -1,6 +1,11 @@
 //! Links belong to a rendered item. Keep destinations out of display and clipboard text.
-use ratatui::{buffer::Buffer, layout::Rect, style::Style, text::Line};
-use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::Style,
+    text::{Line, Span},
+};
+use std::{cell::RefCell, collections::BTreeMap, ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -39,6 +44,9 @@ pub(super) fn capture(
 ) -> (Vec<Line<'static>>, Vec<LinkRun>) {
     CAPTURE.set(Some(Vec::new()));
     let mut lines = render();
+    for line in &mut lines {
+        tag_plain_links(line);
+    }
     let targets = CAPTURE.take().unwrap_or_default();
     let mut links = Vec::new();
     for (row, line) in lines.iter_mut().enumerate() {
@@ -94,16 +102,185 @@ pub(super) fn queue_item(runs: &[LinkRun], start: usize, view: usize, area: Rect
         }
     });
 }
-pub(super) fn sanitize_url(raw: &str) -> Option<String> {
-    if raw.chars().any(forbidden) {
-        return None;
-    }
-    let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
-    (!cleaned.is_empty()).then_some(cleaned)
+pub(super) fn sanitize_url(raw: &str) -> Option<&str> {
+    (web_scheme(raw).is_some()
+        && !raw.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        && url::Url::parse(raw).is_ok_and(|url| url.host().is_some()))
+    .then_some(raw)
 }
 
-fn forbidden(ch: char) -> bool {
-    matches!(ch, '\u{1b}' | '\u{7}' | '\n' | '\r')
+fn web_scheme(text: &str) -> Option<usize> {
+    ["https://", "http://"].into_iter().find_map(|scheme| {
+        text.get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+            .then_some(scheme.len())
+    })
+}
+
+pub(super) fn bare_url(text: &str) -> Option<&str> {
+    let scheme = web_scheme(text)?;
+    let mut parens = 0usize;
+    let mut brackets = 0usize;
+    let end = text
+        .char_indices()
+        .skip(scheme)
+        .find_map(|(index, ch)| {
+            match ch {
+                '(' => parens += 1,
+                ')' if parens > 0 => parens -= 1,
+                '[' => brackets += 1,
+                ']' if brackets > 0 => brackets -= 1,
+                ch if ch.is_whitespace()
+                    || ch.is_control()
+                    || "<>\"'`\\{}|)]，。；：！？、（）【】《》“”‘’…".contains(ch) =>
+                {
+                    return Some(index);
+                }
+                _ => {}
+            }
+            None
+        })
+        .unwrap_or(text.len());
+    sanitize_url(text[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']))
+}
+
+fn plain_links(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut end = 0;
+    text.match_indices("://").filter_map(move |(delimiter, _)| {
+        let start = [5, 4].into_iter().find_map(|len| {
+            let start = delimiter.checked_sub(len)?;
+            let tail = text.get(start..)?;
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !ch.is_ascii_alphanumeric() && !matches!(ch, '+' | '-' | '.'));
+            (start >= end && boundary && web_scheme(tail) == Some(len + 3)).then_some(start)
+        })?;
+        end = start + bare_url(&text[start..])?.len();
+        Some(start..end)
+    })
+}
+
+pub(super) fn tag_plain_links(line: &mut Line<'static>) {
+    if !CAPTURE.with_borrow(Option::is_some)
+        || !line.spans.iter().any(|span| span.content.contains(':'))
+    {
+        return;
+    }
+    let text = line.to_string();
+    let mut offset = 0;
+    let existing: Vec<_> = line
+        .spans
+        .iter()
+        .filter_map(|span| {
+            let start = offset;
+            offset += span.content.len();
+            super::theme::link_span_tag(span.style).map(|_| start..offset)
+        })
+        .collect();
+    let mut links = plain_links(&text)
+        .filter(|candidate| {
+            !text[candidate.end..].starts_with('…')
+                && !existing
+                    .iter()
+                    .any(|range| candidate.start < range.end && range.start < candidate.end)
+        })
+        .peekable();
+    if links.peek().is_none() {
+        return;
+    }
+    let mut offset = 0;
+    line.spans = std::mem::take(&mut line.spans)
+        .into_iter()
+        .flat_map(|span| {
+            let end = offset + span.content.len();
+            let start = offset;
+            offset = end;
+            let mut cursor = start;
+            let mut result = Vec::new();
+            while let Some(range) = links.peek().filter(|range| range.start < end) {
+                let from = range.start.max(cursor);
+                let to = range.end.min(end);
+                if cursor < from {
+                    result.push(Span::styled(text[cursor..from].to_owned(), span.style));
+                }
+                if from < to {
+                    let style = span
+                        .style
+                        .add_modifier(ratatui::style::Modifier::UNDERLINED);
+                    result.push(Span::styled(
+                        text[from..to].to_owned(),
+                        link_style(&text[range.clone()], style),
+                    ));
+                }
+                cursor = to;
+                if range.end > end {
+                    break;
+                }
+                links.next();
+            }
+            if cursor < end {
+                result.push(Span::styled(text[cursor..end].to_owned(), span.style));
+            }
+            result
+        })
+        .collect();
+}
+
+pub(super) fn wrap_plain(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+    if !text.contains("://") {
+        return super::popup::wrap_text(text, width)
+            .into_iter()
+            .map(|line| Line::styled(line, style))
+            .collect();
+    }
+    text.split('\n')
+        .flat_map(|text| {
+            let mut line = Line::styled(text.to_owned(), style);
+            tag_plain_links(&mut line);
+            super::popup::wrap_dialog_line(line, width)
+        })
+        .collect()
+}
+
+pub(super) fn queue_plain_row(area: Rect, row: usize, line: &Line<'static>) {
+    if !line.spans.iter().any(|span| span.content.contains(':')) {
+        return;
+    }
+    let (_, runs) = capture(|| vec![line.clone()]);
+    queue_item(&runs, row, 0, area, 0);
+}
+
+pub(super) fn visible_web_links(buffer: &Buffer) -> Vec<(Rect, Arc<str>)> {
+    QUEUE.with_borrow(|runs| {
+        runs.iter()
+            .filter(|run| web_scheme(&run.target).is_some())
+            .flat_map(|run| {
+                let row = run.row as u16;
+                let mut column = run.column as u16;
+                let mut visible: Vec<(Rect, Arc<str>)> = Vec::new();
+                for glyph in run.text.graphemes(true) {
+                    let width = glyph.width() as u16;
+                    if width > 0
+                        && buffer
+                            .cell((column, row))
+                            .is_some_and(|cell| cell.symbol() == glyph)
+                    {
+                        if let Some((rect, _)) = visible
+                            .last_mut()
+                            .filter(|(rect, _)| rect.right() == column)
+                        {
+                            rect.width = rect.width.saturating_add(width);
+                        } else {
+                            visible.push((Rect::new(column, row, width, 1), run.target.clone()));
+                        }
+                    }
+                    column = column.saturating_add(width);
+                }
+                visible
+            })
+            .collect()
+    })
 }
 
 pub(super) fn queue_path(area: Rect, row: usize, line: &Line<'_>, path: &std::path::Path) {
@@ -190,6 +367,39 @@ pub(super) fn link_output_allowed(tty: bool, term: &str) -> bool {
 mod tests {
     use super::*;
     use ratatui::widgets::{Paragraph, Widget};
+    #[test]
+    fn osc8_plain_url_wraps_to_one_full_target() {
+        let url = "https://example.com/docs/very-long_path?from=tui";
+        let text = format!("中文 （{url}）。");
+        let (_, links) = capture(|| crate::tui::markdown::render_markdown(&text, 15));
+        assert!(links.len() > 1);
+        assert!(links.iter().all(|link| link.target.as_ref() == url));
+        assert_eq!(
+            links
+                .iter()
+                .map(|link| link.text.as_str())
+                .collect::<String>(),
+            url
+        );
+    }
+
+    #[test]
+    fn osc8_bare_urls_skip_punctuation_and_do_not_override_explicit_targets() {
+        let (_, links) = capture(|| {
+            crate::tui::markdown::render_markdown(
+                "https://one.test/a(b), [https://label.test](https://real.test/)，[unsafe](javascript:alert(1))",
+                100,
+            )
+        });
+        assert_eq!(
+            links
+                .iter()
+                .map(|link| link.target.as_ref())
+                .collect::<Vec<_>>(),
+            ["https://one.test/a(b)", "https://real.test/"]
+        );
+    }
+
     #[test]
     fn osc8_keeps_distinct_targets_and_skips_plain_text_sticky_and_dumb() {
         let (rows, links) =

@@ -255,14 +255,10 @@ pub(crate) struct DshState {
     /// 当前会话的 workspace（会话级真来源，2026-08-24 负责人对齐：
     /// clat dsh 是宿主的终端客户端——和 3080 页面同位，显示的是会话
     /// 所属项目目录，与 clat 的本地运行目录无关；本地目录只在本地
-    /// 模式有语义）。来源：Restore 回执带回的会话 cwd / 收养 Create
-    /// 的目标 workspace。缺席回落 describe.cwd——那是**宿主进程目录**
+    /// 模式有语义）。来源：Restore 回执带回的会话 cwd，或 /resume
+    /// 选中行的 workspace。缺席回落 describe.cwd——那是**宿主进程目录**
     ///（host.ts:39），被我们 spawn 时恰为本地运行目录，仅作降级。
     workspace: Option<String>,
-    /// 在途收养（/resume）：目标 (sessionId, workspace)——Created 回
-    /// 执按 id 匹配后 workspace 跟随；失败（session-conflict 等）停
-    /// 留原会话，workspace 不动。
-    pending_adoption: Option<(String, String)>,
     staged_events: Vec<SessionEvent>,
     /// 本进程 spawn 的宿主句柄（退出清理拍板 2026-08-23：Drop 时带走
     /// ——探测直连的宿主从不在此）。FIX-3/CA-03：进程组句柄，Drop 经
@@ -344,7 +340,6 @@ impl DshState {
             history_before_seq: None,
             staged_events: Vec::new(),
             workspace: None,
-            pending_adoption: None,
             spawned_host: None,
         }
     }
@@ -932,17 +927,8 @@ impl App {
                 self.dsh_prepend_history(session, requested_before_seq, events, first_seq, has_more)
             }
             TaskReply::Created(session) => {
-                // 收养在途：按回执 id 匹配，workspace 跟随目标会话；
-                // 不匹配（/new 的新 id / 陈旧残留）清空不跟随。
-                let adoption = self
-                    .dsh
-                    .as_mut()
-                    .and_then(|dsh| dsh.pending_adoption.take());
-                if let Some((pending_id, cwd)) = adoption
-                    && pending_id == session
-                {
-                    self.dsh_set_workspace(cwd);
-                }
+                // /new（以及仍空白的显式 id）走 session/create。已开始的
+                // 会话不能走这条：0.2.2-rc.5 会另铸空白 id。
                 self.dsh_switch_session(session);
                 self.flash_message(UiMessage::new("tui.dsh_created"));
             }
@@ -978,7 +964,6 @@ impl App {
             }
             TaskReply::Status(message) => self.flash_status(message),
             TaskReply::Failed(message) => {
-                // create 收养失败（如 session-conflict）在此落：停留原会话。
                 // 装载在途失败：解除暂存态并补放 live 帧（fail-soft——
                 // 宁可缺历史页 + 报错，不让 loading 悬挂，审计 P2-1）。
                 self.dsh_abort_history_loading();
@@ -1425,26 +1410,21 @@ impl App {
         }
     }
 
-    /// §2.6 七步切换的第②步：create 收养式（§0-1 负责人拍板）——
-    /// `session.create { sessionId, cwd: 目标 workspace_path }`（web
-    /// 客户端切换同款协议；ensureSession 校验 cwd 必须等于目标会话
-    /// 记录的 cwd，api-proxy.ts:1587）。③-⑦由 Created 回执
-    ///（dsh_switch_session）落地——workspace 经 pending_adoption 按
-    /// 回执 id 匹配跟随；失败（session-conflict 等）→ Failed 回执
-    /// flash，停留原会话、workspace 不动。
+    /// 打开 /resume 选中的已有会话。
+    ///
+    /// DSH 0.2.2-rc.5 的 `session/create` 只复用仍空白的会话。日志里
+    /// 已经有 `turn/start` 时，原会话不动，回执是新铸的空白 id。拿它
+    /// 做切换会连上变绿，转录却是空的。恢复本来就直接切到已有 id 再拉
+    /// `session/page`，这里走同一条。
     pub(super) fn dsh_adopt_session(&mut self, row: crate::tui::session_picker::DshResumeRow) {
-        let Some(dsh) = self.dsh.as_mut() else {
+        if self.dsh.is_none() {
             return;
-        };
-        dsh.pending_adoption = Some((row.session_id.clone(), row.workspace_path.clone()));
-        dsh.send_task(DshTask::Create {
-            session_id: Some(row.session_id),
-            cwd: Some(row.workspace_path),
-        });
-        self.flash_message(UiMessage::new("tui.dsh_switch_session"));
+        }
+        self.dsh_set_workspace(row.workspace_path);
+        self.dsh_switch_session(row.session_id);
     }
 
-    /// 会话 workspace 落位（恢复带回 / 收养跟随）：常驻状态行改为
+    /// 会话 workspace 落位（恢复带回 / /resume 选中行）：常驻状态行改为
     /// 会话项目目录——clat dsh 是宿主的终端客户端（2026-08-24 负责
     /// 人对齐），与 clat 的本地运行目录无关；标题栏第二行读 cwd()
     /// 自然跟随。

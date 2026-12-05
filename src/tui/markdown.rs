@@ -688,6 +688,17 @@ fn parse_inline(text: &str) -> Vec<(String, Style)> {
     while offset < text.len() {
         let rest = &text[offset..];
         let prev_char = text[..offset].chars().next_back();
+        if prev_char.is_none_or(|ch| !ch.is_ascii_alphanumeric() && !matches!(ch, '+' | '-' | '.'))
+            && let Some(url) = super::osc8::bare_url(rest)
+        {
+            flush_plain(&mut plain, &mut segments, base);
+            segments.push((
+                url.to_owned(),
+                super::osc8::link_style(url, theme::style(theme::Role::Link)),
+            ));
+            offset += url.len();
+            continue;
+        }
         if let Some((consumed, content, style)) = try_parse_inline_token(rest, prev_char) {
             flush_plain(&mut plain, &mut segments, base);
             segments.push((content, style));
@@ -827,7 +838,21 @@ fn try_parse_link(rest: &str, is_image: bool) -> Option<(usize, String, Style)> 
     let label = &after_open[..label_end];
     let after_label = &after_open[label_end + 1..];
     let after_paren = after_label.strip_prefix('(')?;
-    let url_end = after_paren.find(')')?;
+    let mut depth = 0;
+    let url_end = after_paren
+        .char_indices()
+        .find_map(|(index, ch)| match ch {
+            ')' if depth == 0 => Some(index),
+            '(' => {
+                depth += 1;
+                None
+            }
+            ')' => {
+                depth -= 1;
+                None
+            }
+            _ => None,
+        })?;
     let consumed = 1 + label_end + 2 + url_end + 1;
     if is_image {
         let shown = if label.is_empty() {
@@ -840,11 +865,13 @@ fn try_parse_link(rest: &str, is_image: bool) -> Option<(usize, String, Style)> 
     if label.is_empty() {
         return None;
     }
-    Some((
-        consumed,
-        label.to_owned(),
-        super::osc8::link_style(&after_paren[..url_end], theme::style(theme::Role::Link)),
-    ))
+    let url = &after_paren[..url_end];
+    let style = if super::osc8::sanitize_url(url).is_some() {
+        super::osc8::link_style(url, theme::style(theme::Role::Link))
+    } else {
+        Style::default()
+    };
+    Some((consumed, label.to_owned(), style))
 }
 
 fn flush_plain(plain: &mut String, segments: &mut Vec<(String, Style)>, style: Style) {
@@ -886,7 +913,35 @@ fn can_break_before(prev: char, ch: char) -> bool {
     prev_width > 1 || ch_width > 1
 }
 
+fn flush_word(
+    width: usize,
+    lines: &mut Vec<Line<'static>>,
+    current: &mut Vec<Span<'static>>,
+    current_width: &mut usize,
+    word: &mut Vec<Span<'static>>,
+    word_width: &mut usize,
+) {
+    if *word_width == 0 {
+        return;
+    }
+    if *current_width > 0 && *current_width + *word_width > width {
+        lines.push(Line::from(std::mem::take(current)));
+        *current_width = 0;
+    }
+    current.append(word);
+    merge_last_two(current);
+    *current_width += *word_width;
+    *word_width = 0;
+}
+
 fn wrap_styled(segments: Vec<(String, Style)>, width: usize) -> Vec<Line<'static>> {
+    let mut linked = Line::from(
+        segments
+            .into_iter()
+            .map(|(text, style)| Span::styled(text, style))
+            .collect::<Vec<_>>(),
+    );
+    super::osc8::tag_plain_links(&mut linked);
     let width = width.max(1);
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut current: Vec<Span<'static>> = Vec::new();
@@ -894,30 +949,9 @@ fn wrap_styled(segments: Vec<(String, Style)>, width: usize) -> Vec<Line<'static
     let mut word: Vec<Span<'static>> = Vec::new();
     let mut word_width = 0usize;
     let mut word_last: Option<char> = None;
-
-    fn flush_word(
-        width: usize,
-        lines: &mut Vec<Line<'static>>,
-        current: &mut Vec<Span<'static>>,
-        current_width: &mut usize,
-        word: &mut Vec<Span<'static>>,
-        word_width: &mut usize,
-    ) {
-        if *word_width == 0 {
-            return;
-        }
-        if *current_width > 0 && *current_width + *word_width > width {
-            lines.push(Line::from(std::mem::take(current)));
-            *current_width = 0;
-        }
-        current.append(word);
-        merge_last_two(current);
-        *current_width += *word_width;
-        *word_width = 0;
-    }
-
-    for (text, style) in &segments {
-        for ch in text.chars() {
+    for span in &linked.spans {
+        let style = &span.style;
+        for ch in span.content.chars() {
             let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
             if ch == ' ' {
                 flush_word(

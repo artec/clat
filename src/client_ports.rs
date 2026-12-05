@@ -34,6 +34,7 @@ pub mod host {
     pub use crate::application::account_allowances::AccountAllowance;
     pub use crate::application::{WorkspaceDirectoryEntry, WorkspaceUpdate};
     pub use crate::host_client::PackagedBackend;
+    pub use crate::host_client::browser::open_web_url;
     pub use crate::host_client::{
         FocusReporter, HostNotification, NotificationCompletion, NotificationOutcome,
     };

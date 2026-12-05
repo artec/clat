@@ -15,6 +15,7 @@ use crate::tui::worker::{
     RunStartFinished, RunStartGate, SteeringAdmissionFinished, UiEvent, WorkerMessage,
 };
 mod acp;
+mod click;
 mod command_picker;
 pub(crate) mod conversation;
 mod conversation_find;

@@ -313,9 +313,11 @@ The main screen has three surfaces:
   Enter, Space, `Alt+V`, or `[↗]` opens the block viewer. Assistant and
   compaction blocks render as Markdown there; `r` shows the source, and other
   blocks open as source text. `n` toggles line numbers. The viewer has its own
-  scrollbar. `c` or `[⧉]` copies the source text. Markdown links and file
-  targets on tool cards use OSC 8 hyperlinks; relative targets resolve against
-  the project directory. Fenced code uses editor syntax colors.
+  scrollbar. `c` or `[⧉]` copies the source text. Click a Markdown link or
+  plain HTTP(S) URL in the conversation or block viewer to open it in the
+  system browser. A URL that wraps still opens its full address. Drag to select
+  text. File targets on tool cards use OSC 8 hyperlinks. Relative targets
+  resolve against the project directory. Fenced code uses editor syntax colors.
 - **Message input** — Unicode-aware editing, multiline input, queued steering,
   and attachment chips. The model name, thinking effort, and active permission
   mode appear on the lower right border.
@@ -3201,7 +3203,11 @@ occupying the requested port is rejected.
 DSH owns sessions, providers, permissions, tools, and execution. CLAT renders
 the host's events and never writes `~/.dsh`. It remembers only the last opened
 DSH session id in `~/.clat/dsh-last-session`; missing or invalid memory falls
-back to the newest host session.
+back to the newest host session. `/resume` opens the selected existing session
+and loads its history. It does not call `session/create`. On DSH 0.2.2-rc.5,
+`session/create` reuses only a still-blank session; an id that already has a
+turn is left untouched and the reply is a newly minted blank session. `/new`
+is the create path.
 
 The shared commands are `/new`, `/resume`, `/model`, `/perm`, `/rename`,
 `/clear`, `/help`, and `/quit` (alias `/exit`); `/perm` also accepts
@@ -4081,8 +4087,9 @@ Automatic next-step suggestions are enabled by default independently of manual
 suggestions. A completed foreground run can request up to three suggestions
 from the utility model; failures/cancellation and historical replay do not
 initiate this request. This can incur provider charges. Disable it in intelligent
-assistance settings. Selecting an option appends it to the retained draft and
-never sends it. The next run clears the previous options. Duplicate requests
+assistance settings. In the TUI, click an option or choose one with **F8** and
+**Enter**. The full suggestion is appended to the draft for you to review and
+send. The next run clears the previous options. Duplicate requests
 from multiple windows share one generation per completed run. Results are
 non-durable and bounded in Host memory (latest result for up to 64 conversations
 per mounted project); refresh can read existing results, while a Host restart

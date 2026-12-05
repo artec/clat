@@ -682,9 +682,9 @@ fn live_dsh_web_connects_and_streams() {
     }
 }
 
-/// D-2 §0-1（create 收养式）：跨会话切换的 Create 任务在 wire 上携带
-/// `sessionId` + 目标会话自己的 `cwd`（ensureSession 校验锚），回执
-/// 回显同 id（判别：删掉 session_id 透传即红）。
+/// Create 任务若显式带了 sessionId，线上仍原样送出，假宿主回显同 id
+///（判别：删掉 session_id 透传即红）。TUI 的 /resume 不再发这个任务：
+/// 0.2.2-rc.5 对已有回合的 id 会另铸空白会话。
 #[test]
 fn create_adoption_sends_session_id_and_target_cwd_over_the_wire() {
     let host = FakeHost::spawn();

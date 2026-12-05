@@ -8,6 +8,7 @@ pub(super) enum Navigation {
     Previous,
     Next,
     Pick,
+    Click { block: u64, index: usize },
 }
 
 impl App {
@@ -182,11 +183,7 @@ impl App {
             return false;
         };
         if let Some(text) = choice {
-            self.input.end();
-            if !self.input.text().is_empty() {
-                self.input.insert_str("\n\n");
-            }
-            self.input.insert_str(&text);
+            self.append_followup(&text);
         }
         if action == Navigation::Open {
             self.pinned_question = None;
@@ -194,12 +191,66 @@ impl App {
         }
         true
     }
+
+    pub(super) fn click_followup(&mut self, block: u64, index: usize) {
+        if !self.running
+            && let Some(Some(text)) = self
+                .conversation
+                .navigate_followups(Navigation::Click { block, index })
+        {
+            self.append_followup(&text);
+        }
+    }
+
+    fn append_followup(&mut self, text: &str) {
+        self.input.end();
+        if !self.input.text().is_empty() {
+            self.input.insert_str("\n\n");
+        }
+        self.input.insert_str(text);
+    }
 }
 
 #[cfg(all(test, feature = "runtime-tests"))]
 mod tests {
     use super::*;
     use crate::tui::snapshot_tests::Harness;
+
+    #[test]
+    fn followup_mouse_click_adds_the_wrapped_choice_to_the_draft() {
+        let mut harness = Harness::trusted("followup-mouse", 48, 24);
+        harness.app.input.insert_str("existing draft");
+        let choice = "second suggestion that wraps across more than one terminal row";
+        harness
+            .app
+            .conversation
+            .set_followups(vec!["first suggestion".into(), choice.into()]);
+        let screen = harness.draw_projection();
+        assert!(screen.contains("terminal row"), "{screen}");
+        let buffer = harness.terminal.backend().buffer();
+        let (x, y) = (0..24)
+            .find_map(|y| {
+                let line: String = (0..48).map(|x| buffer[(x, y)].symbol()).collect();
+                line.find("terminal row").map(|x| (x as u16, y))
+            })
+            .unwrap();
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+                kind,
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })));
+        }
+        assert_eq!(
+            harness.app.input.text(),
+            format!("existing draft\n\n{choice}")
+        );
+        assert!(!harness.app.running);
+    }
 
     #[test]
     fn followup_choice_appends_to_draft_without_submitting() {

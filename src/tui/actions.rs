@@ -164,8 +164,7 @@ impl App {
                 self.share_picker = None;
             }
             ResumeAction::OpenDsh(row) => {
-                // dsh 七步切换（§2.6，§0-1 create 收养式）：②在
-                // dsh_adopt_session 发出；③-⑦由 Created 回执驱动。
+                // 直接打开所选的已有会话。session/create 只用于 /new。
                 self.session_picker = None;
                 self.dsh_adopt_session(*row);
             }

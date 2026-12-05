@@ -5,8 +5,8 @@
 //! 与 DshState 只在 App 线程被碰（§1.3 分工铁律）。
 //!
 //! 协议语义与 D-1 零漂移（INV-U4）：信封、方法名、载荷形状、respond
-//! 通道全部原样；结构性差异五处——① `Create` 增 `session_id` 收养
-//! 参数（§2.6 步骤 2 的 create 收养式切换，web 客户端同款协议）；
+//! 通道全部原样；结构性差异五处——① `Create` 可带 `session_id`
+//!（只用于新铸或复用仍空白的会话；已有回合的会话由 TUI 直接切换）；
 //! ② `run_task` 的调用失败从 D-1 的静默 `None` 改为
 //! `Failed(message)`（UI 不再无应答挂起；审计 P2-1 补齐 Restore/
 //! Create/History/Models 四处漏网）；③ `Models` 携带宿主原始
@@ -91,8 +91,8 @@ pub(crate) enum DshTask {
     Cancel {
         session: String,
     },
-    /// `session_id = Some` → create 收养式（§2.6 步骤 2：宿主
-    /// ensureSession 校验 cwd 必须等于目标会话记录的 cwd）。
+    /// `session_id = Some` 只表示新铸或复用一个仍空白的会话。
+    /// 0.2.2-rc.5 对已有 `turn/start` 的 id 会另铸空白会话。
     Create {
         session_id: Option<String>,
         cwd: Option<String>,
