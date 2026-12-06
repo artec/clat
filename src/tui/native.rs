@@ -1355,6 +1355,10 @@ impl App {
     pub(super) fn native_window(&self) -> Option<u64> {
         self.native.as_ref()?.context_window
     }
+
+    pub(super) fn native_vendor(&self) -> Option<crate::ModelVendor> {
+        self.native.as_ref().map(|native| native.vendor)
+    }
     pub(super) fn native_status_segments(&self) -> Vec<String> {
         let Some(native) = self.native.as_ref() else {
             return Vec::new();

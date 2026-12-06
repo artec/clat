@@ -253,6 +253,46 @@ mod tests {
     }
 
     #[test]
+    fn followup_marker_click_fills_only_the_original_text() {
+        let mut harness = Harness::trusted("followup-marker", 80, 24);
+        let choice = "保留正文里的 ✦";
+        harness.app.conversation.set_followups(vec![
+            "第一条建议".into(),
+            choice.into(),
+            "第三条建议".into(),
+        ]);
+        harness.draw_projection();
+
+        let rect = harness
+            .app
+            .layout
+            .followups
+            .iter()
+            .find_map(|(rect, _, index)| (*index == 1).then_some(*rect))
+            .expect("second suggestion must be clickable");
+        let mark = super::super::glyphs::choose("✦", "*");
+        let buffer = harness.terminal.backend().buffer();
+        let column = (rect.x..rect.right())
+            .take_while(|&x| buffer[(x, rect.y)].symbol() != "保")
+            .find(|&x| buffer[(x, rect.y)].symbol() == mark)
+            .expect("the suggestion's leading star must be clickable");
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row: rect.y,
+                modifiers: KeyModifiers::NONE,
+            })));
+        }
+        assert_eq!(harness.app.input.text(), choice);
+        assert!(!harness.app.running);
+        assert!(!harness.app.run_start_pending);
+    }
+
+    #[test]
     fn followup_choice_appends_to_draft_without_submitting() {
         let mut harness = Harness::trusted("followup-draft", 80, 24);
         let app = &mut harness.app;

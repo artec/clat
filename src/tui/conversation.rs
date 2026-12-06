@@ -1961,16 +1961,21 @@ fn render_followups(
         theme::style(theme::Role::Faint),
     ))];
     for (index, text) in items.iter().enumerate() {
-        let marker = if selected == Some(index) {
-            "› "
+        let (row_style, marker_style) = if selected == Some(index) {
+            (theme::style(theme::Role::Selected), Style::default())
         } else {
-            "  "
+            (Style::default(), theme::style(theme::Role::Faint))
         };
         for (line_index, line) in wrap_followup(text, width).into_iter().enumerate() {
-            lines.push(Line::from(format!(
-                "{}{line}",
-                if line_index == 0 { marker } else { "  " }
-            )));
+            let marker = if line_index == 0 {
+                super::glyphs::choose("✦ ", "* ")
+            } else {
+                "  "
+            };
+            lines.push(
+                Line::from(vec![Span::styled(marker, marker_style), Span::raw(line)])
+                    .style(row_style),
+            );
         }
     }
     lines

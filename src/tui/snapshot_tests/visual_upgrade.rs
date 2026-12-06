@@ -716,3 +716,105 @@ fn question_row(h: &mut Harness) -> usize {
         .user_row(id, h.app.card_visibility)
         .expect("row")
 }
+
+fn harness_with_folded_tool_round(tag: &str) -> Harness {
+    let mut h = Harness::trusted(tag, 100, 28);
+    h.app.conversation.set_rounds_context(false);
+    h.app.conversation.push_user("check CI".into());
+    h.app.conversation.begin_live_round();
+    for (id, cmd, out) in [("c1", "echo one", "one"), ("c2", "echo two", "two")] {
+        h.app
+            .conversation
+            .open_tool_card(id.into(), "run_command".into(), json!({"command": cmd}));
+        h.app.conversation.settle_tool_card(
+            id,
+            CardState::Settled {
+                output: json!(out),
+                is_error: false,
+            },
+        );
+    }
+    h.app.conversation.push_assistant_for_test("all green");
+    h.app.conversation.finish_live_round();
+    h.draw();
+    h
+}
+
+fn click_left_and_draw(h: &mut Harness, column: u16, row: u16) {
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        h.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })));
+    }
+    h.draw();
+}
+
+#[test]
+fn round_fold_toggle_brackets_wrap_expanded_steps_outside_transcript() {
+    let mut h = harness_with_folded_tool_round("round-fold-outer-brackets");
+    let fold_hit = h
+        .app
+        .layout
+        .block_hits
+        .iter()
+        .find(|(key, _)| key & 1 == 1)
+        .copied()
+        .expect("round fold hit");
+    let click_x = h.app.conversation_area.x + 1;
+    let fold_y = fold_hit.1.y;
+    let left_col = fold_hit.1.x - 1;
+    let right_col = fold_hit.1.right();
+
+    // 第一次点击：展开整轮过程，外侧括号必须从 - 摘要行一直包住展开的工具步骤，且位于正文外侧。
+    click_left_and_draw(&mut h, click_x, fold_y);
+    let expanded_span = h
+        .app
+        .conversation
+        .focused_outline_span(fold_hit.0, h.app.card_visibility)
+        .expect("expanded outline span");
+    assert!(
+        expanded_span.end - expanded_span.start >= 3,
+        "expanded fold brackets must span multiple rows: {expanded_span:?}"
+    );
+    let expanded_bottom = fold_y + (expanded_span.end - expanded_span.start - 1) as u16;
+    let buf = h.terminal.backend().buffer();
+    assert_eq!(buf[(left_col, fold_y)].symbol(), glyphs::choose("╭", "+"));
+    assert_eq!(buf[(right_col, fold_y)].symbol(), glyphs::choose("╮", "+"));
+    assert_eq!(
+        buf[(left_col, expanded_bottom)].symbol(),
+        glyphs::choose("╰", "+")
+    );
+    assert_eq!(
+        buf[(right_col, expanded_bottom)].symbol(),
+        glyphs::choose("╯", "+")
+    );
+
+    // 最终回答行不在展开过程括号内。
+    let answer_y = (fold_y..h.app.conversation_area.bottom())
+        .find(|&y| {
+            picker_row_text(
+                buf,
+                y,
+                h.app.conversation_area.x,
+                h.app.conversation_area.right(),
+            )
+            .contains("all green")
+        })
+        .expect("final answer row");
+    assert!(
+        expanded_bottom < answer_y,
+        "final answer row {answer_y} must remain outside expanded fold bracket bottom {expanded_bottom}"
+    );
+
+    // 第二次点击：收缩回 1 行摘要，外侧括号必须收敛为完整对称的 ( ... )，而非残缺 ╰/╯。
+    click_left_and_draw(&mut h, click_x, fold_y);
+    let buf = h.terminal.backend().buffer();
+    assert_eq!(buf[(left_col, fold_y)].symbol(), "(");
+    assert_eq!(buf[(right_col, fold_y)].symbol(), ")");
+}

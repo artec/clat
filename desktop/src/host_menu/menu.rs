@@ -132,7 +132,7 @@ fn build(
             tray::append_recent(app, &menu, &locale, row)?;
         }
         let projects = view.recent.iter().map(tray::project_name).collect();
-        tray::macos::style(app, &menu, projects, first_recent, false)?;
+        tray::macos::style(app, &menu, projects, first_recent)?;
         menu.append(&PredefinedMenuItem::separator(app)?)?;
     }
     item("tray-settings", locale.text("desktop.tray_settings"), true)?;

@@ -18,11 +18,13 @@ pub(in crate::tui) enum ChromeHit {
 }
 
 pub(super) fn chrome_for(area: Rect, enlargeable: bool) -> SelectionChrome {
-    let enlarge = enlargeable.then(|| button(area.right().saturating_sub(3), area.y));
-    let copy_x = enlarge
-        .map(|rect| rect.x)
-        .unwrap_or_else(|| area.right())
-        .saturating_sub(4);
+    // 最右列保留给外侧右括号，复制与放大按钮紧贴其内侧排布，避免覆写右上角 ╮。
+    let inner_right = area.right().saturating_sub(1);
+    let enlarge = enlargeable.then(|| button(inner_right.saturating_sub(3), area.y));
+    let copy_x = match enlarge {
+        Some(rect) => rect.x.saturating_sub(4),
+        None => inner_right.saturating_sub(3),
+    };
     SelectionChrome {
         copy: button(copy_x, area.y),
         enlarge,
@@ -64,13 +66,16 @@ pub(in crate::tui) fn paint(
     paint_outline(buffer, area, crop_top, crop_bottom);
     if !crop_top {
         let hovered = |rect: Rect| pointer.is_some_and(|(x, y)| contains(rect, x, y));
-        paint_label(
-            buffer,
-            chrome.copy,
-            super::super::glyphs::copy_icon(),
-            hovered(chrome.copy),
-        );
-        if let Some(rect) = chrome.enlarge {
+        let fits_inside = |rect: Rect| rect.x > area.x && rect.right() < area.right();
+        if fits_inside(chrome.copy) {
+            paint_label(
+                buffer,
+                chrome.copy,
+                super::super::glyphs::copy_icon(),
+                hovered(chrome.copy),
+            );
+        }
+        if let Some(rect) = chrome.enlarge.filter(|rect| fits_inside(*rect)) {
             paint_label(
                 buffer,
                 rect,
@@ -87,60 +92,55 @@ fn paint_outline(buffer: &mut Buffer, area: Rect, crop_top: bool, crop_bottom: b
         return;
     }
     let left = area.x;
-    let right = area.right().saturating_sub(2);
+    let right = area.right().saturating_sub(1);
     if right <= left {
         return;
     }
     let style = theme::style(theme::Role::Dim);
-    let vertical = if crop_top {
-        super::super::glyphs::choose("┆", ":")
-    } else {
-        super::super::glyphs::choose("│", "|")
-    };
-    for y in area.y..area.bottom() {
-        let last = y + 1 == area.bottom();
-        let glyph = if last && crop_bottom {
-            super::super::glyphs::choose("┆", ":")
-        } else if y == area.y {
-            vertical
-        } else {
-            super::super::glyphs::choose("│", "|")
+    // 单行未裁剪块（如收缩摘要或单行卡片）直接画对称圆括号 ( ... )，
+    // 避免上下角在同一行互相覆写成残缺的 ╰ / ╯。
+    if area.height == 1 {
+        let (left_glyph, right_glyph) = match (crop_top, crop_bottom) {
+            (false, false) => ("(", ")"),
+            (true, false) => (
+                super::super::glyphs::choose("╰", "+"),
+                super::super::glyphs::choose("╯", "+"),
+            ),
+            (false, true) => (
+                super::super::glyphs::choose("╭", "+"),
+                super::super::glyphs::choose("╮", "+"),
+            ),
+            (true, true) => (
+                super::super::glyphs::choose("┆", ":"),
+                super::super::glyphs::choose("┆", ":"),
+            ),
         };
-        paint_corner(buffer, left, y, glyph, style);
-        paint_corner(buffer, right, y, glyph, style);
+        paint_corner(buffer, left, area.y, left_glyph, style);
+        paint_corner(buffer, right, area.y, right_glyph, style);
+        return;
     }
-    if !crop_top {
-        paint_corner(
-            buffer,
-            left,
-            area.y,
-            super::super::glyphs::choose("╭", "+"),
-            style,
-        );
-        paint_corner(
-            buffer,
-            right,
-            area.y,
-            super::super::glyphs::choose("╮", "+"),
-            style,
-        );
-    }
-    if !crop_bottom {
-        let y = area.bottom().saturating_sub(1);
-        paint_corner(
-            buffer,
-            left,
-            y,
-            super::super::glyphs::choose("╰", "+"),
-            style,
-        );
-        paint_corner(
-            buffer,
-            right,
-            y,
-            super::super::glyphs::choose("╯", "+"),
-            style,
-        );
+    let bar = super::super::glyphs::choose("│", "|");
+    let dash = super::super::glyphs::choose("┆", ":");
+    for y in area.y..area.bottom() {
+        let first = y == area.y;
+        let last = y + 1 == area.bottom();
+        let (left_glyph, right_glyph) = if first && !crop_top {
+            (
+                super::super::glyphs::choose("╭", "+"),
+                super::super::glyphs::choose("╮", "+"),
+            )
+        } else if last && !crop_bottom {
+            (
+                super::super::glyphs::choose("╰", "+"),
+                super::super::glyphs::choose("╯", "+"),
+            )
+        } else if (first && crop_top) || (last && crop_bottom) {
+            (dash, dash)
+        } else {
+            (bar, bar)
+        };
+        paint_corner(buffer, left, y, left_glyph, style);
+        paint_corner(buffer, right, y, right_glyph, style);
     }
 }
 
@@ -236,5 +236,59 @@ mod tests {
         let edge = cropped.cell((0, 1)).unwrap().symbol();
         assert_eq!(edge, crate::tui::glyphs::choose("┆", ":"));
         assert_ne!(edge, crate::tui::glyphs::choose("╭", "+"));
+    }
+
+    #[test]
+    fn selection_box_draws_outer_symmetric_brackets_for_single_and_multi_line_blocks() {
+        // 多行块：左右括号必须严格落在选区最外侧（area.x 与 area.right() - 1），
+        // 且首行右上角 ╮ 不得被放大按钮覆写。
+        let multi_area = Rect::new(1, 2, 42, 4);
+        let mut multi = Buffer::empty(Rect::new(0, 0, 50, 8));
+        let chrome = paint(&mut multi, multi_area, true, false, false, None);
+        let left = multi_area.x;
+        let right = multi_area.right() - 1;
+        assert_eq!(
+            multi.cell((left, multi_area.y)).unwrap().symbol(),
+            crate::tui::glyphs::choose("╭", "+")
+        );
+        assert_eq!(
+            multi.cell((right, multi_area.y)).unwrap().symbol(),
+            crate::tui::glyphs::choose("╮", "+")
+        );
+        assert_eq!(
+            multi.cell((left, multi_area.y + 1)).unwrap().symbol(),
+            crate::tui::glyphs::choose("│", "|")
+        );
+        assert_eq!(
+            multi.cell((right, multi_area.y + 1)).unwrap().symbol(),
+            crate::tui::glyphs::choose("│", "|")
+        );
+        assert_eq!(
+            multi
+                .cell((left, multi_area.bottom() - 1))
+                .unwrap()
+                .symbol(),
+            crate::tui::glyphs::choose("╰", "+")
+        );
+        assert_eq!(
+            multi
+                .cell((right, multi_area.bottom() - 1))
+                .unwrap()
+                .symbol(),
+            crate::tui::glyphs::choose("╯", "+")
+        );
+        let enlarge = chrome.enlarge.expect("enlarge button");
+        assert!(
+            enlarge.right() <= right,
+            "enlarge button {:?} must stay inside right bracket column {right}",
+            enlarge
+        );
+
+        // 单行块（如收缩后的轮次/工具摘要）：不得画成残缺的 ╰/╯，应画对称单行括号 ( ... )。
+        let single_area = Rect::new(1, 3, 42, 1);
+        let mut single = Buffer::empty(Rect::new(0, 0, 50, 6));
+        paint(&mut single, single_area, true, false, false, None);
+        assert_eq!(single.cell((left, single_area.y)).unwrap().symbol(), "(");
+        assert_eq!(single.cell((right, single_area.y)).unwrap().symbol(), ")");
     }
 }

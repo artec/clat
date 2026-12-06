@@ -6,6 +6,10 @@ publish = false
 license-file = "../LICENSE"
 description = "CLAT Desktop: a thin native client of the shared Host"
 
+[[test]]
+name = "tray_allowance_tracking"
+harness = false
+
 [dependencies]
 clat-core = { path = "../crates/core", default-features = false }
 serde = { version = "1", features = ["derive"] }

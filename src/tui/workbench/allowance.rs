@@ -75,19 +75,10 @@ impl App {
         if model.is_empty() {
             return None;
         }
-        let provider = self
-            .config
-            .preset
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                if s.eq_ignore_ascii_case("glm") {
-                    "GLM"
-                } else {
-                    s
-                }
-            });
+        // 与桌面版 web/rail-allowance.js 对齐：优先取 Host 下发的权威 vendor，
+        // Standalone 取 config.vendor()，不再误用 preset 配置档 ID。
+        let vendor = self.native_vendor().unwrap_or_else(|| self.config.vendor());
+        let provider = allowance_vendor_label(vendor);
         let text = match provider {
             Some(provider) => self.locale.render(
                 &UiMessage::new("web.model_route_label")
@@ -103,6 +94,13 @@ impl App {
                 .fg(p.text_primary)
                 .add_modifier(Modifier::BOLD),
         )))
+    }
+}
+
+fn allowance_vendor_label(vendor: crate::ModelVendor) -> Option<&'static str> {
+    match vendor {
+        crate::ModelVendor::Glm => Some("GLM"),
+        other => other.storage_key(),
     }
 }
 
@@ -423,5 +421,45 @@ mod tests {
             parse_money_items(&wallet),
             vec![("128.50 CNY".to_owned(), false)]
         );
+    }
+
+    #[test]
+    fn allowance_model_header_uses_vendor_name_not_preset_id() {
+        let mut harness = crate::tui::snapshot_tests::Harness::trusted(
+            "workbench-allowance-vendor-header",
+            80,
+            24,
+        );
+        harness.app.config.preset = Some("minimax-m3.1-flash".into());
+        harness.app.config.model = "MiniMax-M3.1-Flash".into();
+        harness.app.config.endpoint = "https://api.minimax.cn/v1".into();
+
+        let header = harness
+            .app
+            .allowance_model_header(44)
+            .expect("model header")
+            .to_string();
+        assert_eq!(header, "MiniMax · MiniMax-M3.1-Flash");
+        assert!(!header.contains("minimax-m3.1-flash"));
+
+        harness.app.config.preset = Some("glm-5.4".into());
+        harness.app.config.model = "glm-5.4".into();
+        harness.app.config.endpoint = "https://open.bigmodel.cn/api/coding/paas/v4".into();
+        let glm_header = harness
+            .app
+            .allowance_model_header(44)
+            .expect("glm header")
+            .to_string();
+        assert_eq!(glm_header, "GLM · glm-5.4");
+
+        harness.app.config.preset = Some("my-custom-profile".into());
+        harness.app.config.model = "custom-model".into();
+        harness.app.config.endpoint = "https://example.invalid/v1".into();
+        let other_header = harness
+            .app
+            .allowance_model_header(44)
+            .expect("custom header")
+            .to_string();
+        assert_eq!(other_header, "custom-model");
     }
 }

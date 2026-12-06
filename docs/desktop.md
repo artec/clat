@@ -713,8 +713,11 @@ to see whether the Host is idle or has work pending, its running version,
 and the configured providers’ allowances above recent conversations.
 Opening the menu refreshes provider allowances in the background. A provider
 that answered within the last ten seconds is not queried again for the same
-account, so reopening the menu within that time shows the earlier answer. A
-provider that could not be read, a replaced key or another console account is
+account, so reopening the menu within that time shows the earlier answer.
+On macOS, existing allowance values update in place while the menu is open.
+Allowance rows stay read-only and the menu layout stays fixed until the next
+opening, when added or removed rows and pending layout changes take effect.
+A provider that could not be read, a replaced key or another console account is
 queried again at once. CLAT’s own checks, such as the refresh after a run, are
 not affected and always query immediately. Vendor names and order follow the
 Models settings page. The tray shows the five-hour window
@@ -725,7 +728,9 @@ available in the conversation rail’s allowance card.
 For native menu regression testing on macOS, start with at least one configured
 provider. Right-click the status icon, keep the menu open through a refresh, then
 dismiss and reopen it. The same menu process must survive both openings, and the
-visible allowance row must retain its provider name and remaining value.
+visible allowance row must retain its provider name and remaining value. Move
+the pointer across the allowance rows during a refresh. They must stay
+inactive, and the neighbouring commands must still respond at their positions.
 With automatic update checks enabled, a newer desktop package for this Mac
 from the signed release index appears on the second row, next to the running
 Host version. The update is based on the installed desktop version. Clicking

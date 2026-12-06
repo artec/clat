@@ -29,7 +29,7 @@ pub(super) fn shorten_location_path(path: &str) -> Cow<'_, str> {
     Cow::Owned(join_shortened(&prefix, &parts))
 }
 
-fn components<'a>(remainder: &'a str, split_backslash: bool) -> Vec<&'a str> {
+fn components(remainder: &str, split_backslash: bool) -> Vec<&str> {
     remainder
         .split(|c| c == '/' || (split_backslash && c == '\\'))
         .filter(|part| !part.is_empty())

@@ -1,5 +1,7 @@
 use clat_core::client_ports::host::{AccountAllowance, HostClient};
 use clat_core::client_ports::presentation::{LocaleContext, UiMessage};
+#[cfg(target_os = "macos")]
+use objc2_app_kit::NSMenu;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -71,6 +73,19 @@ pub(crate) fn opens_menu(event: &TrayIconEvent) -> bool {
     )
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn prepare(app: &AppHandle, menu: &NSMenu) {
+    let state = app.state::<State>();
+    let mut view = state.0.lock().expect("tray allowances");
+    if view
+        .section
+        .as_ref()
+        .is_some_and(|section| std::ptr::eq(super::macos::native(&section.menu), menu))
+    {
+        let _ = view.draw(app);
+    }
+}
+
 pub(crate) fn refresh(app: &AppHandle) {
     let state = app.state::<State>();
     let mut view = state.0.lock().expect("tray allowances");
@@ -111,7 +126,20 @@ fn finish(app: &AppHandle, instance: &str, rows: Option<Vec<AccountAllowance>>) 
         } else if view.rows.is_none() {
             view.rows = Some(Vec::new());
         }
+        #[cfg(windows)]
         let _ = view.draw(app);
+        #[cfg(target_os = "macos")]
+        if let (Some(section), Some(rows)) = (&view.section, &view.rows) {
+            let now = now_millis();
+            super::macos::allowance_rows::update_visible(
+                super::macos::native(&section.menu),
+                |id| {
+                    rows.iter()
+                        .find(|row| row.provider == id)
+                        .map(|row| title(section.locale, row, now))
+                },
+            );
+        }
     }
 }
 
@@ -158,17 +186,18 @@ impl Section {
     fn line(&mut self, app: &AppHandle, id: &str, title: &str) -> tauri::Result<()> {
         let item = MenuItem::with_id(app, id, title, false, None::<&str>)?;
         self.menu.insert(&item, self.start + self.count)?;
+        #[cfg(target_os = "macos")]
+        if let Some(item) =
+            super::macos::native(&self.menu).itemAtIndex((self.start + self.count) as isize)
+        {
+            super::macos::allowance_rows::strip_action(&item);
+        }
         self.count += 1;
         Ok(())
     }
 
     fn entries(&mut self, app: &AppHandle, rows: &[AccountAllowance]) -> tauri::Result<()> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        let mut subtitles = Vec::with_capacity(rows.len());
-        let first = self.start + self.count;
+        let now = now_millis();
         let mut ordered = rows
             .iter()
             .filter_map(|row| row.model_catalog_vendor().map(|vendor| (vendor, row)))
@@ -179,14 +208,22 @@ impl Section {
             self.line(app, &id, &title(self.locale, row, now))?;
             #[cfg(windows)]
             self.line(app, &format!("{id}-name"), name)?;
-            subtitles.push(name.to_owned());
+            #[cfg(target_os = "macos")]
+            if let Some(item) =
+                super::macos::native(&self.menu).itemAtIndex((self.start + self.count - 1) as isize)
+            {
+                super::macos::allowance_rows::install(&item, &row.provider, name);
+            }
         }
-        #[cfg(target_os = "macos")]
-        super::macos::style(app, &self.menu, subtitles, first, true)?;
-        #[cfg(windows)]
-        let _ = (subtitles, first);
         Ok(())
     }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 fn title(locale: LocaleContext, row: &AccountAllowance, now: u64) -> String {

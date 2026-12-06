@@ -4157,8 +4157,9 @@ suggestions. A completed foreground run can request up to three suggestions
 from the utility model; failures/cancellation and historical replay do not
 initiate this request. This can incur provider charges. Disable it in intelligent
 assistance settings. In the TUI, click an option or choose one with **F8** and
-**Enter**. The full suggestion is appended to the draft for you to review and
-send. The next run clears the previous options. Duplicate requests
+**Enter**. Each option has a star marker for display. Choosing an option
+appends its suggestion text to the draft for you to review and send. The next
+run clears the previous options. Duplicate requests
 from multiple windows share one generation per completed run. Results are
 non-durable and bounded in Host memory (latest result for up to 64 conversations
 per mounted project); refresh can read existing results, while a Host restart

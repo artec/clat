@@ -1459,19 +1459,39 @@ impl App {
             hit.x -= gutter;
             hit.width += gutter;
             self.layout.block_hits.push((span.key, hit));
-            if self.layout.block_focus == Some(span.key) {
-                let outer = super::scrollback::HorizontalLayout::new(hit, 1)
-                    .selection_area()
-                    .intersection(frame.area());
-                self.paint_focused_block(
-                    frame,
-                    &super::scrollback::ClippedBlock {
-                        rect: outer,
-                        ..clipped
-                    },
-                );
-            }
         }
+        let Some(focus_key) = self.layout.block_focus else {
+            return;
+        };
+        let Some(outline_span) = self
+            .conversation
+            .focused_outline_span(focus_key, self.card_visibility)
+        else {
+            return;
+        };
+        let Some(clipped) = super::scrollback::clip_block(&outline_span, visible, visible_start)
+        else {
+            return;
+        };
+        let mut hit = clipped.rect;
+        let gutter = hit.x.min(2);
+        hit.x -= gutter;
+        hit.width += gutter;
+        // 括号外框始终落在主区边界内并避让最右滚动条列，不压正文也不盖工作区分割线。
+        let mut bounds = self.layout.dock.main_area().intersection(frame.area());
+        if self.layout.scroll_track.is_some() && bounds.width > 1 {
+            bounds.width -= 1;
+        }
+        let outer = super::scrollback::HorizontalLayout::new(hit, 1)
+            .selection_area()
+            .intersection(bounds);
+        self.paint_focused_block(
+            frame,
+            &super::scrollback::ClippedBlock {
+                rect: outer,
+                ..clipped
+            },
+        );
     }
 
     fn paint_focused_block(
