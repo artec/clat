@@ -15,6 +15,7 @@ pub(in crate::tui) struct LayoutRects {
     pub(in crate::tui) dock: crate::tui::dock::DockState,
     pub hover_rows: std::cell::RefCell<Vec<Rect>>,
     pub pointer: Option<(u16, u16)>,
+    pub header_gap: std::cell::Cell<Rect>,
     pub branch_project: Option<PathBuf>,
     pub branch: Option<String>,
     pub block_focus: Option<u64>,
@@ -40,14 +41,22 @@ pub(in crate::tui) struct ScrollTrack {
 impl LayoutRects {
     pub(in crate::tui) fn hover_hit(&self, point: Option<(u16, u16)>) -> Option<Rect> {
         let p = point?.into();
-        [self.close.get(), self.stop, self.dock.close]
-            .into_iter()
-            .chain(self.timeline.iter().map(|v| v.0))
-            .chain(self.hover_rows.borrow().iter().copied())
-            .chain(self.links.iter().map(|(rect, _)| *rect))
-            .chain(self.followups.iter().map(|(rect, _, _)| *rect))
-            .chain(self.folded_users.iter().map(|(rect, _)| *rect))
-            .find(|r| r.contains(p))
+        [
+            self.close.get(),
+            self.stop,
+            self.sticky,
+            self.dock.close,
+            self.dock.resize,
+        ]
+        .into_iter()
+        .chain(self.timeline.iter().map(|v| v.0))
+        .chain(self.hover_rows.borrow().iter().copied())
+        .chain(self.copy_button)
+        .chain(self.enlarge_button)
+        .chain(self.links.iter().map(|(rect, _)| *rect))
+        .chain(self.followups.iter().map(|(rect, _, _)| *rect))
+        .chain(self.folded_users.iter().map(|(rect, _)| *rect))
+        .find(|r| r.contains(p))
     }
     pub(in crate::tui) fn modal(&self, rect: Rect) {
         self.close.set(if rect.width >= 8 && rect.height > 0 {
@@ -238,6 +247,7 @@ impl App {
             ));
         }
         let used = left.iter().map(Span::width).sum::<usize>() + 3;
+        // 传入的路径已经做过末两段保留。这里只处理仍然放不下的窄行。
         let short = std::path::Path::new(&path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -251,6 +261,8 @@ impl App {
             format!(" · {path}"),
             theme::style(theme::Role::Dim),
         ));
+        let left_content = left.iter().map(Span::width).sum::<usize>();
+        let right_content = right.iter().map(Span::width).sum::<usize>();
         frame.render_widget(
             Line::from(left),
             Rect::new(inner.x, inner.y, left_w as u16, 1.min(inner.height)),
@@ -264,6 +276,21 @@ impl App {
                 1.min(inner.height),
             ),
         );
+        let gap_x = inner
+            .x
+            .saturating_add(left_content as u16)
+            .saturating_add(1);
+        let gap_right = inner
+            .right()
+            .saturating_sub(right_content as u16)
+            .saturating_sub(1);
+        self.layout
+            .header_gap
+            .set(if gap_right > gap_x && inner.height > 0 {
+                Rect::new(gap_x, inner.y, gap_right - gap_x, 1)
+            } else {
+                Rect::default()
+            });
     }
     fn header_status(
         &self,
@@ -312,6 +339,11 @@ impl App {
 
     fn composer_border_color(&self) -> ratatui::style::Color {
         let p = theme::current();
+        // 主输入区失焦（模态弹窗或右工作区激活）时统一柔暗边框，确保左右激活态肉眼一眼可辨；
+        // 右下角模式徽章文字仍保留语义色，不削弱安全提示。
+        if self.discovery_modal_open() || self.workbench_has_key_focus() {
+            return p.prompt_border;
+        }
         let plan = self
             .application
             .as_ref()
@@ -328,15 +360,16 @@ impl App {
             .is_some_and(|g| g.armed)
         {
             p.accent_success
-        } else if self.discovery_modal_open() || self.workbench_has_key_focus() {
-            p.prompt_border
         } else {
             p.prompt_border_active
         }
     }
 
     pub(super) fn composer_caption_focused(&self) -> bool {
-        self.layout.block_focus.is_none() && self.layout.viewer.is_none()
+        self.layout.block_focus.is_none()
+            && self.layout.viewer.is_none()
+            && !self.workbench_has_key_focus()
+            && !self.discovery_modal_open()
     }
 }
 

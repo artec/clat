@@ -73,6 +73,86 @@ fn host_reconcile_preserves_build_error_presentation_without_takeover() {
     assert_eq!(activations.get(), 0);
     assert_eq!(*fixture.calls.lock().unwrap(), vec!["host.describe"]);
 }
+
+#[test]
+fn cargo_dev_restart_uses_instance_fenced_idle_shutdown() {
+    use super::super::startup::{cargo_build_conflict, request_cargo_dev_restart};
+
+    let mismatch: PresentedText = UiMessage::new("host.same_version_different_build").into();
+    assert!(cargo_build_conflict(
+        &BuildMatchPolicy::CargoDevelopment,
+        &mismatch
+    ));
+    assert!(!cargo_build_conflict(
+        &BuildMatchPolicy::RequireIfAdvertised,
+        &mismatch
+    ));
+    assert!(!cargo_build_conflict(
+        &BuildMatchPolicy::CargoDevelopment,
+        &UiMessage::new("host.incompatible_protocol").into(),
+    ));
+    let fixture = Fixture::new(
+        json!({"build_kind":"development", "build_fingerprint":"previous",
+            "product_version":build_identity::product_version()}),
+        None,
+    );
+    let locale = crate::i18n::LocaleContext::default();
+    let busy = request_cargo_dev_restart(&fixture.root, mismatch.clone(), locale).unwrap_err();
+    assert_eq!(busy.message().key, "host.dev_restart_busy");
+    fixture.busy.store(false, Ordering::SeqCst);
+    assert!(request_cargo_dev_restart(&fixture.root, mismatch, locale).unwrap());
+    assert_eq!(
+        *fixture.calls.lock().unwrap(),
+        ["host.describe", "host.describe", "host.restart_idle"].repeat(2)
+    );
+}
+
+#[test]
+fn cargo_dev_restart_preserves_a_newer_official_host() {
+    let fixture = Fixture::new(
+        json!({"build_kind":"official", "build_fingerprint":"other",
+            "product_version":"999.0.0", "native_client_compatibility":1,
+            "capabilities":["desktop-workbench-v1", "host.runtime_status"]}),
+        None,
+    );
+    fixture.busy.store(false, Ordering::SeqCst);
+    let newer: PresentedText = UiMessage::new("host.newer_host")
+        .arg("version", "999.0.0")
+        .into();
+    let result = super::super::startup::request_cargo_dev_restart(
+        &fixture.root,
+        newer.clone(),
+        crate::i18n::LocaleContext::default(),
+    );
+    assert_eq!(result.unwrap_err(), newer);
+    assert_eq!(
+        *fixture.calls.lock().unwrap(),
+        ["host.describe", "host.describe"]
+    );
+}
+
+#[test]
+fn cargo_dev_restart_rechecks_a_matching_successor_without_stopping_it() {
+    let fixture = Fixture::new(
+        json!({"build_kind":"development", "build_fingerprint":build_identity::current().unwrap(),
+            "product_version":build_identity::product_version()}),
+        None,
+    );
+    let mismatch = UiMessage::new("host.same_version_different_build").into();
+    assert!(
+        !super::super::startup::request_cargo_dev_restart(
+            &fixture.root,
+            mismatch,
+            crate::i18n::LocaleContext::default(),
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        *fixture.calls.lock().unwrap(),
+        ["host.describe", "host.describe"]
+    );
+}
+
 impl Fixture {
     fn new(description: Value, error: Option<&'static str>) -> Self {
         let (root, _) = crate::test_support::roots("host-reconcile");
@@ -203,6 +283,12 @@ fn reply(
         }
         "host.runtime_status" => json!({"ready":!busy.load(Ordering::SeqCst)}),
         "host.stop" => json!({"stopping":true}),
+        "host.restart_idle" => {
+            let params: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(params["expected_instance_id"], description["instance_id"]);
+            assert!(params.get("for_exit").is_none());
+            json!({"stopping":true})
+        }
         "host.takeover" => {
             let params: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(params["expected_instance_id"], description["instance_id"]);
@@ -214,9 +300,10 @@ fn reply(
         }
         _ => panic!("unexpected RPC {method}"),
     };
-    let code = error
-        .or_else(|| (method == "host.takeover" && busy.load(Ordering::SeqCst)).then_some("busy"));
-    let result = if method == "host.takeover" && code.is_some() {
+    let shutdown_request = matches!(method.as_str(), "host.takeover" | "host.restart_idle");
+    let code =
+        error.or_else(|| (shutdown_request && busy.load(Ordering::SeqCst)).then_some("busy"));
+    let result = if shutdown_request && code.is_some() {
         json!({"ok":false,"error":{"code":code,"message":"arbitrary diagnostic, not a classification key"}})
     } else { json!({"ok":true,"value":value}) }.to_string();
     write!(

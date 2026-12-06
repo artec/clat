@@ -378,8 +378,6 @@ impl App {
                 turn,
                 event: ModelEvent::RefusalDelta { .. },
             } => {
-                // 流式追加与贴底滚动由模型负责；这里只管状态行。
-                self.conversation_scroll_from_bottom = 0;
                 self.flash_message(
                     UiMessage::new("tui.message_answering_turn_value")
                         .arg("turn", (turn).to_string()),
@@ -680,7 +678,6 @@ impl App {
         }
         let discarded = self.conversation.discard_pending_steering();
         self.retain_unclaimed_steering(discarded);
-        self.conversation_scroll_from_bottom = 0;
     }
 }
 

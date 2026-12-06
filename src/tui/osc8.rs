@@ -5,7 +5,7 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
-use std::{cell::RefCell, collections::BTreeMap, ops::Range, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, ops::Range, path::PathBuf, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -20,6 +20,11 @@ pub(super) struct LinkRun {
 thread_local! {
     static CAPTURE: RefCell<Option<Vec<Arc<str>>>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Vec<LinkRun>> = const { RefCell::new(Vec::new()) };
+    static LINK_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+pub(super) fn set_link_root(root: Option<PathBuf>) {
+    LINK_ROOT.with_borrow_mut(|slot| *slot = root);
 }
 
 // A temporary underline color travels through ordinary Markdown wrapping. It is
@@ -27,7 +32,7 @@ thread_local! {
 pub(super) fn link_style(url: &str, style: Style) -> Style {
     CAPTURE.with_borrow_mut(|slot| {
         let Some(targets) = slot else { return style };
-        let Some(url) = sanitize_url(url) else {
+        let Some(url) = link_url(url) else {
             return style;
         };
         let index = targets.len();
@@ -37,6 +42,14 @@ pub(super) fn link_style(url: &str, style: Style) -> Style {
         targets.push(url.into());
         super::theme::tag_link_span(style, index)
     })
+}
+
+/// Web address, or a file that exists. Relative files stay inside the project.
+pub(super) fn link_url(raw: &str) -> Option<String> {
+    if let Some(url) = sanitize_url(raw) {
+        return Some(url.to_owned());
+    }
+    file_link_url(raw)
 }
 
 pub(super) fn capture(
@@ -211,9 +224,10 @@ pub(super) fn tag_plain_links(line: &mut Line<'static>) {
                     result.push(Span::styled(text[cursor..from].to_owned(), span.style));
                 }
                 if from < to {
-                    let style = span
-                        .style
-                        .add_modifier(ratatui::style::Modifier::UNDERLINED);
+                    let mut style = super::theme::style(super::theme::Role::Link);
+                    if let Some(bg) = span.style.bg {
+                        style = style.bg(bg);
+                    }
                     result.push(Span::styled(
                         text[from..to].to_owned(),
                         link_style(&text[range.clone()], style),
@@ -257,10 +271,10 @@ pub(super) fn queue_plain_row(area: Rect, row: usize, line: &Line<'static>) {
     queue_item(&runs, row, 0, area, 0);
 }
 
-pub(super) fn visible_web_links(buffer: &Buffer) -> Vec<(Rect, Arc<str>)> {
+pub(super) fn visible_links(buffer: &Buffer) -> Vec<(Rect, Arc<str>)> {
     QUEUE.with_borrow(|runs| {
         runs.iter()
-            .filter(|run| web_scheme(&run.target).is_some())
+            .filter(|run| web_scheme(&run.target).is_some() || run.target.starts_with("file://"))
             .flat_map(|run| {
                 let row = run.row as u16;
                 let mut column = run.column as u16;
@@ -365,6 +379,54 @@ pub(super) fn drain_overlay(
     }
     Ok(bytes)
 }
+
+fn file_link_url(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty()
+        || raw.starts_with('#')
+        || raw.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    let path = if let Ok(url) = url::Url::parse(raw)
+        && url.scheme() == "file"
+    {
+        url.to_file_path().ok()?
+    } else if raw.contains("://") {
+        return None;
+    } else {
+        let path = std::path::Path::new(raw);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            let root = LINK_ROOT.with_borrow(|root| root.clone())?;
+            let joined = lexical_normalize(&root.join(path));
+            if !joined.starts_with(lexical_normalize(&root)) {
+                return None;
+            }
+            joined
+        }
+    };
+    path.is_file()
+        .then(|| url::Url::from_file_path(&path).ok())
+        .flatten()
+        .map(|url| url.to_string())
+}
+
+fn lexical_normalize(path: &std::path::Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 pub(super) fn link_output_allowed(tty: bool, term: &str) -> bool {
     tty && !term.is_empty() && term != "dumb" && term != "conhost"
 }
@@ -478,5 +540,25 @@ mod tests {
         assert!(drain_overlay(&buf, false, true).unwrap().is_empty());
         assert!(!drain_overlay(&buf, false, true).unwrap().is_empty());
         assert!(!link_output_allowed(true, "dumb"));
+    }
+
+    #[test]
+    fn file_link_stays_inside_the_project_and_requires_a_real_file() {
+        let root = std::env::temp_dir().join(format!("clat-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/notes.md"), b"x").unwrap();
+        set_link_root(Some(root.clone()));
+        let url = link_url("docs/notes.md").expect("project file");
+        assert!(
+            url.starts_with("file://") && url.ends_with("/docs/notes.md"),
+            "{url}"
+        );
+        assert!(link_url("../notes.md").is_none());
+        assert!(link_url("docs").is_none(), "a directory is not a link");
+        assert_eq!(link_url(&url).as_deref(), Some(url.as_str()));
+        set_link_root(None);
+        assert!(link_url("docs/notes.md").is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

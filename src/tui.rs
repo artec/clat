@@ -100,6 +100,7 @@ mod history;
 mod keymap;
 mod keys;
 mod layout_v2;
+mod location_path;
 mod osc8;
 mod paste_preview;
 mod popup;
@@ -290,6 +291,7 @@ fn run_frontend(mut app: App) -> io::Result<TuiExit> {
     let _ = execute!(stdout(), DisableFocusChange);
     let mouse_result = execute!(stdout(), DisableMouseCapture);
     let cursor_result = restore_tui_terminal();
+    dock::reset_resize_pointer();
     // 告别 LOGO：普通退出主屏恢复后打印；Ctrl+U 升级退出直接衔接升级进度，不插告别页。
     if !app.upgrade_on_exit {
         crate::tui::logo::print_farewell(app.locale);
@@ -1288,6 +1290,7 @@ impl App {
         self.expire_status();
         draw_synchronized(terminal, self)?;
         while !self.should_quit {
+            let workbench_rounds_pending = self.workbench_rounds_pending();
             let deadline = self.next_repaint_deadline();
             let received = match deadline {
                 Some(deadline) => {
@@ -1304,27 +1307,7 @@ impl App {
                         continue;
                     }
                     self.handle_ui_event(event);
-                    // 批量收割全部已就绪事件并合并成一帧绘制。不能用
-                    // `while let Terminal = try_recv()`：模式不匹配也会
-                    // 消费 Worker/Permission 消息，令运行永久等待。
-                    // 权限审阅、问答对话框与帮助弹窗期间每个导航键后都
-                    // 要先绘制一帧（维持滚动/高亮的即时性）。
-                    if self.pending_permission.is_none()
-                        && self.pending_ask_user.is_none()
-                        && self.info_dialog.is_none()
-                        && self.plugins.dialog.is_none()
-                    {
-                        while let Ok(event) = events.try_recv() {
-                            self.handle_ui_event(event);
-                            if self.pending_permission.is_some()
-                                || self.pending_ask_user.is_some()
-                                || self.info_dialog.is_some()
-                                || self.plugins.dialog.is_some()
-                            {
-                                break;
-                            }
-                        }
-                    }
+                    self.drain_ready_ui_events(&events);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1337,11 +1320,26 @@ impl App {
             self.poll_dsh();
             self.poll_acp();
             self.poll_subagents();
+            if workbench_rounds_pending {
+                self.prepare_workbench_rounds();
+            }
             self.run_pending_external_editor(terminal, &mut reader_guard, &event_sender);
             draw_synchronized(terminal, self)?;
         }
         drop(events); // Pending plugin replies now drop their RAII tickets.
         Ok(())
+    }
+
+    fn drain_ready_ui_events(&mut self, events: &mpsc::Receiver<UiEvent>) {
+        // Dialog navigation paints every step so its hit targets stay current.
+        while self.pending_permission.is_none()
+            && self.pending_ask_user.is_none()
+            && self.info_dialog.is_none()
+            && self.plugins.dialog.is_none()
+            && let Ok(event) = events.try_recv()
+        {
+            self.handle_ui_event(event);
+        }
     }
 
     fn close_application(&mut self) {

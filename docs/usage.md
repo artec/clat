@@ -71,6 +71,12 @@ Explicit `host status` and `host stop` ignore only build differences so the old
 host remains manageable. Hosts that predate the additive version/fingerprint
 fields retain the existing rollout-compatibility behavior.
 
+For local TUI development, plain `cargo run` reuses a Host with a matching
+fingerprint. With a same-version build mismatch or a newer development Host,
+it asks the running Host to shut down only if it is idle, then starts the newly
+built binary after the writer lease is released. A busy Host declines the
+request. An installed `clat` keeps the standard Host lifecycle above.
+
 | Need | Command | State owner |
 |---|---|---|
 | Interactive work in the current repository | `clat` | background CLAT host |
@@ -301,26 +307,38 @@ messages. Messages without a reliable timestamp have no time label.
 The main screen has three surfaces:
 
 - **Top bar** — one quiet row: branch, working directory, and the CLAT host
-  mark. A blank row separates it from the transcript.
+  mark. The working directory replaces the home directory with `~`, keeps the
+  last two folders in full, and shortens each earlier folder to its first
+  letter (a leading dot stays, so `.config` becomes `.c`). A row that is still
+  too narrow keeps only the last folder name. A blank row separates the bar
+  from the transcript.
 - **Conversation** — durable user and assistant messages, tool activity, and a
   scrollbar at the terminal's right edge, outside the transcript.
   Sending a question places it at the top of the conversation and leaves the
   rest of the viewport blank until the reply fills the screen. Scrolling, or
-  jumping to the latest row, returns to ordinary following. A message sent
-  inside the running turn does not move the view.
+  jumping to the latest row, leaves that pinned layout. When you scroll up
+  to read history, incoming text keeps that reading position in place.
+  Jump to the latest row to follow new text again. A message sent inside
+  the running turn does not move the view.
   Drag the bar, or the column just to its left, to scroll. When enabled, the
   turn timeline adds clickable ticks to the same track. Streaming responses
   use an animated marker. `Alt+↑` / `Alt+↓` (or `Alt+j` / `Alt+k`) focuses a
   block; while one is focused, `j` / `k` move to the next or previous block.
-  The focused block shows `[⧉]` and `[↗]`, and a hovered button is highlighted.
+  The focused block shows `[⎘]` and `[↗]` in its top corner, in the same gray as
+  the nearby text. The pointer turns them white and the cursor becomes the hand.
   Enter, Space, `Alt+V`, or `[↗]` opens the block viewer. Assistant and
   compaction blocks render as Markdown there; `r` shows the source, and other
   blocks open as source text. `n` toggles line numbers. The viewer has its own
-  scrollbar. `c` or `[⧉]` copies the source text. Click a Markdown link or
-  plain HTTP(S) URL in the conversation or block viewer to open it in the
-  system browser. A URL that wraps still opens its full address. Drag to select
-  text. File targets on tool cards use OSC 8 hyperlinks. Relative targets
-  resolve against the project directory. Fenced code uses editor syntax colors.
+  scrollbar. `c` or `[⎘]` copies the source text. Click a Markdown link or
+  plain HTTP(S) URL in the conversation or block viewer to open it. A web
+  address opens in the system browser. A Markdown link to a file that exists
+  opens with the system handler; a relative path must stay inside the project
+  directory. While the pointer is on a link, its text turns solid and the
+  title bar shows the address just to the right of the working directory,
+  after a `|`. Terminals that honor OSC 8 draw the resting
+  underline as a dashed line and can change the pointer. A URL that wraps
+  still opens its full address. Drag to select text. File targets on tool
+  cards use the same hyperlinks. Fenced code uses editor syntax colors.
 - **Message input** — Unicode-aware editing, multiline input, queued steering,
   and attachment chips. The model name, thinking effort, and active permission
   mode appear on the lower right border.
@@ -499,23 +517,33 @@ model is thinking, the collapsed `Think` row follows its latest non-empty line;
 after settlement it keeps the first line as the summary. Press `Ctrl+R` to
 expand or collapse the complete reasoning text.
 
-The workbench opens on the right at 120 columns or wider, with a default
-width of 46 columns. The conversation scrollbar and timeline stay at the
-right edge of the left pane. Drag the workbench's left border to set a
-different column width or double-click the border to reset it. Below 120
-columns, the workbench becomes a centered dialog and keeps
-its current tab, item, and scroll position. The wheel scrolls the pane under
-the pointer without changing keyboard focus. Press Esc at the top level to
-hide the pane and F6 to bring it back. Turn off **Wide-screen side pane** in
-`/settings` to keep using the centered workbench.
+The right side inspector opens at 120 columns or wider, with a default width of
+46 columns and four single-row companion tabs: **Turns**, **Plan**, **Git**,
+and **Quota** (DSH mode exposes only **Turns**). It uses a borderless surface
+with a single left edge line, aligns its header and three-action footer
+(`Select`, `Open`, `Back`) with the main pane, and shifts secondary shortcuts
+into the main bottom bar while active. Keyboard focus changes only on explicit
+click or key chords (`F6`, `Ctrl+B`, `Ctrl+\`, `Esc`): hovering and wheel
+scrolling never steal focus, while the active side is visibly distinguished by
+a lit composer border vs. lit left divider, bold accented active tab underline,
+and highlighted selection rail. The conversation scrollbar and timeline stay at
+the right edge of the left pane; hovering or dragging the resize handle thickens
+the divider line and switches OSC 22 terminals to a horizontal resize pointer
+(drag to resize, double-click to reset). Pressing **Enter** on a Git file diff
+or Plan entry in the docked inspector opens the full-screen viewer with syntax
+highlighting and returns to the list on **Esc**. Below 120 columns (or when
+**Wide-screen side pane** is off in `/settings`), the four companion tabs open
+as a centered dialog while preserving tab and selection.
 
-Open **Subagents** in the workbench or Command Palette to see read-only
-subagents for the current chat. Enter opens details, Alt+V opens a scrollable
-viewer, and `c` copies the available summary or error. Press `d` or Ctrl+D
-on a running item and confirm to stop that child while the parent turn
-continues. Reopened chats can show saved status, times, and token counts.
-Task and output text are available for runs observed by the current process.
-DSH mode exposes only the Conversation turns tab.
+Standalone tools — **Next-turn queue**, **Operations**, **Rewind**, and
+**Subagents** — open as dedicated centered modals from the Command Palette
+(`Ctrl+P`) so heavy tables, editors, and destructive confirmations get full
+width without crowding the narrow side inspector. In **Subagents**, Enter opens
+details, Alt+V opens the scrollable viewer, `c` copies the summary, error, or
+detail text, and `d` / Ctrl+D stops a running child after confirmation while
+the parent turn continues. Reopened chats can show saved status, times, and
+token counts; task and output text are available for runs observed by the
+current process.
 
 Pasting multi-paragraph text into the Message composer preserves the paragraph
 structure. Terminal bracketed paste and the explicit `Ctrl+V` text path both
@@ -690,6 +718,7 @@ When the view is not at the latest row, a centered ▼ in the gap above the
 composer marks content below; click it to jump to the tail. Block buttons stay
 below that pinned block, so they do not take its clicks. Click the pinned
 question or a timeline tick on the scrollbar to jump to the start of a turn.
+Hovering the pinned question uses the same pointer as a link.
 Ctrl+P includes actions for themes, compact layout and the timeline.
 
 Long drafts beyond 14 visible lines scroll inside the composer viewport while

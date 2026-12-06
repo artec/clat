@@ -376,10 +376,20 @@ impl App {
     pub(super) fn next_repaint_deadline(&self) -> Option<Instant> {
         let now = Instant::now();
         // 到期后仍须唤醒一次，防止截止时刻落在绘制与等待之间。
-        let mut deadline = [self.status_until, self.subagent_repaint_deadline()]
-            .into_iter()
-            .flatten()
-            .min();
+        let workbench = self.workbench_rounds_pending().then_some(now);
+        let reflow = self
+            .conversation
+            .reflow_pending()
+            .then(|| now + Duration::from_millis(16));
+        let mut deadline = [
+            self.status_until,
+            self.subagent_repaint_deadline(),
+            workbench,
+            reflow,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         if let Some(at) = self.acp_deadline() {
             deadline = Some(deadline.map_or(at, |current| current.min(at)));
         }

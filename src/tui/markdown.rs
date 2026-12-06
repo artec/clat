@@ -866,7 +866,7 @@ fn try_parse_link(rest: &str, is_image: bool) -> Option<(usize, String, Style)> 
         return None;
     }
     let url = &after_paren[..url_end];
-    let style = if super::osc8::sanitize_url(url).is_some() {
+    let style = if super::osc8::link_url(url).is_some() {
         super::osc8::link_style(url, theme::style(theme::Role::Link))
     } else {
         Style::default()
@@ -1063,7 +1063,8 @@ mod tests {
 
     #[test]
     fn parses_bold_inline_code_and_links() {
-        let segments = parse_inline("use **bold** and `code` and [docs](https://x)");
+        let source = "use **bold** and `code` and [docs](https://example.test)";
+        let segments = parse_inline(source);
         assert!(
             segments
                 .iter()
@@ -1074,11 +1075,18 @@ mod tests {
                 .iter()
                 .any(|(text, style)| text == "code" && style.bg == Some(code_bg()))
         );
-        assert!(
-            segments
-                .iter()
-                .any(|(text, style)| text == "docs" && style.add_modifier == Modifier::UNDERLINED)
-        );
+        use crate::tui::osc8;
+        let (lines, links) = osc8::capture(|| render_markdown(source, 80));
+        let area = ratatui::layout::Rect::new(0, 0, 80, 1);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        buffer.set_line(0, 0, &lines[0], area.width);
+        osc8::begin_frame();
+        osc8::queue_item(&links, 0, 0, area, 0);
+        let visible = osc8::visible_links(&buffer);
+        osc8::begin_frame();
+        assert!(visible.iter().any(|(rect, target)| {
+            rect.width == 4 && target.as_ref() == "https://example.test"
+        }));
     }
 
     #[test]

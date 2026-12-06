@@ -18,6 +18,14 @@ pub(super) fn selection_bar() -> &'static str {
 pub(super) fn accent_bar() -> &'static str {
     choose("┃", "│")
 }
+/// Copy control on a focused block. The brackets keep the mark visible.
+pub(super) fn copy_icon() -> &'static str {
+    choose("[⎘]", "[c]")
+}
+/// Control that opens the focused block.
+pub(super) fn enlarge_icon() -> &'static str {
+    choose("[↗]", "[+]")
+}
 pub(super) fn prompt_arrow() -> &'static str {
     choose("❯ ", "> ")
 }

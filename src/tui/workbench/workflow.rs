@@ -3,8 +3,8 @@ use super::*;
 use serde_json::Value;
 
 pub(super) struct WorkflowEntry {
-    title: String,
-    text: String,
+    pub(super) title: String,
+    pub(super) text: String,
 }
 
 impl App {
@@ -115,13 +115,18 @@ impl App {
             .take(visible)
             .map(|(i, entry)| {
                 let (name, status) = entry.title.rsplit_once(" · ").unwrap_or((&entry.title, ""));
-                popup::selectable_line(
-                    vec![
-                        Span::raw(format!(" {name}")),
-                        Span::styled(format!(" · {status}"), theme::current().muted()),
-                    ],
-                    i == view.selection,
-                )
+                let suffix = if status.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {status}")
+                };
+                let room = width.saturating_sub(suffix.width() + 2);
+                let shown = truncate_display_width(name, room);
+                let mut spans = vec![Span::raw(format!(" {shown}"))];
+                if !suffix.is_empty() {
+                    spans.push(Span::styled(suffix, theme::current().muted()));
+                }
+                popup::selectable_line(spans, i == view.selection)
             })
             .collect()
     }

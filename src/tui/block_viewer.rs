@@ -10,6 +10,9 @@ use crate::tui::theme;
 
 #[derive(Clone, Debug)]
 pub(super) struct Viewer {
+    title: Option<String>,
+    diff_path: Option<String>,
+    locale: clat_core::client_ports::presentation::LocaleContext,
     text: String,
     scroll: usize,
     raw: bool,
@@ -37,6 +40,9 @@ pub(super) enum ViewerEvent {
 impl Viewer {
     pub(super) fn open(text: impl Into<String>, saved: usize) -> Self {
         Self {
+            title: None,
+            diff_path: None,
+            locale: Default::default(),
             text: text.into(),
             scroll: 0,
             raw: false,
@@ -46,6 +52,40 @@ impl Viewer {
             saved,
             viewport: std::cell::Cell::new((0, 0)),
         }
+    }
+
+    /// 以全屏查看器精读 Unified Diff：保留语法着色与双行号槽，按 `r` 可切原始补丁。
+    pub(super) fn open_diff(
+        path: impl Into<String>,
+        patch: impl Into<String>,
+        locale: clat_core::client_ports::presentation::LocaleContext,
+        saved: usize,
+    ) -> Self {
+        let path = path.into();
+        Self {
+            title: Some(path.clone()),
+            diff_path: Some(path),
+            locale,
+            text: patch.into(),
+            scroll: 0,
+            raw: false,
+            markdown: false,
+            cache: Default::default(),
+            numbers: false,
+            saved,
+            viewport: std::cell::Cell::new((0, 0)),
+        }
+    }
+
+    /// 带标题打开长文档（如工作区计划详情全屏阅读）。
+    pub(super) fn open_titled(
+        title: impl Into<String>,
+        text: impl Into<String>,
+        saved: usize,
+    ) -> Self {
+        let mut viewer = Self::open(text, saved);
+        viewer.title = Some(title.into());
+        viewer
     }
 
     pub(super) fn note_viewport(&self, width: u16, height: u16) {
@@ -147,6 +187,11 @@ impl Viewer {
     }
 
     fn render_rows(&self, width: usize) -> Vec<Line<'static>> {
+        if let Some(path) = self.diff_path.as_deref()
+            && !self.raw
+        {
+            return super::diff::render_unified_diff(&self.text, width, self.locale, path);
+        }
         let source = if self.raw || !self.markdown {
             self.text
                 .split('\n')
@@ -352,12 +397,11 @@ impl super::App {
         let layout = size.layout(area, 0, total, 1);
         self.layout.modal(layout.outer);
         super::draw_pipeline::reset_cursor();
-        popup::paint_dialog(
-            frame,
-            layout.outer,
-            self.locale.text("tui.block_viewer_title"),
-            false,
-        );
+        let title = viewer
+            .title
+            .as_deref()
+            .unwrap_or_else(|| self.locale.text("tui.block_viewer_title"));
+        popup::paint_dialog(frame, layout.outer, title, false);
         fill_viewer_surface(frame, layout.body);
         viewer.note_viewport(width, layout.body.height);
         let text = Rect::new(layout.body.x, layout.body.y, width, layout.body.height);
@@ -372,7 +416,11 @@ impl super::App {
             false,
         );
         frame.render_widget(
-            popup::shortcut_footer(self.locale.text("tui.block_viewer_hint")),
+            popup::shortcut_footer_fit(
+                self.locale.text("tui.block_viewer_hint"),
+                usize::from(layout.footer.width),
+                false,
+            ),
             layout.footer,
         );
     }

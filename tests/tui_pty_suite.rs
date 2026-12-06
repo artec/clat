@@ -70,11 +70,15 @@ fn pty_resize_switches_docked_workbench_and_compact_safely() {
     let fixture = Fixture::new();
     let mut session = open(&fixture, 140, 32);
     session.send_bytes(F6);
-    screen_at(&session, "right workbench", |screen| {
-        screen
-            .find("Conversation turns")
-            .is_some_and(|(x, y)| x >= 73 && y == 0)
-    });
+    screen_at(
+        &session,
+        "right inspector opens with single-row tabs",
+        |screen| {
+            screen.find("Turns").is_some_and(|(x, y)| x >= 73 && y <= 2)
+                && screen.find("Plan").is_some_and(|(x, y)| x >= 73 && y <= 2)
+                && screen.find("Quota").is_some_and(|(x, y)| x >= 73 && y <= 2)
+        },
+    );
     session.send_bytes(b"\x1cpane-focus-check");
     screen_at(
         &session,
@@ -84,30 +88,33 @@ fn pty_resize_switches_docked_workbench_and_compact_safely() {
     session.send_bytes(b"\x15");
     session.send_bytes(F6);
     session.send_bytes(b"2");
-    screen_at(&session, "queue selected", |screen| {
-        screen
-            .find("Next-turn queue")
-            .is_some_and(|(x, y)| x >= 73 && y == 0)
+    screen_at(&session, "plan tab selected", |screen| {
+        screen.find("Plan").is_some_and(|(x, y)| {
+            x >= 73
+                && y <= 2
+                && screen
+                    .find("────")
+                    .is_some_and(|(rx, ry)| rx == x && ry == y + 1)
+        })
     });
     session.resize(80, 16);
     screen_at(
         &session,
-        "centered queue remains selected on resize",
+        "centered plan view remains selected on resize",
         |screen| {
             screen
-                .find("Next-turn queue")
+                .find("Plans and goals")
                 .is_some_and(|(x, y)| (1..40).contains(&x) && y > 0)
         },
     );
     session.resize(140, 32);
-    screen_at(&session, "queue restored to right", |screen| {
-        screen
-            .find("Next-turn queue")
-            .is_some_and(|(x, y)| x >= 73 && y == 0)
+    screen_at(&session, "plan restored to right inspector", |screen| {
+        screen.find("Plan").is_some_and(|(x, y)| x >= 73 && y <= 2)
+            && screen.find("Plans and goals").is_none()
     });
     session.send_bytes(ESC);
     screen_at(&session, "side pane dismissed", |screen| {
-        screen.find("Next-turn queue").is_none()
+        screen.find("Quota").is_none()
     });
     session.send_bytes(b"/quit\r");
     clean_exit(&mut session);
@@ -123,9 +130,8 @@ fn pty_split_wheel_keeps_the_dock_open_and_the_composer_clean() {
     trust(&session);
     session.send_bytes(F6);
     screen_at(&session, "dock open before wheel", |screen| {
-        screen
-            .find("Conversation turns")
-            .is_some_and(|(_, y)| y == 0)
+        screen.find("Turns").is_some_and(|(x, y)| x >= 73 && y <= 2)
+            && screen.find("Quota").is_some_and(|(x, y)| x >= 73 && y <= 2)
     });
     session.send_bytes(ESC);
     // Wait for the reader to take the first byte before supplying its tail.
@@ -146,15 +152,13 @@ fn pty_split_wheel_keeps_the_dock_open_and_the_composer_clean() {
     session.send_bytes(b"[<65;40;10M\x1csplit-wheel-draft");
     screen_at(&session, "draft after split wheel report", |screen| {
         screen.find("split-wheel-draft").is_some()
-            && screen
-                .find("Conversation turns")
-                .is_some_and(|(_, y)| y == 0)
+            && screen.find("Turns").is_some_and(|(x, y)| x >= 73 && y <= 2)
             && screen.find("[<65;40;10M").is_none()
     });
     session.send_bytes(F6);
     session.send_bytes(ESC);
     screen_at(&session, "genuine Escape closes the dock", |screen| {
-        screen.find("split-wheel-draft").is_some() && screen.find("Conversation turns").is_none()
+        screen.find("split-wheel-draft").is_some() && screen.find("Quota").is_none()
     });
     session.send_bytes(b"\x15/quit\r");
     clean_exit(&mut session);
@@ -180,7 +184,7 @@ fn pty_local_command_block_focus_and_viewer_roundtrip() {
     });
     session.send_bytes(ESC);
     screen_at(&session, "block focus clears", |screen| {
-        screen.find("Project Write").is_some()
+        screen.find("Project Write").is_some() && screen.find("j/k").is_none()
     });
     session.send_bytes(b"/help\r");
     screen_at(&session, "local help dialog", |screen| {

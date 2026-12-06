@@ -1,5 +1,5 @@
 use super::*;
-use crate::tui::{glyphs, theme::appearance::Appearance};
+use crate::tui::{glyphs, theme, theme::appearance::Appearance};
 use ratatui::{layout::Rect, style::Modifier};
 
 fn prefs(h: &Harness) -> serde_json::Value {
@@ -295,6 +295,29 @@ fn scroll_to(h: &mut Harness, row: usize) {
 }
 
 #[test]
+fn reading_history_does_not_follow_incoming_stream_rows() {
+    let mut h = rounds("stream-reading-anchor", 4, 100);
+    h.app.conversation.push_user("new question".into());
+    h.app.conversation.open_stream_assistant("fixture", "model");
+    h.app.conversation.append_stream_text("start");
+    h.draw();
+    let start = 15;
+    scroll_to(&mut h, start);
+    h.app.handle_run_event(RunEvent::ModelStream {
+        turn: 1,
+        event: crate::model::ModelEvent::TextDelta {
+            delta: "\n\nnew streamed paragraph".repeat(24),
+        },
+    });
+    h.draw();
+    assert_eq!(h.app.conversation_start, start);
+    h.app.jump_to_latest();
+    h.draw();
+    assert_eq!(h.app.conversation_scroll_from_bottom, 0);
+    assert!(h.app.conversation_start > start);
+}
+
+#[test]
 fn sticky_header_pins_active_turn_and_yields_to_next_turn() {
     let mut h = rounds("appearance-sticky", 2, 100);
     h.app.conversation.set_round_elapsed_for_test(0, 7_388_000);
@@ -308,6 +331,12 @@ fn sticky_header_pins_active_turn_and_yields_to_next_turn() {
     scroll_to(&mut h, anchors[0].row + 5);
     let pin = h.app.layout.sticky;
     assert_eq!(pin.height, 3);
+    let hand = (pin.x + 4, pin.y + 1);
+    assert_eq!(h.app.layout.hover_hit(Some(hand)), Some(pin));
+    h.app.layout.pointer = Some(hand);
+    assert!(h.app.hover_uses_link_pointer());
+    h.app.layout.pointer = None;
+    assert!(!h.app.hover_uses_link_pointer());
     let body = h.app.layout.body;
     assert_eq!(
         h.app.unclamped_conversation_row(body.x, body.y),
@@ -489,6 +518,32 @@ fn conversation_accent_rail_and_copy_excludes_decorative_gutter() {
 }
 
 #[test]
+fn settled_fold_rail_uses_the_full_bar_in_the_summary_gray() {
+    let mut h = Harness::trusted("fold-rail", 100, 28);
+    h.app.conversation.push_user("question".into());
+    h.app.conversation.begin_live_round();
+    h.app.conversation.push_assistant_for_test("intermediate");
+    h.app.conversation.push_assistant_for_test("answer");
+    h.app.conversation.finish_live_round();
+    h.app.conversation.set_rounds_context(false);
+    h.draw();
+    let body = h.app.layout.body;
+    let buffer = h.terminal.backend().buffer();
+    let y = (body.y..body.bottom())
+        .find(|y| (body.x..body.right()).any(|x| buffer[(x, *y)].symbol() == "+"))
+        .expect("fold summary");
+    let rail = &buffer[(body.x - 2, y)];
+    let summary = (body.x..body.right())
+        .find(|x| buffer[(*x, y)].symbol() == "+")
+        .map(|x| &buffer[(x, y)])
+        .expect("plus");
+    assert_eq!(rail.symbol(), glyphs::accent_bar());
+    assert_ne!(rail.symbol(), "❙");
+    assert_eq!(rail.fg, summary.fg);
+    assert_eq!(rail.fg, theme::style(theme::Role::Dim).fg.unwrap());
+}
+
+#[test]
 fn copying_numbered_edit_rows_preserves_screen_column_alignment() {
     let mut model = crate::tui::conversation::ConversationModel::new();
     model.open_tool_card(
@@ -534,34 +589,44 @@ fn workbench_tabs_switch_by_tab_key_and_mouse_click_preserving_dsh_restriction()
     let mut local = Harness::trusted("appearance-tabs", 120, 36);
     local.key(KeyCode::F(6));
     local.draw();
+    assert_eq!(local.app.layout.tabs.len(), 4);
     local.key(KeyCode::Tab);
     local.draw();
-    let active = |h: &Harness, i: usize| {
-        let r = h.app.layout.tabs[i].0;
-        h.terminal.backend().buffer()[(r.x, r.y)]
-            .modifier
-            .contains(Modifier::UNDERLINED)
+    let active = |h: &Harness, slot: usize| {
+        let r = h.app.layout.tabs[slot].0;
+        let buf = h.terminal.backend().buffer();
+        buf[(r.x, r.y)].modifier.contains(Modifier::BOLD)
+            && buf[(r.x, r.y)].fg == theme::current().accent_brand
+            && buf[(r.x, r.y + 1)].symbol() == crate::tui::glyphs::choose("─", "-")
     };
+    // 槽 1 为计划（Plan），按 Tab 从槽 0（轮次）切至槽 1。
     assert!(active(&local, 1));
-    let git = local.app.layout.tabs[4].0;
-    click(&mut local, git);
-    local.draw();
-    assert!(active(&local, 4));
-    let agents = local
+    let git = local
         .app
         .layout
         .tabs
         .iter()
-        .find(|(_, index)| *index == 7)
+        .find(|(_, index)| *index == 4)
         .unwrap()
         .0;
-    click(&mut local, agents);
+    click(&mut local, git);
     local.draw();
-    assert!(active(&local, 7));
+    assert!(active(&local, 2));
+    let quota = local
+        .app
+        .layout
+        .tabs
+        .iter()
+        .find(|(_, index)| *index == 2)
+        .unwrap()
+        .0;
+    click(&mut local, quota);
+    local.draw();
+    assert!(active(&local, 3));
     let mut dsh = harness_dsh("appearance-dsh-tabs", 100, 30);
     dsh.key(KeyCode::F(6));
     dsh.key(KeyCode::Tab);
-    dsh.key(KeyCode::Char('8'));
+    dsh.key(KeyCode::Char('4'));
     dsh.draw();
     assert_eq!(dsh.app.layout.tabs.len(), 1);
     assert!(active(&dsh, 0));
@@ -646,9 +711,8 @@ fn sticky_clock(h: &Harness, hours: u64, minutes: u64, seconds: u64) -> String {
 
 fn question_row(h: &mut Harness) -> usize {
     let id = h.app.conversation.last_user_identity().expect("question");
-    let width = crate::tui::selection::conversation_wrap_width(h.app.conversation_area);
     h.app
         .conversation
-        .item_row(id, width, h.app.card_visibility)
+        .user_row(id, h.app.card_visibility)
         .expect("row")
 }

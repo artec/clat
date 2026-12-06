@@ -14,7 +14,8 @@ pub(super) struct Workbench {
     view: View,
     selection: usize,
     offset: std::cell::Cell<usize>,
-    rounds: Vec<conversation::RoundSummary>,
+    rounds: std::sync::Arc<[conversation::RoundSummary]>,
+    rounds_pending: bool,
     queue: Vec<crate::application::NextTurnItem>,
     queue_remove_selected: bool,
     allowance_request: String,
@@ -43,6 +44,33 @@ impl Workbench {
 mod tests {
     use super::*;
     use crate::tui::snapshot_tests::Harness;
+
+    #[test]
+    fn pending_turn_list_never_reopens_or_replaces_another_tab() {
+        let mut h = Harness::trusted("workbench-late-rounds", 144, 34);
+        h.app.conversation.push_user("historic question".into());
+        h.app.conversation.begin_live_round();
+        h.app.conversation.finish_live_round();
+        h.app.select_workbench_tab(0);
+        assert!(h.app.workbench_rounds_pending());
+        assert!(h.app.workbench.as_ref().unwrap().rounds.is_empty());
+        h.app.select_workbench_tab(1);
+        h.app.prepare_workbench_rounds();
+        assert_eq!(h.app.workbench.as_ref().unwrap().view, View::Queue);
+        h.app.select_workbench_tab(0);
+        h.app.dismiss_workbench();
+        h.app.prepare_workbench_rounds();
+        assert!(h.app.workbench.is_none());
+        h.app.select_workbench_tab(0);
+        h.app.prepare_workbench_rounds();
+        assert_eq!(
+            h.app
+                .conversation
+                .round_summary_preview(&h.app.workbench.as_ref().unwrap().rounds[0])
+                .0,
+            "historic question"
+        );
+    }
 
     #[test]
     fn allowance_uses_only_quota_and_drops_an_old_model_route() {
@@ -423,6 +451,8 @@ impl App {
             self.dismiss_workbench();
             return;
         }
+        let docked = self.workbench_docked();
+        let saved = self.conversation_scroll_from_bottom;
         let view = self.workbench.as_mut().expect("workbench");
         match (view.view, key) {
             (View::Rounds, KeyCode::Enter) => self.jump_to_workbench_round(),
@@ -432,8 +462,16 @@ impl App {
                 view.queue_remove_selected = false;
             }
             (View::Workflow, KeyCode::Enter) if !view.workflow_entries.is_empty() => {
-                view.view = View::WorkflowDetail;
-                view.offset.set(0);
+                if docked {
+                    let entry = &view.workflow_entries[view.selection];
+                    let title = entry.title.clone();
+                    let text = entry.text.clone();
+                    self.layout.viewer =
+                        Some(block_viewer::Viewer::open_titled(title, text, saved));
+                } else {
+                    view.view = View::WorkflowDetail;
+                    view.offset.set(0);
+                }
             }
             (_, KeyCode::Up) => self.scroll_workbench(-1),
             (_, KeyCode::Down) => self.scroll_workbench(1),
@@ -505,30 +543,69 @@ impl App {
         }
     }
 
-    pub(super) fn draw_workbench_in(&mut self, frame: &mut Frame, area: Rect, docked: bool) {
+    /// 宽屏停靠态伴读边栏：无框一体化表面、顶部单行四标签 + 选中指示线、底部仅三项高频操作，
+    /// 随左右激活焦点明暗联动，肉眼一眼可辨。
+    pub(super) fn draw_docked_inspector(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        top_pad: u16,
+        bottom_pad: u16,
+        hot: bool,
+    ) {
+        if self.workbench.is_none() {
+            return;
+        }
+        let focused = self.layout.dock.focus == dock::PaneFocus::Dock;
+        let layout = self.paint_inspector_surface(frame, area, top_pad, bottom_pad, hot);
+        let tabs_width = layout.tabs.width.saturating_sub(
+            self.layout.dock.close.width + u16::from(!self.layout.dock.close.is_empty()),
+        );
+        let tabs_rect = Rect {
+            width: tabs_width,
+            ..layout.tabs
+        };
+        self.paint_inspector_tabs(frame, tabs_rect, layout.rule, focused);
+        let Some(view) = &self.workbench else { return };
+        let (_, mut rows) = self.workbench_rows(view, layout.body);
+        if rows.is_empty() {
+            rows.push(Line::styled(
+                self.locale.text("tui.workbench_empty"),
+                theme::style(theme::Role::Dim),
+            ));
+        }
+        self.layout.workbench_rows = layout.body;
+        popup::hover_selectable(&mut rows, layout.body, &self.layout);
+        if !focused {
+            popup::dim_inactive_selection(&mut rows);
+        }
+        frame.render_widget(Paragraph::new(rows), layout.body);
+        if !layout.footer.is_empty() {
+            frame.render_widget(
+                popup::shortcut_footer_fit(
+                    self.locale.text("tui.dock_footer_basic"),
+                    usize::from(layout.footer.width),
+                    !focused,
+                ),
+                layout.footer,
+            );
+        }
+    }
+
+    /// 居中模态工作台：伴读四视图在窄屏下展示简洁单行四标签；独立工具（队列/审计/回退/子代理）
+    /// 无顶部标签条，专注宽敞内容展示。
+    pub(super) fn draw_workbench_in(&mut self, frame: &mut Frame, area: Rect, _docked: bool) {
         let Some(view) = &self.workbench else { return };
         let confirming = matches!(view.view, View::QueueDelete | View::SubagentCancel);
         let subagent_confirmation = view.view == View::SubagentCancel;
+        let inspector = view.view.is_inspector_tab();
         let size = if confirming {
             DialogSize::Small
         } else {
             DialogSize::Detail
         };
-        let head = if confirming {
-            0
-        } else if docked && self.dsh.is_none() {
-            2
-        } else {
-            1
-        };
-        let sections = |rows| {
-            if docked {
-                popup::dialog_sections(area, head, rows, 1)
-            } else {
-                size.layout(area, head, rows, 1)
-            }
-        };
-        let capacity = sections(usize::MAX).body;
+        let head = if confirming || !inspector { 0 } else { 2 };
+        let capacity = size.layout(area, head, usize::MAX, 1).body;
         let (title, mut rows) = self.workbench_rows(view, capacity);
         if rows.is_empty() {
             rows.push(Line::styled(
@@ -536,16 +613,18 @@ impl App {
                 theme::style(theme::Role::Dim),
             ));
         }
-        let layout = sections(rows.len());
+        let layout = size.layout(area, head, rows.len(), 1);
         self.layout.workbench_rows = layout.body;
-        if docked {
-            self.paint_dock_panel(frame, layout.outer, title, confirming);
-        } else {
-            self.layout.modal(layout.outer);
-            paint_dialog(frame, layout.outer, title, confirming);
-        }
+        self.layout.modal(layout.outer);
+        paint_dialog(frame, layout.outer, title, confirming);
         if !layout.head.is_empty() {
-            self.paint_workbench_tabs(frame, layout.head);
+            let tabs_rect = Rect::new(layout.head.x, layout.head.y, layout.head.width, 1);
+            let rule_rect = if layout.head.height >= 2 {
+                Rect::new(layout.head.x, layout.head.y + 1, layout.head.width, 1)
+            } else {
+                Rect::default()
+            };
+            self.paint_inspector_tabs(frame, tabs_rect, rule_rect, true);
         }
         popup::hover_selectable(&mut rows, layout.body, &self.layout);
         frame.render_widget(Paragraph::new(rows), layout.body);
@@ -553,10 +632,19 @@ impl App {
             "tui.subagent_confirm_keys"
         } else if confirming {
             "tui.queue_confirm_remove"
-        } else {
+        } else if inspector {
             "tui.workbench_tab_footer"
+        } else {
+            "tui.dock_footer_basic"
         };
-        frame.render_widget(popup::shortcut_footer(self.locale.text(key)), layout.footer);
+        frame.render_widget(
+            popup::shortcut_footer_fit(
+                self.locale.text(key),
+                usize::from(layout.footer.width),
+                false,
+            ),
+            layout.footer,
+        );
     }
 
     fn workbench_rows(&self, view: &Workbench, body: Rect) -> (&'static str, Vec<Line<'static>>) {
@@ -626,6 +714,12 @@ impl App {
         width: usize,
         visible: usize,
     ) -> Vec<Line<'static>> {
+        if view.rounds_pending {
+            return vec![Line::styled(
+                self.locale.text("tui.workbench_rounds_loading"),
+                theme::current().muted(),
+            )];
+        }
         let first = view.selection.saturating_add(1).saturating_sub(visible);
         view.rounds
             .iter()
@@ -635,20 +729,16 @@ impl App {
             .map(|(index, round)| {
                 let label = round
                     .turn
-                    .map(|turn| turn.to_string())
+                    .map(|turn| format!("{turn:>2}"))
                     .unwrap_or_else(|| self.locale.text("tui.workbench_live_turn").to_owned());
-                let label = format!(" {label} · ");
-                let room = width.saturating_sub(label.width());
-                let question = truncate_display_width(&round.question, room);
-                let answer = truncate_display_width(
-                    &round.answer,
-                    room.saturating_sub(question.width() + 2),
-                );
+                let label = format!(" {label}  ");
+                let room = width.saturating_sub(label.width() + 1);
+                let (question, _) = self.conversation.round_summary_preview(round);
+                let question = truncate_display_width(&question, room);
                 popup::selectable_line(
                     vec![
                         Span::styled(label, theme::current().dim()),
                         Span::raw(question),
-                        Span::styled(format!("  {answer}"), theme::current().muted()),
                     ],
                     index == view.selection,
                 )

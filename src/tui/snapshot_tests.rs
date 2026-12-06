@@ -6472,6 +6472,48 @@ fn focused_block_chrome_follows_height_and_skips_hidden_cards() {
 }
 
 #[test]
+fn hovering_the_copy_button_redraws_it_white_and_uses_the_hand() {
+    let mut harness = Harness::trusted("block-button-hover", 80, 24);
+    harness.app.conversation.push_user("hello block".into());
+    harness.draw();
+    harness.key_with_modifiers(KeyCode::Char('j'), KeyModifiers::ALT);
+    harness.draw();
+    let copy = harness.app.layout.copy_button.expect("copy");
+    let moved = |column, row| {
+        UiEvent::Terminal(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }))
+    };
+    assert!(
+        !harness
+            .app
+            .unchanged_hover(&moved(copy.x + 1, copy.y), None)
+    );
+    harness.draw();
+    assert!(harness.app.hover_uses_link_pointer());
+    let buffer = harness.terminal.backend().buffer().clone();
+    let glyph: String = (0..copy.width)
+        .map(|dx| buffer[(copy.x + dx, copy.y)].symbol())
+        .collect();
+    assert_eq!(glyph, crate::tui::glyphs::copy_icon());
+    assert_eq!(
+        buffer[(copy.x + 1, copy.y)].fg,
+        theme::current().text_primary
+    );
+    assert!(!harness.app.unchanged_hover(&moved(0, 0), None));
+    harness.draw();
+    assert!(!harness.app.hover_uses_link_pointer());
+    let buffer = harness.terminal.backend().buffer().clone();
+    assert_eq!(
+        buffer[(copy.x + 1, copy.y)].fg,
+        theme::style(theme::Role::Dim).fg.unwrap()
+    );
+}
+
+#[test]
 fn copied_block_keeps_the_hidden_middle_without_chrome_glyphs() {
     let mut harness = Harness::trusted("block-copy-middle", 80, 24);
     let output = [
@@ -6631,7 +6673,7 @@ fn scrollbar_uses_the_content_track_and_buttons_win() {
     harness.key_with_modifiers(KeyCode::Char('j'), KeyModifiers::ALT);
     harness.draw_projection();
     let enlarge = harness.app.layout.enlarge_button.expect("enlarge");
-    click(&mut harness, enlarge.x + 2, enlarge.y);
+    click(&mut harness, enlarge.x, enlarge.y);
     assert!(harness.app.layout.viewer.is_some());
     assert!(!harness.app.layout.scrollbar_drag);
 

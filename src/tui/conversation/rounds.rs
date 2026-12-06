@@ -11,8 +11,8 @@ const ANCHOR_MARK_MASK: u64 = EXPANDED_GROUP_ANCHOR_BIT | ROUND_FOLD_ANCHOR_BIT;
 pub(crate) struct RoundSummary {
     pub turn: Option<u64>,
     pub identity: u64,
-    pub question: String,
-    pub answer: String,
+    start: usize,
+    answer: Option<(usize, u64)>,
 }
 
 /// Bounds are based only on durable replay facts. A tail page's first turn can
@@ -150,6 +150,7 @@ impl ConversationModel {
             elapsed_ms: None,
             expanded: None,
         });
+        self.invalidate_rendered();
     }
 
     pub(crate) fn finish_live_round(&mut self) {
@@ -171,6 +172,7 @@ impl ConversationModel {
                 .min(u128::from(u64::MAX)) as u64,
         );
         round.end = Some(end);
+        self.invalidate_rendered();
     }
 
     pub(crate) fn live_clock_running(&self) -> bool {
@@ -192,6 +194,7 @@ impl ConversationModel {
                     .as_millis()
                     .min(u128::from(u64::MAX)) as u64,
             );
+            self.invalidate_rendered();
         }
     }
 
@@ -214,6 +217,7 @@ impl ConversationModel {
             std::time::Instant::now().checked_sub(std::time::Duration::from_millis(elapsed))
         {
             round.started = start;
+            self.invalidate_rendered();
         }
     }
 
@@ -222,27 +226,19 @@ impl ConversationModel {
         target: usize,
         visibility: ToolCardVisibility,
     ) -> Option<(u64, usize)> {
-        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
-        let mut row = 0;
-        for slot in &slots {
-            let count =
-                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
-            if count > 0 && target >= row && target <= row + count {
-                let id = match slot {
-                    grouping::DisplaySlot::Item { index } => self.items[*index].1.identity,
-                    grouping::DisplaySlot::CollapsedGroup { anchor_id, .. } => *anchor_id,
-                    grouping::DisplaySlot::ExpandedGroupHeader { anchor_id, .. } => {
-                        *anchor_id | EXPANDED_GROUP_ANCHOR_BIT
-                    }
-                    grouping::DisplaySlot::RoundFold { start } => {
-                        self.items[*start].1.identity | ROUND_FOLD_ANCHOR_BIT
-                    }
-                };
-                return Some((id, target - row));
+        let layout = self.transcript_layout(visibility);
+        let block = layout.window(target, target.saturating_add(1)).first()?;
+        let id = match &block.slot {
+            grouping::DisplaySlot::Item { index } => self.items[*index].1.identity,
+            grouping::DisplaySlot::CollapsedGroup { anchor_id, .. } => *anchor_id,
+            grouping::DisplaySlot::ExpandedGroupHeader { anchor_id, .. } => {
+                *anchor_id | EXPANDED_GROUP_ANCHOR_BIT
             }
-            row += count + usize::from(count > 0);
-        }
-        None
+            grouping::DisplaySlot::RoundFold { start } => {
+                self.items[*start].1.identity | ROUND_FOLD_ANCHOR_BIT
+            }
+        };
+        Some((id, target - block.span.start))
     }
 
     pub(crate) fn row_for_anchor(
@@ -250,15 +246,12 @@ impl ConversationModel {
         anchor: (u64, usize),
         visibility: ToolCardVisibility,
     ) -> Option<usize> {
-        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
+        let layout = self.transcript_layout(visibility);
         let raw_id = anchor.0 & !ANCHOR_MARK_MASK;
         let is_group_header = (anchor.0 & EXPANDED_GROUP_ANCHOR_BIT) != 0;
         let is_fold_line = (anchor.0 & ROUND_FOLD_ANCHOR_BIT) != 0;
-        let mut row = 0;
-        for slot in &slots {
-            let count =
-                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
-            let matches_anchor = match slot {
+        for block in layout.blocks() {
+            let matches_anchor = match &block.slot {
                 grouping::DisplaySlot::Item { index } => {
                     !is_group_header && !is_fold_line && self.items[*index].1.identity == anchor.0
                 }
@@ -276,16 +269,18 @@ impl ConversationModel {
                     is_fold_line && self.items[*start].1.identity == raw_id
                 }
             };
-            if matches_anchor && count > 0 {
-                return Some(row + anchor.1.min(count));
+            if matches_anchor {
+                return Some(block.span.start + anchor.1.min(block.span.end - block.span.start));
             }
-            row += count + usize::from(count > 0);
         }
         None
     }
 
     pub(crate) fn set_rounds_context(&mut self, has_more: bool) {
-        self.round_history_more = Some(has_more);
+        if self.round_history_more != Some(has_more) {
+            self.round_history_more = Some(has_more);
+            self.invalidate_rendered();
+        }
     }
 
     pub(super) fn refresh_replay_rounds(&mut self) {
@@ -377,23 +372,7 @@ impl ConversationModel {
     }
 
     fn apply_live_rounds(&self, desired: &mut [(bool, bool, Option<RoundHeader>)]) {
-        for round in &self.live_rounds {
-            let Some(start) = self
-                .items
-                .iter()
-                .position(|(_, cache)| cache.identity == round.start)
-            else {
-                continue;
-            };
-            let end = round
-                .end
-                .and_then(|id| {
-                    self.items
-                        .iter()
-                        .position(|(_, cache)| cache.identity == id)
-                        .map(|index| index + 1)
-                })
-                .unwrap_or(self.items.len());
+        for (start, (end, round)) in self.indexed_live_rounds() {
             let elapsed = round
                 .elapsed_ms
                 .unwrap_or_else(|| round.started.elapsed().as_secs().saturating_mul(1000));
@@ -482,6 +461,7 @@ impl ConversationModel {
             };
             if (start..=end).contains(&index) {
                 round.expanded = Some(true);
+                self.invalidate_rendered();
                 return true;
             }
         }
@@ -499,6 +479,7 @@ impl ConversationModel {
             return false;
         };
         self.round_expanded.insert(key, true);
+        self.invalidate_rendered();
         true
     }
 
@@ -521,6 +502,7 @@ impl ConversationModel {
             });
         if let Some(changed) = flipped {
             if changed {
+                self.invalidate_rendered();
                 self.refresh_replay_rounds();
             }
             return changed;
@@ -534,6 +516,7 @@ impl ConversationModel {
             .copied()
             .unwrap_or(self.expand_settled_rounds);
         self.round_expanded.insert(key, !expanded);
+        self.invalidate_rendered();
         self.refresh_replay_rounds();
         true
     }
@@ -571,6 +554,7 @@ impl ConversationModel {
                     .copied()
                     .unwrap_or(self.expand_settled_rounds);
                 self.round_expanded.insert(key, !expanded);
+                self.invalidate_rendered();
                 return Some(anchor);
             }
         }
@@ -593,6 +577,7 @@ impl ConversationModel {
             if row < end && prefix[last + 1] > start {
                 let anchor = row + self.items[first].1.rendered.lines.len().saturating_sub(1);
                 round.expanded = Some(!round.expanded.unwrap_or(self.expand_settled_rounds));
+                self.invalidate_rendered();
                 return Some(anchor);
             }
         }
@@ -642,8 +627,22 @@ impl ConversationModel {
         }
         rounds
     }
-    pub(crate) fn round_summaries(&self) -> Vec<RoundSummary> {
+    pub(in crate::tui) fn ready_round_summaries(&self) -> Option<std::sync::Arc<[RoundSummary]>> {
+        self.cached_round_summaries.borrow().clone()
+    }
+
+    pub(crate) fn round_summaries(&self) -> std::sync::Arc<[RoundSummary]> {
+        if let Some(summaries) = self.ready_round_summaries() {
+            return summaries;
+        }
+        let summaries: std::sync::Arc<[RoundSummary]> = self.build_round_summaries().into();
+        *self.cached_round_summaries.borrow_mut() = Some(summaries.clone());
+        summaries
+    }
+
+    fn build_round_summaries(&self) -> Vec<RoundSummary> {
         let projections = self.replay_round_projections(false);
+        let live_rounds = self.indexed_live_rounds();
         let mut next = projections.iter().peekable();
         let mut result: Vec<RoundSummary> = Vec::new();
         for (index, (item, cache)) in self.items.iter().enumerate() {
@@ -651,60 +650,83 @@ impl ConversationModel {
                 let round = next.next().expect("peeked round");
                 if let ConversationItem::User { text } = item
                     && !text.trim().is_empty()
-                    && !self
-                        .live_rounds
-                        .iter()
-                        .any(|live| live.start == cache.identity)
+                    && !live_rounds.contains_key(&index)
                 {
-                    let answer = round
-                        .final_answer
-                        .and_then(|i| match &self.items[i].0 {
-                            ConversationItem::Assistant { text, .. } => Some(round_preview(text)),
-                            _ => None,
-                        })
-                        .unwrap_or_default();
                     result.push(RoundSummary {
                         turn: Some(round.turn),
                         identity: cache.identity,
-                        question: round_preview(text),
-                        answer,
+                        start: index,
+                        answer: round.final_answer.map(|i| (i, self.items[i].1.identity)),
                     });
                 }
             }
-            if let Some(round) = self
-                .live_rounds
-                .iter()
-                .find(|round| round.start == cache.identity)
-                && let ConversationItem::User { text } = item
+            if let Some(&(end, _)) = live_rounds.get(&index)
+                && matches!(item, ConversationItem::User { .. })
             {
-                let end = round
-                    .end
-                    .and_then(|id| {
-                        self.items
-                            .iter()
-                            .position(|(_, cache)| cache.identity == id)
-                            .map(|i| i + 1)
-                    })
-                    .unwrap_or(self.items.len());
-                let answer = self.items[index + 1..end]
-                    .iter()
-                    .rev()
-                    .find_map(|(item, _)| match item {
-                        ConversationItem::Assistant { text, .. } if !text.trim().is_empty() => {
-                            Some(round_preview(text))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_default();
+                let answer = (index + 1..end).rev().find_map(|answer| {
+                    let (item, cache) = &self.items[answer];
+                    matches!(item, ConversationItem::Assistant { text, .. } if !text.trim().is_empty())
+                        .then_some((answer, cache.identity))
+                });
                 result.push(RoundSummary {
                     turn: None,
                     identity: cache.identity,
-                    question: round_preview(text),
+                    start: index,
                     answer,
                 });
             }
         }
         result
+    }
+
+    pub(in crate::tui) fn round_summary_preview(&self, round: &RoundSummary) -> (String, String) {
+        let question = match self.round_item(round.start, round.identity) {
+            Some(ConversationItem::User { text }) => round_preview(text),
+            _ => return Default::default(),
+        };
+        let answer = match round
+            .answer
+            .and_then(|(index, identity)| self.round_item(index, identity))
+        {
+            Some(ConversationItem::Assistant { text, .. }) => round_preview(text),
+            _ => String::new(),
+        };
+        (question, answer)
+    }
+
+    fn round_item(&self, index: usize, identity: u64) -> Option<&ConversationItem> {
+        if let Some((item, cache)) = self.items.get(index)
+            && cache.identity == identity
+        {
+            return Some(item);
+        }
+        self.items
+            .iter()
+            .find(|(_, cache)| cache.identity == identity)
+            .map(|(item, _)| item)
+    }
+
+    fn indexed_live_rounds(&self) -> std::collections::BTreeMap<usize, (usize, &LiveRound)> {
+        if self.live_rounds.is_empty() {
+            return Default::default();
+        }
+        let indices: std::collections::HashMap<_, _> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, (_, cache))| (cache.identity, index))
+            .collect();
+        self.live_rounds
+            .iter()
+            .filter_map(|round| {
+                let start = *indices.get(&round.start)?;
+                let end = round
+                    .end
+                    .and_then(|id| indices.get(&id))
+                    .map_or(self.items.len(), |index| index + 1);
+                Some((start, (end, round)))
+            })
+            .collect()
     }
 }
 
@@ -730,13 +752,10 @@ pub(crate) struct TurnAnchor {
 }
 
 impl ConversationModel {
-    pub(crate) fn turn_anchors(&self, visibility: ToolCardVisibility) -> Vec<TurnAnchor> {
-        let prefix = grouping::item_prefix_rows(
-            &self.items,
-            visibility,
-            &self.expanded_groups,
-            &self.expanded_cards,
-        );
+    pub(super) fn build_turn_anchors(
+        &self,
+        layout: &super::viewport::TranscriptLayout,
+    ) -> Vec<TurnAnchor> {
         let mut starts = std::collections::BTreeSet::new();
         for round in self.replay_round_projections(self.round_history_more.unwrap_or(false)) {
             starts.insert(self.items[round.start].1.identity);
@@ -753,7 +772,7 @@ impl ConversationModel {
                     return None;
                 }
                 Some(TurnAnchor {
-                    row: prefix[index],
+                    row: layout.user_row(cache.identity)?,
                     prompt: text
                         .lines()
                         .next()
@@ -771,6 +790,7 @@ impl ConversationModel {
     pub(crate) fn set_round_elapsed_for_test(&mut self, index: usize, elapsed_ms: u64) {
         if let Some(round) = self.live_rounds.get_mut(index) {
             round.elapsed_ms = Some(elapsed_ms);
+            self.invalidate_rendered();
         }
     }
 
@@ -934,8 +954,10 @@ mod tests {
         assert!(!model.items[1].1.round_hidden);
         let summaries = model.round_summaries();
         assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries[0].question, "question");
-        assert_eq!(summaries[0].answer, "final answer");
+        assert_eq!(
+            model.round_summary_preview(&summaries[0]),
+            ("question".into(), "final answer".into())
+        );
         model.push_turn_end("completed".into());
         model.finish_live_round();
         model.ensure_rendered(80);
@@ -1204,9 +1226,11 @@ mod tests {
         let rounds = model.round_summaries();
         model.ensure_rendered(80);
         assert_eq!(rounds.len(), 2);
-        assert_eq!(rounds[0].question, "first");
-        assert_eq!(rounds[0].answer, "final");
-        assert_eq!(rounds[1].question, "second");
+        assert_eq!(
+            model.round_summary_preview(&rounds[0]),
+            ("first".into(), "final".into())
+        );
+        assert_eq!(model.round_summary_preview(&rounds[1]).0, "second");
         assert!(
             model.row_for_anchor((rounds[1].identity, 0), ToolCardVisibility::Collapsed)
                 > model.row_for_anchor((rounds[0].identity, 0), ToolCardVisibility::Collapsed)
@@ -1225,7 +1249,7 @@ mod tests {
         let rounds = model.round_summaries();
         assert_eq!(rounds.len(), 1);
         assert_eq!(rounds[0].turn, Some(3));
-        assert_eq!(rounds[0].question, "known question");
+        assert_eq!(model.round_summary_preview(&rounds[0]).0, "known question");
     }
 
     #[test]

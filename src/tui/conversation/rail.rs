@@ -10,22 +10,18 @@ impl ConversationModel {
         visibility: ToolCardVisibility,
         tick: u64,
     ) -> Vec<(usize, Span<'static>)> {
-        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
+        let layout = self.transcript_layout(visibility);
         let mut result = Vec::new();
-        let mut row = 0;
-        for slot in &slots {
-            let n = grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
-            if row >= start + count {
-                break;
-            }
+        let limit = start.saturating_add(count);
+        for block in layout.window(start, limit) {
+            let row = block.span.start;
             let begin = start.saturating_sub(row);
-            let end = (start + count).saturating_sub(row).min(n);
+            let end = limit.min(block.span.end) - row;
             for offset in begin..end {
-                if let Some(span) = self.rail_cell(slot, offset, tick) {
+                if let Some(span) = self.rail_cell(&block.slot, offset, tick) {
                     result.push((row + offset - start, span))
                 }
             }
-            row += n + usize::from(n > 0);
         }
         result
     }
@@ -37,7 +33,10 @@ impl ConversationModel {
     ) -> Option<Span<'static>> {
         let p = theme::current();
         let grouping::DisplaySlot::Item { index } = slot else {
-            return Some(Span::styled(glyphs::choose("❙", "|"), p.muted()));
+            return Some(Span::styled(
+                format!("{} ", glyphs::accent_bar()),
+                theme::style(theme::Role::Dim),
+            ));
         };
         let (item, cache) = &self.items[*index];
         let (color, animated) = match item {

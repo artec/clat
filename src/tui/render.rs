@@ -395,6 +395,7 @@ impl App {
 
     pub(super) fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
+        super::osc8::set_link_root(Some(self.link_root()));
         super::osc8::begin_frame();
         super::draw_pipeline::reset_cursor();
         super::layout_v2::note_frame_rows(area.height);
@@ -412,8 +413,18 @@ impl App {
             super::draw_pipeline::reset_cursor();
             self.draw_shortcuts_help(frame, area);
         }
-        self.layout.links = super::osc8::visible_web_links(frame.buffer_mut());
+        self.layout.links = super::osc8::visible_links(frame.buffer_mut());
         self.paint_content_hover(frame);
+        self.paint_link_preview(frame);
+        self.sync_hover_pointer();
+    }
+
+    fn link_root(&self) -> std::path::PathBuf {
+        self.dsh
+            .as_ref()
+            .map(|dsh| std::path::PathBuf::from(dsh.cwd()))
+            .filter(|path| path.is_dir())
+            .unwrap_or_else(|| self.project.root().to_path_buf())
     }
 
     fn draw_startup_dialog(&mut self, frame: &mut Frame, area: Rect) {
@@ -455,6 +466,7 @@ impl App {
         let main = self.dock_frame(area);
         let screen = self.screen_layout(main);
         let dock_active = self.inline_dock_active() && self.shortcuts_help.is_none();
+        let previous_scrollback = self.conversation_area;
         self.conversation_area = screen.scrollback;
         let paste_preview = self.reserve_paste_preview();
         self.prepare_transcript_layout();
@@ -465,7 +477,7 @@ impl App {
         }
         self.draw_header(frame, screen.top);
         self.draw_earlier_cue(frame, screen.top);
-        self.draw_conversation(frame, self.conversation_area);
+        self.draw_conversation(frame, self.conversation_area, previous_scrollback);
         self.paint_paste_preview(frame, paste_preview);
         self.draw_later_cue(frame, screen.gap);
         self.draw_turn_status(frame, screen.turn, tick);
@@ -475,7 +487,7 @@ impl App {
             }
             self.draw_input(frame, self.input_area);
         }
-        self.paint_workbench_dock(frame);
+        self.paint_workbench_dock(frame, screen.top_pad.height, screen.bottom_pad.height);
         if self.shortcuts_help.is_some() {
             return;
         }
@@ -1109,7 +1121,7 @@ impl App {
             let prefix = dsh_header_prefix(dsh);
             (
                 prefix,
-                abbreviate_home(std::path::Path::new(dsh.cwd().as_str())),
+                display_project_path(std::path::Path::new(dsh.cwd().as_str())),
                 dsh.model_label.clone(),
                 // 档位段（档位接入 2026-08-23）：宿主 adapter 自有词汇的
                 // 展示名（efforts 表解析；无档位 → None 隐藏段）。
@@ -1121,7 +1133,7 @@ impl App {
                     Span::styled("CLAT", theme::style(theme::Role::Bold)),
                     Span::styled(" ○ dsh", theme::style(theme::Role::Error)),
                 ],
-                abbreviate_home(self.project.root()),
+                display_project_path(self.project.root()),
                 "dsh web".to_owned(),
                 None,
             )
@@ -1153,7 +1165,12 @@ impl App {
                 ],
                 None => vec![Span::styled("CLAT", theme::style(theme::Role::Bold))],
             };
-            (prefix, abbreviate_home(self.project.root()), model, level)
+            (
+                prefix,
+                display_project_path(self.project.root()),
+                model,
+                level,
+            )
         };
         let header = HeaderModel {
             model: model.as_str(),
@@ -1165,13 +1182,13 @@ impl App {
         self.draw_top_line(frame, area, prefix, second_line, &header);
     }
 
-    pub(super) fn draw_conversation(&mut self, frame: &mut Frame, area: Rect) {
+    fn draw_conversation(&mut self, frame: &mut Frame, area: Rect, previous: Rect) {
         self.conversation
             .set_rounds_context(self.conversation_has_more);
-        self.draw_conversation_body(frame, area);
+        self.draw_conversation_body(frame, area, previous);
     }
 
-    fn draw_conversation_body(&mut self, frame: &mut Frame, area: Rect) {
+    fn draw_conversation_body(&mut self, frame: &mut Frame, area: Rect, previous: Rect) {
         let content_area = area;
         // 空会话：LOGO 欢迎页接管会话区（启动 / `/new` / `/clear` 后的
         // 起步画面）。0 行内容与画面一致——无滚动、无选区映射。
@@ -1190,9 +1207,9 @@ impl App {
             return;
         }
         let inner_width = conversation_wrap_width(area);
-        let total = self.conversation_total_lines(inner_width);
+        let total = self.layout_conversation_for_reading(inner_width, area, previous);
         let visible = content_area.height as usize;
-        let (start, track_total) = self.conversation_window(inner_width, visible, total);
+        let (start, track_total) = self.conversation_window(visible, total);
         // 记录视口信息，供鼠标事件把屏幕坐标映射回内容行。
         self.conversation_start = start;
         self.conversation_rows = total;
@@ -1202,7 +1219,9 @@ impl App {
                 .rendered_visible_lines(start, visible, self.card_visibility);
         self.decorate_transcript(start, &mut visible_lines);
         self.layout.body = content_area;
-        let spans = self.conversation.rendered_block_spans(self.card_visibility);
+        let spans = self
+            .conversation
+            .viewport_spans(start, visible, self.card_visibility);
         self.paint_viewport(frame, content_area, start, &visible_lines, &spans);
         self.paint_rails(frame, content_area, start);
         if !self.viewer_active() {
@@ -1231,6 +1250,51 @@ impl App {
         self.layout.body.y += pinned;
         self.layout.body.height -= pinned;
         self.draw_dsh_banner(frame, area);
+    }
+
+    fn layout_conversation_for_reading(
+        &mut self,
+        width: usize,
+        area: Rect,
+        previous: Rect,
+    ) -> usize {
+        let reading = self.conversation_scroll_from_bottom > 0
+            && self.pinned_question.is_none()
+            && self.discovery.find.is_none();
+        let old_start = self
+            .conversation_rows
+            .saturating_sub(usize::from(previous.height))
+            .saturating_sub(self.conversation_scroll_from_bottom);
+        let width_changed = previous.width != area.width;
+        let reflow = width_changed || self.conversation.reflow_pending();
+        let anchor = (reading && reflow)
+            .then(|| {
+                self.conversation
+                    .reading_anchor(old_start, self.card_visibility, width_changed)
+            })
+            .flatten();
+        let total = self.conversation.render_viewport(
+            width,
+            usize::from(area.height),
+            reading.then_some(conversation::ViewportReading {
+                start: old_start,
+                anchor,
+            }),
+            self.pinned_question,
+            self.card_visibility,
+        );
+        if reading {
+            let start = anchor
+                .and_then(|anchor| {
+                    self.conversation
+                        .row_for_reading_anchor(anchor, self.card_visibility)
+                })
+                .unwrap_or(old_start);
+            self.conversation_scroll_from_bottom = total
+                .saturating_sub(usize::from(area.height))
+                .saturating_sub(start);
+        }
+        total
     }
 
     fn queue_transcript_links(
@@ -1290,16 +1354,10 @@ impl App {
         }
     }
 
-    fn conversation_window(
-        &mut self,
-        inner_width: usize,
-        visible: usize,
-        total: usize,
-    ) -> (usize, usize) {
-        let question = self.pinned_question.and_then(|identity| {
-            self.conversation
-                .item_row(identity, inner_width, self.card_visibility)
-        });
+    fn conversation_window(&mut self, visible: usize, total: usize) -> (usize, usize) {
+        let question = self
+            .pinned_question
+            .and_then(|identity| self.conversation.user_row(identity, self.card_visibility));
         let Some(question) = question else {
             self.pinned_question = None;
             let max_start = total.saturating_sub(visible);

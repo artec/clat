@@ -149,13 +149,18 @@ impl App {
             return;
         };
         let max_start = track.total - track.visible;
-        let mut last_row = None;
-        for (i, anchor) in anchors.iter().enumerate() {
-            let row = (anchor.row.min(max_start) * usize::from(rail.height - 1) / max_start) as u16;
-            if last_row == Some(row) || thumb_rows.contains(&row) {
+        let rail_row = |anchor: &super::conversation::TurnAnchor| {
+            (anchor.row.min(max_start) * usize::from(rail.height - 1) / max_start) as u16
+        };
+        let mut remaining = anchors;
+        while let Some(anchor) = remaining.first() {
+            let i = anchors.len() - remaining.len();
+            let row = rail_row(anchor);
+            let next = remaining.partition_point(|anchor| rail_row(anchor) <= row);
+            remaining = &remaining[next..];
+            if thumb_rows.contains(&row) {
                 continue;
             }
-            last_row = Some(row);
             let hit = Rect::new(rail.x, rail.y + row, rail.width, 1);
             let hover = self
                 .layout

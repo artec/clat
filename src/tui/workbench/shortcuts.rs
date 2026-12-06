@@ -80,6 +80,9 @@ impl App {
         let Some(workbench) = &self.workbench else {
             return Vec::new();
         };
+        if self.workbench_docked() {
+            return self.docked_workbench_shortcuts(workbench);
+        }
         let mut items = match workbench.view {
             View::Rounds => list(
                 !workbench.rounds.is_empty(),
@@ -113,15 +116,32 @@ impl App {
                 BACK,
             ]),
         };
-        let can_switch = self.dsh.is_none() && workbench.tab_switching_allowed();
+        let can_switch = self.dsh.is_none()
+            && workbench.view.is_inspector_tab()
+            && workbench.tab_switching_allowed();
         if can_switch {
             items.push(hint("Tab", "tui.shortcuts_tab"));
         }
-        if self.workbench_docked() {
-            items.extend(crate::tui::shortcuts_bar::action_hints(
-                &self.bindings,
-                crate::tui::keymap::Action::DockFocus,
-            ));
+        items
+    }
+
+    /// 停靠态右栏底部固定展示「选择 · 打开 · 返回」，主区底栏仅呈其余实用快捷键（零重复）。
+    fn docked_workbench_shortcuts(&self, workbench: &super::Workbench) -> Vec<Hint> {
+        let mut items = Vec::new();
+        if self.dsh.is_none() && workbench.tab_switching_allowed() {
+            items.push(hint("Tab", "tui.shortcuts_tab"));
+            items.push(hint("1-4", "tui.shortcuts_inspector_num"));
+        }
+        items.extend(crate::tui::shortcuts_bar::action_hints(
+            &self.bindings,
+            crate::tui::keymap::Action::DockFocus,
+        ));
+        items.extend(crate::tui::shortcuts_bar::action_hints(
+            &self.bindings,
+            crate::tui::keymap::Action::DockToggle,
+        ));
+        if matches!(workbench.view, View::Git) && self.dsh.is_none() {
+            items.push(hint("w", "worktree.title"));
         }
         items
     }

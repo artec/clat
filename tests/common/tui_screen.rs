@@ -11,15 +11,23 @@ pub struct Screen {
 
 impl Screen {
     pub fn read(bytes: &[u8], cols: u16, rows: u16) -> Self {
+        let mut screen = Self::new(cols, rows);
+        Parser::new().advance(&mut screen, bytes);
+        screen
+    }
+
+    pub fn new(cols: u16, rows: u16) -> Self {
         let width = usize::from(cols);
-        let mut screen = Self {
+        Self {
             rows: vec![vec![' '; width]; usize::from(rows)],
             width,
             x: 0,
             y: 0,
-        };
-        Parser::new().advance(&mut screen, bytes);
-        screen
+        }
+    }
+
+    pub fn row(&self, y: usize) -> String {
+        self.rows[y].iter().copied().collect()
     }
 
     pub fn find(&self, text: &str) -> Option<(usize, usize)> {

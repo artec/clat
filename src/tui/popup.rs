@@ -515,23 +515,59 @@ pub(crate) fn hover_selectable(
     }
 }
 
+/// 失焦态伴读边栏将选中行的左竖标与底色柔暗，一眼区分左右激活焦点。
+pub(crate) fn dim_inactive_selection(lines: &mut [Line<'static>]) {
+    let p = theme::current();
+    let bar = glyphs::selection_bar();
+    for line in lines {
+        if line
+            .spans
+            .first()
+            .is_some_and(|s| s.content == bar && s.style.fg == Some(p.accent_brand))
+        {
+            line.spans[0].style = Style::default().fg(p.gray_dim);
+            line.style = Style::default().fg(p.text_secondary);
+        }
+    }
+}
+
 pub(crate) fn shortcut_footer(text: &str) -> Line<'static> {
+    shortcut_footer_fit(text, usize::MAX, false)
+}
+
+/// 按可用宽度逐段拼装快捷键底栏，超宽时整段省略尾部项，杜绝两侧硬裁半个汉字。
+pub(crate) fn shortcut_footer_fit(text: &str, max_width: usize, dim_all: bool) -> Line<'static> {
     let mut spans = Vec::new();
-    for part in text.split('·').map(str::trim) {
-        if !spans.is_empty() {
-            spans.push(Span::styled("  ·  ", theme::style(theme::Role::Faint)));
-        }
+    let mut used = 0usize;
+    let sep = " · ";
+    let sep_w = sep.width();
+    let faint = theme::style(theme::Role::Faint);
+    for part in text.split('·').map(str::trim).filter(|s| !s.is_empty()) {
         let (key, label) = part.split_once(' ').unwrap_or((part, ""));
-        spans.push(Span::styled(
-            key.to_owned(),
-            theme::style(theme::Role::Bold),
-        ));
-        if !label.is_empty() {
-            spans.push(Span::styled(
-                format!(" {label}"),
-                theme::style(theme::Role::Dim),
-            ));
+        let item_w = key.width() + usize::from(!label.is_empty()) + label.width();
+        let need = item_w + if spans.is_empty() { 0 } else { sep_w };
+        if !spans.is_empty() && used + need > max_width {
+            break;
         }
+        if !spans.is_empty() {
+            spans.push(Span::styled(sep, faint));
+            used += sep_w;
+        }
+        if dim_all {
+            spans.push(Span::styled(part.to_owned(), faint));
+        } else {
+            spans.push(Span::styled(
+                key.to_owned(),
+                theme::style(theme::Role::Bold),
+            ));
+            if !label.is_empty() {
+                spans.push(Span::styled(
+                    format!(" {label}"),
+                    theme::style(theme::Role::Dim),
+                ));
+            }
+        }
+        used += item_w;
     }
     Line::from(spans).centered()
 }
@@ -693,5 +729,31 @@ mod tests {
             "short content is not padded to full height"
         );
         assert!(short.outer.height < DialogSize::Review.height_cap(area));
+    }
+
+    #[test]
+    fn shortcut_footer_fit_never_clips_mid_segment_and_fits_dock_footer() {
+        use clat_core::client_ports::presentation::{Locale, LocaleContext};
+        let long = "Tab/←→ 切换标签 · ↑/↓ 选择 · Enter 打开 · Esc 关闭";
+        let narrowed = shortcut_footer_fit(long, 28, false).to_string();
+        assert!(narrowed.width() <= 28, "got {narrowed:?}");
+        assert!(narrowed.starts_with("Tab/←→ 切换标签"));
+        assert!(!narrowed.contains("换标签 ·") || narrowed.contains("Tab/←→ 切换标签"));
+        assert!(!narrowed.contains("Enter 打开"));
+
+        // 默认 46 列右栏（内区 41 列）三语均须完整放下三个高频操作。
+        for locale in [Locale::English, Locale::Simplified, Locale::Traditional] {
+            let text = LocaleContext::new(locale).text("tui.dock_footer_basic");
+            let fitted = shortcut_footer_fit(text, 41, false).to_string();
+            assert_eq!(fitted, text, "dock footer clipped for {locale:?}");
+        }
+        // 失焦态整行降为 Faint，与激活态肉眼可分。
+        let dimmed = shortcut_footer_fit("↑/↓ 选择 · Enter 打开 · Esc 返回", 41, true);
+        assert!(
+            dimmed
+                .spans
+                .iter()
+                .all(|span| span.style == theme::style(theme::Role::Faint))
+        );
     }
 }

@@ -29,7 +29,11 @@ pub(super) fn run_default_tui(locale: LocaleContext) -> ExitCode {
                 return Ok(clat::tui::TuiExit::Done);
             }
         }
-        let client = HostClient::spawn_or_attach_with_locale(&project, trust, locale)?;
+        let client = if cargo_dev_launch() {
+            HostClient::spawn_or_attach_cargo_dev(&project, trust, locale)?
+        } else {
+            HostClient::spawn_or_attach_with_locale(&project, trust, locale)?
+        };
         clat::tui::run_host_client_with_locale(project, client, locale)
             .map_err(|error| error.to_string().into())
     };
@@ -40,6 +44,14 @@ pub(super) fn run_default_tui(locale: LocaleContext) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn cargo_dev_launch() -> bool {
+    cfg!(debug_assertions)
+        && option_env!("CLAT_OFFICIAL_RELEASE") != Some("1")
+        && std::env::var_os("CARGO").is_some()
+        && std::env::var_os("CARGO_MANIFEST_DIR").as_deref()
+            == Some(std::ffi::OsStr::new(env!("CARGO_MANIFEST_DIR")))
 }
 
 pub(super) fn run_host_command(

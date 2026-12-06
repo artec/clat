@@ -207,7 +207,9 @@ fn role_style(role: Role, p: Palette) -> Style {
         Code => s.fg(p.text_secondary).bg(p.bg_dark),
         CodeHeader => s.fg(p.gray_bright).bg(p.bg_dark).add_modifier(bold),
         Strikethrough => s.fg(p.gray).add_modifier(Modifier::CROSSED_OUT),
-        Link => s.fg(p.accent_user).add_modifier(Modifier::UNDERLINED),
+        // The terminal draws the resting dashed line from the OSC 8 hyperlink.
+        // Hover paints a solid underline on top.
+        Link => s.fg(p.accent_user),
         Logo | ThinkingGlyph => s.fg(p.accent_brand),
         ModelAccent => s.fg(p.accent_model),
         TaskDone | Success | AlertTip | GoalBadge => s.fg(p.accent_success),

@@ -119,6 +119,9 @@ pub(super) enum PaletteAction {
     CycleToolCards,
     ToggleReasoning,
     OpenWorkbench,
+    OpenQueue,
+    OpenOperations,
+    OpenRewind,
     OpenSubagents,
     ToggleDock,
     FocusDock,
@@ -358,7 +361,13 @@ impl App {
         {
             if (action == PaletteAction::ToggleDock && !self.dock_allowed_for_width())
                 || (action == PaletteAction::FocusDock && !self.workbench_docked())
-                || (action == PaletteAction::OpenSubagents && self.dsh.is_some())
+                || (matches!(
+                    action,
+                    PaletteAction::OpenQueue
+                        | PaletteAction::OpenOperations
+                        | PaletteAction::OpenRewind
+                        | PaletteAction::OpenSubagents
+                ) && self.dsh.is_some())
             {
                 continue;
             }
@@ -372,12 +381,27 @@ impl App {
         }
     }
 
-    fn workbench_actions() -> [(&'static str, &'static str, PaletteAction); 4] {
+    fn workbench_actions() -> [(&'static str, &'static str, PaletteAction); 7] {
         [
             (
                 "tui.palette_action_workbench",
-                "workbench git queue turns f6",
+                "workbench git plan quota turns f6",
                 PaletteAction::OpenWorkbench,
+            ),
+            (
+                "tui.workbench_queue",
+                "queue next turn pending draft",
+                PaletteAction::OpenQueue,
+            ),
+            (
+                "tui.workbench_operations",
+                "operations audit log history",
+                PaletteAction::OpenOperations,
+            ),
+            (
+                "tui.rewind_title",
+                "rewind undo edit turn",
+                PaletteAction::OpenRewind,
             ),
             (
                 "tui.workbench_subagents",
@@ -685,6 +709,9 @@ impl App {
                 });
             }
             PaletteAction::OpenWorkbench => self.open_or_focus_workbench(),
+            PaletteAction::OpenQueue => self.select_workbench_tab(1),
+            PaletteAction::OpenOperations => self.select_workbench_tab(5),
+            PaletteAction::OpenRewind => self.select_workbench_tab(6),
             PaletteAction::OpenSubagents => self.select_workbench_tab(7),
             PaletteAction::ToggleDock => self.toggle_dock(),
             PaletteAction::FocusDock => self.toggle_dock_focus(),

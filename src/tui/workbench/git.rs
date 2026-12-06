@@ -19,7 +19,7 @@ pub(super) struct GitState {
     offset: std::cell::Cell<usize>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum GitPage {
     #[default]
     Repositories,
@@ -145,10 +145,41 @@ impl App {
             return;
         }
         state.loading = false;
-        match result {
-            Ok(value) => state.apply_reply(value, self.locale.text("tui.git_diff_unavailable")),
-            Err(_) => state.failed = true,
+        let opened_diff = match result {
+            Ok(value) => {
+                state.apply_reply(value, self.locale.text("tui.git_diff_unavailable"));
+                state.page == GitPage::Detail && state.detail_back == GitPage::Files
+            }
+            Err(_) => {
+                state.failed = true;
+                false
+            }
+        };
+        if opened_diff && self.workbench_docked() {
+            self.open_git_diff_in_viewer();
         }
+    }
+
+    /// 停靠窄栏看文件 Diff 时直接转入全屏彩色查看器，关闭后回到原文件列表。
+    fn open_git_diff_in_viewer(&mut self) {
+        let Some(view) = self.workbench.as_mut() else {
+            return;
+        };
+        let state = &mut view.git;
+        let path = state
+            .rows
+            .get(state.selection)
+            .map(|row| row.id.clone())
+            .unwrap_or_default();
+        let detail = std::mem::take(&mut state.detail);
+        state.page = GitPage::Files;
+        state.offset.set(0);
+        self.layout.viewer = Some(block_viewer::Viewer::open_diff(
+            path,
+            detail,
+            self.locale,
+            self.conversation_scroll_from_bottom,
+        ));
     }
 
     pub(super) fn handle_workbench_git_key(&mut self, key: KeyEvent) {
@@ -203,6 +234,8 @@ impl App {
     }
 
     fn git_select(&mut self) {
+        let docked = self.workbench_docked();
+        let saved = self.conversation_scroll_from_bottom;
         let state = &mut self.workbench.as_mut().expect("workbench").git;
         match state.page {
             GitPage::Repositories => {
@@ -240,10 +273,17 @@ impl App {
             }
             GitPage::History => {
                 if let Some(row) = state.rows.get(state.selection) {
-                    state.detail = format!("{}\n\n{}", row.label, row.id);
-                    state.detail_back = GitPage::History;
-                    state.page = GitPage::Detail;
-                    state.offset.set(0);
+                    let title = row.label.clone();
+                    let body = format!("{}\n\n{}", row.label, row.id);
+                    if docked {
+                        self.layout.viewer =
+                            Some(block_viewer::Viewer::open_titled(title, body, saved));
+                    } else {
+                        state.detail = body;
+                        state.detail_back = GitPage::History;
+                        state.page = GitPage::Detail;
+                        state.offset.set(0);
+                    }
                 }
             }
             GitPage::Detail => {}
@@ -292,13 +332,16 @@ impl App {
             .skip(start)
             .take(visible)
             .map(|(i, label)| {
-                popup::selectable_line(git_row_spans(&label, state.page), i == state.selection)
+                popup::selectable_line(
+                    git_row_spans(&label, state.page, width.saturating_sub(1)),
+                    i == state.selection,
+                )
             })
             .collect()
     }
 }
 
-fn git_row_spans(label: &str, page: GitPage) -> Vec<Span<'static>> {
+fn git_row_spans(label: &str, page: GitPage, width: usize) -> Vec<Span<'static>> {
     let palette = theme::current();
     if let Some((prefix, value)) = label.split_once(" · ") {
         let styles = match page {
@@ -310,13 +353,49 @@ fn git_row_spans(label: &str, page: GitPage) -> Vec<Span<'static>> {
             _ => None,
         };
         if let Some((prefix_style, value_style)) = styles {
+            let lead = format!(" {prefix} · ");
+            let room = width.saturating_sub(lead.width());
+            let shown = if page == GitPage::Files {
+                truncate_path_tail(value, room)
+            } else {
+                truncate_display_width(value, room)
+            };
             return vec![
-                Span::styled(format!(" {prefix} · "), prefix_style),
-                Span::styled(value.to_owned(), value_style),
+                Span::styled(lead, prefix_style),
+                Span::styled(shown, value_style),
             ];
         }
     }
-    vec![Span::styled(format!(" {label}"), palette.muted())]
+    vec![Span::styled(
+        format!(
+            " {}",
+            truncate_display_width(label, width.saturating_sub(1))
+        ),
+        palette.muted(),
+    )]
+}
+
+/// 窄栏展示文件路径时保留尾部文件名，超宽截去前端目录并冠以省略号。
+fn truncate_path_tail(path: &str, max_width: usize) -> String {
+    if path.width() <= max_width {
+        return path.to_owned();
+    }
+    if max_width <= 1 {
+        return truncate_display_width(path, max_width);
+    }
+    let mut kept = Vec::new();
+    let mut used = 1usize; // 给前缀 `…` 留 1 列
+    for ch in path.chars().rev() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > max_width {
+            break;
+        }
+        kept.push(ch);
+        used += w;
+    }
+    kept.reverse();
+    let tail: String = kept.into_iter().collect();
+    format!("…{tail}")
 }
 
 impl GitState {
@@ -529,6 +608,53 @@ mod tests {
             rendered[1].spans[1].style,
             crate::tui::theme::style(crate::tui::theme::Role::DiffAdded)
         );
+    }
+
+    #[test]
+    fn docked_git_diff_opens_fullscreen_viewer_and_returns_to_files() {
+        let mut harness = Harness::trusted("docked-git-diff-viewer", 160, 28);
+        harness.draw_projection();
+        let app = &mut harness.app;
+        let session = app.session_id.clone();
+        let project = app.project.root().to_path_buf();
+        app.workbench = Some(Workbench {
+            view: View::Git,
+            git: GitState {
+                page: GitPage::Detail,
+                detail_back: GitPage::Files,
+                request: "diff-req".into(),
+                loading: true,
+                rows: vec![GitRow {
+                    label: "M · src/tui/dock.rs".into(),
+                    id: "src/tui/dock.rs".into(),
+                    staged: false,
+                }],
+                selection: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert!(app.workbench_docked());
+        app.workbench_git_reply(
+            "diff-req",
+            None,
+            session,
+            &project,
+            Ok(json!({
+                "patch": "@@ -1,2 +1,2 @@\n-let old = 1;\n+let new = 2;\n"
+            })),
+        );
+        // 停靠态自动转入全屏 BlockViewer 精读 Diff，边栏留在文件列表。
+        assert!(app.layout.viewer.is_some());
+        assert_eq!(app.workbench.as_ref().unwrap().git.page, GitPage::Files);
+        // 按 Esc 关掉全屏查看器后直接回到原文件列表，无需再多按一步返回。
+        harness.key(KeyCode::Esc);
+        assert!(harness.app.layout.viewer.is_none());
+        assert_eq!(
+            harness.app.workbench.as_ref().unwrap().git.page,
+            GitPage::Files
+        );
+        assert!(harness.app.workbench_docked());
     }
 }
 

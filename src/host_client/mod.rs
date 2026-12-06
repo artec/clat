@@ -49,6 +49,7 @@ pub const DEFAULT_HOST_PORT: u16 = 2691;
 #[derive(Clone)]
 pub(crate) enum BuildMatchPolicy {
     RequireIfAdvertised,
+    CargoDevelopment,
     Ignore,
     Backend { fingerprint: String, official: bool },
 }
@@ -216,7 +217,7 @@ impl HostClient {
         }
         client.verify_description(&description)?;
         match build_policy {
-            BuildMatchPolicy::RequireIfAdvertised => {
+            BuildMatchPolicy::RequireIfAdvertised | BuildMatchPolicy::CargoDevelopment => {
                 build_identity::verify_advertised(&description)?
             }
             BuildMatchPolicy::Backend {

@@ -1313,6 +1313,16 @@ view models, and channel multiplexing. They do not create providers, tools,
 storage, MCP processes, or run workers. An approver adapter and user-question
 adapter translate core requests into dialog state.
 
+The transcript caches display block heights and row offsets for the current
+width and disclosure state. It locates the visible blocks by row and reuses
+that geometry for drawing, mouse targets, and turn navigation. After a width
+change, it measures the visible blocks and refines the remaining heights in
+small batches. The reading position follows the current block and text as
+those heights change. Ordinary streamed text dirties the open assistant block
+only. When the reader is far above it, that block can wait for layout until
+it approaches the viewport. The workbench projects turn identities before
+formatting the previews for its visible rows.
+
 A run's real terminal state persists on the status bar after the run ends
 (cleared when the next run starts), and a completed run with observable
 unfinished todos adds an honest transcript accounting line derived from the

@@ -11,6 +11,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
+    mpsc,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -160,11 +161,29 @@ pub fn spawn_clat_with_pty_input(
     cols: u16,
     rows: u16,
 ) -> (PtySession, File) {
+    spawn_pty(
+        Command::new(env!("CARGO_BIN_EXE_clat")).arg("standalone"),
+        home,
+        project,
+        cols,
+        rows,
+        None,
+    )
+}
+
+pub type OutputChunk = (Instant, Vec<u8>);
+
+pub fn spawn_pty(
+    command: &mut Command,
+    home: &Path,
+    project: &Path,
+    cols: u16,
+    rows: u16,
+    observe: Option<mpsc::Sender<OutputChunk>>,
+) -> (PtySession, File) {
     let lock = SPAWN_LOCK.lock().expect("PTY spawn lock");
     let (master, slave) = open_pty(cols, rows);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_clat"));
     command
-        .arg("standalone")
         .current_dir(project)
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -187,7 +206,11 @@ pub fn spawn_clat_with_pty_input(
         });
     }
     let child = command.spawn().expect("spawn clat standalone");
-    drop(command);
+    // Close the command's copies even when the caller reuses the Command.
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     drop(lock);
     let mut session = PtySession {
         master,
@@ -203,7 +226,7 @@ pub fn spawn_clat_with_pty_input(
     session.reader = Some(
         thread::Builder::new()
             .name("clat-pty-reader".into())
-            .spawn(move || read_pty(&mut reader, &output, &stop))
+            .spawn(move || read_pty(&mut reader, &output, &stop, observe))
             .expect("PTY reader"),
     );
     (session, slave)
@@ -239,7 +262,12 @@ fn open_pty(cols: u16, rows: u16) -> (File, File) {
     files
 }
 
-fn read_pty(reader: &mut File, output: &Mutex<Vec<u8>>, stop: &AtomicBool) {
+fn read_pty(
+    reader: &mut File,
+    output: &Mutex<Vec<u8>>,
+    stop: &AtomicBool,
+    observe: Option<mpsc::Sender<OutputChunk>>,
+) {
     let mut poll = libc::pollfd {
         fd: reader.as_raw_fd(),
         events: libc::POLLIN,
@@ -256,10 +284,16 @@ fn read_pty(reader: &mut File, output: &Mutex<Vec<u8>>, stop: &AtomicBool) {
         }
         match reader.read(&mut buffer) {
             Ok(0) => break,
-            Ok(n) => output
-                .lock()
-                .expect("PTY output")
-                .extend_from_slice(&buffer[..n]),
+            Ok(n) => {
+                if let Some(sender) = &observe {
+                    let _ = sender.send((Instant::now(), buffer[..n].to_vec()));
+                } else {
+                    output
+                        .lock()
+                        .expect("PTY output")
+                        .extend_from_slice(&buffer[..n]);
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }

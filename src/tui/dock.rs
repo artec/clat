@@ -1,3 +1,6 @@
+use std::io::IsTerminal;
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use super::*;
 
 pub(super) const DOCK_MIN_COLS: u16 = 120;
@@ -22,6 +25,8 @@ pub(super) struct DockState {
     last_resize_click: Option<Instant>,
     frame: Rect,
     geometry: Option<SplitGeometry>,
+    /// Gap column plus the workbench's left edge. Empty unless the pane is docked.
+    pub(super) resize: Rect,
     pub(super) close: Rect,
 }
 
@@ -35,6 +40,7 @@ impl Default for DockState {
             last_resize_click: None,
             frame: Rect::default(),
             geometry: None,
+            resize: Rect::default(),
             close: Rect::default(),
         }
     }
@@ -86,9 +92,21 @@ impl DockState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct InspectorLayout {
+    pub(super) tabs: Rect,
+    pub(super) rule: Rect,
+    pub(super) body: Rect,
+    pub(super) footer: Rect,
+}
+
 impl App {
     pub(super) fn workbench_docked(&self) -> bool {
-        self.workbench.is_some() && !self.layout.dock.hidden && self.dock_allowed_for_width()
+        self.workbench
+            .as_ref()
+            .is_some_and(workbench::Workbench::is_inspector_tab)
+            && !self.layout.dock.hidden
+            && self.dock_allowed_for_width()
     }
 
     pub(super) fn workbench_is_modal(&self) -> bool {
@@ -117,6 +135,7 @@ impl App {
             None
         };
         self.layout.dock.geometry = split;
+        self.layout.dock.resize = split.map(resize_handle).unwrap_or_default();
         self.layout.dock.main_area()
     }
 
@@ -139,7 +158,11 @@ impl App {
     }
 
     pub(super) fn open_or_focus_workbench(&mut self) {
-        if self.workbench.is_some() {
+        if self
+            .workbench
+            .as_ref()
+            .is_some_and(workbench::Workbench::is_inspector_tab)
+        {
             self.focus_workbench();
         } else {
             self.select_workbench_tab(0);
@@ -167,10 +190,14 @@ impl App {
         if self.workbench_docked() {
             self.dismiss_workbench();
         } else if self.dock_allowed_for_width() {
-            if self.workbench.is_none() {
-                self.select_workbench_tab(0);
-            } else {
+            if self
+                .workbench
+                .as_ref()
+                .is_some_and(workbench::Workbench::is_inspector_tab)
+            {
                 self.focus_workbench();
+            } else {
+                self.select_workbench_tab(0);
             }
         }
     }
@@ -212,11 +239,7 @@ impl App {
             return false;
         };
         let point = (mouse.column, mouse.row).into();
-        let resize_handle = Rect {
-            width: 1,
-            ..split.dock
-        };
-        if self.dock_resize_mouse(mouse, resize_handle) {
+        if self.dock_resize_mouse(mouse, self.layout.dock.resize) {
             return true;
         }
         if matches!(
@@ -291,34 +314,239 @@ impl App {
         true
     }
 
-    pub(super) fn paint_workbench_dock(&mut self, frame: &mut Frame) {
+    pub(super) fn paint_workbench_dock(
+        &mut self,
+        frame: &mut Frame,
+        top_pad: u16,
+        bottom_pad: u16,
+    ) {
         let Some(split) = self.layout.dock.geometry else {
             return;
         };
-        self.draw_workbench_in(frame, split.dock, true);
+        let hot = self.resize_line_hot();
+        self.draw_docked_inspector(frame, split.dock, top_pad, bottom_pad, hot);
     }
 
-    pub(super) fn paint_dock_panel(
+    fn resize_line_hot(&self) -> bool {
+        self.layout.dock.dragging
+            || self
+                .layout
+                .pointer
+                .is_some_and(|point| self.layout.dock.resize.contains(point.into()))
+    }
+
+    fn hover_pointer_kind(&self) -> PointerKind {
+        if self.resize_line_hot() {
+            return PointerKind::Resize;
+        }
+        let on_target = self.layout.pointer.is_some_and(|point| {
+            let hit = point.into();
+            self.layout.sticky.contains(hit)
+                || self
+                    .layout
+                    .copy_button
+                    .is_some_and(|rect| rect.contains(hit))
+                || self
+                    .layout
+                    .enlarge_button
+                    .is_some_and(|rect| rect.contains(hit))
+                || self.layout.links.iter().any(|(rect, _)| rect.contains(hit))
+        });
+        if on_target {
+            PointerKind::Link
+        } else {
+            PointerKind::Default
+        }
+    }
+
+    pub(super) fn sync_hover_pointer(&self) {
+        sync_pointer(self.hover_pointer_kind());
+    }
+
+    #[cfg(test)]
+    pub(super) fn hover_uses_link_pointer(&self) -> bool {
+        matches!(self.hover_pointer_kind(), PointerKind::Link)
+    }
+
+    /// 无框一体化伴读边栏表面：铺静谧底色、仅绘左侧单细竖线（激活态亮品牌色，失焦态极淡），
+    /// 返回与左主区基准线平齐的顶栏/指示线/正文/底栏矩形。
+    pub(super) fn paint_inspector_surface(
         &mut self,
         frame: &mut Frame,
         area: Rect,
-        title: &str,
-        warning: bool,
-    ) {
-        let title = truncate_display_width(title, usize::from(area.width.saturating_sub(8)));
-        let block = modal_block(&title, warning).style(
-            Style::default()
-                .bg(theme::current().bg_dark)
-                .fg(theme::current().text_primary),
+        top_pad: u16,
+        bottom_pad: u16,
+        hot: bool,
+    ) -> InspectorLayout {
+        let p = theme::current();
+        let focused = self.layout.dock.focus == PaneFocus::Dock;
+        if !p.is_bandless() {
+            frame.render_widget(
+                Block::default().style(Style::default().bg(p.bg_dark).fg(p.text_primary)),
+                area,
+            );
+        }
+        // 仅在右栏左边缘画 1 列单竖线（gap 列保持干净留白），绝不出现双竖线套娃：
+        // 失焦安静为暗灰细线，激活亮起品牌色细线，悬停/拖拽抓手时提粗为品牌色粗竖线。
+        let edge_fg = if focused || hot {
+            p.accent_brand
+        } else {
+            p.gray_dim
+        };
+        let edge_glyph = if hot {
+            glyphs::accent_bar()
+        } else {
+            resize_line_glyph()
+        };
+        let edge = Line::from(Span::styled(edge_glyph, Style::default().fg(edge_fg)));
+        frame.render_widget(
+            Paragraph::new(vec![edge; usize::from(area.height)]),
+            Rect::new(area.x, area.y, 1.min(area.width), area.height),
         );
-        frame.render_widget(block, area);
-        self.layout.dock.close = if area.width >= 8 && area.height > 0 {
-            Rect::new(area.right().saturating_sub(5), area.y, 3, 1)
+        let layout = inspector_sections(area, top_pad, bottom_pad);
+        self.paint_inspector_close(frame, layout.tabs, focused);
+        layout
+    }
+
+    fn paint_inspector_close(&mut self, frame: &mut Frame, tabs: Rect, focused: bool) {
+        let close = if tabs.width >= 6 && tabs.height > 0 {
+            Rect::new(tabs.right().saturating_sub(3), tabs.y, 3, 1)
         } else {
             Rect::default()
         };
-        self.layout.draw_close_at(frame, self.layout.dock.close);
+        self.layout.dock.close = close;
+        if close.is_empty() {
+            return;
+        }
+        let p = theme::current();
+        let hover = self
+            .layout
+            .pointer
+            .is_some_and(|(x, y)| close.contains((x, y).into()));
+        let mut style = Style::default().fg(if hover {
+            p.text_primary
+        } else if focused {
+            p.gray_bright
+        } else {
+            p.gray_dim
+        });
+        if hover {
+            style = style.add_modifier(Modifier::BOLD);
+            if !p.is_bandless() {
+                style = style.bg(p.bg_hover);
+            }
+        }
+        frame.render_widget(
+            Span::styled(format!(" {} ", glyphs::choose("×", "x")), style),
+            close,
+        );
     }
+}
+
+/// 计算无框右栏内部各区域：左竖线 1 列 + 左右各 2 列呼吸边距，上下与左主区对齐。
+fn inspector_sections(area: Rect, top_pad: u16, bottom_pad: u16) -> InspectorLayout {
+    let left_inset = 3u16.min(area.width);
+    let right_inset = 2u16.min(area.width.saturating_sub(left_inset));
+    let x = area.x.saturating_add(left_inset);
+    let width = area.width.saturating_sub(left_inset + right_inset);
+    let top_y = area.y.saturating_add(top_pad).min(area.bottom());
+    let usable_bottom = area.bottom().saturating_sub(bottom_pad).max(top_y);
+    let usable_h = usable_bottom.saturating_sub(top_y);
+    if width == 0 || usable_h == 0 {
+        return InspectorLayout::default();
+    }
+    let tabs = Rect::new(x, top_y, width, 1);
+    let rule_h = u16::from(usable_h >= 2);
+    let rule = Rect::new(x, top_y + 1, width, rule_h);
+    let footer_h = u16::from(usable_h >= 4);
+    let footer = Rect::new(x, usable_bottom.saturating_sub(footer_h), width, footer_h);
+    let body_top = top_y + 1 + rule_h + u16::from(usable_h >= 6);
+    let body_bottom = footer.y;
+    let body = Rect::new(
+        x,
+        body_top.min(body_bottom),
+        width,
+        body_bottom.saturating_sub(body_top),
+    );
+    InspectorLayout {
+        tabs,
+        rule,
+        body,
+        footer,
+    }
+}
+
+/// The blank column between the panes, plus the workbench's left edge.
+fn resize_handle(split: SplitGeometry) -> Rect {
+    Rect {
+        x: split.dock.x.saturating_sub(DOCK_GAP),
+        y: split.dock.y,
+        width: DOCK_GAP + 1,
+        height: split.dock.height,
+    }
+}
+
+fn resize_line_glyph() -> &'static str {
+    glyphs::choose("│", "|")
+}
+
+fn resize_pointer_name(term_program: Option<&str>, iterm_session: bool) -> &'static str {
+    if term_program == Some("iTerm.app") || iterm_session {
+        "sb_h_double_arrow"
+    } else {
+        "ew-resize"
+    }
+}
+
+/// Ghostty and Kitty take the CSS name. iTerm2 only accepts X11 names.
+fn link_pointer_name(term_program: Option<&str>, iterm_session: bool) -> &'static str {
+    if term_program == Some("iTerm.app") || iterm_session {
+        "hand2"
+    } else {
+        "pointer"
+    }
+}
+
+fn pointer_sequence(name: &str) -> String {
+    format!("\u{1b}]22;{name}\u{1b}\\")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointerKind {
+    Default = 0,
+    Resize = 1,
+    Link = 2,
+}
+
+static POINTER: AtomicU8 = AtomicU8::new(0);
+
+fn sync_pointer(kind: PointerKind) {
+    if POINTER.swap(kind as u8, Ordering::AcqRel) == kind as u8 {
+        return;
+    }
+    emit_pointer_shape(kind);
+}
+
+pub(super) fn reset_resize_pointer() {
+    if POINTER.swap(PointerKind::Default as u8, Ordering::AcqRel) != PointerKind::Default as u8 {
+        emit_pointer_shape(PointerKind::Default);
+    }
+}
+
+fn emit_pointer_shape(kind: PointerKind) {
+    if cfg!(test) || !std::io::stdout().is_terminal() {
+        return;
+    }
+    let iterm = std::env::var_os("ITERM_SESSION_ID").is_some();
+    let program = std::env::var("TERM_PROGRAM").ok();
+    let name = match kind {
+        PointerKind::Default => "default",
+        PointerKind::Resize => resize_pointer_name(program.as_deref(), iterm),
+        PointerKind::Link => link_pointer_name(program.as_deref(), iterm),
+    };
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(pointer_sequence(name).as_bytes());
+    let _ = out.flush();
 }
 
 #[cfg(test)]
@@ -371,6 +599,26 @@ mod tests {
         assert_eq!(dock.width_cols, 54);
     }
 
+    #[test]
+    fn resize_pointer_uses_the_horizontal_shape() {
+        assert_eq!(resize_pointer_name(Some("ghostty"), false), "ew-resize");
+        assert_eq!(resize_pointer_name(None, false), "ew-resize");
+        assert_eq!(
+            resize_pointer_name(Some("iTerm.app"), false),
+            "sb_h_double_arrow"
+        );
+        assert_eq!(resize_pointer_name(None, true), "sb_h_double_arrow");
+        assert_eq!(pointer_sequence("ew-resize"), "\u{1b}]22;ew-resize\u{1b}\\");
+        assert_eq!(
+            pointer_sequence("sb_h_double_arrow"),
+            "\u{1b}]22;sb_h_double_arrow\u{1b}\\"
+        );
+        assert_eq!(pointer_sequence("default"), "\u{1b}]22;default\u{1b}\\");
+        assert_eq!(link_pointer_name(Some("ghostty"), false), "pointer");
+        assert_eq!(link_pointer_name(Some("iTerm.app"), false), "hand2");
+        assert_eq!(link_pointer_name(None, true), "hand2");
+    }
+
     #[cfg(feature = "runtime-tests")]
     mod routing {
         use super::*;
@@ -386,6 +634,8 @@ mod tests {
             }
             harness.draw_projection();
             harness.key(KeyCode::F(6));
+            harness.draw_projection();
+            harness.app.prepare_workbench_rounds();
             harness.draw_projection();
             harness
         }
@@ -500,6 +750,168 @@ mod tests {
                 MouseEventKind::Up(MouseButton::Left),
             );
             assert!(!harness.app.layout.dock.dragging);
+        }
+
+        #[test]
+        fn single_borderless_divider_reflects_focus_hover_and_drag_without_double_lines() {
+            let mut harness = workbench();
+            let dock = harness.app.layout.dock.geometry.unwrap().dock;
+            let handle = harness.app.layout.dock.resize;
+            let y = dock.y + 4;
+            assert_eq!(handle.x, dock.x - 1);
+            assert_eq!(handle.width, 2);
+            assert!(handle.contains((dock.x, y).into()));
+            assert_eq!(
+                harness.app.layout.hover_hit(Some((handle.x, y))),
+                Some(handle)
+            );
+
+            let gap = handle.x;
+            let cell = |harness: &Harness, x| {
+                let buffer = harness.terminal.backend().buffer();
+                (buffer[(x, y)].symbol().to_string(), buffer[(x, y)].fg)
+            };
+            let p = theme::current();
+            // 激活态右栏：gap 列保持干净留白（无双竖线套娃），dock.x 为品牌色单细竖线。
+            assert_eq!(cell(&harness, gap).0, " ");
+            assert_eq!(
+                cell(&harness, dock.x),
+                (resize_line_glyph().to_string(), p.accent_brand)
+            );
+
+            // 焦点切回左侧主区：右栏竖线退为暗灰单细线，一眼分辨失焦态。
+            ctrl(&mut harness, '\\');
+            harness.draw_projection();
+            assert_eq!(cell(&harness, gap).0, " ");
+            assert_eq!(
+                cell(&harness, dock.x),
+                (resize_line_glyph().to_string(), p.gray_dim)
+            );
+
+            // 鼠标悬停在抓手（gap 或 dock.x）：gap 仍为空白，dock.x 提粗为品牌色抓手竖线，且不夺焦。
+            mouse(&mut harness, gap, y, MouseEventKind::Moved);
+            harness.draw_projection();
+            assert_eq!(harness.app.layout.dock.focus, PaneFocus::Main);
+            assert_eq!(cell(&harness, gap).0, " ");
+            assert_eq!(
+                cell(&harness, dock.x),
+                (glyphs::accent_bar().to_string(), p.accent_brand)
+            );
+
+            mouse(&mut harness, 2, y, MouseEventKind::Moved);
+            harness.draw_projection();
+            assert_eq!(
+                cell(&harness, dock.x),
+                (resize_line_glyph().to_string(), p.gray_dim)
+            );
+
+            // 拖拽抓手调宽：全程单粗竖线、无双竖线。
+            mouse(
+                &mut harness,
+                dock.x,
+                y,
+                MouseEventKind::Down(MouseButton::Left),
+            );
+            mouse(
+                &mut harness,
+                dock.x - 8,
+                y,
+                MouseEventKind::Drag(MouseButton::Left),
+            );
+            harness.draw_projection();
+            let dragged = harness.app.layout.dock.geometry.unwrap().dock;
+            assert!(harness.app.layout.dock.dragging);
+            assert_eq!(cell(&harness, dragged.x - 1).0, " ");
+            assert_eq!(
+                cell(&harness, dragged.x),
+                (glyphs::accent_bar().to_string(), p.accent_brand)
+            );
+        }
+
+        #[test]
+        fn active_focus_visibly_distinguishes_main_and_dock_and_ignores_hover() {
+            let mut harness = workbench();
+            harness
+                .app
+                .application
+                .as_ref()
+                .unwrap()
+                .set_permission_mode(PermissionMode::FullAccess)
+                .unwrap();
+            harness.draw_projection();
+            let p = theme::current();
+            let dock = harness.app.layout.dock.geometry.unwrap().dock;
+            let input_x = harness.app.input_area.x;
+            let input_y = harness.app.input_area.y;
+
+            // Dock 激活态：即使 FullAccess 模式，左输入框边框也柔暗为 prompt_border；右竖线亮品牌色；
+            // 主底栏只呈其余快捷键（不含已放在右栏底部的选择/打开/返回）。
+            assert_eq!(harness.app.layout.dock.focus, PaneFocus::Dock);
+            assert_eq!(
+                harness.terminal.backend().buffer()[(input_x, input_y)].fg,
+                p.prompt_border
+            );
+            assert_eq!(
+                harness.terminal.backend().buffer()[(dock.x, dock.y + 2)].fg,
+                p.accent_brand
+            );
+            let main_bar_hints = harness.app.workbench_shortcuts();
+            assert!(main_bar_hints.iter().any(|h| h.key == "Tab"));
+            assert!(
+                main_bar_hints
+                    .iter()
+                    .all(|h| h.key != "↑/↓" && h.key != "Esc")
+            );
+
+            // 鼠标悬停到主区或回主区滚轮均不夺焦。
+            let main = harness.app.layout.dock.geometry.unwrap().main;
+            mouse(&mut harness, 4, 4, MouseEventKind::Moved);
+            wheel(&mut harness, main, MouseEventKind::ScrollUp);
+            assert_eq!(harness.app.layout.dock.focus, PaneFocus::Dock);
+
+            // 显式点击主区激活 Main：FullAccess 输入框边框亮起 accent_warning，右竖线退暗 gray_dim。
+            mouse(&mut harness, 4, 4, MouseEventKind::Down(MouseButton::Left));
+            harness.draw_projection();
+            assert_eq!(harness.app.layout.dock.focus, PaneFocus::Main);
+            assert_eq!(
+                harness.terminal.backend().buffer()[(input_x, input_y)].fg,
+                p.accent_warning
+            );
+            assert_eq!(
+                harness.terminal.backend().buffer()[(dock.x, dock.y + 2)].fg,
+                p.gray_dim
+            );
+
+            // 鼠标悬停到右栏也不夺焦，只有显式点击右栏内容才重新激活 Dock。
+            mouse(&mut harness, dock.x + 4, dock.y + 4, MouseEventKind::Moved);
+            assert_eq!(harness.app.layout.dock.focus, PaneFocus::Main);
+            mouse(
+                &mut harness,
+                dock.x + 4,
+                dock.y + 4,
+                MouseEventKind::Down(MouseButton::Left),
+            );
+            assert_eq!(harness.app.layout.dock.focus, PaneFocus::Dock);
+        }
+
+        #[test]
+        fn standalone_tools_open_as_centered_modals_not_docked() {
+            let mut harness = workbench();
+            // 四个伴读视图（0=轮次、3=计划、4=变更、2=额度）在宽屏下全部停靠右侧。
+            for tab in [0, 3, 4, 2] {
+                harness.app.select_workbench_tab(tab);
+                assert!(harness.app.workbench_docked(), "tab {tab} must stay docked");
+                assert!(!harness.app.workbench_is_modal());
+            }
+            // 四个独立重型/低频工具（1=队列、5=审计、6=回退、7=子代理）始终走居中模态。
+            for tab in [1, 5, 6, 7] {
+                harness.app.select_workbench_tab(tab);
+                assert!(
+                    !harness.app.workbench_docked(),
+                    "standalone tool tab {tab} must not dock"
+                );
+                assert!(harness.app.workbench_is_modal());
+            }
         }
 
         #[test]

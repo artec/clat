@@ -261,8 +261,9 @@ pub(super) fn format_context_window(window: u64) -> String {
     }
 }
 
-/// 缩短路径用于状态栏展示：home 前缀替换为 `~`
+/// 状态栏用的家目录替换：home 前缀换成 `~`
 /// （如 `~/Documents/GitHub/clat`），非 home 路径原样返回。
+/// 顶栏再走 [`display_project_path`]，把更早的目录收成首字母。
 pub(super) fn abbreviate_home(path: &Path) -> String {
     let home = env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
@@ -285,6 +286,16 @@ pub(super) fn abbreviate_with(path: &Path, home: &Path) -> String {
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
     }
+}
+
+/// 顶栏工作目录：先替换 home，再保留最后两段、缩短更早的段。
+pub(super) fn display_project_path(path: &Path) -> String {
+    super::location_path::shorten_location_path(&abbreviate_home(path)).into_owned()
+}
+
+#[cfg(test)]
+pub(super) fn display_project_path_with(path: &Path, home: &Path) -> String {
+    super::location_path::shorten_location_path(&abbreviate_with(path, home)).into_owned()
 }
 
 /// 状态栏右侧遥测段，按优先级降序（额度 > Cache > Context）。Wallet/

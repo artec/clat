@@ -28,6 +28,8 @@ mod grouping;
 mod rail;
 mod rounds;
 mod timestamp;
+mod viewport;
+pub(super) use viewport::ViewportReading;
 
 pub(crate) use find::BodyMatch;
 pub(crate) use rounds::RoundSummary;
@@ -123,6 +125,22 @@ struct RenderedItem {
 impl RenderedItem {
     fn matches(&self, width: usize, marker: Option<&str>, day: Option<jiff::civil::Date>) -> bool {
         self.width == Some(width) && self.marker == marker && (day.is_none() || self.day == day)
+    }
+
+    fn update_stream_marker(&mut self, marker: &'static str) -> bool {
+        if self.marker.is_none_or(|old| old.width() != marker.width()) {
+            return false;
+        }
+        let Some(first) = self
+            .lines
+            .first_mut()
+            .and_then(|line| line.spans.first_mut())
+        else {
+            return false;
+        };
+        first.content = format!("{marker} ").into();
+        self.marker = Some(marker);
+        true
     }
 }
 
@@ -306,46 +324,46 @@ impl ConversationModel {
         visibility: ToolCardVisibility,
     ) -> Vec<super::scrollback::BlockSpan> {
         self.ensure_rendered(width);
-        self.rendered_block_spans(visibility)
+        self.viewport_spans(0, usize::MAX, visibility)
     }
 
-    pub(super) fn rendered_block_spans(
+    pub(super) fn viewport_spans(
         &self,
+        start: usize,
+        count: usize,
         visibility: ToolCardVisibility,
     ) -> Vec<super::scrollback::BlockSpan> {
-        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
-        let mut spans = Vec::new();
-        let mut row = 0usize;
-        for slot in &slots {
-            let count =
-                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
-            if count == 0 {
-                continue;
+        self.transcript_layout(visibility)
+            .window(start, start.saturating_add(count))
+            .iter()
+            .filter(|block| block.span.end > start)
+            .map(|block| block.span)
+            .collect()
+    }
+
+    fn block_span(
+        &self,
+        slot: &grouping::DisplaySlot,
+        row: usize,
+        height: usize,
+    ) -> super::scrollback::BlockSpan {
+        use grouping::DisplaySlot;
+        let index = slot_focus_index(slot);
+        let (key, count) = match slot {
+            DisplaySlot::Item { .. } => (self.items[index].1.identity << 1, 1),
+            DisplaySlot::RoundFold { .. } => ((self.items[index].1.identity << 1) | 1, 1),
+            DisplaySlot::CollapsedGroup { anchor_id, indices }
+            | DisplaySlot::ExpandedGroupHeader { anchor_id, indices } => {
+                ((anchor_id << 1) | 1, indices.len())
             }
-            spans.push(super::scrollback::BlockSpan {
-                index: slot_focus_index(slot),
-                key: match slot {
-                    grouping::DisplaySlot::Item { index } => self.items[*index].1.identity << 1,
-                    grouping::DisplaySlot::CollapsedGroup { anchor_id, .. }
-                    | grouping::DisplaySlot::ExpandedGroupHeader { anchor_id, .. } => {
-                        (anchor_id << 1) | 1
-                    }
-                    grouping::DisplaySlot::RoundFold { start } => {
-                        (self.items[*start].1.identity << 1) | 1
-                    }
-                },
-                count: match slot {
-                    grouping::DisplaySlot::Item { .. }
-                    | grouping::DisplaySlot::RoundFold { .. } => 1,
-                    grouping::DisplaySlot::CollapsedGroup { indices, .. }
-                    | grouping::DisplaySlot::ExpandedGroupHeader { indices, .. } => indices.len(),
-                },
-                start: row,
-                end: row + count,
-            });
-            row += count + 1;
+        };
+        super::scrollback::BlockSpan {
+            index,
+            key,
+            count,
+            start: row,
+            end: row + height,
         }
-        spans
     }
 }
 
@@ -421,6 +439,10 @@ pub(crate) struct ConversationModel {
     compact: bool,
     locale: LocaleContext,
     items: Vec<(ConversationItem, ItemCache)>,
+    rendered_for: Option<(usize, jiff::civil::Date)>,
+    reflow_cursor: Option<usize>,
+    cached_round_summaries: std::cell::RefCell<Option<std::sync::Arc<[RoundSummary]>>>,
+    transcript_layout: std::cell::RefCell<Option<std::sync::Arc<viewport::TranscriptLayout>>>,
     /// Exclusive cursor for loading the page immediately before this model.
     /// It tracks the earliest replay event even when that event is a
     /// non-rendered permission/retry record.
@@ -494,6 +516,7 @@ impl ConversationModel {
 
     /// 主题或语言切换时使全部渲染缓存失效，下次绘制按新样式重算。
     pub(crate) fn invalidate_theme_cache(&mut self) {
+        self.invalidate_rendered();
         for (_, cache) in &mut self.items {
             cache.dirty = true;
         }
@@ -526,6 +549,7 @@ impl ConversationModel {
     // ---- 共享构造器（live 与 replay 的唯一汇合点，G8）----
 
     fn push_item(&mut self, item: ConversationItem) {
+        self.invalidate_rendered();
         self.assistant_open = false;
         self.items.push((item, ItemCache::fresh()));
     }
@@ -539,8 +563,12 @@ impl ConversationModel {
     }
 
     pub(crate) fn clear_followups(&mut self) {
+        let before = self.items.len();
         self.items
             .retain(|(item, _)| !matches!(item, ConversationItem::Followups { .. }));
+        if self.items.len() != before {
+            self.invalidate_rendered();
+        }
     }
 
     pub(crate) fn set_followups(&mut self, items: Vec<String>) {
@@ -595,6 +623,7 @@ impl ConversationModel {
             _ => return None,
         }
         cache.dirty = true;
+        self.invalidate_rendered();
         Some(None)
     }
 
@@ -713,6 +742,7 @@ impl ConversationModel {
     }
 
     fn open_assistant(&mut self, provider: String, model: String) {
+        self.invalidate_rendered();
         self.assistant_open = true;
         self.items.push((
             ConversationItem::Assistant {
@@ -737,6 +767,7 @@ impl ConversationModel {
         {
             with(item);
             cache.dirty = true;
+            self.cached_round_summaries.get_mut().take();
         }
     }
 
@@ -762,6 +793,7 @@ impl ConversationModel {
             {
                 *slot = state;
                 cache.dirty = true;
+                self.invalidate_rendered();
                 return;
             }
         }
@@ -826,6 +858,7 @@ impl ConversationModel {
     /// 重复呈现。
     pub(crate) fn discard_open_stream_assistant(&mut self) {
         if self.assistant_open {
+            self.invalidate_rendered();
             self.items.pop();
             self.assistant_open = false;
         }
@@ -834,6 +867,7 @@ impl ConversationModel {
     fn push_process_notice(&mut self, message: UiMessage, foldable: bool) {
         let item = ConversationItem::ProcessNotice { message, foldable };
         if self.assistant_open {
+            self.invalidate_rendered();
             let index = self.items.len().saturating_sub(1);
             self.items.insert(index, (item, ItemCache::fresh()));
         } else {
@@ -1104,6 +1138,7 @@ impl ConversationModel {
         // Application notices and run deltas travel through separate channels.
         // A delayed completion must not close the next assistant's open stream.
         if self.assistant_open {
+            self.invalidate_rendered();
             let index = self.items.len().saturating_sub(1);
             self.items.insert(index, (item, ItemCache::fresh()));
         } else {
@@ -1133,6 +1168,7 @@ impl ConversationModel {
             cache.replay_time_ms = (*time_ms > 0).then_some(*time_ms);
         }
         self.first_replay_seq = Some(self.first_replay_seq.map_or(*seq, |first| first.min(*seq)));
+        self.invalidate_rendered();
         true
     }
 
@@ -1144,6 +1180,7 @@ impl ConversationModel {
         if events.is_empty() {
             return;
         }
+        self.invalidate_rendered();
         let mut prefix = Self::new();
         prefix.reasoning_expanded = self.reasoning_expanded;
         prefix.apply_replay(events);
@@ -1173,12 +1210,19 @@ impl ConversationModel {
 
     // ---- 渲染（G3 缓存契约）----
 
-    /// 重渲染脏项并缓存；宽度变化使全部缓存失效。摊销后每个 item 在
-    /// 其（内容, 宽度）生命周期内只渲染一次。行数 = Σ(item 行数 + 分隔
-    /// 空行)；零行项（B5 hidden 卡、B7 前的通知）不占分隔行。
+    /// Refresh item rows only after a content, width or calendar change.
+    /// Scrolling alone can reuse both the rows and the viewport index.
     pub(crate) fn ensure_rendered(&mut self, width: usize) {
-        self.refresh_replay_rounds();
         let now = jiff::Zoned::now();
+        let key = (width, now.date());
+        self.refresh_pending_lines(width);
+        if self.rendered_for == Some(key) && self.reflow_cursor.is_none() {
+            self.refresh_stream_marker(width, &now);
+            return;
+        }
+        self.reflow_cursor = None;
+        self.transcript_layout.get_mut().take();
+        self.refresh_replay_rounds();
         let open_index = self.open_assistant_index();
         for index in 0..self.items.len() {
             let marker = (Some(index) == open_index)
@@ -1186,7 +1230,25 @@ impl ConversationModel {
                 .flatten();
             self.refresh_item_cache(index, width, marker, &now);
         }
-        self.refresh_pending_lines(width);
+        self.rendered_for = Some(key);
+    }
+
+    fn invalidate_rendered(&mut self) {
+        self.rendered_for = None;
+        self.reflow_cursor = None;
+        self.cached_round_summaries.get_mut().take();
+        self.transcript_layout.get_mut().take();
+    }
+
+    fn refresh_stream_marker(&mut self, width: usize, now: &jiff::Zoned) {
+        if let Some(index) = self.open_assistant_index() {
+            let previous_height = self.items[index].1.rendered.lines.len();
+            self.refresh_item_cache(index, width, self.stream_marker, now);
+            let height = self.items[index].1.rendered.lines.len();
+            if height != previous_height {
+                self.resize_stream_tail_in_layout(index, height);
+            }
+        }
     }
 
     fn refresh_item_cache(
@@ -1320,14 +1382,24 @@ impl ConversationModel {
         if self.stream_marker != marker {
             self.stream_marker = marker;
             if let Some(index) = self.open_assistant_index() {
+                let (item, cache) = &mut self.items[index];
                 if marker.is_none()
                     && let ConversationItem::Assistant {
                         reasoning_running, ..
-                    } = &mut self.items[index].0
+                    } = item
                 {
                     *reasoning_running = false;
                 }
-                self.items[index].1.dirty = true;
+                if let Some(marker) = marker
+                    && !cache.dirty
+                    && cache.rendered.update_stream_marker(marker)
+                {
+                    if let Some(previous) = &mut cache.previous_width {
+                        previous.update_stream_marker(marker);
+                    }
+                } else {
+                    cache.dirty = true;
+                }
             }
         }
     }
@@ -1335,6 +1407,7 @@ impl ConversationModel {
     /// Ctrl+R：所有 Think 行在一行摘要与完整正文之间切换。返回切换后
     /// 是否展开，供状态栏给出即时反馈。
     pub(crate) fn toggle_reasoning(&mut self) -> bool {
+        self.invalidate_rendered();
         self.reasoning_expanded = !self.reasoning_expanded;
         for (item, cache) in &mut self.items {
             if matches!(
@@ -1372,6 +1445,7 @@ impl ConversationModel {
                 if let ConversationItem::Compaction { expanded, .. } = item {
                     *expanded = !*expanded;
                     cache.dirty = true;
+                    self.invalidate_rendered();
                     return Some(row);
                 }
             }
@@ -1433,7 +1507,7 @@ impl ConversationModel {
         row: usize,
         visibility: ToolCardVisibility,
     ) -> Option<usize> {
-        match slot {
+        let toggled = match slot {
             grouping::DisplaySlot::CollapsedGroup { anchor_id, .. } => {
                 self.expanded_groups.insert(*anchor_id);
                 Some(row)
@@ -1453,7 +1527,11 @@ impl ConversationModel {
                 Some(row)
             }
             _ => None,
+        };
+        if toggled.is_some() {
+            self.transcript_layout.get_mut().take();
         }
+        toggled
     }
 
     /// 空会话（无 items 且无 pending）：draw 以 LOGO 欢迎页接管会话区。
@@ -1461,34 +1539,8 @@ impl ConversationModel {
         self.items.is_empty() && self.pending_steering.is_empty()
     }
 
-    pub(super) fn item_row(
-        &mut self,
-        identity: u64,
-        width: usize,
-        visibility: ToolCardVisibility,
-    ) -> Option<usize> {
-        self.ensure_rendered(width);
-        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
-        let mut row = 0usize;
-        for slot in &slots {
-            let count =
-                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
-            if count == 0 {
-                continue;
-            }
-            let hit = match slot {
-                grouping::DisplaySlot::Item { index }
-                | grouping::DisplaySlot::RoundFold { start: index } => {
-                    self.items[*index].1.identity == identity
-                }
-                _ => false,
-            };
-            if hit {
-                return Some(row);
-            }
-            row += count + 1;
-        }
-        None
+    pub(super) fn user_row(&self, identity: u64, visibility: ToolCardVisibility) -> Option<usize> {
+        self.transcript_layout(visibility).user_row(identity)
     }
 
     /// 内容总行数（空会话为 0——空态由欢迎页渲染，不占内容行）。
@@ -1496,22 +1548,13 @@ impl ConversationModel {
         if self.is_empty() {
             return 0;
         }
-        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
-        let items = slots
-            .iter()
-            .map(|slot| {
-                let rows =
-                    grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
-                rows + usize::from(rows > 0)
-            })
-            .sum::<usize>();
         // pending 回显区：与 items 同构（行数 + 条目间分隔行）。
         let pending = self
             .pending_lines
             .iter()
             .map(|(lines, _)| lines.len() + usize::from(!lines.is_empty()))
             .sum::<usize>();
-        items + pending
+        self.transcript_layout(visibility).end + pending
     }
 
     /// 取视口行——消息行零拷贝借用，卡片行与探索组按 visibility 物化，每帧成本 O(viewport)。
@@ -1536,69 +1579,27 @@ impl ConversationModel {
         if self.is_empty() {
             return Vec::new();
         }
-        let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
+        let layout = self.transcript_layout(visibility);
         let mut out = Vec::with_capacity(count.min(64));
-        let mut row = 0usize;
         let end = start.saturating_add(count);
-        'items: for slot in &slots {
-            let count =
-                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
-            let next = row + count + usize::from(count > 0);
-            if next <= start {
-                row = next;
-                continue;
-            }
-            if row >= end {
-                break;
-            }
+        for block in layout.window(start, end) {
             let rows = grouping::slot_rows(
-                slot,
+                &block.slot,
                 &self.items,
                 visibility,
                 &self.expanded_cards,
                 self.locale,
             );
-            for line in rows.as_slice() {
-                if row >= end {
-                    break 'items;
-                }
-                if row >= start {
-                    out.push(line.clone());
-                }
-                row += 1;
-            }
-            if rows.as_slice().is_empty() {
-                continue;
-            }
-            if row >= end {
-                break 'items;
-            }
-            if row >= start {
-                out.push(Line::from(""));
-            }
-            row += 1;
+            viewport::append_window_lines(&mut out, rows.as_slice(), block.span.start, start..end);
         }
         // pending 回显区续接在 items 之后（尾部，INV-SV1/SV6）。
-        'pending: for (lines, _) in &self.pending_lines {
-            for line in lines {
-                if row >= end {
-                    break 'pending;
-                }
-                if row >= start {
-                    out.push(line.clone());
-                }
-                row += 1;
-            }
-            if lines.is_empty() {
-                continue;
-            }
+        let mut row = layout.end;
+        for (lines, _) in &self.pending_lines {
             if row >= end {
                 break;
             }
-            if row >= start {
-                out.push(Line::from(""));
-            }
-            row += 1;
+            viewport::append_window_lines(&mut out, lines, row, start..end);
+            row += lines.len() + usize::from(!lines.is_empty());
         }
         out
     }

@@ -523,7 +523,7 @@ mod tests {
         tui.key(KeyCode::Char('2'));
         tui.key(KeyCode::F(1));
         let help = tui.app.shortcuts_help.as_ref().unwrap();
-        assert_eq!(help.group, "tui.workbench_queue");
+        assert_eq!(help.group, "tui.workbench_workflow");
         assert!(
             help.current
                 .iter()
@@ -538,7 +538,7 @@ mod tests {
         );
         assert!(groups.iter().any(|(title, _)| *title == "tui.rewind_title"));
         tui.key(KeyCode::Esc);
-        assert_eq!(tui.app.workbench_shortcut_title(), "tui.workbench_queue");
+        assert_eq!(tui.app.workbench_shortcut_title(), "tui.workbench_workflow");
     }
 
     #[test]

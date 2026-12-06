@@ -67,14 +67,14 @@ pub(in crate::tui) fn paint(
         paint_label(
             buffer,
             chrome.copy,
-            super::super::glyphs::choose("[⧉]", "[c]"),
+            super::super::glyphs::copy_icon(),
             hovered(chrome.copy),
         );
         if let Some(rect) = chrome.enlarge {
             paint_label(
                 buffer,
                 rect,
-                super::super::glyphs::choose("[↗]", "[+]"),
+                super::super::glyphs::enlarge_icon(),
                 hovered(rect),
             );
         }
@@ -150,18 +150,9 @@ fn paint_corner(buffer: &mut Buffer, x: u16, y: u16, glyph: &str, style: ratatui
 
 fn paint_label(buffer: &mut Buffer, rect: Rect, label: &str, hovered: bool) {
     let style = if hovered {
-        // 悬停提亮：无底色主题只加粗并下划线，避免破坏终端原生背景。
-        let p = theme::current();
-        let lit = ratatui::style::Style::default()
-            .fg(p.text_primary)
-            .add_modifier(ratatui::style::Modifier::BOLD);
-        if p.is_bandless() {
-            lit.add_modifier(ratatui::style::Modifier::UNDERLINED)
-        } else {
-            lit.bg(p.bg_hover)
-        }
+        ratatui::style::Style::default().fg(theme::current().text_primary)
     } else {
-        theme::style(theme::Role::Bold)
+        theme::style(theme::Role::Dim)
     };
     buffer.set_span(rect.x, rect.y, &Span::styled(label, style), rect.width);
 }
@@ -198,25 +189,41 @@ mod tests {
             false,
             None,
         );
-        let copy_glyph = (0..3)
-            .map(|dx| {
-                buffer
-                    .cell((painted.copy.x + dx, painted.copy.y))
-                    .unwrap()
-                    .symbol()
-            })
-            .collect::<String>();
-        assert_eq!(copy_glyph, crate::tui::glyphs::choose("[⧉]", "[c]"));
+        let glyph = |buffer: &Buffer, rect: Rect| {
+            (0..rect.width)
+                .map(|dx| buffer.cell((rect.x + dx, rect.y)).unwrap().symbol())
+                .collect::<String>()
+        };
+        assert_eq!(
+            glyph(&buffer, painted.copy),
+            crate::tui::glyphs::copy_icon()
+        );
+        let copy = buffer
+            .cell((painted.copy.x + 1, painted.copy.y))
+            .expect("copy");
+        assert_eq!(copy.fg, theme::style(theme::Role::Dim).fg.unwrap());
         let enlarge_rect = painted.enlarge.unwrap();
-        let enlarge_glyph = (0..3)
-            .map(|dx| {
-                buffer
-                    .cell((enlarge_rect.x + dx, enlarge_rect.y))
-                    .unwrap()
-                    .symbol()
-            })
-            .collect::<String>();
-        assert_eq!(enlarge_glyph, crate::tui::glyphs::choose("[↗]", "[+]"));
+        assert_eq!(
+            glyph(&buffer, enlarge_rect),
+            crate::tui::glyphs::enlarge_icon()
+        );
+        let mut hovered = Buffer::empty(Rect::new(0, 0, 50, 8));
+        paint(
+            &mut hovered,
+            HorizontalLayout::new(area, 2).selection_area(),
+            true,
+            false,
+            false,
+            Some((painted.copy.x + 1, painted.copy.y)),
+        );
+        let hot = hovered
+            .cell((painted.copy.x + 1, painted.copy.y))
+            .expect("hovered copy");
+        assert_eq!(hot.fg, theme::current().text_primary);
+        assert_eq!(
+            glyph(&hovered, painted.copy),
+            crate::tui::glyphs::copy_icon()
+        );
         let mut cropped = Buffer::empty(Rect::new(0, 0, 30, 6));
         paint(
             &mut cropped,

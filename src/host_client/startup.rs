@@ -90,6 +90,23 @@ impl HostClient {
     ) -> Result<Self, crate::i18n::PresentedText> {
         Self::start_or_attach(project, trust, false, locale)
     }
+
+    #[doc(hidden)]
+    pub fn spawn_or_attach_cargo_dev(
+        project: &Project,
+        trust: bool,
+        locale: crate::i18n::LocaleContext,
+    ) -> Result<Self, crate::i18n::PresentedText> {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        Self::start_with_backend_locale(
+            project,
+            trust,
+            false,
+            &executable,
+            super::BuildMatchPolicy::CargoDevelopment,
+            locale,
+        )
+    }
     fn start_or_attach(
         project: &Project,
         trust: bool,
@@ -140,6 +157,7 @@ impl HostClient {
         let mut child = None;
         let mut attempted = false;
         let mut takeover_from = None;
+        let mut dev_restart_requested = false;
         loop {
             let host_missing = match Self::discover_startup_with(&root, policy.clone()) {
                 Ok(super::discovery::StartupDiscovery::Compatible(client)) => {
@@ -158,13 +176,23 @@ impl HostClient {
                     return Ok(client);
                 }
                 Ok(super::discovery::StartupDiscovery::Upgradeable { host_version }) => {
-                    if takeover_from.is_none() {
+                    if takeover_from.is_none() && !dev_restart_requested {
                         request_upgrade_takeover(&root, &host_version, locale)?;
                         takeover_from = Some(host_version);
                     }
                     false
                 }
                 Ok(super::discovery::StartupDiscovery::Missing) => true,
+                Err(error)
+                    if !attempted
+                        && takeover_from.is_none()
+                        && cargo_build_conflict(&policy, &error) =>
+                {
+                    if !dev_restart_requested {
+                        dev_restart_requested = request_cargo_dev_restart(&root, error, locale)?;
+                    }
+                    false
+                }
                 Err(error) => {
                     reap_host_child(child.take());
                     return Err(error);
@@ -180,24 +208,74 @@ impl HostClient {
                     attempted = true;
                 }
             }
-            if let Some(status) = child_exit_status(&mut child)?
-                && !status.success()
-            {
-                let lease = crate::session::root_lease::try_acquire(&root)
-                    .map_err(|error| format!("cannot inspect host lease: {error}"))?;
-                if let Some(lease) = lease {
-                    let port = ensure_background_port_available();
-                    drop(lease);
-                    port?;
-                }
-            }
+            check_failed_host_child(&root, &mut child)?;
             if Instant::now() >= deadline {
                 reap_host_child(child);
+                if dev_restart_requested {
+                    return Err(crate::i18n::UiMessage::new("host.dev_restart_timeout").into());
+                }
                 return Err(startup_timeout(takeover_from.as_deref(), attempted));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+pub(super) fn cargo_build_conflict(
+    policy: &super::BuildMatchPolicy,
+    error: &crate::i18n::PresentedText,
+) -> bool {
+    matches!(policy, super::BuildMatchPolicy::CargoDevelopment)
+        && matches!(
+            error.message().key.as_str(),
+            "host.same_version_different_build" | "host.newer_host"
+        )
+}
+
+pub(super) fn request_cargo_dev_restart(
+    root: &Path,
+    original: crate::i18n::PresentedText,
+    locale: crate::i18n::LocaleContext,
+) -> Result<bool, crate::i18n::PresentedText> {
+    use super::discovery::DiscoveryFailure;
+    let client = match HostClient::discover_checked(root, super::BuildMatchPolicy::Ignore) {
+        Ok(client) => client,
+        Err(DiscoveryFailure::Unavailable(_)) => return Ok(false),
+        Err(error) => return Err(error.presented()),
+    };
+    let description = client.description()?;
+    if description["instance_id"] != client.instance_id() {
+        return Ok(false);
+    }
+    let mismatch = match super::build_identity::verify_advertised(&description) {
+        Ok(()) | Err(DiscoveryFailure::Upgradeable { .. }) => return Ok(false),
+        Err(error) => error.presented(),
+    };
+    let can_replace = match mismatch.message().key.as_str() {
+        "host.same_version_different_build" => true,
+        "host.newer_host" => description["build_kind"] == "development",
+        _ => false,
+    };
+    if !can_replace {
+        return Err(original);
+    }
+    let reply = client
+        .call_with_receipt(
+            "host.restart_idle",
+            &serde_json::json!({"expected_instance_id": client.instance_id()}),
+        )
+        .map_err(|error| {
+            if error.code.as_deref() == Some("busy") {
+                crate::i18n::UiMessage::new("host.dev_restart_busy").into()
+            } else {
+                crate::i18n::PresentedText::from(error.presentation_or_fallback())
+            }
+        })?;
+    if reply["stopping"] != true {
+        return Err(crate::i18n::UiMessage::new("host.takeover_unacknowledged").into());
+    }
+    eprintln!("clat: {}", locale.text("host.dev_restarting"));
+    Ok(true)
 }
 
 fn upgrade_idle_compatible(
@@ -268,6 +346,19 @@ pub(super) fn try_upgrade_takeover(client: &HostClient) -> Result<bool, super::H
         Err(error) if error.code.as_deref() == Some("busy") => Ok(false),
         Err(error) => Err(error),
     }
+}
+
+fn check_failed_host_child(
+    root: &Path,
+    child: &mut Option<std::process::Child>,
+) -> Result<(), crate::i18n::PresentedText> {
+    if child_exit_status(child)?.is_some_and(|status| !status.success())
+        && let Some(_lease) = crate::session::root_lease::try_acquire(root)
+            .map_err(|error| format!("cannot inspect host lease: {error}"))?
+    {
+        ensure_background_port_available()?;
+    }
+    Ok(())
 }
 
 fn child_exit_status(

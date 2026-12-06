@@ -49,6 +49,24 @@ pub fn open_web_url(raw: &str) -> bool {
         && handoff(url.as_str())
 }
 
+/// Open a transcript link. Web addresses use the browser; `file://` opens the
+/// file itself with the system handler.
+pub fn open_link(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if url.scheme() == "file" {
+        let Ok(path) = url.to_file_path() else {
+            return false;
+        };
+        return path.is_file()
+            && path
+                .to_str()
+                .is_some_and(|path| !path.chars().any(char::is_control) && handoff(path));
+    }
+    open_web_url(raw)
+}
+
 fn handoff(url: &str) -> bool {
     if !graphical_session() {
         return false;

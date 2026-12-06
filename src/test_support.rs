@@ -1084,6 +1084,9 @@ pub fn storage_tree_mentions(root: &std::path::Path, needle: &str) -> bool {
     mentions(root, needle.as_bytes())
 }
 
+mod tui_history;
+pub use tui_history::seed_tui_history;
+
 pub fn load_replay(storage_root: &std::path::Path) -> Vec<crate::session::replay::ReplayEvent> {
     let backend = crate::session::persistence::JsonlBackend::new(
         storage_root.join("sessions"),
