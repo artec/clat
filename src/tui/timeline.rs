@@ -227,7 +227,8 @@ impl App {
             self.cancel_active_turn();
             return true;
         }
-        let target = if self.layout.sticky.contains(point.into()) {
+        let clicked_sticky = self.layout.sticky.contains(point.into());
+        let target = if clicked_sticky {
             Some(self.layout.sticky_row)
         } else {
             let marker = self
@@ -243,6 +244,10 @@ impl App {
         if let Some(row) = target {
             self.place_conversation_start(row);
             self.selection = None;
+            self.layout.pressed_content = None;
+            if clicked_sticky {
+                self.maybe_load_older_conversation();
+            }
             return true;
         }
         false

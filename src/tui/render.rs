@@ -158,8 +158,7 @@ impl App {
         self.conversation_area.height as usize
     }
 
-    /// Trigger a single older-page load once the reading position is within
-    /// roughly one viewport of the loaded window's top.
+    /// 距已加载窗口顶部 4 屏（至少 120 行）时即提前预取更早历史，减少滚到顶撞墙停顿。
     pub(super) fn maybe_load_older_conversation(&mut self) {
         if !self.conversation_has_more || self.conversation_history_loading {
             return;
@@ -168,7 +167,8 @@ impl App {
         let total = self.conversation_rows;
         let max_start = total.saturating_sub(visible);
         let start = max_start.saturating_sub(self.conversation_scroll_from_bottom.min(max_start));
-        if start > visible {
+        let prefetch = visible.saturating_mul(4).max(120);
+        if start > prefetch {
             return;
         }
 
@@ -195,7 +195,7 @@ impl App {
             })
             .and_then(|application| {
                 application
-                    .session_history(Some(before_seq), CONVERSATION_HISTORY_PAGE_MESSAGES)
+                    .session_history(Some(before_seq), CONVERSATION_HISTORY_PAGE_MESSAGES * 2)
                     .map_err(|error| error.to_string())
             });
         match page {
@@ -239,6 +239,7 @@ impl App {
         self.conversation.prepend_replay(events);
         self.conversation.set_rounds_context(has_more);
         self.conversation.ensure_rendered(width);
+        let mut preserved = false;
         for anchor in [
             viewport_anchor,
             selection_anchors.and_then(|v| v.0),
@@ -247,9 +248,11 @@ impl App {
         .into_iter()
         .flatten()
         {
-            self.conversation.preserve_round_for_identity(anchor.0);
+            preserved |= self.conversation.preserve_round_for_identity(anchor.0);
         }
-        self.conversation.ensure_rendered(width);
+        if preserved {
+            self.conversation.ensure_rendered(width);
+        }
         let after = self.conversation.total_lines(self.card_visibility);
         let inserted = after.saturating_sub(before);
         let start = viewport_anchor
@@ -284,6 +287,7 @@ impl App {
         self.conversation_has_more = has_more;
         self.conversation_history_loading = false;
         self.conversation_history_windowed = true;
+        self.sync_workbench_rounds();
     }
 
     pub(super) fn toggle_compaction_at_viewport(&mut self) -> bool {

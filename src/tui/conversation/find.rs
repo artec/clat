@@ -18,6 +18,9 @@ impl ConversationModel {
     ) -> Vec<BodyMatch> {
         self.ensure_rendered(width);
         let query = query.to_lowercase();
+        if !query.is_empty() {
+            self.render_matching_hidden_items(&query, width);
+        }
         let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
         let mut matches = Vec::new();
         let mut row = 0;
@@ -77,6 +80,29 @@ impl ConversationModel {
             row += rows.as_slice().len() + usize::from(!rows.as_slice().is_empty());
         }
         matches
+    }
+
+    /// 仅对确实包含搜索词的折叠隐藏项按需补渲染，保持常规滚动与历史加载零开销。
+    fn render_matching_hidden_items(&mut self, query: &str, width: usize) {
+        let hits: Vec<usize> =
+            self.items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (item, cache))| {
+                    if !cache.round_hidden {
+                        return None;
+                    }
+                    let text = match item {
+                        ConversationItem::User { text }
+                        | ConversationItem::Assistant { text, .. } => text,
+                        _ => return None,
+                    };
+                    text.to_lowercase().contains(query).then_some(index)
+                })
+                .collect();
+        for index in hits {
+            self.refresh_hidden_item_for_find(index, width);
+        }
     }
 }
 

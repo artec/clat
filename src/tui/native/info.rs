@@ -17,7 +17,7 @@ impl App {
         thread::spawn(move || {
             let result = client.call(
                 "session.history",
-                &serde_json::json!({"before_seq": before, "max_messages": 50, "expected_selection_generation": selection}),
+                &serde_json::json!({"before_seq": before, "max_messages": 100, "expected_selection_generation": selection}),
             );
             let _ = ui.send(UiEvent::Native(NativeEvent::History(
                 epoch, selection, result,

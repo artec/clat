@@ -518,7 +518,8 @@ after settlement it keeps the first line as the summary. Press `Ctrl+R` to
 expand or collapse the complete reasoning text.
 
 The right side inspector opens at 120 columns or wider, with a default width of
-46 columns and four single-row companion tabs: **Turns**, **Plan**, **Git**,
+47 columns. Dragging keeps it at least 42 columns wide and still leaves the
+conversation 72 columns. It has four single-row companion tabs: **Turns**, **Plan**, **Git**,
 and **Quota** (DSH mode exposes only **Turns**). It uses a borderless surface
 with a single left edge line, aligns its header and three-action footer
 (`Select`, `Open`, `Back`) with the main pane, and shifts secondary shortcuts
@@ -529,11 +530,19 @@ a lit composer border vs. lit left divider, bold accented active tab underline,
 and highlighted selection rail. The conversation scrollbar and timeline stay at
 the right edge of the left pane; hovering or dragging the resize handle thickens
 the divider line and switches OSC 22 terminals to a horizontal resize pointer
-(drag to resize, double-click to reset). Pressing **Enter** on a Git file diff
-or Plan entry in the docked inspector opens the full-screen viewer with syntax
-highlighting and returns to the list on **Esc**. Below 120 columns (or when
-**Wide-screen side pane** is off in `/settings`), the four companion tabs open
-as a centered dialog while preserving tab and selection.
+(drag to resize, double-click to reset). **Turns** stays synced as older
+conversation pages load on scrollback, while clicking the sticky question bar
+scrolls to the start of that prompt without expanding folded work items. **Git**
+opens directly on the current project repository's active branch changes with
+the branch name in the header (`b` switches branches, `h` opens history, `r`
+refreshes, `R` switches sub-repositories, `w` opens worktrees). **Quota**
+mirrors the desktop rail allowance popover with model route, shortest-first
+remaining progress bars, reset countdowns in local time, and `r` to refresh.
+Pressing **Enter** on a Git file diff or Plan entry in the docked inspector
+opens the full-screen viewer with syntax highlighting and returns to the list on
+**Esc**. Below 120 columns (or when **Wide-screen side pane** is off in
+`/settings`), the four companion tabs open as a centered dialog while preserving
+tab and selection.
 
 Standalone tools — **Next-turn queue**, **Operations**, **Rewind**, and
 **Subagents** — open as dedicated centered modals from the Command Palette

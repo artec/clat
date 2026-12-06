@@ -67,8 +67,20 @@ fn picker_query(input: &str) -> Option<&str> {
 
 impl CommandPicker {
     pub(super) fn new(request: u64) -> Self {
+        let mut choices = local_choices();
+        // 远端目录尚未到达或 Host 已掉线时，保留本地脱离命令 /quit（别名 exit），
+        // 避免离线输入 /exit 无法补全或被弹窗吞掉；远端目录加载成功后 load() 会清空重填。
+        choices.push(Choice {
+            text: "/quit ".into(),
+            label: "/quit".into(),
+            description: UiMessage::new("command.quit.description").into(),
+            hint: "/quit".into(),
+            aliases: "exit".into(),
+            unavailable: false,
+            skill: false,
+        });
         Self {
-            choices: local_choices(),
+            choices,
             query: String::new(),
             selected: 0,
             request,
@@ -264,8 +276,10 @@ impl CommandPicker {
     }
 
     fn enter_executes(&self, input: &str) -> bool {
-        input.trim().strip_prefix('/').is_some_and(skill_command)
+        let trimmed = input.trim();
+        trimmed.strip_prefix('/').is_some_and(skill_command)
             || self.selected_command_matches(input)
+            || (self.filtered().is_empty() && trimmed.starts_with('/') && trimmed.len() > 1)
     }
 }
 
@@ -793,5 +807,39 @@ mod tests {
         picker.load(&json!({"commands":[{"name":"context", "description":"model tokens"}, {"name":"model"}]}));
         picker.query = "model".into();
         assert_eq!(picker.selected_text().as_deref(), Some("/model "));
+    }
+
+    #[test]
+    fn offline_command_picker_executes_exit_quit_and_reconnect_on_first_enter() {
+        let mut picker = CommandPicker::new(1);
+        picker.status = UiMessage::new("tui.host_offline").into();
+
+        // Host 离线未加载远端目录时，/exit 与 /quit 作为本地脱离命令仍可直接匹配并回车执行。
+        for (query, input) in [("exit", "/exit"), ("quit", "/quit")] {
+            picker.query = query.into();
+            picker.selected = 0;
+            assert!(
+                picker.selected_command_matches(input),
+                "{input} should match offline local quit choice"
+            );
+            assert!(
+                picker.enter_executes(input),
+                "{input} must execute on first Enter while offline"
+            );
+        }
+
+        // 无候选匹配且输入了完整命令名（如弹窗提示的 /reconnect）时，Enter 不得被吞掉。
+        picker.query = "reconnect".into();
+        picker.selected = 0;
+        assert!(picker.filtered().is_empty());
+        assert!(picker.enter_executes("/reconnect"));
+
+        // 孤零零的 "/" 或明确被服务端标记为 unavailable 的命令，仍禁止误提交。
+        picker.query = "no-such-cmd".into();
+        assert!(!picker.enter_executes("/"));
+        picker.load(&json!({"commands":[{"name":"quit", "unavailable_reason":"busy"}]}));
+        picker.query = "quit".into();
+        picker.selected = 0;
+        assert!(!picker.enter_executes("/quit"));
     }
 }

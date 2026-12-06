@@ -433,7 +433,8 @@ impl ConversationModel {
     }
 
     pub(crate) fn preserve_round_for_identity(&mut self, identity: u64) -> bool {
-        self.expand_round_identity(identity, true)
+        // 只保留真正被折叠藏起的中间过程项，绝不因最终回答隐藏思考过程就把整轮收缩内容炸开。
+        self.expand_round_identity(identity, false)
     }
 
     fn expand_round_identity(&mut self, identity: u64, include_reasoning: bool) -> bool {

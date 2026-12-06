@@ -10,6 +10,7 @@ pub(super) struct GitState {
     loading: bool,
     failed: bool,
     repository: String,
+    branch: String,
     project_name: String,
     rows: Vec<GitRow>,
     files: Vec<Value>,
@@ -22,9 +23,10 @@ pub(super) struct GitState {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum GitPage {
     #[default]
+    Files,
     Repositories,
     Categories,
-    Files,
+    Branches,
     History,
     Detail,
 }
@@ -33,14 +35,30 @@ struct GitRow {
     label: String,
     id: String,
     staged: bool,
+    current: bool,
 }
 
 impl GitState {
+    fn has_header_row(&self) -> bool {
+        !self.loading
+            && !self.failed
+            && matches!(
+                self.page,
+                GitPage::Files | GitPage::Branches | GitPage::History | GitPage::Repositories
+            )
+    }
+
     pub(super) fn click_row(&mut self, visible: usize, clicked: usize) {
+        let header = usize::from(self.has_header_row());
+        let Some(row_idx) = clicked.checked_sub(header) else {
+            return;
+        };
+        let list_visible = visible.saturating_sub(header);
         if !self.detail()
             && !self.loading
             && !self.failed
-            && let Some(index) = super::clicked_row(self.selection, self.len(), visible, clicked)
+            && let Some(index) =
+                super::clicked_row(self.selection, self.len(), list_visible, row_idx)
         {
             self.selection = index;
         }
@@ -52,31 +70,45 @@ impl GitState {
         if self.page == GitPage::Detail {
             return hints(&[BACK, PAGE]);
         }
-        let escape = if self.page == GitPage::Repositories {
+        let escape = if self.page == GitPage::Files {
             CLOSE
         } else {
             BACK
         };
-        if self.loading || self.failed || self.len() == 0 {
-            hints(&[escape])
+        if self.loading || self.failed {
+            hints(&[("r", "tui.shortcuts_retry"), escape])
         } else {
-            hints(&[OPEN, SELECT, ("w", "worktree.title"), escape])
+            hints(&[
+                OPEN,
+                SELECT,
+                ("b", "tui.git_branches"),
+                ("h", "tui.git_history"),
+                ("w", "worktree.title"),
+                escape,
+            ])
         }
     }
 }
 
 impl App {
+    /// 打开“变更”页默认直接加载当前项目主仓库（`project`）的当前分支变更文件，
+    /// 无需每次先选仓库/分类；按 `b` 切分支、`h` 切历史、`R` 切子仓库。
     pub(super) fn open_workbench_git(&mut self) {
         let view = self.workbench.as_mut().expect("workbench");
         view.view = View::Git;
-        view.git = GitState::default();
-        view.git.project_name = self
-            .project
-            .root()
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        self.git_query(GitReadQuery::Repositories, json!({}));
+        view.git = GitState {
+            page: GitPage::Files,
+            repository: "project".into(),
+            branch: self.layout.branch.clone().unwrap_or_default(),
+            project_name: self
+                .project
+                .root()
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            ..GitState::default()
+        };
+        self.git_query(GitReadQuery::Snapshot, json!({"repositoryId": "project"}));
     }
 
     fn git_query(&mut self, query: GitReadQuery, params: Value) {
@@ -145,19 +177,65 @@ impl App {
             return;
         }
         state.loading = false;
-        let opened_diff = match result {
+        let (opened_diff, synced_branch, switch_err) = match result {
             Ok(value) => {
+                let err = value["switchError"].as_str().map(str::to_owned);
                 state.apply_reply(value, self.locale.text("tui.git_diff_unavailable"));
-                state.page == GitPage::Detail && state.detail_back == GitPage::Files
+                let diff = state.page == GitPage::Detail && state.detail_back == GitPage::Files;
+                let branch = (state.repository == "project" && !state.branch.is_empty())
+                    .then(|| state.branch.clone());
+                (diff, branch, err)
             }
             Err(_) => {
                 state.failed = true;
-                false
+                (false, None, None)
             }
         };
+        if let Some(branch) = synced_branch {
+            self.layout.branch = Some(branch);
+        }
+        if let Some(err) = switch_err {
+            self.flash_message(UiMessage::new("tui.git_branch_switch_failed").arg("error", err));
+        }
         if opened_diff && self.workbench_docked() {
             self.open_git_diff_in_viewer();
         }
+    }
+
+    /// 异步执行 `branch.switch` 并等待完成，随后直接拉取新快照回传至变更列表。
+    fn git_switch_branch(&mut self, branch: String) {
+        let request = uuid::Uuid::new_v4().to_string();
+        let identity = self.native_selection_identity();
+        let session = self.session_id.clone();
+        let project = self.project.root().to_path_buf();
+        let sender = self.event_sender.clone();
+        let native = self.native_plugin_context();
+        let dev = self
+            .application
+            .as_ref()
+            .and_then(|app| app.development().ok());
+        let state = &mut self.workbench.as_mut().expect("workbench").git;
+        let repository = state.repository.clone();
+        state.request.clone_from(&request);
+        state.page = GitPage::Files;
+        state.selection = 0;
+        state.loading = true;
+        state.failed = false;
+        let Some(sender) = sender else {
+            state.loading = false;
+            state.failed = true;
+            return;
+        };
+        thread::spawn(move || {
+            let result = run_branch_switch(native, dev, &repository, &branch);
+            let _ = sender.send(UiEvent::GitRead {
+                request,
+                identity,
+                session,
+                project,
+                result,
+            });
+        });
     }
 
     /// 停靠窄栏看文件 Diff 时直接转入全屏彩色查看器，关闭后回到原文件列表。
@@ -187,49 +265,119 @@ impl App {
             self.open_worktree_panel();
             return;
         }
-        let state = &mut self.workbench.as_mut().expect("workbench").git;
         if key.code == KeyCode::Esc {
-            state.request.clear();
-            state.loading = false;
-            state.failed = false;
-            match state.page {
-                GitPage::Repositories => self.dismiss_workbench(),
-                GitPage::Categories => {
-                    state.page = GitPage::Repositories;
-                    state.selection = 0;
-                    self.git_query(GitReadQuery::Repositories, json!({}));
-                }
-                GitPage::Files | GitPage::History => {
-                    state.page = GitPage::Categories;
-                    state.selection = 0;
-                }
-                GitPage::Detail => {
-                    state.page = state.detail_back;
-                    state.offset.set(0);
-                }
-            }
+            self.git_escape();
             return;
         }
+        let state = &mut self.workbench.as_mut().expect("workbench").git;
         if state.page == GitPage::Detail {
             match key.code {
-                KeyCode::Up => state.offset.set(state.offset.get().saturating_sub(1)),
-                KeyCode::Down => state.offset.set(state.offset.get().saturating_add(1)),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    state.offset.set(state.offset.get().saturating_sub(1))
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    state.offset.set(state.offset.get().saturating_add(1))
+                }
                 KeyCode::PageUp => state.offset.set(state.offset.get().saturating_sub(10)),
                 KeyCode::PageDown => state.offset.set(state.offset.get().saturating_add(10)),
                 _ => {}
             }
             return;
         }
+        if self.git_shortcut_key(key.code) {
+            return;
+        }
+        let state = &mut self.workbench.as_mut().expect("workbench").git;
         if state.loading || state.failed {
             return;
         }
         match key.code {
-            KeyCode::Up => state.selection = state.selection.saturating_sub(1),
-            KeyCode::Down => {
+            KeyCode::Up | KeyCode::Char('k') => state.selection = state.selection.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => {
                 state.selection = (state.selection + 1).min(state.len().saturating_sub(1))
             }
             KeyCode::Enter => self.git_select(),
             _ => {}
+        }
+    }
+
+    fn git_escape(&mut self) {
+        let state = &mut self.workbench.as_mut().expect("workbench").git;
+        state.request.clear();
+        state.loading = false;
+        state.failed = false;
+        match state.page {
+            GitPage::Files => self.dismiss_workbench(),
+            GitPage::Categories | GitPage::Branches | GitPage::History | GitPage::Repositories => {
+                let repo = state.repository.clone();
+                state.page = GitPage::Files;
+                state.selection = 0;
+                self.git_query(GitReadQuery::Snapshot, json!({"repositoryId": repo}));
+            }
+            GitPage::Detail => {
+                state.page = state.detail_back;
+                state.offset.set(0);
+            }
+        }
+    }
+
+    fn git_shortcut_key(&mut self, code: KeyCode) -> bool {
+        let state = &mut self.workbench.as_mut().expect("workbench").git;
+        let repo = state.repository.clone();
+        match code {
+            KeyCode::Char('b') => {
+                state.page = GitPage::Branches;
+                state.selection = 0;
+                self.git_query(GitReadQuery::Branches, json!({"repositoryId": repo}));
+                true
+            }
+            KeyCode::Char('h') => {
+                if state.page == GitPage::History {
+                    state.page = GitPage::Files;
+                    state.selection = 0;
+                    self.git_query(GitReadQuery::Snapshot, json!({"repositoryId": repo}));
+                } else {
+                    state.page = GitPage::History;
+                    state.selection = 0;
+                    self.git_query(
+                        GitReadQuery::History,
+                        json!({"repositoryId": repo, "scope": "current"}),
+                    );
+                }
+                true
+            }
+            KeyCode::Char('R') => {
+                state.page = GitPage::Repositories;
+                state.selection = 0;
+                self.git_query(GitReadQuery::Repositories, json!({}));
+                true
+            }
+            KeyCode::Char('r') => {
+                self.refresh_git_page();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn refresh_git_page(&mut self) {
+        let (page, repo) = {
+            let state = &self.workbench.as_ref().expect("workbench").git;
+            (state.page, state.repository.clone())
+        };
+        match page {
+            GitPage::Files | GitPage::Categories => {
+                self.git_query(GitReadQuery::Snapshot, json!({"repositoryId": repo}))
+            }
+            GitPage::Branches => {
+                self.git_query(GitReadQuery::Branches, json!({"repositoryId": repo}))
+            }
+            GitPage::History => self.git_query(
+                GitReadQuery::History,
+                json!({"repositoryId": repo, "scope": "current"}),
+            ),
+            GitPage::Repositories => self.git_query(GitReadQuery::Repositories, json!({})),
+            GitPage::Detail => {}
         }
     }
 
@@ -243,9 +391,9 @@ impl App {
                     return;
                 };
                 state.repository.clone_from(&row.id);
-                state.page = GitPage::Categories;
+                state.page = GitPage::Files;
                 state.selection = 0;
-                let params = json!({"repositoryId":state.repository});
+                let params = json!({"repositoryId": state.repository});
                 self.git_query(GitReadQuery::Snapshot, params);
             }
             GitPage::Categories if state.selection < 2 => {
@@ -257,15 +405,29 @@ impl App {
             GitPage::Categories => {
                 state.page = GitPage::History;
                 state.selection = 0;
-                let params = json!({"repositoryId":state.repository, "scope":"current"});
+                let params = json!({"repositoryId": state.repository, "scope": "current"});
                 self.git_query(GitReadQuery::History, params);
+            }
+            GitPage::Branches => {
+                let Some(row) = state.rows.get(state.selection) else {
+                    return;
+                };
+                if row.current {
+                    let repo = state.repository.clone();
+                    state.page = GitPage::Files;
+                    state.selection = 0;
+                    self.git_query(GitReadQuery::Snapshot, json!({"repositoryId": repo}));
+                } else {
+                    let branch = row.id.clone();
+                    self.git_switch_branch(branch);
+                }
             }
             GitPage::Files => {
                 let Some(row) = state.rows.get(state.selection) else {
                     return;
                 };
                 let params =
-                    json!({"repositoryId":state.repository,"path":row.id,"staged":row.staged});
+                    json!({"repositoryId": state.repository, "path": row.id, "staged": row.staged});
                 state.page = GitPage::Detail;
                 state.detail_back = GitPage::Files;
                 state.offset.set(0);
@@ -314,6 +476,11 @@ impl App {
             let start = workbench_page_start(&state.offset, lines.len(), visible.max(1));
             return lines.into_iter().skip(start).take(visible).collect();
         }
+        let mut out = Vec::new();
+        if state.has_header_row() {
+            out.push(git_header_line(state, width, self.locale));
+        }
+        let list_visible = visible.saturating_sub(out.len()).max(1);
         let labels: Vec<String> = if state.page == GitPage::Categories {
             ["tui.git_staged", "tui.git_unstaged", "tui.git_history"]
                 .iter()
@@ -323,37 +490,113 @@ impl App {
             state.rows.iter().map(|row| row.label.clone()).collect()
         };
         if labels.is_empty() {
-            return vec![Line::from(self.locale.text("tui.workbench_empty"))];
+            let empty_key = if state.page == GitPage::Files {
+                "tui.git_clean"
+            } else {
+                "tui.workbench_empty"
+            };
+            out.push(Line::styled(
+                format!(" {}", self.locale.text(empty_key)),
+                theme::style(theme::Role::Dim),
+            ));
+            return out;
         }
-        let start = state.selection.saturating_add(1).saturating_sub(visible);
-        labels
-            .into_iter()
-            .enumerate()
-            .skip(start)
-            .take(visible)
-            .map(|(i, label)| {
-                popup::selectable_line(
-                    git_row_spans(&label, state.page, width.saturating_sub(1)),
-                    i == state.selection,
-                )
-            })
-            .collect()
+        let start = state
+            .selection
+            .saturating_add(1)
+            .saturating_sub(list_visible);
+        out.extend(
+            labels
+                .into_iter()
+                .enumerate()
+                .skip(start)
+                .take(list_visible)
+                .map(|(i, label)| {
+                    let row = state.rows.get(i);
+                    popup::selectable_line(
+                        git_row_spans(
+                            &label,
+                            state.page,
+                            row.is_some_and(|r| r.staged),
+                            row.is_some_and(|r| r.current),
+                            width.saturating_sub(1),
+                        ),
+                        i == state.selection,
+                    )
+                }),
+        );
+        out
     }
 }
 
-fn git_row_spans(label: &str, page: GitPage, width: usize) -> Vec<Span<'static>> {
+fn git_header_line(state: &GitState, width: usize, locale: LocaleContext) -> Line<'static> {
+    let p = theme::current();
+    let branch = if state.branch.is_empty() {
+        state.project_name.as_str()
+    } else {
+        state.branch.as_str()
+    };
+    let tail = match state.page {
+        GitPage::Files => format!(" · {}", state.rows.len()),
+        GitPage::Branches => format!(" · {}", locale.text("tui.git_branches")),
+        GitPage::History => format!(" · {}", locale.text("tui.git_history")),
+        GitPage::Repositories => format!(" · {}", locale.text("tui.git_repositories")),
+        _ => String::new(),
+    };
+    let text = truncate_display_width(
+        &format!(" {} {branch}{tail}", glyphs::choose("⎇", "*")),
+        width,
+    );
+    Line::from(Span::styled(text, Style::default().fg(p.text_secondary)))
+}
+
+fn git_row_spans(
+    label: &str,
+    page: GitPage,
+    staged: bool,
+    current: bool,
+    width: usize,
+) -> Vec<Span<'static>> {
     let palette = theme::current();
+    if page == GitPage::Branches {
+        let dot = if current {
+            Span::styled(
+                format!(" {} ", glyphs::choose("●", "*")),
+                Style::default().fg(palette.accent_success),
+            )
+        } else {
+            Span::styled("   ", palette.dim())
+        };
+        let room = width.saturating_sub(3);
+        let style = if current {
+            Style::default()
+                .fg(palette.text_primary)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            palette.muted()
+        };
+        return vec![
+            dot,
+            Span::styled(truncate_display_width(label, room), style),
+        ];
+    }
     if let Some((prefix, value)) = label.split_once(" · ") {
         let styles = match page {
             GitPage::Files => Some((
-                theme::style(theme::Role::Warning),
+                if staged {
+                    theme::style(theme::Role::Success)
+                } else if prefix == "?" {
+                    palette.dim()
+                } else {
+                    theme::style(theme::Role::Warning)
+                },
                 Style::default().fg(palette.path),
             )),
             GitPage::History => Some((palette.dim(), Style::default())),
             _ => None,
         };
         if let Some((prefix_style, value_style)) = styles {
-            let lead = format!(" {prefix} · ");
+            let lead = format!(" {prefix} ");
             let room = width.saturating_sub(lead.width());
             let shown = if page == GitPage::Files {
                 truncate_path_tail(value, room)
@@ -417,46 +660,23 @@ impl GitState {
     }
     fn apply_reply(&mut self, value: Value, unavailable: &str) {
         match self.page {
-            GitPage::Repositories => {
-                self.rows = value["repositories"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|v| v["available"] == true)
-                    .filter_map(|v| {
-                        Some(GitRow {
-                            id: v["id"].as_str()?.into(),
-                            label: v["path"]
-                                .as_str()
-                                .filter(|path| !path.is_empty())
-                                .unwrap_or(&self.project_name)
-                                .into(),
-                            staged: false,
-                        })
-                    })
-                    .collect()
-            }
+            GitPage::Repositories => self.apply_repositories_reply(&value),
             GitPage::Categories => {
-                self.files = value["files"].as_array().cloned().unwrap_or_default()
+                if let Some(branch) = value["branch"].as_str() {
+                    self.branch = branch.to_owned();
+                }
+                self.files = value["files"].as_array().cloned().unwrap_or_default();
             }
-            GitPage::History => {
-                self.rows = value["commits"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| {
-                        Some(GitRow {
-                            id: v["id"].as_str()?.into(),
-                            label: format!(
-                                "{} · {}",
-                                v["date"].as_str().unwrap_or(""),
-                                v["subject"].as_str().unwrap_or("")
-                            ),
-                            staged: false,
-                        })
-                    })
-                    .collect()
+            GitPage::Files => {
+                if let Some(branch) = value["branch"].as_str() {
+                    self.branch = branch.to_owned();
+                }
+                self.files = value["files"].as_array().cloned().unwrap_or_default();
+                self.rows = all_change_rows(&self.files);
+                self.selection = self.selection.min(self.rows.len().saturating_sub(1));
             }
+            GitPage::Branches => self.apply_branches_reply(&value),
+            GitPage::History => self.apply_history_reply(&value),
             GitPage::Detail => {
                 self.detail = if value["binary"] == true || !value["unsupported"].is_null() {
                     unavailable.into()
@@ -472,9 +692,145 @@ impl GitState {
                     )
                 };
             }
-            GitPage::Files => {}
         }
     }
+
+    fn apply_repositories_reply(&mut self, value: &Value) {
+        self.rows = value["repositories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["available"] == true)
+            .filter_map(|v| {
+                let id = v["id"].as_str()?;
+                let name = v["path"]
+                    .as_str()
+                    .filter(|path| !path.is_empty())
+                    .unwrap_or(&self.project_name);
+                let branch = v["branch"].as_str().unwrap_or("");
+                let label = if branch.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name} ({branch})")
+                };
+                Some(GitRow {
+                    id: id.into(),
+                    label,
+                    staged: false,
+                    current: id == self.repository,
+                })
+            })
+            .collect();
+    }
+
+    fn apply_branches_reply(&mut self, value: &Value) {
+        let mut rows: Vec<GitRow> = value["branches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                let name = v["name"].as_str()?;
+                Some(GitRow {
+                    id: name.into(),
+                    label: name.into(),
+                    staged: false,
+                    current: v["current"] == true,
+                })
+            })
+            .collect();
+        // 当前分支置顶，其余按主分支（main/master）优先排序。
+        rows.sort_by_key(|row| {
+            (
+                !row.current,
+                !matches!(row.id.as_str(), "main" | "master"),
+                row.id.clone(),
+            )
+        });
+        self.rows = rows;
+        self.selection = 0;
+    }
+
+    fn apply_history_reply(&mut self, value: &Value) {
+        self.rows = value["commits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                Some(GitRow {
+                    id: v["id"].as_str()?.into(),
+                    label: format!(
+                        "{} · {}",
+                        v["date"].as_str().unwrap_or(""),
+                        v["subject"].as_str().unwrap_or("")
+                    ),
+                    staged: false,
+                    current: false,
+                })
+            })
+            .collect();
+    }
+}
+
+/// 后台执行分支切换并拉回最新快照（Native RPC 与 Standalone 同构，有界轮询防悬挂）。
+fn run_branch_switch(
+    native: Option<(crate::host::HostClient, u64, u64)>,
+    dev: Option<std::sync::Arc<clat_core::client_ports::development::DevelopmentService>>,
+    repository: &str,
+    branch: &str,
+) -> Result<Value, String> {
+    let op_id = uuid::Uuid::new_v4().to_string();
+    let start_params = json!({
+        "repositoryId": repository,
+        "operationId": op_id,
+        "action": "branch.switch",
+        "branch": branch,
+    });
+    let call = |method: &str, params: Value| -> Result<Value, String> {
+        if let Some((client, _, _)) = &native {
+            client.call(method, &params)
+        } else if let Some(service) = &dev {
+            service.request(method, params, None)
+        } else {
+            Err("git_unavailable".into())
+        }
+    };
+    let mut view = call("git.start", start_params)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while matches!(view["phase"].as_str(), Some("pending" | "running"))
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        view = call(
+            "git.operation",
+            json!({"repositoryId": repository, "operationId": op_id}),
+        )?;
+    }
+    let switch_err = if view["phase"].as_str() != Some("completed") {
+        Some(
+            view["error"]
+                .as_str()
+                .or_else(|| view["phase"].as_str())
+                .unwrap_or("failed")
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    let mut snapshot = call("git.snapshot", json!({"repositoryId": repository}))?;
+    if let (Some(err), Some(map)) = (switch_err, snapshot.as_object_mut()) {
+        map.insert("switchError".into(), json!(err));
+    }
+    Ok(snapshot)
+}
+
+/// 同屏合并展示已暂存与未暂存变更（已暂存标 `S`，未暂存保留原状态字母），避免多级分类套娃。
+fn all_change_rows(files: &[Value]) -> Vec<GitRow> {
+    let mut out = files_for_side(files, true);
+    for row in &mut out {
+        row.label = format!("S · {}", row.id);
+    }
+    out.extend(files_for_side(files, false));
+    out
 }
 
 fn files_for_side(files: &[Value], staged: bool) -> Vec<GitRow> {
@@ -489,10 +845,16 @@ fn files_for_side(files: &[Value], staged: bool) -> Vec<GitRow> {
         })
         .filter_map(|file| {
             let path = file["path"].as_str()?;
+            let status = if file["untracked"] == true && !staged {
+                "?"
+            } else {
+                file["status"].as_str().unwrap_or("M")
+            };
             Some(GitRow {
-                label: format!("{} · {path}", file["status"].as_str().unwrap_or("")),
+                label: format!("{status} · {path}"),
                 id: path.into(),
                 staged,
+                current: false,
             })
         })
         .collect()
@@ -628,6 +990,7 @@ mod tests {
                     label: "M · src/tui/dock.rs".into(),
                     id: "src/tui/dock.rs".into(),
                     staged: false,
+                    current: false,
                 }],
                 selection: 0,
                 ..Default::default()
@@ -655,6 +1018,60 @@ mod tests {
             GitPage::Files
         );
         assert!(harness.app.workbench_docked());
+    }
+
+    #[test]
+    fn git_tab_opens_directly_on_project_files_and_supports_branch_list() {
+        let mut harness = Harness::trusted("git-direct-files-and-branches", 160, 28);
+        harness.draw_projection();
+        harness.app.select_workbench_tab(4);
+        let view = harness.app.workbench.as_ref().unwrap();
+        assert_eq!(view.git.page, GitPage::Files);
+        assert_eq!(view.git.repository, "project");
+        let req = view.git.request.clone();
+        let session = harness.app.session_id.clone();
+        let project = harness.app.project.root().to_path_buf();
+        harness.app.workbench_git_reply(
+            &req,
+            None,
+            session.clone(),
+            &project,
+            Ok(json!({
+                "branch": "main",
+                "files": [
+                    {"path": "src/a.rs", "status": "M", "staged": true, "unstaged": false},
+                    {"path": "src/b.rs", "status": "M", "staged": false, "unstaged": true}
+                ]
+            })),
+        );
+        let view = harness.app.workbench.as_ref().unwrap();
+        assert_eq!(view.git.branch, "main");
+        assert_eq!(view.git.rows.len(), 2);
+        assert_eq!(harness.app.layout.branch.as_deref(), Some("main"));
+
+        // 按 `b` 进入分支切换列表，当前分支置顶。
+        harness.key(KeyCode::Char('b'));
+        let req = harness.app.workbench.as_ref().unwrap().git.request.clone();
+        assert_eq!(
+            harness.app.workbench.as_ref().unwrap().git.page,
+            GitPage::Branches
+        );
+        harness.app.workbench_git_reply(
+            &req,
+            None,
+            session,
+            &project,
+            Ok(json!({
+                "branches": [
+                    {"name": "feature/x", "current": false},
+                    {"name": "main", "current": true}
+                ]
+            })),
+        );
+        let rows = &harness.app.workbench.as_ref().unwrap().git.rows;
+        assert_eq!(rows[0].id, "main");
+        assert!(rows[0].current);
+        assert_eq!(rows[1].id, "feature/x");
     }
 }
 

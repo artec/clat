@@ -1849,3 +1849,71 @@ fn selected_queue_reply_retains_session_ownership_and_retry_identity() {
     drop(app);
     crate::test_support::cleanup_tree(&storage);
 }
+
+#[test]
+fn native_offline_typing_exit_and_reconnect_executes_without_closing_picker() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    let send_key = |app: &mut App, code: KeyCode| {
+        app.handle_ui_event(UiEvent::Terminal(Event::Key(KeyEvent::new(
+            code,
+            KeyModifiers::NONE,
+        ))));
+    };
+    let type_text = |app: &mut App, text: &str| {
+        for ch in text.chars() {
+            send_key(app, KeyCode::Char(ch));
+        }
+    };
+
+    // 空闲掉线与运行中掉线两种场景，敲入 /exit 或 /quit 后首下 Enter 必须直接退出 TUI。
+    for running in [false, true] {
+        for command in ["/exit", "/quit"] {
+            let (mut app, storage) = shell();
+            app.running = running;
+            app.native.as_mut().unwrap().online = false;
+            type_text(&mut app, command);
+            assert!(
+                app.discovery.picker.is_some(),
+                "command picker should open while typing {command}"
+            );
+            assert!(!app.should_quit);
+            send_key(&mut app, KeyCode::Enter);
+            assert!(
+                app.should_quit,
+                "running={running}, {command} must quit on first Enter without pressing Esc"
+            );
+            assert!(
+                app.discovery.picker.is_none(),
+                "command picker must close when submitting {command}"
+            );
+            drop(app);
+            crate::test_support::cleanup_tree(&storage);
+        }
+    }
+
+    // 掉线状态下直接按弹窗提示敲入 /reconnect + Enter，也必须关闭建议窗并触发重连。
+    let (mut app, storage) = shell();
+    let (sender, _rx) = ui_event_channel();
+    app.event_sender = Some(sender);
+    app.running = true;
+    app.native.as_mut().unwrap().online = false;
+    let epoch_before = app.native.as_ref().unwrap().epoch;
+    type_text(&mut app, "/reconnect");
+    assert!(app.discovery.picker.is_some());
+    send_key(&mut app, KeyCode::Enter);
+    assert!(
+        app.discovery.picker.is_none(),
+        "/reconnect must close command picker and submit on first Enter"
+    );
+    assert!(
+        app.input.text().is_empty(),
+        "/reconnect must be consumed rather than kept as draft"
+    );
+    assert!(
+        app.native.as_ref().unwrap().epoch > epoch_before,
+        "/reconnect must trigger start_native reconnect even when running was true before disconnect"
+    );
+    drop(app);
+    crate::test_support::cleanup_tree(&storage);
+}

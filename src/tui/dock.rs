@@ -5,9 +5,9 @@ use super::*;
 
 pub(super) const DOCK_MIN_COLS: u16 = 120;
 const MAIN_MIN_COLS: u16 = 72;
-const DOCK_MIN_WIDTH: u16 = 36;
+const DOCK_MIN_WIDTH: u16 = 42;
 const DOCK_GAP: u16 = 1;
-const DOCK_DEFAULT_WIDTH: u16 = 46;
+const DOCK_DEFAULT_WIDTH: u16 = 47;
 const DOUBLE_CLICK: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -581,7 +581,7 @@ mod tests {
     fn resize_clamps_columns_and_double_click_resets_default() {
         let area = Rect::new(0, 0, 180, 26);
         assert_eq!(width_from_pointer(area, 0), 107);
-        assert_eq!(width_from_pointer(area, 200), 36);
+        assert_eq!(width_from_pointer(area, 200), 42);
         let now = Instant::now();
         let mut dock = DockState {
             width_cols: 49,

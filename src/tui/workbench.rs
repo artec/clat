@@ -1,5 +1,6 @@
 //! Keyboard-driven navigation for transcript and project tools.
 use super::*;
+mod allowance;
 mod git;
 mod operations;
 pub(in crate::tui) mod rewind;
@@ -89,22 +90,106 @@ mod tests {
             ..Workbench::default()
         };
         let lines = app
-            .allowance_lines(&view)
+            .allowance_lines(&view, 40)
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
         assert!(lines.contains("87%"));
-        assert!(lines.contains("UTC"));
+        assert!(lines.contains("5-hour") || lines.contains("5 小时"));
+        assert!(lines.contains(crate::tui::glyphs::choose("█", "#")));
         assert!(!lines.contains("12345"));
         view.allowance_route = "old model".into();
         let stale = app
-            .allowance_lines(&view)
+            .allowance_lines(&view, 40)
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!stale.contains("87%"));
+    }
+
+    #[test]
+    fn prepend_older_history_updates_open_workbench_rounds_preserving_selection() {
+        let mut harness = Harness::trusted("workbench-rounds-sync-prepend", 160, 28);
+        let later: Vec<crate::session::replay::ReplayEvent> =
+            serde_json::from_value(serde_json::json!([
+                {"type":"user_message","seq":20,"turn":2,"time_ms":2000,"text":"second question"},
+                {"type":"assistant_message","seq":21,"turn":2,"step":1,"time_ms":2500,
+                 "text":"second answer","reasoning":"thought","tool_calls":[],
+                 "provider":"test","model":"test"},
+                {"type":"turn_ended","seq":22,"turn":2,"time_ms":2600,"reason":"completed"},
+                {"type":"user_message","seq":30,"turn":3,"time_ms":3000,"text":"third question"},
+                {"type":"assistant_message","seq":31,"turn":3,"step":1,"time_ms":3500,
+                 "text":"third answer","tool_calls":[],"provider":"test","model":"test"},
+                {"type":"turn_ended","seq":32,"turn":3,"time_ms":3600,"reason":"completed"}
+            ]))
+            .unwrap();
+        harness.app.conversation = conversation::ConversationModel::from_replay(&later);
+        harness.app.conversation_has_more = true;
+        harness.draw_projection();
+        harness.key(KeyCode::F(6));
+        harness.app.prepare_workbench_rounds();
+        harness.key(KeyCode::Down);
+        let before_selected = harness.app.workbench.as_ref().unwrap().rounds
+            [harness.app.workbench.as_ref().unwrap().selection]
+            .identity;
+        assert_eq!(harness.app.workbench.as_ref().unwrap().rounds.len(), 2);
+
+        let earlier: Vec<crate::session::replay::ReplayEvent> =
+            serde_json::from_value(serde_json::json!([
+                {"type":"user_message","seq":10,"turn":1,"time_ms":1000,"text":"first question"},
+                {"type":"assistant_message","seq":11,"turn":1,"step":1,"time_ms":1500,
+                 "text":"first answer","tool_calls":[],"provider":"test","model":"test"},
+                {"type":"turn_ended","seq":12,"turn":1,"time_ms":1600,"reason":"completed"}
+            ]))
+            .unwrap();
+        harness.app.prepend_conversation_page(&earlier, false);
+
+        let view = harness.app.workbench.as_ref().unwrap();
+        assert_eq!(view.rounds.len(), 3);
+        assert_eq!(view.rounds[view.selection].identity, before_selected);
+    }
+
+    #[test]
+    fn preserve_round_does_not_expand_folded_round_for_final_answer_reasoning() {
+        let events: Vec<crate::session::replay::ReplayEvent> =
+            serde_json::from_value(serde_json::json!([
+                {"type":"user_message","seq":1,"turn":1,"time_ms":1000,"text":"check bug"},
+                {"type":"assistant_message","seq":2,"turn":1,"step":1,"time_ms":1100,
+                 "text":"intermediate step","tool_calls":[],"provider":"test","model":"test"},
+                {"type":"assistant_message","seq":3,"turn":1,"step":2,"time_ms":1500,
+                 "text":"final answer","reasoning":"hidden thinking","tool_calls":[],
+                 "provider":"test","model":"test"},
+                {"type":"turn_ended","seq":4,"turn":1,"time_ms":1600,"reason":"completed"}
+            ]))
+            .unwrap();
+        let mut model = conversation::ConversationModel::from_replay(&events);
+        model.set_rounds_context(false);
+        model.ensure_rendered(80);
+        // 视口锚点落在最终回答（带 reasoning 但正文可见）时，不应炸开该轮折叠的中间步骤。
+        let lines = model.visible_lines(0, 40, 80, conversation::ToolCardVisibility::Collapsed);
+        let answer_row = lines
+            .iter()
+            .position(|line| line.to_string().contains("final answer"))
+            .unwrap();
+        let (answer_id, _) = model
+            .row_anchor(answer_row, conversation::ToolCardVisibility::Collapsed)
+            .unwrap();
+        assert!(!model.preserve_round_for_identity(answer_id));
+        let after = model.visible_lines(0, 40, 80, conversation::ToolCardVisibility::Collapsed);
+        assert!(
+            after
+                .iter()
+                .all(|l| !l.to_string().contains("intermediate step"))
+        );
+        // 全文搜索命中折叠隐藏的中间步骤依然可找到。
+        let hits = model.find_body(
+            "intermediate",
+            80,
+            conversation::ToolCardVisibility::Collapsed,
+        );
+        assert_eq!(hits.len(), 1);
     }
 
     #[test]
@@ -349,61 +434,6 @@ impl App {
         }
     }
 
-    fn allowance_lines(&self, view: &Workbench) -> Vec<Line<'static>> {
-        if view.allowance_failed || view.allowance_route != self.allowance_route() {
-            return vec![Line::from(self.locale.text("tui.allowance_unavailable"))];
-        }
-        let Some(value) = &view.allowance else {
-            return vec![Line::from(self.locale.text("tui.allowance_loading"))];
-        };
-        if value["status"] == "loading" {
-            return vec![Line::from(self.locale.text("tui.allowance_loading"))];
-        }
-        let mut rows = Vec::new();
-        for item in value["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|item| item["kind"] == "quota" && item["unit"] == "%")
-        {
-            if let Some(amount) = item["value"].as_str() {
-                rows.push(Line::from(self.locale.render(
-                    &UiMessage::new("tui.allowance_remaining").arg("value", amount),
-                )));
-            }
-            if let Some(hours) = item["window_hours"].as_u64() {
-                rows.push(Line::from(self.locale.render(
-                    &UiMessage::new("tui.allowance_window").arg("hours", hours),
-                )));
-            }
-            if let Some(time) = item["reset_at"]
-                .as_u64()
-                .and_then(|value| i64::try_from(value).ok())
-            {
-                rows.push(Line::from(
-                    self.locale.render(
-                        &UiMessage::new("tui.allowance_reset")
-                            .arg("time", session_picker::format_timestamp_utc(time)),
-                    ),
-                ));
-            }
-        }
-        if rows.is_empty() {
-            rows.push(Line::from(self.locale.text("tui.allowance_unavailable")));
-        } else if let Some(time) = value["updated_at"]
-            .as_u64()
-            .and_then(|value| i64::try_from(value).ok())
-        {
-            rows.push(Line::from(
-                self.locale.render(
-                    &UiMessage::new("tui.allowance_checked")
-                        .arg("time", session_picker::format_timestamp_utc(time)),
-                ),
-            ));
-        }
-        rows
-    }
-
     fn workbench_queue(&self) -> Vec<crate::application::NextTurnItem> {
         if let Some(native) = &self.native {
             let mut items = native.next_turn.clone();
@@ -472,6 +502,9 @@ impl App {
                     view.view = View::WorkflowDetail;
                     view.offset.set(0);
                 }
+            }
+            (View::Allowance, KeyCode::Char('r' | 'R')) => {
+                self.refresh_workbench_allowance();
             }
             (_, KeyCode::Up) => self.scroll_workbench(-1),
             (_, KeyCode::Down) => self.scroll_workbench(1),
@@ -678,7 +711,7 @@ impl App {
                 self.queue_detail_lines(view, width, visible),
             ),
             View::Allowance => {
-                let lines = self.allowance_lines(view);
+                let lines = self.allowance_lines(view, width);
                 let first = workbench_page_start(&view.offset, lines.len(), visible);
                 (
                     self.locale.text("tui.workbench_allowance"),

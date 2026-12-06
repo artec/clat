@@ -319,10 +319,12 @@ fn scan_fence(
     rows
 }
 
+const FENCE_CACHE_CAP: usize = 64;
+
 fn store_slot(slot: FenceSlot) {
     FENCE_CACHE.with(|cell| {
         let mut slots = cell.borrow_mut();
-        if slots.len() == 4 {
+        if slots.len() >= FENCE_CACHE_CAP {
             slots.pop_front();
         }
         slots.push_back(slot);

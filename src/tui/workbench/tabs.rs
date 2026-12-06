@@ -76,6 +76,25 @@ impl App {
         }
     }
 
+    /// 加载更早历史或新增对话轮次后同步右侧“轮次”列表，并尽量保住当前选中轮次不跳位。
+    pub(in crate::tui) fn sync_workbench_rounds(&mut self) {
+        let Some(view) = self
+            .workbench
+            .as_mut()
+            .filter(|view| matches!(view.view, View::Rounds))
+        else {
+            return;
+        };
+        let selected_id = view.rounds.get(view.selection).map(|round| round.identity);
+        let rounds = self.conversation.round_summaries();
+        let next_selection = selected_id
+            .and_then(|id| rounds.iter().position(|round| round.identity == id))
+            .unwrap_or_else(|| view.selection.min(rounds.len().saturating_sub(1)));
+        view.rounds = rounds;
+        view.rounds_pending = false;
+        view.selection = next_selection;
+    }
+
     pub(in crate::tui) fn select_workbench_tab(&mut self, index: usize) {
         if self
             .workbench

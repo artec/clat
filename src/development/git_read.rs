@@ -8,6 +8,7 @@ use std::sync::Arc;
 pub enum GitReadQuery {
     Repositories,
     Snapshot,
+    Branches,
     History,
     Diff,
 }
@@ -17,6 +18,7 @@ impl GitReadQuery {
         match self {
             Self::Repositories => "git.repositories",
             Self::Snapshot => "git.snapshot",
+            Self::Branches => "git.branches",
             Self::History => "git.history",
             Self::Diff => "git.diff",
         }

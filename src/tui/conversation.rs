@@ -1259,6 +1259,11 @@ impl ConversationModel {
         now: &jiff::Zoned,
     ) {
         let (item, cache) = &mut self.items[index];
+        // 被轮次折叠隐藏的项在屏幕上占 0 行，跳过昂贵的 Markdown / syntect / Diff 渲染，
+        // 待用户展开该轮或全文查找显式命中时再按需渲染。
+        if cache.round_hidden {
+            return;
+        }
         let day = matches!(item, ConversationItem::User { .. }).then(|| now.date());
         if !cache.dirty && cache.rendered.matches(width, marker, day) {
             return;
@@ -1294,6 +1299,33 @@ impl ConversationModel {
         } else if previous.width.is_some_and(|old_width| old_width != width) {
             cache.previous_width = Some(Box::new(previous));
         }
+        cache.dirty = false;
+    }
+
+    /// 供全文查找在文本确实命中某条折叠隐藏项时按需补渲染，避免常规滚动/历史加载浪费 CPU。
+    pub(super) fn refresh_hidden_item_for_find(&mut self, index: usize, width: usize) {
+        let now = jiff::Zoned::now();
+        let (item, cache) = &mut self.items[index];
+        let day = matches!(item, ConversationItem::User { .. }).then(|| now.date());
+        if !cache.dirty && cache.rendered.matches(width, None, day) {
+            return;
+        }
+        let steering = self.user_is_steering(index);
+        let mut folded_user_row = None;
+        let (rendered, links) = super::osc8::capture(|| {
+            let (rows, folded) = self.render_cached_rows(index, width, None, &now, steering);
+            folded_user_row = folded;
+            rows
+        });
+        let (_, cache) = &mut self.items[index];
+        cache.rendered = RenderedItem {
+            links,
+            folded_user_row,
+            lines: rendered,
+            width: Some(width),
+            marker: None,
+            day,
+        };
         cache.dirty = false;
     }
 

@@ -37,6 +37,12 @@ impl App {
         if !self.running || self.dsh.is_some() || self.dsh_connect.is_some() {
             return RunningEnter::Legacy;
         }
+        let text = self.input.text();
+        // 斜杠命令不进下一轮队列：即便运行中途 Host 掉线或取消在途，
+        // /exit、/quit、/reconnect 也必须直接交回常规提交路径处理。
+        if text.trim_start().starts_with('/') {
+            return RunningEnter::Legacy;
+        }
         if self.native.as_ref().is_some_and(|native| !native.online) {
             return RunningEnter::Offline;
         }
@@ -47,10 +53,6 @@ impl App {
                 .is_some_and(|native| native.queue_pending || native.cancel_inflight.is_some())
         {
             return RunningEnter::Waiting;
-        }
-        let text = self.input.text();
-        if text.trim_start().starts_with('/') {
-            return RunningEnter::Legacy;
         }
         if !self.attachments.is_empty()
             || !self.share_drafts.items(&self.session_id).is_empty()

@@ -141,7 +141,12 @@ impl App {
             crate::tui::keymap::Action::DockToggle,
         ));
         if matches!(workbench.view, View::Git) && self.dsh.is_none() {
+            items.push(hint("b", "tui.git_branches"));
+            items.push(hint("h", "tui.git_history"));
+            items.push(hint("r", "tui.shortcuts_retry"));
             items.push(hint("w", "worktree.title"));
+        } else if matches!(workbench.view, View::Allowance) {
+            items.push(hint("r", "tui.shortcuts_retry"));
         }
         items
     }
