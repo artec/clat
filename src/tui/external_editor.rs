@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-    EnableFocusChange, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    EnableFocusChange, Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
     PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
@@ -63,17 +63,21 @@ impl TerminalReaderGuard {
         let handle = thread::Builder::new()
             .name("clat-tui-input".into())
             .spawn(move || {
+                #[cfg(unix)]
+                let mut input = super::terminal_input::TerminalInput::default();
                 while !stop_flag.load(Ordering::Relaxed) {
-                    match event::poll(Duration::from_millis(25)) {
-                        Ok(true) => match event::read() {
-                            Ok(ev) => {
-                                if !send_cancellable(&sender, UiEvent::Terminal(ev), &stop_flag) {
-                                    break;
-                                }
+                    let timeout = Duration::from_millis(25);
+                    #[cfg(unix)]
+                    let received = input.read_with(timeout, read_terminal_event);
+                    #[cfg(not(unix))]
+                    let received = read_terminal_event(timeout);
+                    match received {
+                        Ok(Some(event)) => {
+                            if !send_cancellable(&sender, UiEvent::Terminal(event), &stop_flag) {
+                                break;
                             }
-                            Err(_) => break,
-                        },
-                        Ok(false) => {}
+                        }
+                        Ok(None) => {}
                         Err(_) => break,
                     }
                 }
@@ -94,6 +98,14 @@ impl TerminalReaderGuard {
     pub(in crate::tui) fn resume(&mut self, sender: SyncSender<UiEvent>) {
         self.suspend();
         *self = Self::spawn(sender);
+    }
+}
+
+fn read_terminal_event(timeout: Duration) -> io::Result<Option<Event>> {
+    if event::poll(timeout)? {
+        event::read().map(Some)
+    } else {
+        Ok(None)
     }
 }
 

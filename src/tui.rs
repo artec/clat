@@ -37,6 +37,8 @@ mod session_picker;
 mod session_share;
 mod settings;
 mod syntax;
+#[cfg(unix)]
+mod terminal_input;
 mod theme;
 mod theme_picker;
 mod timeline;

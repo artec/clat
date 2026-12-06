@@ -97,7 +97,8 @@ mod tests {
             .push_assistant_for_test(&"second answer ".repeat(200));
         app.conversation.finish_live_round();
         let width = conversation_wrap_width(app.conversation_area);
-        let rounds = app.conversation.round_summaries(width, app.card_visibility);
+        app.conversation.ensure_rendered(width);
+        let rounds = app.conversation.round_summaries();
         let identity = rounds[1].identity;
         let old_row = app
             .conversation
@@ -564,7 +565,7 @@ impl App {
         match view.view {
             View::Rounds => (
                 self.locale.text("tui.workbench_rounds"),
-                self.workbench_round_lines(view, visible),
+                self.workbench_round_lines(view, width, visible),
             ),
             View::Queue => {
                 let first = view.selection.saturating_add(1).saturating_sub(visible);
@@ -619,7 +620,12 @@ impl App {
         }
     }
 
-    fn workbench_round_lines(&self, view: &Workbench, visible: usize) -> Vec<Line<'static>> {
+    fn workbench_round_lines(
+        &self,
+        view: &Workbench,
+        width: usize,
+        visible: usize,
+    ) -> Vec<Line<'static>> {
         let first = view.selection.saturating_add(1).saturating_sub(visible);
         view.rounds
             .iter()
@@ -627,15 +633,20 @@ impl App {
             .skip(first)
             .take(visible)
             .map(|(index, round)| {
-                let question = round.question.replace('\n', " ");
-                let answer = round.answer.replace('\n', " ");
                 let label = round
                     .turn
                     .map(|turn| turn.to_string())
                     .unwrap_or_else(|| self.locale.text("tui.workbench_live_turn").to_owned());
+                let label = format!(" {label} · ");
+                let room = width.saturating_sub(label.width());
+                let question = truncate_display_width(&round.question, room);
+                let answer = truncate_display_width(
+                    &round.answer,
+                    room.saturating_sub(question.width() + 2),
+                );
                 popup::selectable_line(
                     vec![
-                        Span::styled(format!(" {label} · "), theme::current().dim()),
+                        Span::styled(label, theme::current().dim()),
                         Span::raw(question),
                         Span::styled(format!("  {answer}"), theme::current().muted()),
                     ],

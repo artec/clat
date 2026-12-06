@@ -499,13 +499,15 @@ model is thinking, the collapsed `Think` row follows its latest non-empty line;
 after settlement it keeps the first line as the summary. Press `Ctrl+R` to
 expand or collapse the complete reasoning text.
 
-The workbench opens on the right at 120 columns or wider. Below 120 columns
-it becomes a centered dialog and keeps its current tab, item, and scroll
-position. Drag the divider to resize the pane or double-click it to reset
-its width. The wheel scrolls the pane under the pointer without changing
-keyboard focus. Press Esc at the top level to hide the pane and F6 to bring
-it back. Turn off **Wide-screen side pane** in `/settings` to keep using
-the centered workbench.
+The workbench opens on the right at 120 columns or wider, with a default
+width of 46 columns. The conversation scrollbar and timeline stay at the
+right edge of the left pane. Drag the workbench's left border to set a
+different column width or double-click the border to reset it. Below 120
+columns, the workbench becomes a centered dialog and keeps
+its current tab, item, and scroll position. The wheel scrolls the pane under
+the pointer without changing keyboard focus. Press Esc at the top level to
+hide the pane and F6 to bring it back. Turn off **Wide-screen side pane** in
+`/settings` to keep using the centered workbench.
 
 Open **Subagents** in the workbench or Command Palette to see read-only
 subagents for the current chat. Enter opens details, Alt+V opens a scrollable
@@ -678,11 +680,12 @@ label. With nothing in flight, the title is the session title, or the project
 folder name when the session has none. The title is cleared when the TUI exits.
 
 The composer shows the session title and model or mode badges in its border.
-During a turn, click the stop control above the composer to invoke Esc. Scroll
-up in a long conversation to pin its current question as a three-row block.
-While that turn is still running, the right side shows when the question was
-sent. After the turn settles, that spot shows only the round's duration, such
-as `2h 3m 8s`.
+During a turn, click the stop control above the composer to invoke Esc. When
+the viewport starts partway through a turn, its question can stay pinned as a
+three-row block, including at the bottom of the conversation. It gives way as
+the next question approaches the top. The right side shows the time the
+question was sent while the turn is running and the turn duration once it
+settles, such as `2h 3m 8s`.
 When the view is not at the latest row, a centered ▼ in the gap above the
 composer marks content below; click it to jump to the tail. Block buttons stay
 below that pinned block, so they do not take its clicks. Click the pinned

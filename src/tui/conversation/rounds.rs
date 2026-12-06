@@ -564,7 +564,7 @@ impl ConversationModel {
             if round.complete && row < end && row + count > start {
                 let cache = &self.items[round.start].1;
                 let key = cache.replay_seq?;
-                let anchor = row + cache.lines.len().saturating_sub(1);
+                let anchor = row + cache.rendered.lines.len().saturating_sub(1);
                 let expanded = self
                     .round_expanded
                     .get(&key)
@@ -591,7 +591,7 @@ impl ConversationModel {
             };
             let row = prefix[first];
             if row < end && prefix[last + 1] > start {
-                let anchor = row + self.items[first].1.lines.len().saturating_sub(1);
+                let anchor = row + self.items[first].1.rendered.lines.len().saturating_sub(1);
                 round.expanded = Some(!round.expanded.unwrap_or(self.expand_settled_rounds));
                 return Some(anchor);
             }
@@ -642,12 +642,7 @@ impl ConversationModel {
         }
         rounds
     }
-    pub(crate) fn round_summaries(
-        &mut self,
-        width: usize,
-        _visibility: ToolCardVisibility,
-    ) -> Vec<RoundSummary> {
-        self.ensure_rendered(width);
+    pub(crate) fn round_summaries(&self) -> Vec<RoundSummary> {
         let projections = self.replay_round_projections(false);
         let mut next = projections.iter().peekable();
         let mut result: Vec<RoundSummary> = Vec::new();
@@ -664,14 +659,14 @@ impl ConversationModel {
                     let answer = round
                         .final_answer
                         .and_then(|i| match &self.items[i].0 {
-                            ConversationItem::Assistant { text, .. } => Some(text.clone()),
+                            ConversationItem::Assistant { text, .. } => Some(round_preview(text)),
                             _ => None,
                         })
                         .unwrap_or_default();
                     result.push(RoundSummary {
                         turn: Some(round.turn),
                         identity: cache.identity,
-                        question: text.clone(),
+                        question: round_preview(text),
                         answer,
                     });
                 }
@@ -696,7 +691,7 @@ impl ConversationModel {
                     .rev()
                     .find_map(|(item, _)| match item {
                         ConversationItem::Assistant { text, .. } if !text.trim().is_empty() => {
-                            Some(text.clone())
+                            Some(round_preview(text))
                         }
                         _ => None,
                     })
@@ -704,12 +699,25 @@ impl ConversationModel {
                 result.push(RoundSummary {
                     turn: None,
                     identity: cache.identity,
-                    question: text.clone(),
+                    question: round_preview(text),
                     answer,
                 });
             }
         }
         result
+    }
+}
+
+fn round_preview(text: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    // The workbench shows one row per turn. Keep its projection bounded even
+    // when a single question or reply contains a very large pasted document.
+    const MAX_PREVIEW_GRAPHEMES: usize = 256;
+    if let Some((end, _)) = text.grapheme_indices(true).nth(MAX_PREVIEW_GRAPHEMES) {
+        format!("{}…", text[..end].replace(['\r', '\n'], " "))
+    } else {
+        text.replace(['\r', '\n'], " ")
     }
 }
 
@@ -924,7 +932,7 @@ mod tests {
         model.ensure_rendered(80);
         assert!(model.items[0].1.round_header.as_ref().unwrap().running);
         assert!(!model.items[1].1.round_hidden);
-        let summaries = model.round_summaries(80, ToolCardVisibility::Collapsed);
+        let summaries = model.round_summaries();
         assert_eq!(summaries.len(), 1);
         assert_eq!(summaries[0].question, "question");
         assert_eq!(summaries[0].answer, "final answer");
@@ -993,8 +1001,8 @@ mod tests {
         model.push_assistant_for_test("working");
         model.push_user("wait".into());
         model.ensure_rendered(40);
-        let question = line_text(&model.items[0].1.lines);
-        let steering = line_text(&model.items[2].1.lines);
+        let question = line_text(&model.items[0].1.rendered.lines);
+        let steering = line_text(&model.items[2].1.rendered.lines);
         assert!(question.contains(crate::tui::glyphs::prompt_arrow()));
         assert!(question.contains(&" ".repeat(40)));
         assert!(steering.contains(crate::tui::glyphs::steer_mark()));
@@ -1006,6 +1014,7 @@ mod tests {
         assert!(
             model.items[0]
                 .1
+                .rendered
                 .lines
                 .iter()
                 .any(|line| line.spans.iter().any(|span| span.style == band))
@@ -1013,6 +1022,7 @@ mod tests {
         assert!(
             model.items[2]
                 .1
+                .rendered
                 .lines
                 .iter()
                 .all(|line| line.spans.iter().all(|span| span.style != band))
@@ -1043,8 +1053,13 @@ mod tests {
             user(4, 8, "next question"),
         ]);
         replay.ensure_rendered(40);
-        assert!(line_text(&replay.items[2].1.lines).contains(crate::tui::glyphs::steer_mark()));
-        assert!(line_text(&replay.items[3].1.lines).contains(crate::tui::glyphs::prompt_arrow()));
+        assert!(
+            line_text(&replay.items[2].1.rendered.lines).contains(crate::tui::glyphs::steer_mark())
+        );
+        assert!(
+            line_text(&replay.items[3].1.rendered.lines)
+                .contains(crate::tui::glyphs::prompt_arrow())
+        );
     }
 
     #[test]
@@ -1150,12 +1165,7 @@ mod tests {
         }]);
         model.finish_live_round();
         model.ensure_rendered(80);
-        assert_eq!(
-            model
-                .round_summaries(80, ToolCardVisibility::Collapsed)
-                .len(),
-            1
-        );
+        assert_eq!(model.round_summaries().len(), 1);
         assert!(model.items[1].1.round_hidden);
         assert!(
             model
@@ -1191,7 +1201,8 @@ mod tests {
             answer(6, 2, "answer"),
         ];
         let mut model = ConversationModel::from_replay(&events);
-        let rounds = model.round_summaries(80, ToolCardVisibility::Collapsed);
+        let rounds = model.round_summaries();
+        model.ensure_rendered(80);
         assert_eq!(rounds.len(), 2);
         assert_eq!(rounds[0].question, "first");
         assert_eq!(rounds[0].answer, "final");
@@ -1210,8 +1221,8 @@ mod tests {
             user(3, 3, "known question"),
             answer(4, 3, "known answer"),
         ];
-        let mut model = ConversationModel::from_replay(&events);
-        let rounds = model.round_summaries(80, ToolCardVisibility::Collapsed);
+        let model = ConversationModel::from_replay(&events);
+        let rounds = model.round_summaries();
         assert_eq!(rounds.len(), 1);
         assert_eq!(rounds[0].turn, Some(3));
         assert_eq!(rounds[0].question, "known question");

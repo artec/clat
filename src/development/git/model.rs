@@ -320,6 +320,8 @@ mod tests {
             ("k3.1-pro", "kimi-for-coding"),
             ("qwen4-max", "qwen3.8-flash"),
             ("opencode-kimi-k3.1-pro", "deepseek-v4.1-flash"),
+            // 2026-12-05：Haiku 不再豁免，提交说明走全网关轻档。
+            ("opencode-claude-haiku-5-5", "deepseek-v4.1-flash"),
         ] {
             let effective = git_model_for_preset(main_id).effective_config();
             assert_eq!(effective.model, expected_model, "{main_id} 应切到伴生模型");
@@ -332,15 +334,6 @@ mod tests {
                 Some(&serde_json::json!("none"))
             );
         }
-
-        // 不支持关闭思考且无伴生的内置模型（claude-haiku-5-5）：回退到 low。
-        let haiku = git_model_for_preset("opencode-claude-haiku-5-5").effective_config();
-        assert_eq!(haiku.model, "claude-haiku-5-5");
-        assert!(!crate::model::is_internal_thinking_disabled(&haiku));
-        assert_eq!(
-            haiku.extra_body.get("reasoning_effort"),
-            Some(&serde_json::json!("low"))
-        );
     }
 
     #[test]
@@ -355,8 +348,14 @@ mod tests {
         assert_eq!(commit_output_limit(&medium, &thinking_off, 1_000_000), 2048);
         assert_eq!(commit_output_limit(&large, &thinking_off, 1_000_000), 4096);
 
-        // 无法关闭思考的模型：2048 / 4096 / 8192，避免思考吃空 1024 上限。
-        let thinking_on = git_model_for_preset("opencode-claude-haiku-5-5").effective_config();
+        // 无法关闭思考的主模型本身：2048 / 4096 / 8192。Haiku 的提交说明
+        // 已走伴生 flash（思考关档）；这里不经伴生解析，只钉开档上限。
+        let mut haiku = ModelConfig::default();
+        crate::presets::preset_by_id("opencode-claude-haiku-5-5")
+            .unwrap()
+            .apply(&mut haiku);
+        let thinking_on = crate::model::internal_text_config(&haiku);
+        assert!(!crate::model::is_internal_thinking_disabled(&thinking_on));
         assert_eq!(commit_output_limit(&small, &thinking_on, 1_000_000), 2048);
         assert_eq!(commit_output_limit(&medium, &thinking_on, 1_000_000), 4096);
         assert_eq!(commit_output_limit(&large, &thinking_on, 1_000_000), 8192);

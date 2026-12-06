@@ -1199,12 +1199,10 @@ impl App {
         // 每帧只克隆视口行（G3：O(viewport) 取代 O(历史) 全量 clone）。
         let mut visible_lines =
             self.conversation
-                .visible_lines(start, visible, inner_width, self.card_visibility);
+                .rendered_visible_lines(start, visible, self.card_visibility);
         self.decorate_transcript(start, &mut visible_lines);
         self.layout.body = content_area;
-        let spans = self
-            .conversation
-            .block_spans(inner_width, self.card_visibility);
+        let spans = self.conversation.rendered_block_spans(self.card_visibility);
         self.paint_viewport(frame, content_area, start, &visible_lines, &spans);
         self.paint_rails(frame, content_area, start);
         if !self.viewer_active() {
@@ -1352,9 +1350,10 @@ impl App {
     }
 
     fn paint_scrollbar(&mut self, frame: &mut Frame, content: Rect, total: usize, start: usize) {
+        let main = self.layout.dock.main_area();
         let area = Rect {
-            x: frame.area().right().saturating_sub(1),
-            width: u16::from(frame.area().width > 0),
+            x: main.right().saturating_sub(1),
+            width: u16::from(main.width > 0),
             ..content
         };
         let visible = usize::from(area.height);

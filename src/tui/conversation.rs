@@ -95,21 +95,35 @@ pub(crate) enum ConversationItem {
 #[derive(Clone, Debug, Default)]
 struct ItemCache {
     identity: u64,
-    links: Vec<super::osc8::LinkRun>,
-    folded_user_row: Option<usize>,
     replay_seq: Option<u64>,
     replay_turn: Option<u64>,
     replay_time_ms: Option<i64>,
-    rendered_day: Option<jiff::civil::Date>,
     round_hidden: bool,
     round_hide_reasoning: bool,
     round_header: Option<rounds::RoundHeader>,
     dirty: bool,
+    rendered: RenderedItem,
+    // Retain one other width so hiding or restoring the dock can reuse the
+    // transcript layout and its matching mouse/link coordinates.
+    previous_width: Option<Box<RenderedItem>>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct RenderedItem {
+    links: Vec<super::osc8::LinkRun>,
+    folded_user_row: Option<usize>,
+    day: Option<jiff::civil::Date>,
     width: Option<usize>,
     /// 流式 assistant 项渲染时使用的活动帧字形（None=落定 ⏺）。帧变
     /// 化必须触发重渲染——动画帧与内容/宽度同属缓存键。
     marker: Option<&'static str>,
     lines: Vec<Line<'static>>,
+}
+
+impl RenderedItem {
+    fn matches(&self, width: usize, marker: Option<&str>, day: Option<jiff::civil::Date>) -> bool {
+        self.width == Some(width) && self.marker == marker && (day.is_none() || self.day == day)
+    }
 }
 
 impl ItemCache {
@@ -158,13 +172,13 @@ impl ConversationModel {
             // Scan the projected rows so hidden links cannot move onto other text.
             let first = span.start.saturating_sub(view).max(skip);
             let end = span.end.saturating_sub(view).min(visible_lines.len());
-            for row in first..end {
-                super::osc8::queue_plain_row(area, row, &visible_lines[row]);
+            for (row, line) in visible_lines.iter().enumerate().take(end).skip(first) {
+                super::osc8::queue_plain_row(area, row, line);
             }
             return;
         }
         super::osc8::queue_item(
-            &self.items[span.index].1.links,
+            &self.items[span.index].1.rendered.links,
             span.start,
             view,
             area,
@@ -187,7 +201,7 @@ impl ConversationModel {
     }
 
     pub(super) fn folded_user_row(&self, block: usize) -> Option<usize> {
-        self.items.get(block)?.1.folded_user_row
+        self.items.get(block)?.1.rendered.folded_user_row
     }
 
     pub(super) fn file_target(&self, index: usize) -> Option<&std::path::Path> {
@@ -292,6 +306,13 @@ impl ConversationModel {
         visibility: ToolCardVisibility,
     ) -> Vec<super::scrollback::BlockSpan> {
         self.ensure_rendered(width);
+        self.rendered_block_spans(visibility)
+    }
+
+    pub(super) fn rendered_block_spans(
+        &self,
+        visibility: ToolCardVisibility,
+    ) -> Vec<super::scrollback::BlockSpan> {
         let slots = grouping::build_display_slots(&self.items, visibility, &self.expanded_groups);
         let mut spans = Vec::new();
         let mut row = 0usize;
@@ -1175,18 +1196,19 @@ impl ConversationModel {
         marker: Option<&'static str>,
         now: &jiff::Zoned,
     ) {
-        let steering = self.user_is_steering(index);
-        let needs = {
-            let (_, cache) = &self.items[index];
-            cache.dirty
-                || cache.width != Some(width)
-                || cache.marker != marker
-                || (matches!(self.items[index].0, ConversationItem::User { .. })
-                    && cache.rendered_day != Some(now.date()))
-        };
-        if !needs {
+        let (item, cache) = &mut self.items[index];
+        let day = matches!(item, ConversationItem::User { .. }).then(|| now.date());
+        if !cache.dirty && cache.rendered.matches(width, marker, day) {
             return;
         }
+        if !cache.dirty
+            && let Some(previous) = cache.previous_width.as_deref_mut()
+            && previous.matches(width, marker, day)
+        {
+            std::mem::swap(&mut cache.rendered, previous);
+            return;
+        }
+        let steering = self.user_is_steering(index);
         let mut folded_user_row = None;
         let (rendered, links) = super::osc8::capture(|| {
             let (rows, folded) = self.render_cached_rows(index, width, marker, now, steering);
@@ -1194,12 +1216,22 @@ impl ConversationModel {
             rows
         });
         let (_, cache) = &mut self.items[index];
-        cache.links = links;
-        cache.folded_user_row = folded_user_row;
-        cache.lines = rendered;
-        cache.width = Some(width);
-        cache.marker = marker;
-        cache.rendered_day = Some(now.date());
+        let previous = std::mem::replace(
+            &mut cache.rendered,
+            RenderedItem {
+                links,
+                folded_user_row,
+                lines: rendered,
+                width: Some(width),
+                marker,
+                day,
+            },
+        );
+        if cache.dirty {
+            cache.previous_width = None;
+        } else if previous.width.is_some_and(|old_width| old_width != width) {
+            cache.previous_width = Some(Box::new(previous));
+        }
         cache.dirty = false;
     }
 
@@ -1483,6 +1515,7 @@ impl ConversationModel {
     }
 
     /// 取视口行——消息行零拷贝借用，卡片行与探索组按 visibility 物化，每帧成本 O(viewport)。
+    #[cfg(test)]
     pub(crate) fn visible_lines(
         &mut self,
         start: usize,
@@ -1491,6 +1524,15 @@ impl ConversationModel {
         visibility: ToolCardVisibility,
     ) -> Vec<Line<'static>> {
         self.ensure_rendered(width);
+        self.rendered_visible_lines(start, count, visibility)
+    }
+
+    pub(super) fn rendered_visible_lines(
+        &self,
+        start: usize,
+        count: usize,
+        visibility: ToolCardVisibility,
+    ) -> Vec<Line<'static>> {
         if self.is_empty() {
             return Vec::new();
         }
@@ -1499,6 +1541,16 @@ impl ConversationModel {
         let mut row = 0usize;
         let end = start.saturating_add(count);
         'items: for slot in &slots {
+            let count =
+                grouping::slot_row_count(slot, &self.items, visibility, &self.expanded_cards);
+            let next = row + count + usize::from(count > 0);
+            if next <= start {
+                row = next;
+                continue;
+            }
+            if row >= end {
+                break;
+            }
             let rows = grouping::slot_rows(
                 slot,
                 &self.items,
@@ -1591,7 +1643,7 @@ impl ConversationModel {
                     let item = match slot {
                         grouping::DisplaySlot::Item { index } => {
                             let (item, cache) = &self.items[*index];
-                            if cache.folded_user_row == Some(line_index) {
+                            if cache.rendered.folded_user_row == Some(line_index) {
                                 return String::new();
                             }
                             Some(item)
@@ -1730,7 +1782,7 @@ fn item_rows<'a>(
             let visibility = card_visibility(tool, state, visibility);
             Rows::Owned(card_display_lines(tool, state, cache, visibility, locale))
         }
-        _ => Rows::Borrowed(&cache.lines),
+        _ => Rows::Borrowed(&cache.rendered.lines),
     }
 }
 
@@ -1774,15 +1826,15 @@ fn item_row_count(
         let effective = card_visibility(tool, state, visibility);
         let base = match effective {
             ToolCardVisibility::Hidden => 0,
-            ToolCardVisibility::Expanded => cache.lines.len(),
+            ToolCardVisibility::Expanded => cache.rendered.lines.len(),
             ToolCardVisibility::Collapsed => {
-                cache.lines.len().min(MAX_TOOL_OUTPUT_LINES)
-                    + usize::from(cache.lines.len() > MAX_TOOL_OUTPUT_LINES)
+                cache.rendered.lines.len().min(MAX_TOOL_OUTPUT_LINES)
+                    + usize::from(cache.rendered.lines.len() > MAX_TOOL_OUTPUT_LINES)
             }
         };
         return base + usize::from(card_shows_identifier(tool, state, effective));
     }
-    cache.lines.len()
+    cache.rendered.lines.len()
 }
 
 fn append_round_duration(
@@ -2325,21 +2377,21 @@ pub(super) fn extract_last_code_block(markdown: &str) -> Option<String> {
 
 fn fold_cached_card(tool: &str, cache: &ItemCache, locale: LocaleContext) -> Vec<Line<'static>> {
     if tool.rsplit(":host:").next() == Some("run_command") {
-        return fold_command_card(&cache.lines, locale);
+        return fold_command_card(&cache.rendered.lines, locale);
     }
     let budget = MAX_TOOL_OUTPUT_LINES;
-    if cache.lines.len() <= budget {
-        return cache.lines.clone();
+    if cache.rendered.lines.len() <= budget {
+        return cache.rendered.lines.clone();
     }
     let head = budget.div_ceil(2);
     let tail = budget - head;
     fold_with_marker(
-        &cache.lines,
+        &cache.rendered.lines,
         head,
         tail,
         locale,
         "tui.card_more",
-        cache.lines.len() - budget,
+        cache.rendered.lines.len() - budget,
     )
 }
 
@@ -2391,10 +2443,10 @@ fn card_display_lines(
 ) -> Vec<Line<'static>> {
     let mut out = match visibility {
         ToolCardVisibility::Hidden => return Vec::new(),
-        ToolCardVisibility::Expanded => cache.lines.clone(),
+        ToolCardVisibility::Expanded => cache.rendered.lines.clone(),
         ToolCardVisibility::Collapsed => fold_cached_card(tool, cache, locale),
     };
-    if cache.lines.len() > MAX_TOOL_OUTPUT_LINES
+    if cache.rendered.lines.len() > MAX_TOOL_OUTPUT_LINES
         && let Some(title) = out.first_mut()
     {
         let chevron = if visibility == ToolCardVisibility::Expanded {
@@ -2750,7 +2802,7 @@ mod tests {
             }
         ));
         model.ensure_rendered(80);
-        assert_eq!(model.items[0].1.lines.len(), 1);
+        assert_eq!(model.items[0].1.rendered.lines.len(), 1);
         assert_eq!(
             model.toggle_compaction_at(0, 1, super::ToolCardVisibility::Collapsed),
             Some(0)
@@ -2758,6 +2810,7 @@ mod tests {
         model.ensure_rendered(80);
         let lines = model.items[0]
             .1
+            .rendered
             .lines
             .iter()
             .map(ToString::to_string)
@@ -2769,7 +2822,7 @@ mod tests {
             Some(0)
         );
         model.ensure_rendered(80);
-        assert_eq!(model.items[0].1.lines.len(), 1);
+        assert_eq!(model.items[0].1.rendered.lines.len(), 1);
         model.apply_replay(&events);
         assert_eq!(
             model.items.len(),
@@ -2957,6 +3010,35 @@ mod tests {
         // 宽度变化使缓存失效但不崩溃。
         let wide = model.visible_lines(0, 50, 80, ToolCardVisibility::Collapsed);
         assert!(!wide.is_empty());
+    }
+
+    #[test]
+    fn unchanged_transcript_reuses_both_widths_and_content_changes_invalidate_them() {
+        let mut model = ConversationModel::new();
+        model.push_assistant_for_test("Initial response with enough words to wrap.");
+        model.ensure_rendered(80);
+        let wide = model.items[0].1.rendered.lines.as_ptr();
+        model.ensure_rendered(20);
+        let narrow = model.items[0].1.rendered.lines.as_ptr();
+        model.ensure_rendered(80);
+        assert_eq!(model.items[0].1.rendered.lines.as_ptr(), wide);
+        model.ensure_rendered(20);
+        assert_eq!(model.items[0].1.rendered.lines.as_ptr(), narrow);
+
+        let (item, cache) = &mut model.items[0];
+        let ConversationItem::Assistant { text, .. } = item else {
+            unreachable!()
+        };
+        *text = "Updated response".into();
+        cache.dirty = true;
+        for width in [80, 20] {
+            let lines = model.visible_lines(0, 10, width, ToolCardVisibility::Collapsed);
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.to_string().contains("Updated response"))
+            );
+        }
     }
 
     /// pending steering 区生命周期（docs/todo/steering-visibility-recall.md

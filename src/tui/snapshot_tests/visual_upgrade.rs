@@ -344,6 +344,24 @@ fn sticky_header_pins_active_turn_and_yields_to_next_turn() {
 }
 
 #[test]
+fn sticky_header_keeps_the_question_for_the_viewport_top_at_the_tail() {
+    let mut h = rounds("appearance-sticky-at-tail", 1, 100);
+    h.app.conversation.push_user("new question".into());
+    h.app.conversation.begin_live_round();
+    h.app.conversation.push_assistant_for_test("short answer");
+    h.app.conversation.finish_live_round();
+    h.draw();
+
+    let anchors = h.app.conversation.turn_anchors(h.app.card_visibility);
+    let start = h.app.conversation_start;
+    assert_eq!(h.app.conversation_scroll_from_bottom, 0);
+    assert!(anchors[0].row < start && start < anchors[1].row);
+    assert!(anchors[1].row < start + h.app.conversation_visible_rows());
+    assert!(!h.app.layout.sticky.is_empty());
+    assert_eq!(h.app.layout.sticky_row, anchors[0].row);
+}
+
+#[test]
 fn scroll_cues_mark_unloaded_and_unseen_rows_and_the_lower_one_jumps_to_the_tail() {
     let mut h = rounds("appearance-scroll-cues", 2, 100);
     assert!(h.app.layout.later.get().is_empty());

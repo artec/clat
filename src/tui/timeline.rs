@@ -33,7 +33,6 @@ impl App {
         }
         let anchor = &anchors[active];
         if self.appearance.sticky
-            && self.conversation_scroll_from_bottom > 0
             && body.height >= 10
             && start > anchor.row + usize::from(!self.appearance.compact)
             && anchors

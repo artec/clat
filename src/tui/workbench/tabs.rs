@@ -62,10 +62,7 @@ impl App {
         self.focus_workbench();
         match index {
             0 => {
-                let width = conversation_wrap_width(self.conversation_area);
-                let rounds = self
-                    .conversation
-                    .round_summaries(width, self.card_visibility);
+                let rounds = self.conversation.round_summaries();
                 self.workbench.as_mut().unwrap().rounds = rounds;
             }
             1 => {

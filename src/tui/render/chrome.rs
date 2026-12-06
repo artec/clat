@@ -40,9 +40,8 @@ pub(in crate::tui) struct ScrollTrack {
 impl LayoutRects {
     pub(in crate::tui) fn hover_hit(&self, point: Option<(u16, u16)>) -> Option<Rect> {
         let p = point?.into();
-        [self.close.get(), self.stop]
+        [self.close.get(), self.stop, self.dock.close]
             .into_iter()
-            .chain(self.dock.hover_targets())
             .chain(self.timeline.iter().map(|v| v.0))
             .chain(self.hover_rows.borrow().iter().copied())
             .chain(self.links.iter().map(|(rect, _)| *rect))

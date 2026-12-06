@@ -62,7 +62,7 @@ impl ConversationModel {
                 reasoning_running,
                 ..
             } if !text.trim().is_empty() && !cache.round_hide_reasoning => {
-                let line = cache.lines.get(offset)?;
+                let line = cache.rendered.lines.get(offset)?;
                 if offset != 0
                     && !line.spans.first().is_some_and(|s| {
                         s.content.is_empty() && s.style == theme::style(theme::Role::ThinkingGlyph)

@@ -151,6 +151,15 @@ impl Drop for PtySession {
 }
 
 pub fn spawn_clat_on_pty_sized(home: &Path, project: &Path, cols: u16, rows: u16) -> PtySession {
+    spawn_clat_with_pty_input(home, project, cols, rows).0
+}
+
+pub fn spawn_clat_with_pty_input(
+    home: &Path,
+    project: &Path,
+    cols: u16,
+    rows: u16,
+) -> (PtySession, File) {
     let lock = SPAWN_LOCK.lock().expect("PTY spawn lock");
     let (master, slave) = open_pty(cols, rows);
     let mut command = Command::new(env!("CARGO_BIN_EXE_clat"));
@@ -166,7 +175,7 @@ pub fn spawn_clat_on_pty_sized(home: &Path, project: &Path, cols: u16, rows: u16
         .env("TERM", "xterm-256color")
         .stdin(Stdio::from(slave.try_clone().expect("PTY stdin")))
         .stdout(Stdio::from(slave.try_clone().expect("PTY stdout")))
-        .stderr(Stdio::from(slave));
+        .stderr(Stdio::from(slave.try_clone().expect("PTY stderr")));
     // A controlling terminal delivers real SIGWINCH on TIOCSWINSZ. OpenPTY
     // alone only gives the child three terminal file descriptors.
     unsafe {
@@ -197,7 +206,7 @@ pub fn spawn_clat_on_pty_sized(home: &Path, project: &Path, cols: u16, rows: u16
             .spawn(move || read_pty(&mut reader, &output, &stop))
             .expect("PTY reader"),
     );
-    session
+    (session, slave)
 }
 
 fn window_size(cols: u16, rows: u16) -> libc::winsize {

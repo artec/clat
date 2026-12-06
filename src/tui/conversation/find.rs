@@ -39,7 +39,7 @@ impl ConversationModel {
                 };
                 if let Some(text) = text.filter(|_| !query.is_empty()) {
                     let search_lines = if cache.round_hidden {
-                        cache.lines.as_slice()
+                        cache.rendered.lines.as_slice()
                     } else {
                         rows.as_slice()
                     };
@@ -47,7 +47,7 @@ impl ConversationModel {
                     let body_start = match item {
                         ConversationItem::Assistant { .. } => {
                             let body_width = width.saturating_sub(2).max(1);
-                            let body_rows = if cache.marker.is_some() {
+                            let body_rows = if cache.rendered.marker.is_some() {
                                 render_markdown_streaming(text, body_width).len()
                             } else {
                                 render_markdown(text, body_width).len()
@@ -62,7 +62,7 @@ impl ConversationModel {
                             break;
                         }
                         let offset = source_offsets[folded_offset];
-                        let line = cache.folded_user_row.unwrap_or_else(|| {
+                        let line = cache.rendered.folded_user_row.unwrap_or_else(|| {
                             occurrence_row(&search_lines[body_start..], &query, occurrence)
                         });
                         matches.push(BodyMatch {

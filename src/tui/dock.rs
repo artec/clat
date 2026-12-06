@@ -1,11 +1,10 @@
 use super::*;
-use ratatui::buffer::Buffer;
 
 pub(super) const DOCK_MIN_COLS: u16 = 120;
 const MAIN_MIN_COLS: u16 = 72;
 const DOCK_MIN_WIDTH: u16 = 36;
-const DOCK_DEFAULT_PCT: u16 = 38;
-const DOCK_MAX_PCT: u16 = 55;
+const DOCK_GAP: u16 = 1;
+const DOCK_DEFAULT_WIDTH: u16 = 46;
 const DOUBLE_CLICK: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -18,9 +17,9 @@ pub(in crate::tui) enum PaneFocus {
 pub(super) struct DockState {
     pub(super) focus: PaneFocus,
     hidden: bool,
-    width_pct: u16,
+    width_cols: u16,
     dragging: bool,
-    last_divider_click: Option<Instant>,
+    last_resize_click: Option<Instant>,
     frame: Rect,
     geometry: Option<SplitGeometry>,
     pub(super) close: Rect,
@@ -31,9 +30,9 @@ impl Default for DockState {
         Self {
             focus: PaneFocus::Main,
             hidden: false,
-            width_pct: DOCK_DEFAULT_PCT,
+            width_cols: DOCK_DEFAULT_WIDTH,
             dragging: false,
-            last_divider_click: None,
+            last_resize_click: None,
             frame: Rect::default(),
             geometry: None,
             close: Rect::default(),
@@ -44,78 +43,44 @@ impl Default for DockState {
 #[derive(Clone, Copy)]
 pub(super) struct SplitGeometry {
     pub(super) main: Rect,
-    pub(super) divider: Rect,
     pub(super) dock: Rect,
 }
 
-fn percentage(width: u16, pct: u16) -> u16 {
-    (u32::from(width) * u32::from(pct) / 100) as u16
-}
-
-pub(super) fn split_screen(area: Rect, width_pct: u16) -> Option<SplitGeometry> {
-    if area.width < DOCK_MIN_COLS || area.width < MAIN_MIN_COLS + 1 + DOCK_MIN_WIDTH {
+pub(super) fn split_screen(area: Rect, width_cols: u16) -> Option<SplitGeometry> {
+    if area.width < DOCK_MIN_COLS || area.width < MAIN_MIN_COLS + DOCK_GAP + DOCK_MIN_WIDTH {
         return None;
     }
-    let max = percentage(area.width, DOCK_MAX_PCT).min(area.width - MAIN_MIN_COLS - 1);
-    let width = percentage(area.width, width_pct.min(DOCK_MAX_PCT)).clamp(DOCK_MIN_WIDTH, max);
+    let max = area.width - MAIN_MIN_COLS - DOCK_GAP;
+    let width = width_cols.clamp(DOCK_MIN_WIDTH, max);
     let main = Rect {
-        width: area.width - width - 1,
+        width: area.width - width - DOCK_GAP,
         ..area
     };
-    let divider = Rect::new(main.right(), area.y, 1, area.height);
-    let dock = Rect::new(divider.right(), area.y, width, area.height);
-    Some(SplitGeometry {
-        main,
-        divider,
-        dock,
-    })
+    let dock = Rect::new(main.right() + DOCK_GAP, area.y, width, area.height);
+    Some(SplitGeometry { main, dock })
 }
 
-pub(super) fn pct_from_pointer(area: Rect, pointer_x: u16) -> u16 {
-    let pane_width = area.right().saturating_sub(pointer_x).min(area.width);
-    let pct = u32::from(pane_width) * 100 / u32::from(area.width.max(1));
-    let min = (u32::from(DOCK_MIN_WIDTH) * 100).div_ceil(u32::from(area.width.max(1)));
-    (pct as u16).clamp((min as u16).min(DOCK_MAX_PCT), DOCK_MAX_PCT)
-}
-
-pub(super) fn paint_divider(
-    buffer: &mut Buffer,
-    divider: Rect,
-    focused: bool,
-    hovered: bool,
-    dragging: bool,
-) {
-    let p = theme::current();
-    let fg = if focused || hovered || dragging {
-        p.accent_brand
-    } else {
-        p.prompt_border
-    };
-    for y in divider.y..divider.bottom() {
-        buffer[(divider.x, y)]
-            .set_symbol(glyphs::choose("│", "|"))
-            .set_fg(fg);
-    }
+fn width_from_pointer(area: Rect, pointer_x: u16) -> u16 {
+    let min_x = area.x + MAIN_MIN_COLS + DOCK_GAP;
+    let max_x = area.right() - DOCK_MIN_WIDTH;
+    area.right() - pointer_x.clamp(min_x, max_x)
 }
 
 impl DockState {
-    pub(in crate::tui) fn hover_targets(&self) -> [Rect; 2] {
-        [
-            self.close,
-            self.geometry.map_or(Rect::default(), |split| split.divider),
-        ]
+    pub(super) fn main_area(&self) -> Rect {
+        self.geometry.map_or(self.frame, |split| split.main)
     }
 
-    fn press_divider(&mut self, now: Instant) {
+    fn press_resize_handle(&mut self, now: Instant) {
         if self
-            .last_divider_click
+            .last_resize_click
             .take()
             .is_some_and(|at| now.duration_since(at) < DOUBLE_CLICK)
         {
-            self.width_pct = DOCK_DEFAULT_PCT;
+            self.width_cols = DOCK_DEFAULT_WIDTH;
             self.dragging = false;
         } else {
-            self.last_divider_click = Some(now);
+            self.last_resize_click = Some(now);
             self.dragging = true;
         }
     }
@@ -143,7 +108,7 @@ impl App {
         self.layout.dock.frame = area;
         self.layout.dock.close = Rect::default();
         let split = if self.workbench_docked() {
-            split_screen(area, self.layout.dock.width_pct)
+            split_screen(area, self.layout.dock.width_cols)
         } else {
             if self.workbench_is_modal() && self.layout.dock.focus != PaneFocus::Dock {
                 self.focus_workbench();
@@ -152,7 +117,7 @@ impl App {
             None
         };
         self.layout.dock.geometry = split;
-        split.map_or(area, |split| split.main)
+        self.layout.dock.main_area()
     }
 
     pub(super) fn focus_workbench(&mut self) {
@@ -170,7 +135,7 @@ impl App {
 
     pub(super) fn reset_dock_gesture(&mut self) {
         self.layout.dock.dragging = false;
-        self.layout.dock.last_divider_click = None;
+        self.layout.dock.last_resize_click = None;
     }
 
     pub(super) fn open_or_focus_workbench(&mut self) {
@@ -247,7 +212,11 @@ impl App {
             return false;
         };
         let point = (mouse.column, mouse.row).into();
-        if self.divider_mouse(mouse, split.divider) {
+        let resize_handle = Rect {
+            width: 1,
+            ..split.dock
+        };
+        if self.dock_resize_mouse(mouse, resize_handle) {
             return true;
         }
         if matches!(
@@ -265,7 +234,7 @@ impl App {
             return self.dock_pane_mouse(mouse);
         }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            self.layout.dock.last_divider_click = None;
+            self.layout.dock.last_resize_click = None;
             if split.main.contains(point) {
                 self.layout.dock.focus = PaneFocus::Main;
             }
@@ -273,19 +242,19 @@ impl App {
         false
     }
 
-    fn divider_mouse(&mut self, mouse: MouseEvent, divider: Rect) -> bool {
+    fn dock_resize_mouse(&mut self, mouse: MouseEvent, handle: Rect) -> bool {
         let point = (mouse.column, mouse.row).into();
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left) && divider.contains(point) {
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) && handle.contains(point) {
             self.selection = None;
-            self.layout.dock.press_divider(Instant::now());
+            self.layout.dock.press_resize_handle(Instant::now());
             return true;
         }
         if self.layout.dock.dragging {
             match mouse.kind {
                 MouseEventKind::Drag(MouseButton::Left) => {
-                    self.layout.dock.last_divider_click = None;
-                    self.layout.dock.width_pct =
-                        pct_from_pointer(self.layout.dock.frame, mouse.column);
+                    self.layout.dock.last_resize_click = None;
+                    self.layout.dock.width_cols =
+                        width_from_pointer(self.layout.dock.frame, mouse.column);
                     return true;
                 }
                 MouseEventKind::Up(MouseButton::Left) => {
@@ -303,7 +272,7 @@ impl App {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.focus_workbench();
-                self.layout.dock.last_divider_click = None;
+                self.layout.dock.last_resize_click = None;
                 self.selection = None;
                 if self.layout.dock.close.contains(point) {
                     self.dismiss_workbench();
@@ -326,17 +295,6 @@ impl App {
         let Some(split) = self.layout.dock.geometry else {
             return;
         };
-        let hovered = self
-            .layout
-            .pointer
-            .is_some_and(|p| split.divider.contains(p.into()));
-        paint_divider(
-            frame.buffer_mut(),
-            split.divider,
-            self.layout.dock.focus == PaneFocus::Dock,
-            hovered,
-            self.layout.dock.dragging,
-        );
         self.draw_workbench_in(frame, split.dock, true);
     }
 
@@ -348,15 +306,11 @@ impl App {
         warning: bool,
     ) {
         let title = truncate_display_width(title, usize::from(area.width.saturating_sub(8)));
-        let mut block = modal_block(&title, warning);
-        block = block.style(
+        let block = modal_block(&title, warning).style(
             Style::default()
                 .bg(theme::current().bg_dark)
                 .fg(theme::current().text_primary),
         );
-        if !warning && self.layout.dock.focus == PaneFocus::Dock {
-            block = block.border_style(Style::default().fg(theme::current().accent_brand));
-        }
         frame.render_widget(block, area);
         self.layout.dock.close = if area.width >= 8 && area.height > 0 {
             Rect::new(area.right().saturating_sub(5), area.y, 3, 1)
@@ -373,43 +327,48 @@ mod tests {
 
     #[test]
     fn split_screen_enforces_min_width_and_fallback_below_120_cols() {
-        assert!(split_screen(Rect::new(0, 0, 119, 18), 38).is_none());
+        assert!(split_screen(Rect::new(0, 0, 119, 18), DOCK_DEFAULT_WIDTH).is_none());
         for cols in [120, 121, 160, 240, 1024] {
             let area = Rect::new(3, 7, cols, 22);
-            for pct in [0, 38, 55, 100] {
-                let split = split_screen(area, pct).unwrap();
+            assert_eq!(
+                split_screen(area, DOCK_DEFAULT_WIDTH).unwrap().dock.width,
+                DOCK_DEFAULT_WIDTH
+            );
+            for width in [0, DOCK_DEFAULT_WIDTH, 60, cols] {
+                let split = split_screen(area, width).unwrap();
                 assert_eq!(split.main.x, area.x);
-                assert_eq!(split.divider.x, split.main.right());
-                assert_eq!(split.divider.width, 1);
-                assert_eq!(split.dock.x, split.divider.right());
+                assert_eq!(split.dock.x, split.main.right() + DOCK_GAP);
                 assert_eq!(split.dock.right(), area.right());
                 assert_eq!(split.dock.height, area.height);
                 assert!(split.main.width >= 72);
-                assert!((36..=cols * 55 / 100).contains(&split.dock.width));
+                assert_eq!(
+                    split.dock.width,
+                    width.clamp(DOCK_MIN_WIDTH, cols - MAIN_MIN_COLS - DOCK_GAP)
+                );
             }
         }
     }
 
     #[test]
-    fn divider_drag_clamps_pct_and_double_click_resets_default() {
+    fn resize_clamps_columns_and_double_click_resets_default() {
         let area = Rect::new(0, 0, 180, 26);
-        assert_eq!(pct_from_pointer(area, 0), 55);
-        assert_eq!(pct_from_pointer(area, 200), 20);
+        assert_eq!(width_from_pointer(area, 0), 107);
+        assert_eq!(width_from_pointer(area, 200), 36);
         let now = Instant::now();
         let mut dock = DockState {
-            width_pct: 49,
+            width_cols: 49,
             ..Default::default()
         };
-        dock.press_divider(now);
+        dock.press_resize_handle(now);
         assert!(dock.dragging);
-        dock.press_divider(now + Duration::from_millis(299));
+        dock.press_resize_handle(now + Duration::from_millis(299));
         assert!(!dock.dragging);
-        assert_eq!(dock.width_pct, 38);
-        dock.width_pct = 54;
-        dock.press_divider(now + Duration::from_secs(1));
-        dock.press_divider(now + Duration::from_millis(1300));
+        assert_eq!(dock.width_cols, DOCK_DEFAULT_WIDTH);
+        dock.width_cols = 54;
+        dock.press_resize_handle(now + Duration::from_secs(1));
+        dock.press_resize_handle(now + Duration::from_millis(1300));
         assert!(dock.dragging);
-        assert_eq!(dock.width_pct, 54);
+        assert_eq!(dock.width_cols, 54);
     }
 
     #[cfg(feature = "runtime-tests")]
@@ -436,12 +395,111 @@ mod tests {
         }
 
         fn wheel(harness: &mut Harness, area: Rect, kind: MouseEventKind) {
+            mouse(harness, area.x + 2, area.y + 2, kind);
+        }
+
+        fn mouse(harness: &mut Harness, column: u16, row: u16, kind: MouseEventKind) {
             harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
                 kind,
-                column: area.x + 2,
-                row: area.y + 2,
+                column,
+                row,
                 modifiers: KeyModifiers::NONE,
             })));
+        }
+
+        #[test]
+        fn dock_keeps_the_transcript_scrollbar_and_timeline_visible_and_usable() {
+            let mut harness = workbench();
+            let split = harness.app.layout.dock.geometry.unwrap();
+            let track = harness.app.layout.scroll_track.unwrap();
+            let thumb = subcell_scrollbar::thumb_rows(
+                track.total,
+                track.visible,
+                harness.app.conversation_start,
+                track.area.height,
+            )
+            .unwrap();
+            let (tick, target) = harness
+                .app
+                .layout
+                .timeline
+                .iter()
+                .copied()
+                .find(|(_, row)| *row > 0 && *row < harness.app.conversation_start)
+                .unwrap();
+            assert!(split.main.contains((track.area.x, track.area.y).into()));
+            assert!(track.area.contains((tick.x, tick.y).into()));
+            let buffer = harness.terminal.backend().buffer();
+            let thumb_y = track.area.y + thumb.start;
+            assert_ne!(buffer[(track.area.x, thumb_y)].symbol(), " ");
+            assert_ne!(buffer[(tick.x, tick.y)].symbol(), " ");
+
+            mouse(
+                &mut harness,
+                track.area.x,
+                thumb_y,
+                MouseEventKind::Down(MouseButton::Left),
+            );
+            assert!(harness.app.layout.scrollbar_drag);
+            assert!(!harness.app.layout.dock.dragging);
+            for (y, offset) in [
+                (track.area.y, track.total - track.visible),
+                (track.area.bottom() - 1, 0),
+            ] {
+                mouse(
+                    &mut harness,
+                    split.dock.x,
+                    y,
+                    MouseEventKind::Drag(MouseButton::Left),
+                );
+                assert_eq!(harness.app.conversation_scroll_from_bottom, offset);
+            }
+            mouse(
+                &mut harness,
+                split.dock.x,
+                track.area.bottom() - 1,
+                MouseEventKind::Up(MouseButton::Left),
+            );
+            assert!(!harness.app.layout.scrollbar_drag);
+            harness.draw_projection();
+            mouse(
+                &mut harness,
+                tick.x,
+                tick.y,
+                MouseEventKind::Down(MouseButton::Left),
+            );
+            assert!(!harness.app.layout.dock.dragging);
+            harness.draw_projection();
+            assert_eq!(harness.app.conversation_start, target);
+        }
+
+        #[test]
+        fn dragging_the_dock_left_border_resizes_the_pane() {
+            let mut harness = workbench();
+            let dock = harness.app.layout.dock.geometry.unwrap().dock;
+            let y = dock.y + 5;
+            mouse(
+                &mut harness,
+                dock.x,
+                y,
+                MouseEventKind::Down(MouseButton::Left),
+            );
+            assert!(!harness.app.layout.scrollbar_drag);
+            mouse(
+                &mut harness,
+                dock.x - 8,
+                y,
+                MouseEventKind::Drag(MouseButton::Left),
+            );
+            harness.draw_projection();
+            assert!(harness.app.layout.dock.geometry.unwrap().dock.width > dock.width);
+            mouse(
+                &mut harness,
+                dock.x - 8,
+                y,
+                MouseEventKind::Up(MouseButton::Left),
+            );
+            assert!(!harness.app.layout.dock.dragging);
         }
 
         #[test]
@@ -514,14 +572,14 @@ mod tests {
             for owner in [None, Some(SessionId::new("prior-session"))] {
                 let mut harness = workbench();
                 harness.app.session_id = owner;
-                harness.app.layout.dock.width_pct = 44;
+                harness.app.layout.dock.width_cols = 44;
                 ctrl(&mut harness, '\\');
                 for ch in "/new".chars() {
                     harness.key(KeyCode::Char(ch));
                 }
                 harness.key(KeyCode::Enter);
                 assert!(harness.app.workbench.is_none());
-                assert_eq!(harness.app.layout.dock.width_pct, 44);
+                assert_eq!(harness.app.layout.dock.width_cols, 44);
                 assert!(harness.app.appearance.side_pane);
                 assert_eq!(harness.app.layout.dock.focus, PaneFocus::Main);
             }

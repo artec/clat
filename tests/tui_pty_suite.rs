@@ -3,7 +3,10 @@
 #[path = "common/tui_pty.rs"]
 mod tui_pty;
 use tui_pty::screen::Screen;
-use tui_pty::{EXIT_WAIT, Fixture, PtySession, RENDER_WAIT, find, spawn_clat_on_pty_sized, trust};
+use tui_pty::{
+    EXIT_WAIT, Fixture, PtySession, RENDER_WAIT, find, spawn_clat_on_pty_sized,
+    spawn_clat_with_pty_input, trust,
+};
 
 const F6: &[u8] = b"\x1b[17~";
 const CTRL_C: &[u8] = b"\x03";
@@ -107,6 +110,53 @@ fn pty_resize_switches_docked_workbench_and_compact_safely() {
         screen.find("Next-turn queue").is_none()
     });
     session.send_bytes(b"/quit\r");
+    clean_exit(&mut session);
+}
+
+#[test]
+fn pty_split_wheel_keeps_the_dock_open_and_the_composer_clean() {
+    use std::os::fd::AsRawFd;
+    use std::time::Instant;
+
+    let fixture = Fixture::new();
+    let (mut session, input) = spawn_clat_with_pty_input(&fixture.home, &fixture.project, 140, 32);
+    trust(&session);
+    session.send_bytes(F6);
+    screen_at(&session, "dock open before wheel", |screen| {
+        screen
+            .find("Conversation turns")
+            .is_some_and(|(_, y)| y == 0)
+    });
+    session.send_bytes(ESC);
+    // Wait for the reader to take the first byte before supplying its tail.
+    // Two writes alone can still arrive together in one read.
+    let deadline = Instant::now() + RENDER_WAIT;
+    loop {
+        let mut queued: libc::c_int = 0;
+        assert_eq!(
+            unsafe { libc::ioctl(input.as_raw_fd(), libc::FIONREAD, &raw mut queued) },
+            0
+        );
+        if queued == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "read the Escape prefix");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    session.send_bytes(b"[<65;40;10M\x1csplit-wheel-draft");
+    screen_at(&session, "draft after split wheel report", |screen| {
+        screen.find("split-wheel-draft").is_some()
+            && screen
+                .find("Conversation turns")
+                .is_some_and(|(_, y)| y == 0)
+            && screen.find("[<65;40;10M").is_none()
+    });
+    session.send_bytes(F6);
+    session.send_bytes(ESC);
+    screen_at(&session, "genuine Escape closes the dock", |screen| {
+        screen.find("split-wheel-draft").is_some() && screen.find("Conversation turns").is_none()
+    });
+    session.send_bytes(b"\x15/quit\r");
     clean_exit(&mut session);
 }
 

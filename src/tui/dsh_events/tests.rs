@@ -114,12 +114,8 @@ fn dsh_live_round_clock_and_fold_share_replay_identity() {
     );
     assert!(!app.conversation.live_clock_running());
     app.conversation.set_rounds_context(false);
-    assert_eq!(
-        app.conversation
-            .round_summaries(80, ToolCardVisibility::Collapsed)
-            .len(),
-        1
-    );
+    assert_eq!(app.conversation.round_summaries().len(), 1);
+    app.conversation.ensure_rendered(80);
     assert!(
         app.conversation
             .toggle_replay_round_at(0, usize::MAX, ToolCardVisibility::Collapsed)
