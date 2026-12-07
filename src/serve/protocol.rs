@@ -1015,7 +1015,9 @@ fn command_run(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result
     let words = trimmed.split_whitespace().collect::<Vec<_>>();
     let wants_task_run =
         words.first().copied() == Some("/task") && words.get(1).copied() == Some("continue");
-    let wants_goal_run = wants_task_run || crate::goal::command_starts_goal(trimmed);
+    let wants_goal_run = wants_task_run
+        || crate::goal::command_starts_goal(trimmed)
+        || plan_command_sends_prompt(words.as_slice());
     let claimed_goal_run = wants_goal_run.then(|| uuid::Uuid::new_v4().to_string());
     if let Some(rpc_id) = &claimed_goal_run
         && !shared.try_claim_run(rpc_id, super::state::now_ms())
@@ -1035,7 +1037,9 @@ fn command_run(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result
     };
     if !matches!(
         &outcome,
-        crate::CommandOutcome::StartGoalRun { .. } | crate::CommandOutcome::StartTaskRun(_)
+        crate::CommandOutcome::StartGoalRun { .. }
+            | crate::CommandOutcome::StartTaskRun(_)
+            | crate::CommandOutcome::StartPrompt { .. }
     ) && claimed_goal_run.is_some()
     {
         shared.release_run_claim();
@@ -1095,6 +1099,12 @@ fn command_reply(
             })?;
             start_goal_run(shared, rpc_id, None, summary_locale)
         }
+        crate::CommandOutcome::StartPrompt { message } => {
+            let rpc_id = claimed_goal_run.ok_or_else(|| {
+                RpcError::internal("plan prompt reached execution without a run claim")
+            })?;
+            start_prompt_run(shared, rpc_id, message, summary_locale)
+        }
         crate::CommandOutcome::SessionReset => Ok(json!({ "kind": "session_reset" })),
         crate::CommandOutcome::StartVisionProbe(_) => {
             // VP-1 serve 入口：探测异步执行，判定以 notice 事件回流
@@ -1113,6 +1123,50 @@ fn command_reply(
         | crate::CommandOutcome::QuitRequested => Err(RpcError::bad_request(
             "command requires a dedicated interactive frontend surface",
         )),
+    }
+}
+
+fn plan_command_sends_prompt(words: &[&str]) -> bool {
+    words.first().copied() == Some("/plan")
+        && words
+            .get(1)
+            .is_some_and(|word| !word.eq_ignore_ascii_case("off"))
+}
+
+fn start_prompt_run(
+    shared: &Arc<ServeShared>,
+    rpc_id: String,
+    message: String,
+    summary_locale: Option<crate::i18n::Locale>,
+) -> Result<Value, RpcError> {
+    let (completion_tx, completion_rx) =
+        mpsc::channel::<Result<ApplicationRunDone, ApplicationRunFailure>>();
+    let started = {
+        let mut app = shared.app.lock().expect("application lock");
+        let mut input = crate::message::PendingMessage::text(message);
+        input.summary_locale = summary_locale;
+        app.start_run(ApplicationRunRequest {
+            message: input,
+            asker: Some(Arc::new(super::questions::ServeAsker::new(shared))),
+            approver: Arc::new(approver::ServeApprover::new(Arc::clone(shared))),
+            events: Box::new(FanoutSink {
+                shared: Arc::clone(shared),
+            }),
+            completion: completion_tx,
+        })
+        .inspect(|handle| shared.publish_run_boundary(handle))
+    };
+    match started {
+        Ok(handle) => {
+            shared.spawn_settler(rpc_id.clone(), completion_rx, handle);
+            Ok(json!({ "kind": "prompt", "prompt_rpc_id": rpc_id }))
+        }
+        Err(error) => {
+            shared.release_run_claim();
+            Err(RpcError::internal(format!(
+                "plan prompt failed to start: {error}"
+            )))
+        }
     }
 }
 

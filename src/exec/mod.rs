@@ -681,7 +681,8 @@ fn run_headless_command(
                 | CommandOutcome::StartSessionSelection { .. }
                 | CommandOutcome::StartPermissionModeSelection { .. }
                 | CommandOutcome::StartTitleEdit { .. }
-                | CommandOutcome::StartGoalRun { .. },
+                | CommandOutcome::StartGoalRun { .. }
+                | CommandOutcome::StartPrompt { .. },
             ) => ExecOutcome::UsageError(
                 UiMessage::new("cli.headless_interactive")
                     .arg("command", command)

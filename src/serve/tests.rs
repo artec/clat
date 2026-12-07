@@ -1801,7 +1801,7 @@ fn dispatch_covers_the_full_method_set() {
     assert_eq!(
         protocol::dispatch(
             "command.run",
-            &serde_json::json!({"command": "/goal create must-not-exist --run"}),
+            &serde_json::json!({"command": "/plan must-not-start"}),
             &shared,
         )
         .unwrap_err()
@@ -1811,7 +1811,7 @@ fn dispatch_covers_the_full_method_set() {
     shared.release_run_claim();
     let goal = protocol::dispatch(
         "command.run",
-        &serde_json::json!({"command": "/goal show"}),
+        &serde_json::json!({"command": "/goal"}),
         &shared,
     )
     .unwrap();
@@ -1882,32 +1882,28 @@ fn command_run_starts_and_settles_an_explicit_web_goal_continuation() {
         "serve-goal-command",
         TestBehavior::Scripted(Arc::new(crate::test_support::GoalCandidateScript)),
     );
-    let mut client = SseClient::connect(handle.addr);
+    let _client = SseClient::connect(handle.addr);
     let (status, result) = post(
         handle.addr,
         TEST_TOKEN,
         "command.run",
-        r#"{"command":"/goal create web-goal --run --rounds 1 --accept user"}"#,
+        r#"{"command":"/goal web-goal"}"#,
     );
     assert_eq!(status, 200);
     let result = result.unwrap();
-    assert_eq!(result["kind"], "goal_run");
-    assert_eq!(result["message"], "Goal run started");
-    client.wait_settled();
+    assert_eq!(result["kind"], "status");
+    let _ = client;
     let (status, shown) = post(
         handle.addr,
         TEST_TOKEN,
         "command.run",
-        r#"{"command":"/goal show"}"#,
+        r#"{"command":"/goal"}"#,
     );
     assert_eq!(status, 200);
     let shown = shown.unwrap();
     assert_eq!(shown["kind"], "goal");
-    assert_eq!(shown["goal"]["goal"]["phase"], "blocked");
-    assert_eq!(
-        shown["goal"]["goal"]["blockedReason"]["code"],
-        "awaiting-user-acceptance"
-    );
+    assert_eq!(shown["goal"]["goal"]["phase"], "active");
+    assert_eq!(shown["goal"]["goal"]["objective"], "web-goal");
     assert_eq!(shown["goal"]["armed"], false);
     cleanup(handle, &storage_root, &project_root);
 }
@@ -1995,20 +1991,10 @@ fn pu_serve_content_kinds_and_workflow_refusals_preserve_state_and_release_claim
     let info = protocol::dispatch("workbench.info", &serde_json::json!({}), &shared).unwrap();
     assert_eq!(info["plan_mode_active"], true);
     assert_eq!(info["goal_armed"], false);
-    for text in ["/goal create forbidden --run", "/goal run"] {
-        let error = command(text).unwrap_err();
-        assert_eq!(error.code, ErrorCode::BadRequest);
-        // /goal run requires a goal; create a disarmed one for the second leg.
-        if text.contains("create") {
-            assert!(error.message.contains("exit plan mode first"));
-            assert!(shared.app.lock().unwrap().goal().unwrap().is_none());
-            command("/goal create allowed").unwrap();
-        } else {
-            assert!(error.message.contains("exit plan mode first"));
-        }
-        assert!(shared.try_claim_run("claim-released", super::state::now_ms()));
-        shared.release_run_claim();
-    }
+    command("/goal allowed").unwrap();
+    assert!(!shared.app.lock().unwrap().goal().unwrap().unwrap().armed);
+    assert!(shared.try_claim_run("claim-released", super::state::now_ms()));
+    shared.release_run_claim();
     command("/plan off").unwrap();
     {
         let app = shared.app.lock().unwrap();
@@ -2016,7 +2002,7 @@ fn pu_serve_content_kinds_and_workflow_refusals_preserve_state_and_release_claim
             .unwrap();
     }
     let before = shared.app.lock().unwrap().goal().unwrap();
-    let error = command("/plan on").unwrap_err();
+    let error = command("/plan").unwrap_err();
     assert!(error.message.contains("disarm the goal first"));
     assert_eq!(shared.app.lock().unwrap().goal().unwrap(), before);
     let info = protocol::dispatch("workbench.info", &serde_json::json!({}), &shared).unwrap();

@@ -204,7 +204,7 @@ fn workflow_action_cas_checks_goal_identity_even_when_recreated_revision_matches
         .app
         .lock()
         .unwrap()
-        .dispatch_command("/goal create old objective")
+        .dispatch_command("/goal old objective")
         .unwrap();
     let old = protocol::dispatch("workflow.details", &json!({}), &shared).unwrap();
     shared
@@ -217,7 +217,7 @@ fn workflow_action_cas_checks_goal_identity_even_when_recreated_revision_matches
         .app
         .lock()
         .unwrap()
-        .dispatch_command("/goal create new objective")
+        .dispatch_command("/goal new objective")
         .unwrap();
     let new = protocol::dispatch("workflow.details", &json!({}), &shared).unwrap();
     assert_eq!(

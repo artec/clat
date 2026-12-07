@@ -388,9 +388,21 @@ fn reconnect_goal_admission_has_one_representation() {
         handle.addr,
         TEST_TOKEN,
         "command.run",
-        r#"{"command":"/goal create reconnect --run --rounds 1 --accept user"}"#,
+        r#"{"command":"/goal reconnect"}"#,
     );
-    result.unwrap();
+    assert_eq!(result.unwrap()["kind"], "status");
+    let (_, details) = post(handle.addr, TEST_TOKEN, "workflow.details", "{}");
+    let details = details.unwrap();
+    let start = format!(
+        r#"{{"operationId":"start-reconnect","session":{},"expectedVersion":{},"expectedGeneration":{},"intent":{{"action":"goal","verb":"start","id":{},"revision":{},"summary":null}}}}"#,
+        details["session"],
+        details["version"],
+        details["generation"],
+        details["goal"]["goal"]["id"],
+        details["goal"]["goal"]["revision"],
+    );
+    let (_, started) = post(handle.addr, TEST_TOKEN, "workflow.action", &start);
+    started.unwrap();
     first.wait_for("approval.requested", WAIT);
     let mut second = SseClient::connect(handle.addr);
     second.wait_for_run_event("tool_requested", WAIT);

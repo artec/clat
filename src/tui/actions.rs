@@ -1020,6 +1020,9 @@ impl App {
                     self.flash_status(message);
                 }
             }
+            CommandOutcome::StartPrompt { message } => {
+                self.start_text_run(message);
+            }
             CommandOutcome::SessionReset => self.reset_command_view(),
             CommandOutcome::QuitRequested => self.should_quit = true,
         }

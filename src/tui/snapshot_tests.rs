@@ -2165,8 +2165,9 @@ fn pu_workflow_markers_follow_core_and_preserve_permission_color() {
     let app = harness.app.application.as_mut().unwrap();
     app.set_permission_mode(crate::PermissionMode::ProjectWrite)
         .unwrap();
-    app.dispatch_command("/goal create inspect work --run")
-        .unwrap();
+    app.dispatch_command("/goal inspect work").unwrap();
+    let revision = app.goal().unwrap().unwrap().state.revision;
+    app.goal_arm(revision).unwrap();
     harness.snapshot("goal-marker");
     let text = harness.project();
     // 期望走 catalog；配色/构图不入 CI 契约（2026-10-26 + 文案清扫）。
@@ -2265,7 +2266,7 @@ fn pu_content_dialogs_use_real_dispatch_and_scroll_without_editing() {
         .application
         .as_mut()
         .unwrap()
-        .dispatch_command("/goal create inspect the current changes")
+        .dispatch_command("/goal inspect the current changes")
         .unwrap();
     harness.type_text("/goal ");
     harness.key(KeyCode::Enter);

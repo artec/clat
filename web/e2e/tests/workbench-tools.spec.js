@@ -405,7 +405,7 @@ test('UX-4 archiving the current conversation jumps to a fresh one; archived res
 test('UX-5 structured Plan/Goal details preserve four concepts and confirm actions', async ({ page }) => {
   await open(page);
   await createWorkbenchConversation(page, 'workflow session');
-  await page.evaluate(async () => { await rpc('command.run', { command: '/plan on' }); await rpc('command.run', { command: '/goal create structured objective' }); await refreshWorkbench(); });
+  await page.evaluate(async () => { await rpc('command.run', { command: '/plan' }); await rpc('command.run', { command: '/goal structured objective' }); await refreshWorkbench(); });
   // 目标激活时 composer 显示目标条，其「Goal details」按钮打开同一
   // workflow-details 视图；#plan-mode-badge 是 legacy 入口且滞后于
   // state.workbench 快照（详见修复报告）。

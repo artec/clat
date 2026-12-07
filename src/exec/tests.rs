@@ -295,19 +295,14 @@ fn headless_goal_continuation_rejection_commits_no_goal_mutation() {
         ExecOutcome::Success { .. }
     ));
 
-    for command in [
-        "/goal create must-not-commit --run",
-        "/goal must not commit",
-    ] {
-        let mut options = args(None);
-        options.continue_session = true;
-        options.command = Some(command.into());
-        let (io, _) = ExecIo::capture(&[]);
-        assert!(matches!(
-            exec(&project, &storage_root, TestBehavior::Success, options, io,),
-            ExecOutcome::UsageError(_)
-        ));
-    }
+    let mut options = args(None);
+    options.continue_session = true;
+    options.command = Some("/goal must not commit".into());
+    let (io, _) = ExecIo::capture(&[]);
+    assert!(matches!(
+        exec(&project, &storage_root, TestBehavior::Success, options, io,),
+        ExecOutcome::Success { turns: 0, .. }
+    ));
 
     let application = BootstrapApplication::open(project.clone(), storage_root.clone())
         .unwrap()
@@ -316,7 +311,9 @@ fn headless_goal_continuation_rejection_commits_no_goal_mutation() {
         }))
         .unwrap();
     assert!(application.current_session_id().is_some());
-    assert!(application.goal().unwrap().is_none());
+    let goal = application.goal().unwrap().unwrap();
+    assert_eq!(goal.state.objective, "must not commit");
+    assert!(!goal.armed);
     application.close().unwrap();
     fs::remove_dir_all(storage_root).ok();
     fs::remove_dir_all(project_root).ok();
@@ -362,7 +359,7 @@ fn pu_headless_content_views_print_to_stdout_and_plan_conflicts_are_read_only() 
         }))
         .unwrap();
     app.set_plan_mode(true).unwrap();
-    app.dispatch_command("/goal create keep disarmed").unwrap();
+    app.dispatch_command("/goal keep disarmed").unwrap();
     let before = app.goal().unwrap();
     app.close().unwrap();
     // Opening an existing writer may append session/end-seed. Compare
@@ -388,17 +385,15 @@ fn pu_headless_content_views_print_to_stdout_and_plan_conflicts_are_read_only() 
             .collect::<Vec<_>>()
     };
     let before_events = workflow_events();
-    for command in ["/goal run", "/goal resume", "/goal create forbidden --run"] {
-        let mut options = args(None);
-        options.continue_session = true;
-        options.command = Some(command.into());
-        let (io, _) = ExecIo::capture(&[]);
-        let outcome = exec(&project, &storage, TestBehavior::Success, options, io);
-        assert!(
-            matches!(outcome, ExecOutcome::Failure(ref message) if message.contains("exit plan mode first")),
-            "{outcome:?}"
-        );
-    }
+    let mut options = args(None);
+    options.continue_session = true;
+    options.command = Some("/goal forbidden".into());
+    let (io, _) = ExecIo::capture(&[]);
+    let outcome = exec(&project, &storage, TestBehavior::Success, options, io);
+    assert!(
+        matches!(outcome, ExecOutcome::Failure(ref message) if message.contains("already")),
+        "{outcome:?}"
+    );
     let app = BootstrapApplication::open(project, storage.clone())
         .unwrap()
         .into_trusted_with_provider(Arc::new(TestProviderPlugin {

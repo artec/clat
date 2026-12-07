@@ -525,7 +525,7 @@ impl GoalService {
     pub(crate) fn next_round(&self) -> Result<GoalRound, String> {
         let view = self.current()?.ok_or("no current goal")?;
         if !view.armed {
-            return Err("goal continuation is disarmed; use /goal run".into());
+            return Err("goal continuation is disarmed".into());
         }
         if view.state.phase != GoalPhase::Active {
             return Err("goal is not eligible for another round".into());
@@ -589,7 +589,7 @@ impl GoalService {
              rounds={} tokens={} elapsedMs={} failures={}\n\
              Execution counters are accounting only. There is no local Goal token, round, time or failure-count cap. Historical limit fields are inactive. \
              Use update_goal with the exact current revision for progress, blocked, or a completion candidate. \
-             A completion candidate is accepted only by its configured verifier; user-only acceptance requires /goal complete.",
+             A completion candidate is accepted only by its configured verifier; user-only acceptance uses the explicit accept action.",
             state.id,
             state.revision,
             state.phase.as_str(),

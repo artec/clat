@@ -315,10 +315,10 @@ permission mode:
   a registered acceptance verifier. Arming continuation is user-only and
   process-local; each continued tool call still passes through the original
   run permission policy. The verifier constrains only model completion
-  candidates submitted through `update_goal`. `/goal complete` is the user's
-  explicit final authority: it may complete any non-complete current goal
-  without satisfying the verifier, while still using the current revision/CAS
-  transition and durable `goal/change` commit;
+  candidates submitted through `update_goal`. The Web/Desktop **Accept result**
+  action is the user's explicit final authority: it may complete any non-complete
+  current goal without satisfying the verifier, while still using the current
+  revision/CAS transition and durable `goal/change` commit;
 - `delegate_readonly` is `SessionWrite` because it spends model tokens and
   records parent-session provenance. It is available by default outside Plan
   Mode when the built-in plugin is mounted. `/sub off` opts out for the session.

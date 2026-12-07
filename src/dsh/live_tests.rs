@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
+mod cross;
 mod jobs;
 mod mcp;
 mod model;
@@ -205,6 +206,7 @@ fn live_typert_host_round_trip() {
     );
     verify_native_file_references(&client, &session, &home);
     verify_native_command_and_history(&client, &session);
+    cross::exercise(&client, port, &cookie, &session);
     verify_dsh_skill_preview(&client, &session);
     let empty_fork = super::files::fork_session(&client, &session).unwrap_err();
     assert_eq!(empty_fork.code, "session/fork-unavailable");
@@ -241,7 +243,16 @@ fn live_typert_host_round_trip() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let completed_fork = model::exercise(&client, &session, &provider, &events_rx, &home);
+    let completed_fork = model::exercise(
+        &client,
+        &DshClient::new(port).with_cookie(&cookie),
+        port,
+        &cookie,
+        &session,
+        &provider,
+        &events_rx,
+        &home,
+    );
     verify_live_older_history(&client, session.as_str(), port, &controller);
     model::exercise_changes(&client, &session, &events_rx, &home);
     model::exercise_approval_delegation(&client, &session, &events_rx, &home, &controller);

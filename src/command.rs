@@ -155,6 +155,11 @@ pub enum CommandOutcome {
     StartGoalRun {
         message: String,
     },
+    /// `/plan <message>`: plan mode is already selected, and this text is the
+    /// next ordinary user message.
+    StartPrompt {
+        message: String,
+    },
     /// `/new`：会话已重置，前端清空自己的视图状态。
     SessionReset,
     /// `/quit`：请求退出应用（前端生命周期概念，headless 为无操作）。
@@ -189,6 +194,7 @@ impl fmt::Debug for CommandOutcome {
             Self::StartCompaction(_) => "StartCompaction(..)",
             Self::StartVisionProbe(_) => "StartVisionProbe(..)",
             Self::StartGoalRun { .. } => "StartGoalRun { .. }",
+            Self::StartPrompt { .. } => "StartPrompt { .. }",
             Self::SessionReset => "SessionReset",
             Self::QuitRequested => "QuitRequested",
         })

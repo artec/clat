@@ -243,7 +243,7 @@ fn workflow_details_keep_policy_approved_plan_todo_and_goal_separate() {
     std::fs::create_dir_all(&root).unwrap();
     let mut app = mount_modes_from_storage(&Project::new(&root), &storage, TestBehavior::Success);
     app.set_plan_mode(true).unwrap();
-    app.dispatch_command("/goal create an independent objective")
+    app.dispatch_command("/goal an independent objective")
         .unwrap();
     let view = app.workflow_details().unwrap();
     assert_eq!(view["plan_mode"], true);

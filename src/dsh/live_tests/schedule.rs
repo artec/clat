@@ -10,6 +10,7 @@ pub(super) fn exercise(client: &DshClient, home: &std::path::Path) {
         .unwrap();
     let session = session["sessionId"].as_str().unwrap().to_owned();
     let row = create(client, &session);
+    exercise_calendar(client, &session);
     let paused = update(
         client,
         &row,
@@ -42,22 +43,56 @@ pub(super) fn exercise(client: &DshClient, home: &std::path::Path) {
     );
 }
 
-fn create(client: &DshClient, session: &str) -> Entry {
-    let create = Action::Create {
-        title: "Scheduled fixture".into(),
+fn exercise_calendar(client: &DshClient, session: &str) {
+    for (title, spec) in [
+        ("Daily fixture", "daily 09:00:00 UTC"),
+        ("Weekly fixture", "weekly 09:00:00 UTC 1,3"),
+    ] {
+        let row = save(
+            client,
+            title,
+            timing(spec).unwrap_or_else(|| panic!("calendar spec {spec}")),
+            session,
+        );
+        assert!(
+            matches!(Action::List.execute(client).unwrap(), Reply::List(rows)
+            if rows.iter().any(|item| item.id == row.id && item.status == Status::Active))
+        );
+        assert!(matches!(
+            Action::Remove {
+                id: row.id,
+                revision: row.updated_at
+            }
+            .execute(client)
+            .unwrap(),
+            Reply::Removed(_)
+        ));
+    }
+}
+
+fn save(client: &DshClient, title: &str, timing: serde_json::Value, session: &str) -> Entry {
+    let Reply::Saved(row) = Action::Create {
+        title: title.into(),
         prompt: "Synthetic scheduled delivery.".into(),
-        timing: timing("every 3600").unwrap(),
+        timing,
         target: Target::Session {
             session_id: session.into(),
         },
-    };
-    let Reply::Saved(row) = create
-        .execute(client)
-        .expect("create native scheduled fixture")
-    else {
+    }
+    .execute(client)
+    .expect("create native scheduled fixture") else {
         panic!("missing creation receipt");
     };
     row
+}
+
+fn create(client: &DshClient, session: &str) -> Entry {
+    save(
+        client,
+        "Scheduled fixture",
+        timing("every 3600").unwrap(),
+        session,
+    )
 }
 
 fn update(client: &DshClient, row: &Entry, patch: serde_json::Value) -> Entry {

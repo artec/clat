@@ -312,12 +312,16 @@ pub(super) fn read_request(stream: &TcpStream) -> std::io::Result<(String, Strin
 
 pub(super) fn exercise(
     client: &DshClient,
+    other: &DshClient,
+    port: u16,
+    cookie: &str,
     session: &str,
     provider: &Server,
     frames: &mpsc::Receiver<DshEvent>,
     home: &std::path::Path,
 ) -> String {
     exercise_initial_image(client, session, provider, home);
+    super::cross::exercise_while_busy(client, other, port, cookie, session);
     enqueue(client, session, "original queued text");
     let pending = queue(client, session);
     let id = pending[0]["id"]

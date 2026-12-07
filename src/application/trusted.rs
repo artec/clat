@@ -494,18 +494,6 @@ impl TrustedProjectApplication {
             .map_err(ApplicationError::new)
     }
 
-    pub(crate) fn goal_resume_and_arm(
-        &self,
-        expected_revision: u64,
-    ) -> Result<(), ApplicationError> {
-        self.reject_session_switch_while_busy()?;
-        self.check_goal_activation()?;
-        self.goal_service()?
-            .resume_armed(expected_revision)
-            .map(|_| ())
-            .map_err(ApplicationError::new)
-    }
-
     pub fn goal_complete(
         &self,
         expected_revision: u64,

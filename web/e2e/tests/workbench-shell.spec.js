@@ -544,7 +544,7 @@ test('composer creates a Goal and controls the same durable objective after paus
 test('goal result renders Markdown while retaining its text', async ({page}) => {
   await openWorkbench(page, hostInfo('success'));
   await page.evaluate(async () => {
-    await rpc('command.run', {command:'/goal create Review the result'});
+    await rpc('command.run', {command:'/goal Review the result'});
     const original = rpc;
     rpc = async (method, params) => {
       const value = await original(method, params);
@@ -569,9 +569,9 @@ test('approving a plan links it to the existing paused goal instead of creating 
   }, LIVE).toBe(true);
 
   const {goal, doc} = await page.evaluate(async () => {
-    await rpc('command.run', {command:'/goal create Keep the original objective'});
+    await rpc('command.run', {command:'/goal Keep the original objective'});
     await rpc('command.run', {command:'/goal pause'});
-    await rpc('command.run', {command:'/plan on'});
+    await rpc('command.run', {command:'/plan'});
     const value = await rpc('workflow.details', {});
     const doc = await rpc('workflow.action', {
       operationId:crypto.randomUUID(), session:value.session, expectedVersion:value.version,

@@ -167,13 +167,15 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "configure the active model/provider",
             run_model,
         ),
-        spec(
-            Safety,
-            7,
-            &["perm", "permission"],
-            "switch the permission mode (Read Only / Project Write / Full Access)",
-            run_perm,
-        ),
+        CommandSpec {
+            names: vec!["perm".into(), "permission".into()],
+            description: "show or switch the permission preset".into(),
+            takes_args: true,
+            group: Safety,
+            order: 7,
+            listed: true,
+            handler: Arc::new(PermissionCommand),
+        },
         spec(
             Extensions,
             9,
@@ -308,11 +310,36 @@ fn run_mcp(application: &mut TrustedProjectApplication) -> Result<CommandOutcome
     Ok(CommandOutcome::ShowMcpStatus(application.mcp_status()))
 }
 
-fn run_perm(application: &mut TrustedProjectApplication) -> Result<CommandOutcome, CommandError> {
-    // 冷切换/降级入口（权限三档）。运行中切档对下一次权限检查生效（P3）。
-    Ok(CommandOutcome::StartPermissionModeSelection {
-        current: application.permission_mode(),
-    })
+struct PermissionCommand;
+
+impl CommandHandler for PermissionCommand {
+    fn run(
+        &self,
+        application: &mut TrustedProjectApplication,
+        args: &str,
+    ) -> Result<CommandOutcome, CommandError> {
+        let name = args.trim();
+        if name.is_empty() {
+            return Ok(CommandOutcome::StartPermissionModeSelection {
+                current: application.permission_mode(),
+            });
+        }
+        let Some(mode) = crate::permission::PermissionMode::from_journal_value(name) else {
+            return Err(CommandError::presented(crate::i18n::UiMessage::new(
+                "command.permission_usage",
+            )));
+        };
+        application
+            .set_permission_mode(mode)
+            .map(|_| {
+                CommandOutcome::Status(
+                    crate::i18n::UiMessage::new("command.permission_set")
+                        .arg("preset", name)
+                        .into(),
+                )
+            })
+            .map_err(|error| CommandError::presented(error.presentation()))
+    }
 }
 
 fn run_rename(application: &mut TrustedProjectApplication) -> Result<CommandOutcome, CommandError> {

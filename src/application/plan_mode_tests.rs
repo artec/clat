@@ -29,35 +29,30 @@ fn mount(
 }
 
 #[test]
-fn pu_plan_command_toggles_and_explicit_modes_are_idempotent() {
+fn pu_plan_command_enters_and_treats_other_text_as_the_request() {
     let (storage, root) = roots("pu-plan-toggle");
     std::fs::create_dir_all(&root).unwrap();
     let mut app = mount(&Project::new(&root), &storage, TestBehavior::Success, true);
-    for (command, active) in [
-        ("/plan", true),
-        ("/plan", false),
-        ("/plan on", true),
-        ("/plan on", true),
-        ("/plan off", false),
-        ("/plan off", false),
-    ] {
-        let outcome = app.dispatch_command(command).unwrap();
-        assert_eq!(
-            app.plan_service().unwrap().state().active,
-            active,
-            "{command}"
-        );
-        let crate::CommandOutcome::Status(message) = outcome else {
-            panic!("operation must remain Status")
-        };
-        assert!(message.contains(if active { "enabled" } else { "disabled" }));
-    }
-    assert!(
-        app.dispatch_command("/plan maybe")
-            .unwrap_err()
-            .to_string()
-            .contains("usage: /plan [on|off]")
-    );
+    let crate::CommandOutcome::Status(message) = app.dispatch_command("/plan").unwrap() else {
+        panic!("bare plan is status");
+    };
+    assert!(message.contains("Plan mode enabled"));
+    assert!(app.plan_service().unwrap().state().active);
+    let crate::CommandOutcome::StartPrompt { message } = app.dispatch_command("/plan on").unwrap()
+    else {
+        panic!("on is the request");
+    };
+    assert_eq!(message, "on");
+    assert!(app.plan_service().unwrap().state().active);
+    let crate::CommandOutcome::Status(message) = app.dispatch_command("/plan off").unwrap() else {
+        panic!("off is status");
+    };
+    assert!(message.contains("Plan mode off"));
+    assert!(!app.plan_service().unwrap().state().active);
+    let crate::CommandOutcome::Status(message) = app.dispatch_command("/plan off").unwrap() else {
+        panic!("repeat off is status");
+    };
+    assert!(message.contains("already inactive"));
     app.close().unwrap();
     crate::test_support::cleanup_tree(storage.parent().unwrap());
 }
@@ -68,21 +63,12 @@ fn pu_plan_rejects_goal_activation_before_any_mutation() {
     std::fs::create_dir_all(&root).unwrap();
     let mut app = mount(&Project::new(&root), &storage, TestBehavior::Success, true);
     app.set_plan_mode(true).unwrap();
-    let error = app
-        .dispatch_command("/goal create forbidden --run")
-        .unwrap_err();
-    assert!(error.to_string().contains("exit plan mode first"));
-    assert!(app.goal().unwrap().is_none());
-    app.dispatch_command("/goal create allowed").unwrap();
-    let before = app.goal().unwrap();
-    assert!(
-        app.dispatch_command("/goal run")
-            .unwrap_err()
-            .to_string()
-            .contains("exit plan mode first")
-    );
-    assert_eq!(app.goal().unwrap(), before);
+    app.dispatch_command("/goal forbidden").unwrap();
+    let before = app.goal().unwrap().unwrap();
+    assert!(!before.armed);
     assert!(app.plan_service().unwrap().state().active);
+    assert!(app.dispatch_command("/goal allowed").is_err());
+    assert_eq!(app.goal().unwrap().unwrap().state.id, before.state.id);
     app.close().unwrap();
     crate::test_support::cleanup_tree(storage.parent().unwrap());
 }
@@ -92,7 +78,9 @@ fn pu_armed_goal_rejects_plan_without_silently_disarming() {
     let (storage, root) = roots("pu-goal-plan-refusal");
     std::fs::create_dir_all(&root).unwrap();
     let mut app = mount(&Project::new(&root), &storage, TestBehavior::Success, true);
-    app.dispatch_command("/goal create work --run").unwrap();
+    app.dispatch_command("/goal work").unwrap();
+    app.goal_arm(app.goal().unwrap().unwrap().state.revision)
+        .unwrap();
     let before = app.goal().unwrap();
     let error = app.set_plan_mode(true).unwrap_err();
     assert!(error.to_string().contains("disarm the goal first"));
@@ -115,7 +103,7 @@ fn pu_content_commands_return_views_and_operations_return_status() {
         ("/local-memory", "ShowMemory"),
         ("/local-memory list", "ShowMemory"),
         ("/goal", "ShowGoal"),
-        ("/goal show", "ShowGoal"),
+        ("/goal", "ShowGoal"),
         ("/sub", "ShowSubagentStatus"),
         ("/sub status", "ShowSubagentStatus"),
     ] {
@@ -129,7 +117,7 @@ fn pu_content_commands_return_views_and_operations_return_status() {
         "/local-memory add project first line",
         "/sub on",
         "/sub off",
-        "/goal create work",
+        "/goal work",
         "/goal pause",
     ] {
         assert!(matches!(
@@ -169,7 +157,7 @@ fn pu_plan_switches_remain_rejected_during_run_and_compaction() {
         })
         .unwrap();
     gate.wait_entered();
-    for command in ["/plan", "/plan on", "/plan off"] {
+    for command in ["/plan", "/plan off"] {
         assert!(
             app.dispatch_command(command)
                 .unwrap_err()
@@ -196,7 +184,7 @@ fn pu_plan_switches_remain_rejected_during_run_and_compaction() {
     }
     app.compactor = Some(Arc::new(HeldCompactor));
     let compact = app.compact_session().unwrap();
-    for command in ["/plan", "/plan on", "/plan off"] {
+    for command in ["/plan", "/plan off"] {
         assert!(
             app.dispatch_command(command)
                 .unwrap_err()
@@ -213,7 +201,7 @@ fn pu_plan_switches_remain_rejected_during_run_and_compaction() {
     }
     app.set_plan_mode(true).unwrap();
     let seq = app.committed_seq();
-    app.dispatch_command("/plan on").unwrap();
+    app.dispatch_command("/plan").unwrap();
     assert_eq!(app.committed_seq(), seq, "idempotent on appends no event");
     app.dispatch_command("/plan off").unwrap();
     let seq = app.committed_seq();
@@ -637,14 +625,14 @@ fn pu_approved_plan_is_announced_and_injected_into_a_real_goal_round() {
         Arc::new(CountingApprover(Arc::new(AtomicUsize::new(0)))),
     )
     .unwrap();
-    app.dispatch_command("/goal create implement approved plan --rounds 1")
+    app.dispatch_command("/goal implement approved plan")
         .unwrap();
-    let crate::CommandOutcome::StartGoalRun { message } =
-        app.dispatch_command("/goal run").unwrap()
-    else {
-        panic!("goal run")
-    };
-    assert!(message.contains("approved plan will be injected"));
+    app.goal_arm(app.goal().unwrap().unwrap().state.revision)
+        .unwrap();
+    assert!(
+        app.goal_run_message()
+            .contains("approved plan will be injected")
+    );
     let (completion, receiver) = mpsc::channel();
     let (handle, _) = app
         .start_goal_run(ApplicationRunRequest {

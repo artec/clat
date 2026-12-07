@@ -1808,7 +1808,7 @@ test('PU content notices and Goal strip follow core workflow state', async ({ pa
   await command('/sub status');
   const sub = page.locator('.content-notice[aria-label="subagent status"]').last();
   await expect(sub).toContainText('/sub off');
-  await command('/goal create inspect PU changes --rounds 1');
+  await command('/goal inspect PU changes');
   await command('/goal');
   await expect(page.locator('.content-notice[aria-label="goal"]').last()).toContainText('inspect PU changes');
   await expect(page.locator('#goal-badge')).toContainText('inspect PU changes', LIVE);
@@ -1821,13 +1821,11 @@ test('PU content notices and Goal strip follow core workflow state', async ({ pa
   // Wait for prompt.settled, not the transient Idle presentation alone.
   await expect(page.locator('.verdict.completed')).toBeVisible(LIVE);
   await expect(page.locator('#detail-run')).toHaveAttribute('data-i18n-key', 'web.idle', LIVE);
-  await command('/plan on');
-  await page.fill('#prompt', '/goal run');
-  await page.click('#send');
+  await command('/plan');
   await expect(page.locator('#composer-plan-toggle[data-mode="plan"]')).toBeVisible(LIVE);
   await expect(page.locator('#composer-goal-start')).toBeDisabled();
   await command('/plan off');
-  await command('/goal run');
+  await page.locator('#composer-goal-start').click();
   const goalBadge = page.locator('#goal-badge');
   await expect(goalBadge).toBeVisible(LIVE);
   await expect(page.locator('#composer-goal-pause')).toBeVisible(LIVE);

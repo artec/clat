@@ -545,14 +545,15 @@ fn goal_objective_command_starts_and_does_not_replace_an_existing_goal() {
         }))
         .unwrap();
     configure_test_model(&app);
-    assert!(matches!(
-        app.dispatch_command("/goal verify  spacing before release")
-            .unwrap(),
-        crate::CommandOutcome::StartGoalRun { .. }
-    ));
+    let crate::CommandOutcome::Status(_) = app
+        .dispatch_command("/goal verify  spacing before release")
+        .unwrap()
+    else {
+        panic!("a bare objective only creates the goal");
+    };
     let goal = app.goal().unwrap().unwrap();
     assert_eq!(goal.state.objective, "verify  spacing before release");
-    assert!(goal.armed);
+    assert!(!goal.armed);
     assert!(app.dispatch_command("/goal replace this").is_err());
     assert_eq!(app.goal().unwrap().unwrap().state.id, goal.state.id);
     app.close().unwrap();
@@ -579,19 +580,15 @@ fn goal_resume_command_explicitly_arms_the_same_goal() {
         )
         .unwrap();
     app.goal_pause(created.state.revision).unwrap();
-    assert!(matches!(
-        app.dispatch_command("/goal resume").unwrap(),
-        crate::CommandOutcome::StartGoalRun { .. }
-    ));
+    let crate::CommandOutcome::Status(_) = app.dispatch_command("/goal resume").unwrap() else {
+        panic!("resume only restores the phase");
+    };
     let resumed = app.goal().unwrap().unwrap();
     assert_eq!(resumed.state.id, created.state.id);
     assert_eq!(resumed.state.objective, created.state.objective);
-    assert!(resumed.armed);
-    assert!(app.dispatch_command("/goal resume").is_err());
-    assert_eq!(
-        app.goal().unwrap().unwrap().state.revision,
-        resumed.state.revision
-    );
+    assert_eq!(resumed.state.phase, crate::goal::GoalPhase::Active);
+    assert!(!resumed.armed);
+    app.goal_arm(resumed.state.revision).unwrap();
     let (completion, result) = mpsc::channel();
     let (handle, _) = app
         .start_goal_run(ApplicationRunRequest {
@@ -671,6 +668,7 @@ fn goal_edit_keeps_unfinished_identity_and_replaces_a_completed_goal() {
     crate::test_support::cleanup_tree(storage.parent().unwrap());
 }
 
+#[test]
 fn provider_cancelled_round_disarms_without_starting_another_round() {
     let (storage_root, project_root) = roots("goal-provider-cancel");
     std::fs::create_dir_all(&project_root).unwrap();

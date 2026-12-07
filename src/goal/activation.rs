@@ -1,25 +1,15 @@
 use super::*;
 
-/// Whether the local /goal command can request an interactive run.
+/// A `/goal` command never starts a model run. Arming and continuation stay
+/// on the explicit goal-run controls outside this slash grammar.
 pub fn command_starts_goal(command: &str) -> bool {
-    let mut words = command.split_whitespace();
-    if words.next() != Some("/goal") {
-        return false;
-    }
-    match words.next() {
-        Some("create") => words.any(|word| word == "--run"),
-        None | Some("show" | "pause" | "complete" | "cancel" | "clear" | "edit") => false,
-        Some(_) => true,
-    }
+    let _ = command;
+    false
 }
 
 impl GoalService {
     pub fn resume(&self, expected_revision: u64) -> Result<GoalView, String> {
         self.resume_with_activation(expected_revision, false)
-    }
-
-    pub(crate) fn resume_armed(&self, expected_revision: u64) -> Result<GoalView, String> {
-        self.resume_with_activation(expected_revision, true)
     }
 
     fn resume_with_activation(

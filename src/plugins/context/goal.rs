@@ -197,70 +197,44 @@ impl CommandHandler for GoalCommand {
         application: &mut TrustedProjectApplication,
         args: &str,
     ) -> Result<CommandOutcome, CommandError> {
-        let (verb, rest) = split_once(args);
-        match verb {
-            "" | "show" => application
+        let input = args.trim();
+        let control = input.to_ascii_lowercase();
+        if input.is_empty() {
+            return application
                 .goal_overview()
                 .map(CommandOutcome::ShowGoal)
-                .map_err(failed),
-            "create" => create_goal(application, rest),
-            "run" => {
-                let view = application
-                    .goal()
-                    .map_err(failed)?
-                    .ok_or_else(|| failed("no current goal"))?;
-                application.goal_arm(view.state.revision).map_err(failed)?;
-                Ok(CommandOutcome::StartGoalRun {
-                    message: application.goal_run_message(),
-                })
-            }
-            "pause" => {
-                let view = current(application)?;
-                let view = application
-                    .goal_pause(view.state.revision)
-                    .map_err(failed)?;
-                Ok(CommandOutcome::Status(render_goal(&view).into()))
-            }
-            "resume" => {
-                let view = current(application)?;
-                application
-                    .goal_resume_and_arm(view.state.revision)
-                    .map_err(failed)?;
-                Ok(CommandOutcome::StartGoalRun {
-                    message: application.goal_run_message(),
-                })
-            }
-            "complete" => {
-                let view = current(application)?;
-                let summary = if rest.is_empty() {
-                    "Completed by user."
-                } else {
-                    rest
-                };
-                let view = application
-                    .goal_complete(view.state.revision, summary)
-                    .map_err(failed)?;
-                Ok(CommandOutcome::Status(render_goal(&view).into()))
-            }
-            "cancel" | "clear" => {
-                let view = current(application)?;
-                application
-                    .goal_clear(view.state.revision)
-                    .map_err(failed)?;
-                Ok(CommandOutcome::Status(
-                    crate::i18n::UiMessage::new("command.goal_cleared").into(),
-                ))
-            }
-            "edit" => edit_goal(application, rest),
-            _ => apply_goal_creation(
-                application,
-                CreateArgs {
-                    objective: args.trim().into(),
-                    acceptance: GoalAcceptance::User,
-                    run: true,
-                },
-            ),
+                .map_err(failed);
         }
+        if control == "clear" {
+            let view = current(application)?;
+            application
+                .goal_clear(view.state.revision)
+                .map_err(failed)?;
+            return Ok(CommandOutcome::Status(
+                crate::i18n::UiMessage::new("command.goal_cleared").into(),
+            ));
+        }
+        if control == "pause" {
+            let view = current(application)?;
+            let view = application
+                .goal_pause(view.state.revision)
+                .map_err(failed)?;
+            return Ok(CommandOutcome::Status(render_goal(&view).into()));
+        }
+        if control == "resume" {
+            let view = current(application)?;
+            let view = application
+                .goal_resume(view.state.revision)
+                .map_err(failed)?;
+            return Ok(CommandOutcome::Status(render_goal(&view).into()));
+        }
+        if control == "edit" {
+            return Err(usage());
+        }
+        if control.starts_with("edit ") {
+            return edit_goal(application, input[4..].trim());
+        }
+        create_disarmed(application, input)
     }
 }
 
@@ -270,75 +244,11 @@ struct CreateArgs {
     run: bool,
 }
 
-fn parse_create(value: &str) -> Result<CreateArgs, CommandError> {
-    let mut words = value.split_whitespace().peekable();
-    let mut objective = Vec::new();
-    let mut acceptance = GoalAcceptance::User;
-    let mut run = false;
-    while let Some(word) = words.next() {
-        if !word.starts_with("--") {
-            objective.push(word);
-            continue;
-        }
-        match word {
-            "--run" => run = true,
-            // Accept old command scripts while discarding retired cap settings.
-            "--rounds" | "--tokens" | "--seconds" | "--failures" => {
-                words
-                    .next()
-                    .ok_or_else(usage)?
-                    .parse::<u64>()
-                    .map_err(|_| usage())?;
-            }
-            "--accept" => {
-                let spec = words.next().ok_or_else(usage)?;
-                acceptance = parse_acceptance(spec)?;
-            }
-            _ => return Err(usage()),
-        }
-    }
-    let objective = objective.join(" ");
-    if objective.is_empty() {
-        return Err(usage());
-    }
-    Ok(CreateArgs {
-        objective,
-        acceptance,
-        run,
-    })
-}
-
-fn parse_acceptance(value: &str) -> Result<GoalAcceptance, CommandError> {
-    if value == "user" {
-        return Ok(GoalAcceptance::User);
-    }
-    if let Some(path) = value.strip_prefix("file-exists:") {
-        return Ok(GoalAcceptance::FileExists { path: path.into() });
-    }
-    if let Some(value) = value.strip_prefix("file-contains:")
-        && let Some((path, text)) = value.split_once(':')
-    {
-        return Ok(GoalAcceptance::FileContains {
-            path: path.into(),
-            text: text.into(),
-        });
-    }
-    Err(usage())
-}
-
 fn current(application: &TrustedProjectApplication) -> Result<crate::goal::GoalView, CommandError> {
     application
         .goal()
         .map_err(failed)?
         .ok_or_else(|| failed("no current goal"))
-}
-
-fn split_once(value: &str) -> (&str, &str) {
-    let value = value.trim();
-    value
-        .split_once(char::is_whitespace)
-        .map(|(head, tail)| (head, tail.trim()))
-        .unwrap_or((value, ""))
 }
 
 fn goal_json(view: &crate::goal::GoalView) -> Value {
@@ -413,11 +323,26 @@ fn edit_goal(
     ))
 }
 
-fn create_goal(
+fn create_disarmed(
     application: &mut TrustedProjectApplication,
-    rest: &str,
+    objective: &str,
 ) -> Result<CommandOutcome, CommandError> {
-    apply_goal_creation(application, parse_create(rest)?)
+    if let Some(view) = application.goal().map_err(failed)?
+        && view.state.phase != crate::goal::GoalPhase::Complete
+    {
+        return Err(CommandError::presented(
+            crate::i18n::UiMessage::new("command.goal_exists")
+                .arg("phase", view.state.phase.as_str()),
+        ));
+    }
+    apply_goal_creation(
+        application,
+        CreateArgs {
+            objective: objective.to_owned(),
+            acceptance: GoalAcceptance::User,
+            run: false,
+        },
+    )
 }
 
 fn apply_goal_creation(
@@ -456,19 +381,6 @@ mod tests {
     use crate::plugin::PluginManager;
     use crate::plugins::{CommandsPlugin, SessionPersistencePlugin, ToolRegistryPlugin};
     use crate::session::persistence::JsonlCompression;
-
-    #[test]
-    fn create_parser_keeps_acceptance_explicit() {
-        let parsed = parse_create("ship release --accept file-exists:done.txt --run").unwrap();
-        assert_eq!(parsed.objective, "ship release");
-        assert!(parsed.run);
-        assert_eq!(
-            parsed.acceptance,
-            GoalAcceptance::FileExists {
-                path: "done.txt".into()
-            }
-        );
-    }
 
     #[test]
     fn catalog_omission_and_scope_close_remove_goal_surfaces() {

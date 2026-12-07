@@ -133,26 +133,34 @@ impl CommandHandler for PlanCommand {
         application: &mut TrustedProjectApplication,
         args: &str,
     ) -> Result<CommandOutcome, CommandError> {
-        let active = match args.trim() {
-            "" => !application.plan_mode_active(),
-            "on" => true,
-            "off" => false,
-            _ => {
-                return Err(CommandError::presented(crate::i18n::UiMessage::new(
-                    "command.plan_usage",
-                )));
-            }
-        };
-        application
-            .set_plan_mode(active)
-            .map(|_| {
-                CommandOutcome::Status(if active {
-                    crate::i18n::UiMessage::new("command.plan_on").into()
-                } else {
-                    crate::i18n::UiMessage::new("command.plan_off").into()
+        let message = args.trim();
+        if message == "off" {
+            let was_active = application.plan_mode_active();
+            return application
+                .set_plan_mode(false)
+                .map(|_| {
+                    CommandOutcome::Status(
+                        crate::i18n::UiMessage::new(if was_active {
+                            "command.plan_off"
+                        } else {
+                            "command.plan_already_off"
+                        })
+                        .into(),
+                    )
                 })
-            })
-            .map_err(|error| CommandError::presented(error.presentation()))
+                .map_err(|error| CommandError::presented(error.presentation()));
+        }
+        application
+            .set_plan_mode(true)
+            .map_err(|error| CommandError::presented(error.presentation()))?;
+        if message.is_empty() {
+            return Ok(CommandOutcome::Status(
+                crate::i18n::UiMessage::new("command.plan_on").into(),
+            ));
+        }
+        Ok(CommandOutcome::StartPrompt {
+            message: message.to_owned(),
+        })
     }
 }
 

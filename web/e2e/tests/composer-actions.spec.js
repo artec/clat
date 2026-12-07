@@ -119,7 +119,7 @@ for (const desktop of [false, true]) test(`queue placements and workflow phase i
   });
   await expect(page.locator('#transcript .msg.user').last()).toContainText(interjection, LIVE);
   expect(cancellationRequests).toEqual([]);
-  await page.evaluate(() => rpc('command.run', { command: '/plan on' }));
+  await page.evaluate(() => rpc('command.run', { command: '/plan' }));
   expect(await phase()).toBe('enabled');
   await page.evaluate(() => rpc('command.run', { command: '/plan off' }));
   expect(await phase()).toBe('disabled');
@@ -218,11 +218,11 @@ test('a stopped turn offers a hover edit action and can be rerun', async ({ page
   await prior.hover();
   await expect(pencil(prior)).toBeHidden();
   const completedGoal = await page.evaluate(async () => {
-    await rpc('command.run', { command: '/goal create Verify session history' });
-    await rpc('command.run', { command: '/goal complete Verified' });
+    await rpc('command.run', { command: '/goal Verify session history' });
+    await rpc('command.run', { command: '/goal pause' });
     return (await rpc('workflow.details', {})).goal;
   });
-  expect(completedGoal.goal.phase).toBe('complete');
+  expect(completedGoal.goal.phase).toBe('paused');
   expect(completedGoal.armed).toBe(false);
 
   await send('An original stopped question');

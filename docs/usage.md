@@ -673,8 +673,8 @@ model → safety → extensions → experiments → meta):
 | `/compact` | summarize older context in the background; original history remains on disk |
 | `/context` | inspect a one-shot estimated model-context breakdown |
 | `/model` | choose a provider preset or manage named custom profiles |
-| `/perm`, `/permission` | switch Read Only, Project Write, or Full Access |
-| `/plan [on|off]` | toggle durable Plan Mode; explicit on/off is idempotent at an idle boundary |
+| `/perm`, `/permission [preset]` | show the permission list, or switch to `read-only`, `workspace-write`, or `danger-full-access` |
+| `/plan [off\|message]` | enter Plan Mode. `/plan off` leaves it. Any other text is the next request, not a mode name |
 | `/ui-consents` | check Host access and list or revoke app consent. Use `request-accessibility` to request macOS access. Registered on macOS and Windows only; Linux does not show it |
 | `/mcp` | inspect MCP/WASM connection state, tools, and isolated failures |
 | `/skill`, `/skills` | list cataloged skills, or arm one for your next message |
@@ -878,8 +878,10 @@ use the default CLAT host TUI to manage CLAT packages.
 
 ### Plan Mode, skills, LSP, and context inspection
 
-`/plan` toggles durable Plan Mode on or off; `/plan on` and `/plan off` set the
-state explicitly. Switching is refused while a run or compaction is active.
+`/plan` enters durable Plan Mode. `/plan off` leaves it, including when it is
+already inactive. Any other text, including `on`, is the next request under
+plan guidance, not a mode switch. Switching is refused while a run or compaction
+is active.
 When Plan Mode is active, the next run receives a planning policy and a
 filtered tool catalog: only `Pure`/`Read` tools plus `exit_plan_mode` remain
 model-callable. The same frozen policy guards the model schema, durable
@@ -929,12 +931,12 @@ paused or otherwise disarmed goals have no marker. These markers reflect core
 state and are absent in the DSH frontend. Full Access keeps its existing warning
 accent.
 
-Active Plan Mode and an armed Goal are mutually exclusive: `/goal run` and
-`/goal create --run` require leaving Plan Mode first; entering Plan Mode requires
-disarming the goal, for example with `/goal pause`. Neither operation silently
-switches the other mode. An **approved** plan can coexist with a Goal: after
-approval, `/goal run` confirms that the approved plan will be injected into the
-goal round. `/goal resume` restores eligibility but does not arm continuation.
+Active Plan Mode and an armed Goal are mutually exclusive. Creating a disarmed
+goal is allowed during Plan Mode. Entering Plan Mode requires disarming an
+armed goal, for example with `/goal pause`. Neither operation silently switches
+the other mode. An **approved** plan can coexist with a Goal. The Goal strip's
+start action confirms that the approved plan will be injected into the goal
+round. `/goal resume` restores the active phase and does not arm continuation.
 
 Skills are instruction bundles discovered one directory deep from three layers:
 
@@ -1169,24 +1171,22 @@ Each session may have one current goal. After completing it, you can create
 another goal in the same session:
 
 ```text
-/goal show
+/goal
 /goal <objective>
-/goal create <objective> [--run]
-             [--accept user|file-exists:path|file-contains:path:text]
 /goal edit <objective>
-/goal run | pause | resume | complete [summary] | cancel
+/goal pause | resume | clear
 /fork
 ```
 
-`/goal <objective>` creates and starts a goal. `/goal edit` changes the objective
-of an unfinished goal and keeps its identity, phase, and whether it is armed.
-Editing a completed goal creates a new disarmed goal. `/fork` copies the
+`/goal` shows the current goal. `/goal <objective>` creates a disarmed goal and
+does not start a turn. If an unfinished goal already exists, this is refused:
+use `/goal edit` or `/goal clear`. `/goal edit` changes the objective of an
+unfinished goal and keeps its identity, phase, and whether it is armed. Editing
+a completed goal creates a new disarmed goal. `/goal resume` restores an
+unfinished goal to the active phase and does not start a turn. `/fork` copies the
 completed turns of the current session into a new session in the same workspace
 and leaves the source session unchanged. It is not a git worktree fork.
-`/goal clear` is an alias of `/goal cancel`: both clear and disarm the current
-goal. In the CLI, `--run`, `/goal run` and `/goal resume` explicitly arm continuation. Resume
-continues the same goal, including an active goal that was disarmed on reopen. Web/Desktop
-also provide typed **Approve and execute** and composer Goal controls. Restart,
+Web/Desktop also provide typed **Approve and execute** and composer Goal controls. Restart,
 session switch, an ordinary user prompt, cancellation, or a terminal goal state
 removes that process-local authority. Goal state itself is durable and uses
 revision/CAS transitions. Goal execution has no local cumulative token,
@@ -1225,10 +1225,8 @@ pauses. Goal details show the active route, remaining queue and handoff
 history. After restart, an explicit continue action resumes from the recorded
 route. Keep the CLAT host running for unattended execution.
 
-Legacy limit arguments
-in older commands and clients are accepted for compatibility and have no effect.
 Goals with `user` acceptance can only
-be completed by `/goal complete` or the explicit Web/Desktop **Accept result**
+be completed by the explicit Web/Desktop **Accept result**
 action. While awaiting acceptance, the goal strip provides acceptance and
 feedback actions. The strip disappears after acceptance, and the completed goal
 remains visible in **Plans and goals**. **Give feedback and continue** stores the feedback durably and resumes
