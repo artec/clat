@@ -116,6 +116,7 @@ fn probe(port: u16) -> ProbeOutcome {
 
 /// 连接流程（探测 → spawn → 就绪）。`dsh_binary`/`home` 由调用方注入
 /// （生产从 PATH 与 `~/.dsh` 解析，测试直接传参）。
+#[cfg(test)]
 pub(crate) fn ensure_online(
     preferred_port: u16,
     dsh_binary: &str,
@@ -161,7 +162,7 @@ pub(crate) fn ensure_online(
         return Ok(online);
     }
     // spawn 路径。可执行缺席时按有无 ~/.dsh 区分两种失败形态。
-    let spawned = spawn_web(dsh_binary, preferred_port);
+    let spawned = spawn_web(dsh_binary, preferred_port, true);
     match spawned {
         Ok((port, token, mut child)) => {
             // 就绪轮询（INV：能力面探测是唯一闸门）：旧二进制过
@@ -214,6 +215,129 @@ pub(crate) fn ensure_online(
     }
 }
 
+pub(crate) fn ensure_native_online(
+    port: u16,
+    binary: &str,
+    home: Option<&Path>,
+) -> Result<Online, ConnectFailure> {
+    if let Some(url) = std::env::var_os("CLAT_DSH_URL") {
+        let url = url.to_string_lossy();
+        let (port, token) = parse_external_url(&url)
+            .ok_or_else(|| ConnectFailure::Failed("invalid local DSH launch URL".into()))?;
+        let online = typert_online(port, &token).ok_or_else(|| {
+            ConnectFailure::Failed(
+                "the DSH launch URL was rejected or the host is incompatible".into(),
+            )
+        })?;
+        verify_native_gateway(&online)?;
+        return Ok(online);
+    }
+    if DshClient::new(port)
+        .probe_gateway()
+        .is_err_and(|error| matches!(error.code.as_str(), "http-401" | "http-403"))
+    {
+        let online = minted_online(port, home).map_err(|failure| ConnectFailure::Failed(format!(
+            "dsh web on port {port} requires a compatible browser session ({}); pass the launch URL with --url",
+            failure.reason(),
+        )))?;
+        verify_native_gateway(&online)?;
+        return Ok(online);
+    }
+    if let ProbeOutcome::LegacyDescribe(describe) = probe(port) {
+        let version = describe["version"].as_str().unwrap_or("legacy");
+        return Err(ConnectFailure::Failed(format!(
+            "DSH {version} detected; upgrade to DSH 0.2.2-rc.5 or later"
+        )));
+    }
+    verify_binary_version(binary)?;
+    let (port, token, mut child) =
+        spawn_web(binary, port, false).map_err(ConnectFailure::Failed)?;
+    let deadline = Instant::now() + SPAWN_READY_TIMEOUT;
+    if let Some(token) = token {
+        while Instant::now() < deadline {
+            if let Some(mut online) = typert_online(port, &token) {
+                verify_native_gateway(&online)?;
+                online.child = Some(child);
+                return Ok(online);
+            }
+            std::thread::sleep(PROBE_INTERVAL);
+        }
+    }
+    let message = format!("dsh web did not provide a compatible gateway on port {port}");
+    Err(ConnectFailure::Failed(cleanup_spawn_failure(
+        &mut child, message,
+    )))
+}
+
+fn verify_native_gateway(online: &Online) -> Result<(), ConnectFailure> {
+    let client = DshClient::new(online.port).with_typert_era().with_cookie(
+        online
+            .cookie
+            .as_deref()
+            .expect("native gateway has a browser cookie"),
+    );
+    let session = uuid::Uuid::new_v4().to_string();
+    let response = client.call(
+        "session/events",
+        serde_json::json!({"request": {
+            "address": {"kind": "session", "sessionId": session}, "maxMessages": 1,
+        }}),
+    );
+    match response {
+        Err(error) if error.code == "session/not-found" => Ok(()),
+        Err(error) => Err(ConnectFailure::Failed(format!(
+            "DSH 0.2.2-rc.5 or later with the native session/events contract is required ({})",
+            error.code
+        ))),
+        Ok(_) => Err(ConnectFailure::Failed(
+            "DSH session/events returned data for an unknown session".into(),
+        )),
+    }
+}
+
+fn verify_binary_version(binary: &str) -> Result<(), ConnectFailure> {
+    use std::process::Stdio;
+    let mut command = Command::new(binary);
+    command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = OwnedDshHost::spawn(&mut command).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ConnectFailure::NotInstalled
+        } else {
+            ConnectFailure::Failed(error.to_string())
+        }
+    })?;
+    let stdout = child.take_stdout().expect("version check has piped stdout");
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let line = read_line_capped(&mut std::io::BufReader::new(stdout), &mut bytes, 256)
+            .ok()
+            .filter(|count| (1..=256).contains(count))
+            .and_then(|_| String::from_utf8(bytes).ok());
+        let _ = tx.send(line);
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(5))
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            ConnectFailure::Failed("could not read the DSH executable version".into())
+        })?;
+    let version = semver::Version::parse(line.trim().trim_start_matches('v')).map_err(|_| {
+        ConnectFailure::Failed("the DSH executable did not report a valid version".into())
+    })?;
+    if version < semver::Version::parse("0.2.2-rc.5").expect("valid minimum DSH version") {
+        return Err(ConnectFailure::Failed(format!(
+            "DSH {version} is too old; upgrade to DSH 0.2.2-rc.5 or later"
+        )));
+    }
+    Ok(())
+}
+
 /// spawn `dsh web`：先 `--port <preferred>`；进程即刻退出（典型：端口
 /// 被占）则重试 **`--port 0`**（OS 指派），从 stdout 的
 /// `dsh web: http://127.0.0.1:<port>` 就绪行拿实际端口。返回就绪
@@ -227,6 +351,7 @@ pub(crate) fn ensure_online(
 fn spawn_web(
     dsh_binary: &str,
     preferred_port: u16,
+    accept_legacy: bool,
 ) -> Result<(u16, Option<String>, OwnedDshHost), String> {
     let mut last_error = String::new();
     for attempt in [Some(preferred_port), Some(0)] {
@@ -294,7 +419,8 @@ fn spawn_web(
             }
             // 有明确端口档位时也可以直接探测就绪（就绪行可能尚未刷出）。
             // `--port 0` 档（DV-10/A）没有可探测的端口——等就绪行。
-            if let Some(port) = attempt
+            if accept_legacy
+                && let Some(port) = attempt
                 && port != 0
                 && matches!(probe(port), ProbeOutcome::LegacyDescribe(_))
             {
@@ -379,6 +505,7 @@ fn typert_online(port: u16, token: &str) -> Option<Online> {
 
 /// `CLAT_DSH_URL`（`http://127.0.0.1:P/?token=T`）→ Typert 连接。
 /// 非 loopback / 缺 token / 探测失败 = None（走后续 spawn 路径）。
+#[cfg(test)]
 fn external_url_online() -> Option<Online> {
     let url = std::env::var("CLAT_DSH_URL").ok()?;
     let (port, token) = parse_external_url(&url)?;

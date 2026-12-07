@@ -1,5 +1,4 @@
 use super::*;
-use crate::dsh::backend::DshTask;
 use crate::tui::model_editor::{
     EditorAction, ModelEditor, ModelPicker, PickerAction, ProfileSave, ProfileSummary,
 };
@@ -145,6 +144,7 @@ impl App {
     pub(super) fn apply_resume_action(&mut self, action: ResumeAction) {
         match action {
             ResumeAction::Continue => {}
+            ResumeAction::OrganizeDsh { id, operation } => self.dsh_organize(id, operation),
             ResumeAction::Organize {
                 id,
                 pinned,
@@ -397,24 +397,9 @@ impl App {
                 model,
                 effort,
             } => {
-                // dsh（§2.5）：Enter → selectModel（高亮行的循环档位随行
-                // 提交）；model_label/effort 刷新在 TaskReply::Selected
-                // 回执（修 D-1 只 flash 不刷新）。
                 self.picker = None;
                 self.picker_return = None;
-                if let Some(dsh) = self.dsh.as_ref()
-                    && let Some(session) = dsh.current_session().map(str::to_owned)
-                {
-                    dsh.send_task(DshTask::Select {
-                        session,
-                        provider,
-                        model,
-                        effort,
-                    });
-                    self.flash_message(UiMessage::new("tui.selecting_model"));
-                } else {
-                    self.flash_message(UiMessage::new("tui.no_active_session"));
-                }
+                self.submit_dsh_model(provider, model, effort);
             }
             PickerAction::OpenProfileEditor { edit } => {
                 // INV-U1：进入编辑器前拍下导航态，取消时原位重建。
@@ -723,6 +708,19 @@ impl App {
         let preview = self.input.text().trim().to_owned();
         if self.handle_local_presentation_command(&preview) {
             self.input.take();
+            return;
+        }
+        if preview == "/jobs" && self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()) {
+            self.input.take();
+            self.open_dsh_jobs();
+            return;
+        }
+        if self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()) && !preview.starts_with('/') {
+            if preview.starts_with("@ ") && self.handle_attachment_command(&preview) {
+                self.input.take();
+            } else {
+                self.submit_dsh_composer(self.running);
+            }
             return;
         }
         if self.native.is_some() {

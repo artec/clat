@@ -37,7 +37,8 @@ impl PendingPermission {
 /// 直接进入输入模式；Esc 拒绝（Declined → isError 结果，run 继续）。
 pub(super) struct PendingAskUser {
     pub(super) question: crate::interaction::AskQuestion,
-    pub(super) answer_tx: Sender<crate::interaction::AskAnswer>,
+    pub(super) answer_tx: AskDialogSender,
+    pub(super) checked: Option<std::collections::BTreeSet<usize>>,
     pub(super) selection: usize,
     pub(super) custom: Option<InputBuffer>,
     pub(super) plan_review: Option<super::plan_review::PlanReview>,
@@ -49,6 +50,41 @@ pub(super) struct PendingAskUser {
     pub(super) fullscreen: bool,
     pub(super) max_scroll: usize,
     pub(super) page_size: usize,
+}
+
+pub(super) enum AskDialogAnswer {
+    Single(crate::interaction::AskAnswer),
+    Multiple {
+        selected: Vec<String>,
+        custom: Option<String>,
+    },
+}
+
+pub(super) enum AskDialogSender {
+    Local(Sender<crate::interaction::AskAnswer>),
+    Dsh(Sender<AskDialogAnswer>),
+}
+
+impl AskDialogSender {
+    pub(super) fn send(&self, answer: AskDialogAnswer) -> bool {
+        match (self, answer) {
+            (Self::Dsh(sender), answer) => sender.send(answer).is_ok(),
+            (Self::Local(sender), AskDialogAnswer::Single(answer)) => sender.send(answer).is_ok(),
+            (Self::Local(_), AskDialogAnswer::Multiple { .. }) => false,
+        }
+    }
+}
+
+impl PendingAskUser {
+    pub(super) fn multiple_answer(&self, custom: Option<String>) -> Option<AskDialogAnswer> {
+        let selected = self
+            .checked
+            .as_ref()?
+            .iter()
+            .map(|&index| self.question.options[index].label.clone())
+            .collect();
+        Some(AskDialogAnswer::Multiple { selected, custom })
+    }
 }
 
 /// 信息弹窗（/help、/mcp）的种类。两类共用滚动/翻页/绘制骨架；键位

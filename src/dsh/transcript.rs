@@ -7,15 +7,18 @@
 //! 的 chunk 级流式增量（ReplayEvent 是整消息粒度），整消息到达时丢弃
 //! 流式预览、由 replay 通路落定权威形态。
 
+use super::frames::{AssistantOutcome, AssistantStream};
 use crate::session::event::SessionEvent;
 use crate::session::replay::ReplayAdapter;
 use crate::tui::conversation::ConversationModel;
+use serde_json::Value;
 
 /// 一条会话的 dsh 转录折叠状态（D-2 §1.2：不含模型实例）。
 pub(crate) struct DshTranscript {
     adapter: ReplayAdapter,
     /// 已进入的最末事件 seq（间隙检测用；尚无事件时 `None`）。
     last_seq: Option<u64>,
+    assistant_attempt: Option<(String, u64)>,
 }
 
 impl DshTranscript {
@@ -23,6 +26,7 @@ impl DshTranscript {
         Self {
             adapter: ReplayAdapter::new(),
             last_seq: None,
+            assistant_attempt: None,
         }
     }
 
@@ -32,6 +36,7 @@ impl DshTranscript {
     pub(crate) fn load_history(&mut self, model: &mut ConversationModel, events: &[SessionEvent]) {
         self.adapter = ReplayAdapter::new();
         self.last_seq = None;
+        self.assistant_attempt = None;
         *model = ConversationModel::new();
         for event in events {
             self.apply(model, event);
@@ -61,7 +66,9 @@ impl DshTranscript {
             self.last_seq = Some(event.seq);
         }
         if event.event_type == "assistant/chunk" {
-            self.apply_chunk(model, event);
+            if let Some(chunk) = event.data.get("chunk") {
+                Self::apply_chunk(model, chunk);
+            }
             return true;
         }
         let mut replay_events = Vec::new();
@@ -92,7 +99,12 @@ impl DshTranscript {
     /// 帧丢失（应触发 session.history 补齐）。
     pub(crate) fn gap_before(&self, event: &SessionEvent) -> Option<u64> {
         let last = self.last_seq?;
-        (event.seq > last + 1).then_some(last + 1)
+        let expected = last.saturating_add(1);
+        (event.seq > expected).then_some(expected)
+    }
+
+    pub(crate) fn last_applied(&self) -> Option<u64> {
+        self.last_seq
     }
 
     /// 订阅基线锚：`session/subscribed.lastSeq`（-1 = 空会话）。
@@ -104,10 +116,64 @@ impl DshTranscript {
         };
     }
 
-    fn apply_chunk(&mut self, model: &mut ConversationModel, event: &SessionEvent) {
-        let Some(chunk) = event.data.get("chunk") else {
-            return;
-        };
+    pub(crate) fn apply_assistant(
+        &mut self,
+        model: &mut ConversationModel,
+        frame: AssistantStream,
+    ) -> Result<(), ()> {
+        match frame {
+            AssistantStream::Start { attempt_id } => {
+                model.discard_open_stream_assistant();
+                self.assistant_attempt = Some((attempt_id, 0));
+            }
+            AssistantStream::Snapshot {
+                attempt_id,
+                next_index,
+                chunks,
+            } => {
+                model.discard_open_stream_assistant();
+                self.assistant_attempt = Some((attempt_id, next_index));
+                for chunk in &chunks {
+                    Self::apply_chunk(model, chunk);
+                }
+            }
+            AssistantStream::Chunk {
+                attempt_id,
+                index,
+                chunk,
+            } => {
+                if let Some((active, next_index)) = self.assistant_attempt.as_mut()
+                    && *active == attempt_id
+                {
+                    if index > *next_index {
+                        return Err(());
+                    }
+                    if index == *next_index {
+                        *next_index += 1;
+                        Self::apply_chunk(model, &chunk);
+                    }
+                }
+            }
+            AssistantStream::End {
+                attempt_id,
+                outcome,
+            } => {
+                if self
+                    .assistant_attempt
+                    .as_ref()
+                    .is_some_and(|(active, _)| *active == attempt_id)
+                {
+                    self.assistant_attempt = None;
+                    if outcome == AssistantOutcome::Abandoned {
+                        model.discard_open_stream_assistant();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_chunk(model: &mut ConversationModel, chunk: &Value) {
         // block-start/block-end/usage/finish 不驱动渲染；text/reasoning
         // 两种 delta 汇入共享 ConversationModel，由同一披露行呈现。
         let kind = chunk.get("type").and_then(|value| value.as_str());

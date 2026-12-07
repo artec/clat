@@ -34,6 +34,9 @@ pub(super) enum RunningEnter {
 
 impl App {
     pub(super) fn running_enter(&self) -> RunningEnter {
+        if self.running && self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()) {
+            return self.dsh_running_enter();
+        }
         if !self.running || self.dsh.is_some() || self.dsh_connect.is_some() {
             return RunningEnter::Legacy;
         }
@@ -84,7 +87,35 @@ impl App {
         }
     }
 
+    fn dsh_running_enter(&self) -> RunningEnter {
+        let input = self.input.text().trim();
+        if input.starts_with('/') || input.starts_with("@ ") {
+            return RunningEnter::Legacy;
+        }
+        if self.cancel_requested || self.dsh_queue_busy() || !self.dsh_queue_available() {
+            return RunningEnter::Waiting;
+        }
+        if !self.share_drafts.items(&self.session_id).is_empty() || self.clipboard_image_pending {
+            return RunningEnter::HoldAttachments;
+        }
+        if !input.is_empty() || !self.attachments.is_empty() {
+            RunningEnter::Enqueue
+        } else if !self.dsh_next_turn_items().is_empty() {
+            RunningEnter::Promote
+        } else {
+            RunningEnter::Empty
+        }
+    }
+
     pub(super) fn handle_running_enter(&mut self, key: KeyEvent) -> bool {
+        if self.running
+            && key.code == KeyCode::Enter
+            && key.modifiers == KeyModifiers::CONTROL
+            && self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert())
+        {
+            self.steer_dsh_composer();
+            return true;
+        }
         if key.code != KeyCode::Enter || !key.modifiers.is_empty() {
             return false;
         }
@@ -103,6 +134,10 @@ impl App {
     }
 
     fn promote_queue_head(&mut self) {
+        if self.dsh.is_some() {
+            self.promote_dsh_next_turn();
+            return;
+        }
         if self.native.is_some() {
             self.promote_native_queue_head();
             return;
@@ -200,6 +235,13 @@ impl App {
 
 impl App {
     pub(super) fn can_recall_next_turn(&self) -> bool {
+        if self.dsh.is_some() {
+            return !self.dsh_queue_busy()
+                && self
+                    .dsh_next_turn_items()
+                    .first()
+                    .is_some_and(|item| item.text().is_some());
+        }
         if let Some(native) = &self.native {
             native.online && !native.queue_pending && !native.next_turn.is_empty()
         } else {
@@ -220,6 +262,14 @@ impl App {
     }
 
     fn change_next_turn_queue(&mut self, enqueue: bool) {
+        if self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()) {
+            if enqueue {
+                self.enqueue_dsh_next_turn();
+            } else if let Some(item) = self.dsh_next_turn_items().first() {
+                self.select_dsh_next_turn(&item.id, true);
+            }
+            return;
+        }
         if self.dsh.is_some() {
             self.flash_message(UiMessage::new("tui.queue_backend"));
             return;
@@ -260,6 +310,10 @@ impl App {
         item: &crate::application::NextTurnItem,
         recall: bool,
     ) {
+        if self.dsh.is_some() {
+            self.select_dsh_next_turn(&item.id, recall);
+            return;
+        }
         if let Some(native) = &mut self.native {
             if !native.online || native.queue_pending {
                 self.flash_message(UiMessage::new("tui.queue_offline"));
@@ -389,8 +443,12 @@ impl App {
     }
 
     pub(super) fn next_turn_summary(&self) -> Option<String> {
+        let dsh_items;
         let (count, first) = if let Some(native) = &self.native {
             (native.next_turn.len(), native.next_turn.first()?)
+        } else if self.dsh.is_some() {
+            dsh_items = self.dsh_workbench_queue();
+            (dsh_items.len(), dsh_items.first()?)
         } else {
             self.application.as_ref()?.next_turn_head()?
         };

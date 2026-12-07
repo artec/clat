@@ -799,11 +799,12 @@ fn try_parse_code_span(rest: &str) -> Option<(usize, String, Style)> {
     } else {
         inner
     };
-    Some((
-        ticks + end + ticks,
-        cleaned.to_owned(),
-        theme::style(theme::Role::Code),
-    ))
+    let style = if let Some(target) = super::osc8::code_file_link_url(cleaned) {
+        super::osc8::link_style(&target, theme::style(theme::Role::Link))
+    } else {
+        theme::style(theme::Role::Code)
+    };
+    Some((ticks + end + ticks, cleaned.to_owned(), style))
 }
 
 fn try_parse_delimited(

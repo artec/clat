@@ -2,7 +2,7 @@
 //!
 //! 仅在光标紧邻无空格 `@<prefix>` token 且不冲突整行 `@ <image>` 附件命令时触发；
 //! Standalone 复用 `FileBrowser::search`，Attached 异步复用 Host `"files.search"` RPC，
-//! DSH 静默降级不开启。选中后仅局部替换当前 `@token`（保留同行前后文与 `#L` 尾缀），
+//! DSH 通过宿主 fileReferences 目录补全。选中后仅局部替换当前 `@token`，
 //! 并按会话级 frecency 加权排序。
 
 use std::collections::HashMap;
@@ -12,6 +12,26 @@ use crate::tui::command_palette::fuzzy_score;
 
 const MAX_VISIBLE_FILES: usize = 8;
 
+#[cfg(test)]
+#[test]
+fn dsh_reference_completion_handles_quotes_and_directory_descent() {
+    let draft = "read @\"my folder/do notes";
+    let (start, end, query, _) = active_dsh_mention(draft, draft.len()).unwrap();
+    assert_eq!(
+        (start, end, query.as_str()),
+        (5, draft.len(), "my folder/do notes")
+    );
+    assert_eq!(
+        format_dsh_reference("my folder/docs/", false, true),
+        "@\"my folder/docs/"
+    );
+    assert_eq!(
+        format_dsh_reference("my folder/docs/note.md", true, false),
+        "@\"my folder/docs/note.md\" "
+    );
+    assert!(active_dsh_mention("mail me@host", 12).is_none());
+}
+
 #[derive(Default)]
 pub(in crate::tui) struct FilePickerUi {
     pub(super) open: bool,
@@ -19,7 +39,9 @@ pub(in crate::tui) struct FilePickerUi {
     pub(super) token_start: usize,
     pub(super) token_end: usize,
     pub(super) line_suffix: String,
+    pub(super) dsh_quoted: bool,
     pub(super) candidates: Vec<String>,
+    pub(super) dsh_sessions: Vec<crate::dsh::references::SessionReference>,
     pub(super) selected: usize,
     pub(super) request_seq: u64,
     pub(super) loading: bool,
@@ -32,9 +54,20 @@ impl FilePickerUi {
     pub(super) fn close(&mut self) {
         self.open = false;
         self.candidates.clear();
+        self.dsh_sessions.clear();
         self.selected = 0;
         self.loading = false;
         self.search_error = None;
+    }
+
+    fn len(&self) -> usize {
+        self.candidates.len() + self.dsh_sessions.len()
+    }
+
+    fn dsh_session(&self, index: usize) -> Option<&crate::dsh::references::SessionReference> {
+        index
+            .checked_sub(self.candidates.len())
+            .and_then(|index| self.dsh_sessions.get(index))
     }
 
     pub(super) fn record_pick(&mut self, path: &str) {
@@ -108,9 +141,54 @@ pub(super) fn active_at_mention(
     ))
 }
 
+fn active_dsh_mention(text: &str, cursor: usize) -> Option<(usize, usize, String, String)> {
+    let prefix = text.get(..cursor)?;
+    let (line_start, line) = prefix
+        .rsplit_once('\n')
+        .map_or((0, prefix), |(previous, line)| (previous.len() + 1, line));
+    if let Some(at) = line.rfind("@\"")
+        && line[..at]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace)
+        && !line[at + 2..].contains('"')
+    {
+        let rest = text[cursor..].split('\n').next().unwrap_or_default();
+        let end = rest.find('"').map_or(cursor, |quote| cursor + quote + 1);
+        return Some((
+            line_start + at,
+            end,
+            line[at + 2..].to_owned(),
+            String::new(),
+        ));
+    }
+    let (start, end, _, _) = active_at_mention(text, cursor)?;
+    let query = &text[start + 1..cursor];
+    if query.contains('"') {
+        return None;
+    }
+    Some((start, end, query.to_owned(), String::new()))
+}
+
+fn format_dsh_reference(path: &str, preserve_quote: bool, drill: bool) -> String {
+    let quoted = preserve_quote || path.contains(char::is_whitespace);
+    if drill {
+        return if quoted {
+            format!("@\"{path}")
+        } else {
+            format!("@{path}")
+        };
+    }
+    if quoted {
+        format!("@\"{path}\" ")
+    } else {
+        format!("@{path} ")
+    }
+}
+
 impl App {
     pub(super) fn update_file_picker(&mut self) {
-        if self.dsh.is_some()
+        if self.dsh.as_ref().is_some_and(|dsh| !dsh.is_typert())
             || self.discovery.picker.is_some()
             || self.discovery_modal_open()
             || self.workbench_has_key_focus()
@@ -119,17 +197,19 @@ impl App {
             self.p1.file_picker.close();
             return;
         }
-        let Some((token_start, token_end, query, line_suffix)) =
-            active_at_mention(self.input.text(), self.input.cursor())
-        else {
+        let Some((token_start, token_end, query, line_suffix)) = self.active_file_token() else {
             self.p1.file_picker.close();
             return;
         };
-        let query_changed = !self.p1.file_picker.open || self.p1.file_picker.query != query;
+        let quoted = self.dsh.is_some() && self.input.text()[token_start..].starts_with("@\"");
+        let query_changed = !self.p1.file_picker.open
+            || self.p1.file_picker.query != query
+            || self.p1.file_picker.dsh_quoted != quoted;
         self.p1.file_picker.open = true;
         self.p1.file_picker.token_start = token_start;
         self.p1.file_picker.token_end = token_end;
         self.p1.file_picker.line_suffix = line_suffix;
+        self.p1.file_picker.dsh_quoted = quoted;
         if !query_changed {
             return;
         }
@@ -137,11 +217,14 @@ impl App {
         self.p1.file_picker.selected = 0;
         // 查询变更时立即停用旧候选，防止异步回包前误插上一轮路径（P2 · OC-08）。
         self.p1.file_picker.candidates.clear();
+        self.p1.file_picker.dsh_sessions.clear();
         self.p1.file_picker.loading = false;
         self.p1.file_picker.search_error = None;
         self.p1.file_picker.request_seq = self.p1.file_picker.request_seq.wrapping_add(1);
         let seq = self.p1.file_picker.request_seq;
-        if let Some(app) = &self.application {
+        if self.dsh.is_some() {
+            self.request_dsh_file_references();
+        } else if let Some(app) = &self.application {
             let result = app.file_browser().search(&query).and_then(extract_paths);
             self.apply_file_search_results(seq, result);
         } else if let (Some(native), Some(ui)) = (&self.native, self.event_sender.clone())
@@ -197,7 +280,7 @@ impl App {
         if !self.p1.file_picker.open {
             return false;
         }
-        let len = self.p1.file_picker.candidates.len();
+        let len = self.p1.file_picker.len();
         match key.code {
             KeyCode::Esc => {
                 self.p1.file_picker.close();
@@ -220,18 +303,36 @@ impl App {
                     return true;
                 }
                 if let Some(path) = self.file_picker_selection().map(str::to_owned) {
+                    let is_session = self
+                        .p1
+                        .file_picker
+                        .dsh_session(self.p1.file_picker.selected)
+                        .is_some();
                     let start = self.p1.file_picker.token_start;
                     let end = self.p1.file_picker.token_end;
                     let suffix = self.p1.file_picker.line_suffix.clone();
                     self.p1.file_picker.record_pick(&path);
                     self.p1.file_picker.close();
-                    let replacement = format!("@{path}{suffix} ");
+                    let dsh = self.dsh.is_some();
+                    let drill =
+                        dsh && !is_session && key.code == KeyCode::Tab && path.ends_with('/');
+                    let quoted = self.input.text()[start..end].starts_with("@\"");
+                    let replacement = if is_session {
+                        format!("{path} ")
+                    } else if dsh {
+                        format_dsh_reference(&path, quoted, drill)
+                    } else {
+                        format!("@{path}{suffix} ")
+                    };
                     let replacement = if self.input.text()[end..].starts_with(char::is_whitespace) {
                         replacement.trim_end()
                     } else {
                         &replacement
                     };
                     self.input.replace_range(start, end, replacement);
+                    if drill {
+                        self.update_file_picker();
+                    }
                 }
                 true
             }
@@ -241,14 +342,21 @@ impl App {
 
     fn file_picker_token_is_current(&self) -> bool {
         let picker = &self.p1.file_picker;
-        active_at_mention(self.input.text(), self.input.cursor()).is_some_and(
-            |(start, end, query, suffix)| {
+        self.active_file_token()
+            .is_some_and(|(start, end, query, suffix)| {
                 start == picker.token_start
                     && end == picker.token_end
                     && query == picker.query
                     && suffix == picker.line_suffix
-            },
-        )
+            })
+    }
+
+    fn active_file_token(&self) -> Option<(usize, usize, String, String)> {
+        if self.dsh.is_some() {
+            active_dsh_mention(self.input.text(), self.input.cursor())
+        } else {
+            active_at_mention(self.input.text(), self.input.cursor())
+        }
     }
 
     pub(super) fn file_picker_selection(&self) -> Option<&str> {
@@ -256,7 +364,15 @@ impl App {
         if picker.loading || !self.file_picker_token_is_current() {
             return None;
         }
-        picker.candidates.get(picker.selected).map(String::as_str)
+        picker
+            .candidates
+            .get(picker.selected)
+            .map(String::as_str)
+            .or_else(|| {
+                picker
+                    .dsh_session(picker.selected)
+                    .map(|row| row.mention.as_str())
+            })
     }
 
     pub(super) fn draw_file_picker(&self, frame: &mut Frame) {
@@ -264,17 +380,13 @@ impl App {
             return;
         }
         let picker = &self.p1.file_picker;
-        let status = if picker.candidates.is_empty() {
+        let status = if picker.len() == 0 {
             let width = usize::from(self.input_area.width).saturating_sub(4).max(1);
             wrap_text(&picker.status_text(self.locale), width)
         } else {
             Vec::new()
         };
-        let rows = picker
-            .candidates
-            .len()
-            .max(status.len())
-            .clamp(1, MAX_VISIBLE_FILES);
+        let rows = picker.len().max(status.len()).clamp(1, MAX_VISIBLE_FILES);
         let rect = above_composer(
             self.input_area,
             frame.area(),
@@ -287,7 +399,11 @@ impl App {
         self.layout.modal(rect);
         clear_popup_with_guards(frame, rect);
         frame.render_widget(
-            composer_popup_block(self.locale.text("tui.file_picker_title")),
+            composer_popup_block(self.locale.text(if self.dsh.is_some() {
+                "tui.dsh_reference_title"
+            } else {
+                "tui.file_picker_title"
+            })),
             rect,
         );
         let inner = layout.body;
@@ -307,16 +423,16 @@ impl App {
             );
         } else {
             let visible = usize::from(inner.height);
-            let scroll = selected_window_start(picker.selected, picker.candidates.len(), visible);
-            for (idx, path) in picker
-                .candidates
-                .iter()
-                .enumerate()
-                .skip(scroll)
-                .take(visible)
-            {
+            let scroll = selected_window_start(picker.selected, picker.len(), visible);
+            for idx in (scroll..picker.len()).take(visible) {
+                let label = picker
+                    .candidates
+                    .get(idx)
+                    .map(String::as_str)
+                    .or_else(|| picker.dsh_session(idx).map(|row| row.title()))
+                    .unwrap_or_default();
                 lines.push(file_choice_row(
-                    path,
+                    label,
                     &picker.query,
                     idx == picker.selected,
                     usize::from(inner.width),

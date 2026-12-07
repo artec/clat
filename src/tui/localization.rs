@@ -132,6 +132,7 @@ impl App {
             self.status_presentation = Some(Box::new(UiMessage::new("tui.loading_conversation")));
         }
         self.plugins.set_locale(locale);
+        self.sync_dsh_pending_steering();
         self.input.relocalize_pasted_blocks(locale);
         if let Some(pending) = self.pending_permission.as_mut() {
             pending.argument_scroll = 0;

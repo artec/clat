@@ -125,8 +125,7 @@ impl App {
             }
             KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::ALT) => {
                 // One bounded page. Esc cancels the search, not an already-started read.
-                self.conversation_scroll_from_bottom = self.conversation_rows;
-                self.maybe_load_older_conversation();
+                self.load_older_conversation();
             }
             KeyCode::Backspace => {
                 find.query.backspace();

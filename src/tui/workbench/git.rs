@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct GitState {
+    dsh_seq: Option<u64>,
+    dsh_generation: u64,
     page: GitPage,
     request: String,
     loading: bool,
@@ -94,6 +96,10 @@ impl App {
     /// 打开“变更”页默认直接加载当前项目主仓库（`project`）的当前分支变更文件，
     /// 无需每次先选仓库/分类；按 `b` 切分支、`h` 切历史、`R` 切子仓库。
     pub(super) fn open_workbench_git(&mut self) {
+        if self.dsh.is_some() {
+            self.open_dsh_changes();
+            return;
+        }
         let view = self.workbench.as_mut().expect("workbench");
         view.view = View::Git;
         view.git = GitState {
@@ -317,11 +323,19 @@ impl App {
             GitPage::Detail => {
                 state.page = state.detail_back;
                 state.offset.set(0);
+                self.refresh_dsh_changes();
             }
         }
     }
 
     fn git_shortcut_key(&mut self, code: KeyCode) -> bool {
+        if self.dsh.is_some() {
+            if code == KeyCode::Char('r') {
+                self.open_dsh_changes();
+                return true;
+            }
+            return false;
+        }
         let state = &mut self.workbench.as_mut().expect("workbench").git;
         let repo = state.repository.clone();
         match code {
@@ -382,6 +396,10 @@ impl App {
     }
 
     fn git_select(&mut self) {
+        if self.dsh.is_some() {
+            self.open_dsh_change_diff();
+            return;
+        }
         let docked = self.workbench_docked();
         let saved = self.conversation_scroll_from_bottom;
         let state = &mut self.workbench.as_mut().expect("workbench").git;
@@ -526,6 +544,123 @@ impl App {
                 }),
         );
         out
+    }
+}
+
+impl App {
+    pub(in crate::tui) fn refresh_dsh_changes(&mut self) {
+        let Some(dsh) = self.dsh.as_ref() else { return };
+        if self.workbench.as_ref().is_some_and(|view| {
+            view.view == View::Git
+                && view.git.page == GitPage::Files
+                && (view.git.dsh_seq != dsh.change_seq || view.git.dsh_generation != dsh.generation)
+        }) {
+            self.open_dsh_changes();
+        }
+    }
+
+    pub(in crate::tui) fn reset_dsh_changes(&mut self) {
+        if let Some(view) = self
+            .workbench
+            .as_mut()
+            .filter(|view| view.view == View::Git)
+        {
+            view.git = GitState::default();
+        }
+    }
+
+    fn open_dsh_changes(&mut self) {
+        use crate::dsh::changes::Query;
+        let Some(dsh) = self.dsh.as_ref() else { return };
+        let Some(view) = self.workbench.as_mut() else {
+            return;
+        };
+        view.view = View::Git;
+        let seq = dsh.change_seq;
+        let mut state = GitState {
+            dsh_seq: seq,
+            dsh_generation: dsh.generation,
+            page: GitPage::Files,
+            ..Default::default()
+        };
+        if let Some(seq) = seq {
+            state.request = uuid::Uuid::new_v4().to_string();
+            state.loading = true;
+            dsh.request_changes(state.request.clone(), Query::Summary { seq });
+        }
+        view.git = state;
+    }
+
+    fn open_dsh_change_diff(&mut self) {
+        use crate::dsh::changes::Query;
+        let Some(dsh) = self.dsh.as_ref() else { return };
+        let state = &mut self.workbench.as_mut().expect("change workbench").git;
+        let Some(seq) = state.dsh_seq else { return };
+        if state.selection >= state.rows.len() {
+            return;
+        }
+        state.request = uuid::Uuid::new_v4().to_string();
+        state.loading = true;
+        state.page = GitPage::Detail;
+        state.detail_back = GitPage::Files;
+        state.offset.set(0);
+        dsh.request_changes(
+            state.request.clone(),
+            Query::Diff {
+                seq,
+                index: state.selection,
+            },
+        );
+    }
+
+    pub(in crate::tui) fn dsh_changes_loaded(
+        &mut self,
+        session: &str,
+        generation: u64,
+        request: &str,
+        result: Result<crate::dsh::changes::Reply, crate::dsh::client::DshApiError>,
+    ) {
+        use crate::dsh::changes::Reply;
+        if !self.dsh.as_ref().is_some_and(|dsh| {
+            dsh.current_session() == Some(session) && dsh.generation == generation
+        }) {
+            return;
+        }
+        let Some(view) = self
+            .workbench
+            .as_mut()
+            .filter(|view| view.view == View::Git && view.git.request == request)
+        else {
+            return;
+        };
+        let state = &mut view.git;
+        state.loading = false;
+        match result {
+            Ok(Reply::Summary(summary)) => {
+                state.rows = summary
+                    .files
+                    .into_iter()
+                    .map(|file| GitRow {
+                        label: format!("{}  +{} −{}", file.display, file.added, file.deleted),
+                        id: file.display,
+                        staged: false,
+                        current: false,
+                    })
+                    .collect();
+            }
+            Ok(Reply::Diff(diff)) => state.detail = diff,
+            Ok(Reply::Binary | Reply::Oversized) => {
+                state.detail = self.locale.text("tui.git_diff_unavailable").into()
+            }
+            Err(error) if error.code == "http-404" => {
+                state.failed = true;
+                self.flash_message(UiMessage::new("tui.dsh_changes_expired"));
+            }
+            Err(error) => {
+                state.failed = true;
+                self.flash_status(error.to_string());
+            }
+        }
     }
 }
 
@@ -864,6 +999,47 @@ fn files_for_side(files: &[Value], staged: bool) -> Vec<GitRow> {
 mod tests {
     use super::*;
     use crate::tui::snapshot_tests::Harness;
+
+    #[test]
+    fn dsh_changes_refresh_list_without_replacing_open_diff() {
+        let mut app = App::open_dsh(0).expect("DSH test shell");
+        let (requests, _request_rx) = std::sync::mpsc::channel();
+        let (events, _event_rx) = crate::dsh::backend::event_channel();
+        app.dsh = Some(crate::tui::dsh_events::DshState::new(
+            0,
+            json!({}),
+            requests,
+            events,
+        ));
+        app.workbench = Some(Workbench {
+            view: View::Git,
+            git: GitState {
+                page: GitPage::Detail,
+                detail: "previous diff".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        app.dsh.as_mut().unwrap().change_seq = Some(7);
+        app.refresh_dsh_changes();
+        let git = &app.workbench.as_ref().unwrap().git;
+        assert_eq!(git.detail, "previous diff");
+        assert_eq!(git.page, GitPage::Detail);
+
+        app.git_escape();
+        let git = &app.workbench.as_ref().unwrap().git;
+        assert_eq!(git.page, GitPage::Files);
+        assert_eq!(git.dsh_seq, Some(7));
+
+        app.dsh.as_mut().unwrap().change_seq = Some(10);
+        app.refresh_dsh_changes();
+        let git = &app.workbench.as_ref().unwrap().git;
+        assert_eq!(git.dsh_seq, Some(10));
+
+        app.dsh.as_mut().unwrap().generation += 1;
+        app.refresh_dsh_changes();
+        assert_eq!(app.workbench.as_ref().unwrap().git.dsh_generation, 1);
+    }
 
     #[test]
     fn git_old_repository_reply_cannot_replace_new_selection() {

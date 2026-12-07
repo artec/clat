@@ -172,6 +172,13 @@ impl App {
             return;
         }
 
+        self.load_older_conversation();
+    }
+
+    pub(super) fn load_older_conversation(&mut self) {
+        if !self.conversation_has_more || self.conversation_history_loading {
+            return;
+        }
         if self.dsh.is_some() {
             self.dsh_load_older_history();
             return;
@@ -697,6 +704,11 @@ impl App {
         }
         self.draw_worktree_panel(frame, area);
         self.draw_settings(frame, area);
+        self.draw_dsh_settings(frame, area);
+        self.draw_dsh_mcp(frame, area);
+        self.draw_dsh_jobs(frame, area);
+        self.draw_dsh_schedule(frame, area);
+        self.draw_dsh_plugin_manager(frame, area);
         self.draw_runtime_dialogs(frame, area);
     }
 
@@ -722,7 +734,12 @@ impl App {
             || self.theme_picker.is_some()
             || self.command_palette_active()
             || self.worktree_panel.is_some()
-            || (self.settings.is_some()
+            || ((self.settings.is_some()
+                || self.dsh_settings_open()
+                || self.dsh_mcp_open()
+                || self.dsh_jobs_open()
+                || self.dsh_schedule_open()
+                || self.dsh_plugin_manager_open())
                 && self.pending_permission.is_none()
                 && self.pending_ask_user.is_none())
         {
@@ -770,6 +787,11 @@ impl App {
         (self.pending_approval_or_question() && !self.inline_dock_active())
             || self.worktree_panel.is_some()
             || self.settings.is_some()
+            || self.dsh_settings_open()
+            || self.dsh_mcp_open()
+            || self.dsh_jobs_open()
+            || self.dsh_schedule_open()
+            || self.dsh_plugin_manager_open()
             || self.theme_picker.is_some()
             || self.session_picker.is_some()
             || self.picker.is_some()
@@ -1235,6 +1257,7 @@ impl App {
             self.layout.scrollbar_drag = false;
         }
         let pinned = self.draw_navigation(frame, content_area, start);
+        self.sync_workbench_active_round(start);
         self.paint_block_chrome(frame, content_area, start, pinned, &spans);
         if !self.discovery_modal_open()
             && !self.workbench_is_modal()
@@ -2131,6 +2154,8 @@ fn permission_headers(request: &PermissionRequest, locale: LocaleContext) -> Vec
 fn ask_controls(pending: &PendingAskUser, locale: LocaleContext) -> &'static str {
     locale.text(if pending.custom.is_some() {
         "tui.enter_send_esc_back_decline"
+    } else if pending.checked.is_some() {
+        "tui.ask_multi_select_controls"
     } else {
         "tui.select_enter_confirm_c_custom_esc_decline"
     })
@@ -2381,6 +2406,7 @@ fn build_ask_body_lines(
             pending.selection,
             inner_width,
             locale,
+            pending.checked.as_ref(),
         );
         lines.extend(opt_lines);
         let mut focus = opt_range.map(|(s, e)| (base + s, base + e));

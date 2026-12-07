@@ -7,6 +7,10 @@ pub(in crate::tui) mod rewind;
 mod shortcuts;
 mod subagents;
 pub(super) use subagents::{SubagentReply, SubagentRequest};
+pub(in crate::tui) mod dsh_account;
+mod dsh_subagents;
+mod dsh_usage;
+mod queue_edit;
 mod tabs;
 mod workflow;
 
@@ -17,12 +21,15 @@ pub(super) struct Workbench {
     offset: std::cell::Cell<usize>,
     rounds: std::sync::Arc<[conversation::RoundSummary]>,
     rounds_pending: bool,
+    synced_round_identity: Option<u64>,
     queue: Vec<crate::application::NextTurnItem>,
     queue_remove_selected: bool,
+    queue_edit: Option<queue_edit::Edit>,
     allowance_request: String,
     allowance_route: String,
     allowance: Option<serde_json::Value>,
     allowance_failed: bool,
+    dsh_account_visible: bool,
     workflow_request: String,
     workflow_session: Option<SessionId>,
     workflow_loading: bool,
@@ -32,6 +39,7 @@ pub(super) struct Workbench {
     operations: operations::OperationsState,
     rewind: rewind::RewindState,
     subagents: subagents::SubagentState,
+    dsh_subagents: dsh_subagents::State,
 }
 
 #[cfg(all(test, feature = "runtime-tests"))]
@@ -149,6 +157,57 @@ mod tests {
         let view = harness.app.workbench.as_ref().unwrap();
         assert_eq!(view.rounds.len(), 3);
         assert_eq!(view.rounds[view.selection].identity, before_selected);
+    }
+
+    #[test]
+    fn scrolling_transcript_syncs_workbench_rounds_selection_to_sticky_turn() {
+        let mut harness = Harness::trusted("workbench-rounds-sticky-sync", 160, 28);
+        harness.app.conversation.set_rounds_context(false);
+        for i in 1..=6 {
+            harness.app.conversation.push_user(format!("Question {i}"));
+            harness.app.conversation.begin_live_round();
+            harness
+                .app
+                .conversation
+                .push_assistant_for_test(&format!("Body {i}\n\n").repeat(16));
+            harness.app.conversation.finish_live_round();
+        }
+        harness.draw_projection();
+        harness.key(KeyCode::F(6));
+        harness.app.prepare_workbench_rounds();
+        harness.draw_projection();
+
+        let anchors = harness
+            .app
+            .conversation
+            .turn_anchors(harness.app.card_visibility);
+        assert_eq!(anchors.len(), 6);
+
+        let scroll_to_row = |h: &mut Harness, target: usize| {
+            let max_start = h
+                .app
+                .conversation_rows
+                .saturating_sub(h.app.conversation_visible_rows());
+            h.app.conversation_scroll_from_bottom = max_start.saturating_sub(target);
+            h.draw_projection();
+        };
+
+        // 滚到第 1 轮贴顶附近：右侧轮次高亮同步到第 1 轮（索引 0）。
+        scroll_to_row(&mut harness, anchors[0].row + 4);
+        assert_eq!(harness.app.workbench.as_ref().unwrap().selection, 0);
+
+        // 滚到第 4 轮贴顶附近：右侧轮次高亮同步到第 4 轮（索引 3）。
+        scroll_to_row(&mut harness, anchors[3].row + 4);
+        assert_eq!(harness.app.workbench.as_ref().unwrap().selection, 3);
+
+        // 主区未继续滚动时，在右侧按 ↓ 手动选择第 5 轮，重绘不得弹回第 4 轮。
+        harness.key(KeyCode::Down);
+        harness.draw_projection();
+        assert_eq!(harness.app.workbench.as_ref().unwrap().selection, 4);
+
+        // 再次滚动主区回到第 2 轮：右侧轮次高亮立刻跟随到第 2 轮（索引 1）。
+        scroll_to_row(&mut harness, anchors[1].row + 4);
+        assert_eq!(harness.app.workbench.as_ref().unwrap().selection, 1);
     }
 
     #[test]
@@ -395,6 +454,9 @@ impl App {
     }
 
     pub(super) fn refresh_workbench_allowance(&mut self) {
+        if self.dsh.is_some() {
+            return;
+        }
         let Some(offset) = self
             .workbench
             .as_ref()
@@ -435,6 +497,9 @@ impl App {
     }
 
     fn workbench_queue(&self) -> Vec<crate::application::NextTurnItem> {
+        if self.dsh.is_some() {
+            return self.dsh_workbench_queue();
+        }
         if let Some(native) = &self.native {
             let mut items = native.next_turn.clone();
             if let Some(retry) = &native.selected_queue_retry
@@ -454,6 +519,35 @@ impl App {
             .unwrap_or_default()
     }
 
+    pub(super) fn dsh_workbench_queue(&self) -> Vec<crate::application::NextTurnItem> {
+        self.dsh_next_turn_items()
+            .into_iter()
+            .map(|item| {
+                let text = item
+                    .text()
+                    .unwrap_or_else(|| self.locale.text("tui.dsh_queue_attachments").to_owned());
+                crate::application::NextTurnItem { id: item.id, text }
+            })
+            .collect()
+    }
+
+    pub(super) fn refresh_dsh_workbench_queue(&mut self) {
+        let Some(view) = self.workbench.as_ref().filter(|view| view.view.tab() == 1) else {
+            return;
+        };
+        let selected = view.queue.get(view.selection).map(|item| item.id.clone());
+        let queue = self.dsh_workbench_queue();
+        let view = self.workbench.as_mut().expect("queue workbench");
+        if let Some(index) = selected.and_then(|id| queue.iter().position(|item| item.id == id)) {
+            view.selection = index;
+        } else {
+            view.selection = view.selection.min(queue.len().saturating_sub(1));
+            view.view = View::Queue;
+            view.queue_edit = None;
+        }
+        view.queue = queue;
+    }
+
     pub(super) fn handle_workbench_key(&mut self, key: KeyEvent) -> bool {
         let toggle = self.bindings.matches(keymap::Action::Workbench, key);
         if !self.workbench_has_key_focus() {
@@ -461,6 +555,15 @@ impl App {
                 self.open_or_focus_workbench();
             }
             return toggle;
+        }
+        if self.handle_dsh_queue_editor(key) {
+            return true;
+        }
+        if self.handle_dsh_subagent_key(key) {
+            return true;
+        }
+        if self.handle_dsh_account_key(key) {
+            return true;
         }
         if self.workbench_tab_key(key) || self.handle_subagents_key(key) {
             return true;
@@ -540,6 +643,9 @@ impl App {
     }
 
     fn workbench_queue_detail_key(&mut self, key: KeyCode) {
+        if matches!(key, KeyCode::Char('e' | 'E')) && self.open_dsh_queue_editor() {
+            return;
+        }
         let view = self.workbench.as_mut().expect("workbench");
         match (view.view, key) {
             (_, KeyCode::Esc) => {
@@ -711,10 +817,16 @@ impl App {
                 self.queue_detail_lines(view, width, visible),
             ),
             View::Allowance => {
-                let lines = self.allowance_lines(view, width);
+                let (key, lines) = if view.dsh_account_visible {
+                    ("tui.dsh_account_title", self.dsh_account_lines())
+                } else if self.dsh.is_some() {
+                    ("tui.dsh_usage_tab", self.dsh_usage_lines())
+                } else {
+                    ("tui.workbench_allowance", self.allowance_lines(view, width))
+                };
                 let first = workbench_page_start(&view.offset, lines.len(), visible);
                 (
-                    self.locale.text("tui.workbench_allowance"),
+                    self.locale.text(key),
                     lines.into_iter().skip(first).take(visible).collect(),
                 )
             }
@@ -733,6 +845,10 @@ impl App {
             View::Rewind => (
                 self.locale.text("tui.rewind_title"),
                 self.rewind_lines(view, body, visible),
+            ),
+            View::Subagents | View::SubagentCancel if self.dsh.is_some() => (
+                self.locale.text("tui.workbench_subagents"),
+                self.dsh_subagent_lines(view, visible),
             ),
             View::Subagents | View::SubagentDetail | View::SubagentCancel => (
                 self.locale.text("tui.workbench_subagents"),
@@ -785,7 +901,12 @@ impl App {
         width: usize,
         visible: usize,
     ) -> Vec<Line<'static>> {
-        let item = &view.queue[view.selection];
+        if let Some(edit) = &view.queue_edit {
+            return self.queue_editor_lines(edit, width, visible);
+        }
+        let Some(item) = view.queue.get(view.selection) else {
+            return Vec::new();
+        };
         let lines = wrap_text(&item.text, width.max(1));
         let room = if matches!(view.view, View::QueueDelete) {
             visible
@@ -817,7 +938,12 @@ impl App {
             )));
         }
         if matches!(view.view, View::QueueDetail) {
-            rows.push(Line::from(self.locale.text("tui.queue_detail_keys")));
+            let hint = if self.dsh.is_some() {
+                "tui.dsh_queue_detail_keys"
+            } else {
+                "tui.queue_detail_keys"
+            };
+            rows.push(Line::from(self.locale.text(hint)));
         }
         rows
     }

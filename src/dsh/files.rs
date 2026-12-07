@@ -31,6 +31,60 @@ pub(crate) struct DshSessionRow {
     pub(crate) created_at_ms: i64,
     /// 排序键：日志 mtime（毫秒）优先，缺席回落创建时间。
     pub(crate) activity_ms: i64,
+    pub(crate) migration_required: bool,
+}
+
+pub(crate) fn list_sessions(
+    client: &super::client::DshClient,
+) -> Result<Vec<DshSessionRow>, super::client::DshApiError> {
+    let value = client.call("session/list", serde_json::json!({"_request": {}}))?;
+    let items = value["items"]
+        .as_array()
+        .ok_or_else(|| super::client::DshApiError {
+            code: "protocol".into(),
+            message: "session/list reply lacks items".into(),
+        })?;
+    Ok(items.iter().filter_map(session_summary_row).collect())
+}
+
+pub(crate) fn fork_session(
+    client: &super::client::DshClient,
+    session: &str,
+) -> Result<String, super::client::DshApiError> {
+    let value = client.call(
+        "session/fork",
+        serde_json::json!({
+            "request": {"sessionId": session, "allowMigration": false}
+        }),
+    )?;
+    value["sessionId"]
+        .as_str()
+        .filter(|child| !child.is_empty() && *child != session)
+        .map(str::to_owned)
+        .ok_or_else(|| super::client::DshApiError {
+            code: "protocol".into(),
+            message: "session/fork reply lacks a new sessionId".into(),
+        })
+}
+
+fn session_summary_row(item: &serde_json::Value) -> Option<DshSessionRow> {
+    let workspace_path = item["cwd"].as_str().unwrap_or_default();
+    Some(DshSessionRow {
+        session_id: item["sessionId"].as_str()?.to_owned(),
+        workspace_title: Path::new(workspace_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(workspace_path)
+            .to_owned(),
+        workspace_path: workspace_path.to_owned(),
+        title: item
+            .pointer("/projections/values/title")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        created_at_ms: 0,
+        activity_ms: item["updatedAt"].as_i64().unwrap_or_default(),
+        migration_required: item["formatStatus"] == "migration-required",
+    })
 }
 
 #[derive(Default, Deserialize)]
@@ -97,6 +151,7 @@ pub(crate) fn read_sessions(dsh_home: &Path) -> Option<Vec<DshSessionRow>> {
                 activity_ms: log_mtime
                     .unwrap_or(0)
                     .max(detail.map(|row| row.identity.created_at_ms).unwrap_or(0)),
+                migration_required: false,
             });
         }
     }

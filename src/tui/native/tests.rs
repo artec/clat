@@ -1129,12 +1129,13 @@ fn native_question_failed_reply_keeps_answer_without_automatic_resend() {
     app.pending_ask_user.as_mut().unwrap().custom =
         Some(InputBuffer::from_text("my answer".into()));
     let mut dialog = app.pending_ask_user.take().unwrap();
-    dialog
-        .answer_tx
-        .send(crate::interaction::AskAnswer::Custom(
-            dialog.custom.as_mut().unwrap().take(),
-        ))
-        .unwrap();
+    assert!(
+        dialog
+            .answer_tx
+            .send(crate::tui::dialogs::AskDialogAnswer::Single(
+                crate::interaction::AskAnswer::Custom(dialog.custom.as_mut().unwrap().take())
+            ))
+    );
     assert!(app.pending_ask_user.is_none());
     let UiEvent::Native(event) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
         panic!()

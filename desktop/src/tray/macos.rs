@@ -11,7 +11,7 @@ use std::{
     cell::{Cell, RefCell},
     sync::Mutex,
 };
-use tauri::menu::Menu;
+use tauri::{Manager, menu::Menu};
 
 #[path = "macos/allowance_rows.rs"]
 pub(super) mod allowance_rows;
@@ -46,12 +46,18 @@ define_class!(
         #[unsafe(method(menuWillOpen:))]
         fn menuWillOpen(&self, _menu: &NSMenu) {
             self.ivars().tracking.set(true);
+            if let Some(recheck) = self.ivars().app.try_state::<crate::host_menu::Recheck>() {
+                recheck.opened();
+            }
             super::allowance::refresh(&self.ivars().app);
         }
 
         #[unsafe(method(menuDidClose:))]
         fn menuDidClose(&self, _menu: &NSMenu) {
             self.ivars().tracking.set(false);
+            if let Some(recheck) = self.ivars().app.try_state::<crate::host_menu::Recheck>() {
+                recheck.closed();
+            }
         }
     }
 );

@@ -41,6 +41,10 @@ pub(crate) enum ResumeAction {
     },
     /// dsh 形态：恢复某个宿主会话（携带收养所需的 workspace_path）。
     OpenDsh(Box<DshResumeRow>),
+    OrganizeDsh {
+        id: String,
+        operation: crate::dsh::workspace::Operation,
+    },
     Cancel,
 }
 
@@ -53,6 +57,7 @@ pub(crate) struct DshResumeRow {
     pub(crate) workspace_path: String,
     pub(crate) title: Option<String>,
     pub(crate) activity_ms: i64,
+    pub(crate) migration_required: bool,
 }
 
 impl DshResumeRow {
@@ -63,6 +68,7 @@ impl DshResumeRow {
             workspace_path: row.workspace_path.clone(),
             title: row.title.clone(),
             activity_ms: row.activity_ms,
+            migration_required: row.migration_required,
         }
     }
 
@@ -97,9 +103,31 @@ pub(crate) struct DshResumeData {
     all_rows: Vec<DshResumeRow>,
     rows: Vec<DshPickerRow>,
     current_session: Option<String>,
+    workspace: Option<crate::dsh::workspace::State>,
+    list_request: Option<uuid::Uuid>,
 }
 
 impl DshResumeData {
+    fn archived(&self, session: &str) -> bool {
+        self.workspace.as_ref().is_some_and(|workspace| {
+            workspace
+                .archived_session_ids
+                .iter()
+                .any(|id| id == session)
+        })
+    }
+
+    fn pin_rank(&self, session: &str) -> usize {
+        self.workspace
+            .as_ref()
+            .and_then(|workspace| {
+                workspace
+                    .pinned_session_ids
+                    .iter()
+                    .position(|id| id == session)
+            })
+            .unwrap_or(usize::MAX)
+    }
     /// 会话行的行号序列（快选编号与数字键的映射基准）。
     fn session_positions(&self) -> Vec<usize> {
         self.rows
@@ -114,6 +142,20 @@ impl DshResumeData {
             Some(DshPickerRow::Session(index)) => self.all_rows.get(*index),
             _ => None,
         }
+    }
+
+    fn first_in_current_workspace(&self) -> Option<usize> {
+        let current = self.current_session.as_deref()?;
+        let workspace = &self
+            .all_rows
+            .iter()
+            .find(|row| row.session_id == current)?
+            .workspace_path;
+        self.rows.iter().enumerate().find_map(|(position, _)| {
+            self.session_at(position)
+                .is_some_and(|row| row.workspace_path == *workspace)
+                .then_some(position)
+        })
     }
 }
 
@@ -137,6 +179,9 @@ pub(crate) struct SessionPicker {
 
 impl SessionPicker {
     pub(super) fn paste_filter(&mut self, text: &str) {
+        if self.dsh_list_request().is_some() {
+            return;
+        }
         self.filtering = true;
         self.filter.extend(
             text.chars()
@@ -212,12 +257,13 @@ impl SessionPicker {
                 }
             }
             for path in groups {
-                let indices: Vec<_> = dsh
+                let mut indices: Vec<_> = dsh
                     .all_rows
                     .iter()
                     .enumerate()
                     .filter(|(_, row)| {
                         row.workspace_path == path
+                            && dsh.archived(&row.session_id) == self.show_archived
                             && super::command_palette::fuzzy_score(
                                 &format!("{} {}", row.display_title(), row.session_id),
                                 &query,
@@ -226,6 +272,7 @@ impl SessionPicker {
                     })
                     .map(|(i, _)| i)
                     .collect();
+                indices.sort_by_key(|index| dsh.pin_rank(&dsh.all_rows[*index].session_id));
                 if let Some(first) = indices.first() {
                     dsh.rows.push(DshPickerRow::Group(
                         dsh.all_rows[*first].workspace_title.clone(),
@@ -314,18 +361,15 @@ impl SessionPicker {
                 }
             }
         }
-        // 定位：当前会话所属组的首个会话行；缺省 → 首组首个会话行
-        //（= 最近活跃组）。
-        let selected = current_session
-            .as_deref()
-            .and_then(|session| all_rows.iter().position(|row| row.session_id == session))
-            .and_then(|row_index| {
-                let path = all_rows[row_index].workspace_path.clone();
-                flat.iter().position(|row| match row {
-                    DshPickerRow::Session(i) => all_rows[*i].workspace_path == path,
-                    DshPickerRow::Group(_) => false,
-                })
-            })
+        let dsh = DshResumeData {
+            all_rows,
+            rows: flat,
+            current_session,
+            workspace: None,
+            list_request: None,
+        };
+        let selected = dsh
+            .first_in_current_workspace()
             .or(first_session_row)
             .unwrap_or(0);
         Self {
@@ -340,18 +384,47 @@ impl SessionPicker {
             archive_confirmation: None,
             delete_confirmation: None,
             share_only: false,
-            dsh: Some(Box::new(DshResumeData {
-                all_rows,
-                rows: flat,
-                current_session,
-            })),
+            dsh: Some(Box::new(dsh)),
         }
+    }
+
+    pub(super) fn loading_dsh(current: Option<String>, request: uuid::Uuid) -> Self {
+        let mut picker = Self::new_dsh(Vec::new(), current);
+        picker.dsh.as_mut().expect("DSH picker").list_request = Some(request);
+        picker
+    }
+
+    pub(super) fn dsh_list_request(&self) -> Option<uuid::Uuid> {
+        self.dsh.as_ref()?.list_request
     }
 
     pub fn row_count(&self) -> usize {
         match self.dsh.as_deref() {
             Some(dsh) => dsh.rows.len(),
             None => self.sessions.len(),
+        }
+    }
+
+    pub(super) fn dsh_workspace(&mut self, state: Option<&crate::dsh::workspace::State>) {
+        let Some(dsh) = self.dsh.as_mut() else { return };
+        if dsh.workspace.as_ref() == state {
+            return;
+        }
+        let selected = dsh
+            .session_at(self.selected)
+            .map(|row| row.session_id.clone());
+        dsh.workspace = state.cloned();
+        self.apply_filter();
+        if let Some(dsh) = &self.dsh {
+            let position = selected.and_then(|selected| {
+                dsh.session_positions().into_iter().find(|position| {
+                    dsh.session_at(*position)
+                        .is_some_and(|row| row.session_id == selected)
+                })
+            });
+            self.selected = position
+                .or_else(|| dsh.first_in_current_workspace())
+                .unwrap_or(self.selected);
         }
     }
 
@@ -386,7 +459,24 @@ impl SessionPicker {
                 ]),
             );
         }
-        if self.dsh.is_none() {
+        if let Some(dsh) = self.dsh.as_ref() {
+            if dsh.workspace.is_some() {
+                items.push(hint("F2", "tui.shortcuts_archived"));
+                if let Some(row) = dsh.session_at(self.selected) {
+                    if dsh.archived(&row.session_id) {
+                        items.push(hint("a", "tui.shortcuts_restore"));
+                    } else {
+                        let pin = if dsh.pin_rank(&row.session_id) == usize::MAX {
+                            "tui.shortcuts_pin"
+                        } else {
+                            "tui.shortcuts_unpin"
+                        };
+                        items.push(hint("p", pin));
+                        items.push(hint("a", "tui.shortcuts_archive"));
+                    }
+                }
+            }
+        } else {
             items.push(hint("F2", "tui.shortcuts_archived"));
             if !self.share_only
                 && let Some(session) = self.sessions.get(self.selected)
@@ -421,11 +511,25 @@ impl SessionPicker {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> ResumeAction {
+        if self.dsh_list_request().is_some() {
+            return if key.code == KeyCode::Esc {
+                ResumeAction::Cancel
+            } else {
+                ResumeAction::Continue
+            };
+        }
         if self.handle_filter_key(key) {
             return ResumeAction::Continue;
         }
         if let Some(data) = self.dsh.take() {
             let mut data = data;
+            if key.code == KeyCode::F(2) && data.workspace.is_some() {
+                self.dsh = Some(data);
+                self.show_archived = !self.show_archived;
+                self.archive_confirmation = None;
+                self.apply_filter();
+                return ResumeAction::Continue;
+            }
             let action = self.handle_key_dsh(&mut data, key);
             self.dsh = Some(data);
             return action;
@@ -465,6 +569,9 @@ impl SessionPicker {
     /// dsh 键位：与 local 逐键一致；上下键在会话行之间移动（分组头
     /// 不可选，自动跳过）。
     fn handle_key_dsh(&mut self, dsh: &mut DshResumeData, key: KeyEvent) -> ResumeAction {
+        if let Some(action) = self.dsh_organization_key(dsh, key.code) {
+            return action;
+        }
         let positions = dsh.session_positions();
         if positions.is_empty() {
             return match key.code {
@@ -490,8 +597,10 @@ impl SessionPicker {
                 ResumeAction::Continue
             }
             KeyCode::Enter => match dsh.session_at(self.selected) {
-                Some(row) => ResumeAction::OpenDsh(Box::new(row.clone())),
-                None => ResumeAction::Continue,
+                Some(row) if !dsh.archived(&row.session_id) => {
+                    ResumeAction::OpenDsh(Box::new(row.clone()))
+                }
+                _ => ResumeAction::Continue,
             },
             KeyCode::Char(ch) if ch.is_ascii_digit() && ch != '0' => {
                 let ordinal = (ch as usize - '1' as usize).min(8);
@@ -499,12 +608,43 @@ impl SessionPicker {
                     .get(ordinal)
                     .and_then(|position| dsh.session_at(*position))
                 {
-                    Some(row) => ResumeAction::OpenDsh(Box::new(row.clone())),
-                    None => ResumeAction::Continue,
+                    Some(row) if !dsh.archived(&row.session_id) => {
+                        ResumeAction::OpenDsh(Box::new(row.clone()))
+                    }
+                    _ => ResumeAction::Continue,
                 }
             }
             _ => ResumeAction::Continue,
         }
+    }
+
+    fn dsh_organization_key(&mut self, dsh: &DshResumeData, key: KeyCode) -> Option<ResumeAction> {
+        use crate::dsh::workspace::Operation;
+        let confirmation = self.archive_confirmation.take();
+        dsh.workspace.as_ref()?;
+        let row = dsh.session_at(self.selected)?;
+        let archived = dsh.archived(&row.session_id);
+        let id = SessionId::new(&row.session_id);
+        let operation = match key {
+            KeyCode::Char('p' | 'P') if !archived => {
+                if dsh.pin_rank(&row.session_id) == usize::MAX {
+                    Operation::Pin
+                } else {
+                    Operation::Unpin
+                }
+            }
+            KeyCode::Char('a' | 'A') if archived => Operation::Restore,
+            KeyCode::Char('a' | 'A') if confirmation.as_ref() == Some(&id) => Operation::Archive,
+            KeyCode::Char('a' | 'A') => {
+                self.archive_confirmation = Some(id);
+                return Some(ResumeAction::Continue);
+            }
+            _ => return None,
+        };
+        Some(ResumeAction::OrganizeDsh {
+            id: row.session_id.clone(),
+            operation,
+        })
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent, area: Rect) -> ResumeAction {
@@ -519,8 +659,10 @@ impl SessionPicker {
         let row = first + usize::from(mouse.row - area.y);
         match self.dsh.as_deref() {
             Some(dsh) => match dsh.session_at(row) {
-                Some(row_data) => ResumeAction::OpenDsh(Box::new(row_data.clone())),
-                None => ResumeAction::Continue,
+                Some(row_data) if !dsh.archived(&row_data.session_id) => {
+                    ResumeAction::OpenDsh(Box::new(row_data.clone()))
+                }
+                _ => ResumeAction::Continue,
             },
             None => match self.sessions.get(row) {
                 Some(session) => ResumeAction::Open(session.id.clone()),
@@ -670,7 +812,9 @@ impl SessionPicker {
     /// 行内不再带标签；✓ 锚定名称，居数字列之后（VP-3 四轮定稿）。
     fn draw_dsh(&self, dsh: &DshResumeData, lines: &mut Vec<Line<'static>>, row_width: usize) {
         if dsh.rows.is_empty() {
-            lines.push(Line::from(if self.filter.is_empty() {
+            lines.push(Line::from(if dsh.list_request.is_some() {
+                self.locale.text("tui.dsh_listing")
+            } else if self.filter.is_empty() {
                 self.locale.text("tui.no_dsh_sessions_new_to_start_one")
             } else {
                 self.locale.text("tui.no_matching_conversations_title_id")
@@ -701,8 +845,17 @@ impl SessionPicker {
                     session_ordinal += 1;
                     let current = dsh.current_session.as_deref() == Some(row.session_id.as_str());
                     // VP-3 四轮定稿：✓ 锚定名称——数字列之后、标题之前。
-                    let title = row.display_title();
-                    let activity = format_activity(row.activity_ms);
+                    let mut title = row.display_title();
+                    if dsh.pin_rank(&row.session_id) != usize::MAX {
+                        title.insert_str(0, "◆ ");
+                    }
+                    let activity = if row.migration_required {
+                        self.locale
+                            .text("tui.dsh_session_migration_required")
+                            .to_owned()
+                    } else {
+                        format_activity(row.activity_ms)
+                    };
                     let body = session_columns(&title, &activity, activity.width(), row_width);
                     let rendered = crate::tui::numbered_picker_row(
                         &number,
@@ -716,9 +869,17 @@ impl SessionPicker {
             }
         }
         lines.push(Line::from(""));
+        let footer = if self.archive_confirmation.is_some() {
+            "tui.a_again_confirm_archive_content_retained_esc_cancel"
+        } else if self.show_archived {
+            "tui.dsh_archived_picker_hint"
+        } else if dsh.workspace.is_some() {
+            "tui.enter_open_find_p_pin_a_archive_f2_archived_esc"
+        } else {
+            "tui.select_enter_resume_1_9_quick_pick_filter_esc_close"
+        };
         lines.push(Line::from(Span::styled(
-            self.locale
-                .text("tui.select_enter_resume_1_9_quick_pick_filter_esc_close"),
+            self.locale.text(footer),
             Style::default().add_modifier(Modifier::DIM),
         )));
     }
@@ -1080,6 +1241,7 @@ mod tests {
                 title: Some("Fix the flaky test".into()),
                 created_at_ms: 0,
                 activity_ms: 5_000,
+                migration_required: false,
             },
             DshSessionRow {
                 session_id: "session-b1".into(),
@@ -1088,6 +1250,7 @@ mod tests {
                 title: Some("Port the adapter".into()),
                 created_at_ms: 0,
                 activity_ms: 4_000,
+                migration_required: false,
             },
             DshSessionRow {
                 session_id: "session-a2".into(),
@@ -1096,6 +1259,7 @@ mod tests {
                 title: None,
                 created_at_ms: 0,
                 activity_ms: 3_000,
+                migration_required: false,
             },
         ]
     }
@@ -1148,5 +1312,25 @@ mod tests {
             ResumeAction::OpenDsh(row) => assert_eq!(row.session_id, "session-b1"),
             other => panic!("digits cross group boundaries by display order: {other:?}"),
         }
+    }
+
+    #[test]
+    fn dsh_resume_keeps_current_workspace_when_its_newest_row_is_archived() {
+        let mut rows = fixture_rows();
+        rows.push(DshSessionRow {
+            session_id: "session-b2".into(),
+            title: Some("Older session in the current workspace".into()),
+            activity_ms: 2_000,
+            ..rows[1].clone()
+        });
+        let mut picker = SessionPicker::new_dsh(rows, Some("session-b2".into()));
+        picker.dsh_workspace(Some(&crate::dsh::workspace::State {
+            archived_session_ids: vec!["session-b1".into()],
+            ..Default::default()
+        }));
+        assert!(
+            matches!(picker.handle_key(KeyCode::Enter.into()), ResumeAction::OpenDsh(row) if row.session_id == "session-b2"),
+            "Enter should open the remaining session in the current workspace"
+        );
     }
 }

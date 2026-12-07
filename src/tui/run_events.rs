@@ -80,7 +80,8 @@ impl App {
         let custom = question.options.is_empty().then(InputBuffer::default);
         self.pending_ask_user = Some(PendingAskUser {
             question,
-            answer_tx,
+            answer_tx: super::dialogs::AskDialogSender::Local(answer_tx),
+            checked: None,
             selection: 0,
             custom,
             plan_review: None,

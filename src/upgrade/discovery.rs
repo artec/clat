@@ -28,6 +28,40 @@ pub fn desktop_preferences_path() -> Option<std::path::PathBuf> {
     )
 }
 
+const OBSERVED_RELEASE: &str = "observed-release.json";
+
+/// Record a release a client has already accepted. A client that is current
+/// leaves an older record in place; the menu compares it with the install.
+pub fn notify_observed_release(preferences: Option<&Path>, release: &Value, current: &str) {
+    if newer_formal_version(release, current)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return;
+    }
+    if let Some(preferences) = preferences {
+        let _ = publish_observed_release(preferences, release);
+    }
+}
+
+pub fn load_observed_release(preferences: &Path) -> Option<Value> {
+    let path = preferences.parent()?.join(OBSERVED_RELEASE);
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn publish_observed_release(preferences: &Path, release: &Value) -> Result<(), String> {
+    let parent = preferences
+        .parent()
+        .ok_or("missing preferences directory")?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let text = serde_json::to_string(release).map_err(|error| error.to_string())?;
+    let dir = cap_std::fs::Dir::open_ambient_dir(parent, cap_std::ambient_authority())
+        .map_err(|error| error.to_string())?;
+    crate::private_fs::write_text_atomic(&dir, parent, OBSERVED_RELEASE, &text)
+}
+
 pub fn fetch_release_metadata() -> Result<Value, UiMessage> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
@@ -150,6 +184,42 @@ mod tests {
         assert!(!automatic_checks_enabled(&path));
         std::fs::write(&path, r#"{"autoCheck":true}"#).unwrap();
         assert!(automatic_checks_enabled(&path));
+        crate::test_support::cleanup_tree(&root);
+    }
+
+    #[test]
+    fn observed_release_is_recorded_only_for_a_newer_formal_version() {
+        let (root, _) = crate::test_support::roots("observed-release");
+        std::fs::create_dir_all(&root).unwrap();
+        let preferences = root.join("preferences.json");
+        let release = serde_json::json!({
+            "version": "2.5.0",
+            "platforms": {
+                "darwin-aarch64": {
+                    "url": "https://github.com/artec/clat/releases/download/v2.5.0/clat-desktop-v2.5.0-macos-arm64.app.tar.gz"
+                }
+            }
+        });
+        notify_observed_release(Some(&preferences), &release, "2.5.0");
+        assert!(
+            load_observed_release(&preferences).is_none(),
+            "a client that is already current must not record a release"
+        );
+        notify_observed_release(Some(&preferences), &release, "2.4.4");
+        assert_eq!(
+            load_observed_release(&preferences)
+                .as_ref()
+                .and_then(|value| value["version"].as_str()),
+            Some("2.5.0")
+        );
+        notify_observed_release(Some(&preferences), &release, "2.5.0");
+        assert_eq!(
+            load_observed_release(&preferences)
+                .as_ref()
+                .and_then(|value| value["version"].as_str()),
+            Some("2.5.0"),
+            "a later current check must leave the recorded release in place"
+        );
         crate::test_support::cleanup_tree(&root);
     }
 }

@@ -32,6 +32,13 @@ pub(crate) fn canonicalize_wire_event(event: &mut Value) {
 /// 一条下行帧（mux + host 合流后的统一形态）。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DshFrame {
+    Account(super::account::State),
+    Mcp(super::mcp::Frame),
+    Job {
+        stream: String,
+        frame: super::jobs::Frame,
+    },
+    Workspace(super::workspace::Frame),
     /// 订阅基线：会话尾 seq（INV-D5 间隙检测的锚）。
     Subscribed {
         session_id: String,
@@ -41,6 +48,19 @@ pub(crate) enum DshFrame {
     SessionEvent {
         session_id: String,
         event: SessionEvent,
+    },
+    AssistantStream {
+        session_id: String,
+        frame: AssistantStream,
+    },
+    ProjectionBaseline {
+        session_id: String,
+        baseline: super::projections::Baseline,
+    },
+    ProjectionChanges {
+        session_id: String,
+        seq: i64,
+        changes: Vec<super::projections::Change>,
     },
     /// 审批请求（可应答帧：rpcId 稳定，回填走 /api/respond）。
     ApprovalRequested {
@@ -93,6 +113,48 @@ pub(crate) enum DshFrame {
     Unknown {
         method: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum AssistantStream {
+    #[serde(skip_deserializing)]
+    Snapshot {
+        attempt_id: String,
+        next_index: u64,
+        chunks: Vec<Value>,
+    },
+    Start {
+        attempt_id: String,
+    },
+    Chunk {
+        attempt_id: String,
+        index: u64,
+        chunk: Value,
+    },
+    End {
+        attempt_id: String,
+        outcome: AssistantOutcome,
+    },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AssistantStreamAttempt {
+    pub(crate) attempt_id: String,
+    pub(crate) next_index: u64,
+    pub(crate) stream: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub(crate) enum AssistantOutcome {
+    Committed { seq: u64 },
+    Abandoned,
 }
 
 /// 词汇 fail-closed 的可见告警（INV-D8）。

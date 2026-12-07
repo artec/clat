@@ -45,12 +45,14 @@ pub(super) type ClipboardPasteReader = std::sync::Arc<
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct AttachmentDraft {
     id: u64,
+    instance: uuid::Uuid,
     path: PathBuf,
     display_name: String,
     width: u64,
     height: u64,
     source_bytes: u64,
     estimated_tokens: u64,
+    file: bool,
 }
 
 impl AttachmentDraft {
@@ -75,16 +77,50 @@ impl AttachmentDraft {
             crate::media::estimate_image_tokens_from_dimensions(Some((width, height)));
         Ok(Self {
             id,
+            instance: uuid::Uuid::new_v4(),
             path,
             display_name,
             width,
             height,
             source_bytes,
             estimated_tokens,
+            file: false,
+        })
+    }
+
+    fn from_file(id: u64, path: PathBuf) -> Result<Self, PresentedText> {
+        let metadata = std::fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        if !metadata.is_file() || metadata.len() > crate::media::MAX_ATTACHMENT_BYTES {
+            return Err(UiMessage::new("tui.dsh_attach_file_size")
+                .arg("limit", human_bytes(crate::media::MAX_ATTACHMENT_BYTES))
+                .into());
+        }
+        Ok(Self {
+            id,
+            instance: uuid::Uuid::new_v4(),
+            display_name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            path,
+            width: 0,
+            height: 0,
+            source_bytes: metadata.len(),
+            estimated_tokens: 0,
+            file: true,
         })
     }
 
     pub(super) fn label(&self, locale: LocaleContext) -> String {
+        if self.file {
+            return locale.render(
+                &UiMessage::new("tui.dsh_file_draft_row")
+                    .arg("id", self.id)
+                    .arg("name", self.display_name.clone())
+                    .arg("size", human_bytes(self.source_bytes)),
+            );
+        }
         locale.render(
             &UiMessage::new("tui.image_draft_row")
                 .arg("id", self.id)
@@ -101,6 +137,29 @@ impl AttachmentDraft {
 pub(super) struct AttachmentComposer {
     entries: Vec<AttachmentDraft>,
     next_id: u64,
+}
+
+pub(super) struct DshAttachmentSnapshot(Vec<(uuid::Uuid, crate::dsh::queue::DraftPart)>);
+
+impl DshAttachmentSnapshot {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn identities(&self) -> Vec<uuid::Uuid> {
+        self.0.iter().map(|(id, _)| *id).collect()
+    }
+
+    pub(super) fn parts(&self) -> Vec<crate::dsh::queue::DraftPart> {
+        self.0.iter().map(|(_, part)| part.clone()).collect()
+    }
+
+    pub(super) fn contains_path(&self, path: &Path) -> bool {
+        use crate::dsh::queue::DraftPart;
+        self.0.iter().any(|(_, part)| match part {
+            DraftPart::Image(source) | DraftPart::File(source) => source == path,
+        })
+    }
 }
 
 impl AttachmentComposer {
@@ -146,6 +205,40 @@ impl AttachmentComposer {
             .collect()
     }
 
+    pub(super) fn dsh_snapshot(&self) -> DshAttachmentSnapshot {
+        use crate::dsh::queue::DraftPart;
+        DshAttachmentSnapshot(
+            self.entries
+                .iter()
+                .map(|entry| {
+                    let part = if entry.file {
+                        DraftPart::File(entry.path.clone())
+                    } else {
+                        DraftPart::Image(entry.path.clone())
+                    };
+                    (entry.instance, part)
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn remove_sent(&mut self, sent: &DshAttachmentSnapshot) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        self.entries.retain(|entry| {
+            if sent
+                .0
+                .iter()
+                .any(|(instance, _)| *instance == entry.instance)
+            {
+                paths.push(entry.path.clone());
+                false
+            } else {
+                true
+            }
+        });
+        paths
+    }
+
     pub(super) fn total_source_bytes(&self) -> u64 {
         self.entries.iter().map(|entry| entry.source_bytes).sum()
     }
@@ -162,6 +255,7 @@ impl AttachmentComposer {
         self.next_id += 1;
         self.entries.push(AttachmentDraft {
             id: self.next_id,
+            instance: uuid::Uuid::new_v4(),
             display_name: path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -171,6 +265,7 @@ impl AttachmentComposer {
             height: 1,
             source_bytes: 1,
             estimated_tokens: 900,
+            file: false,
         });
     }
 
@@ -180,6 +275,15 @@ impl AttachmentComposer {
         &mut self,
         project_root: &Path,
         paths: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<usize, PresentedText> {
+        self.add_sources(project_root, paths, AttachmentDraft::from_path)
+    }
+
+    fn add_sources(
+        &mut self,
+        project_root: &Path,
+        paths: impl IntoIterator<Item = PathBuf>,
+        prepare: fn(u64, PathBuf) -> Result<AttachmentDraft, PresentedText>,
     ) -> Result<usize, PresentedText> {
         let paths = paths
             .into_iter()
@@ -200,7 +304,7 @@ impl AttachmentComposer {
         let mut prepared = Vec::with_capacity(paths.len());
         for path in paths {
             next_id = next_id.saturating_add(1);
-            prepared.push(AttachmentDraft::from_path(next_id, path)?);
+            prepared.push(prepare(next_id, path)?);
         }
         let total = self
             .total_source_bytes()
@@ -247,9 +351,14 @@ impl AttachmentComposer {
 impl App {
     fn attachment_draft_store(&self) -> Option<std::sync::Arc<crate::draft::DraftImageStore>> {
         self.native_clipboard_drafts().or_else(|| {
-            self.application
+            self.dsh
                 .as_ref()
-                .and_then(|a| a.draft_image_store().ok())
+                .and_then(|dsh| dsh.clipboard_drafts.get().cloned())
+                .or_else(|| {
+                    self.application
+                        .as_ref()
+                        .and_then(|a| a.draft_image_store().ok())
+                })
         })
     }
     fn image_stager(&self) -> Result<Option<ClipboardStager>, PresentedText> {
@@ -263,6 +372,14 @@ impl App {
                     .map_err(|e| e.to_string())?
                     .stage_png(bytes)
             }))));
+        }
+        if let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.is_typert())
+            && let Some(root) = self.dsh_memory_path.parent()
+        {
+            let store = dsh
+                .clipboard_drafts
+                .get_or_init(|| std::sync::Arc::new(crate::draft::DraftImageStore::new(root)));
+            return Ok(Some(ClipboardStager::from(store.clone())));
         }
         self.application
             .as_ref()
@@ -283,7 +400,16 @@ impl App {
             return 0;
         };
         self.deferred_core_staged_releases.append(&mut paths);
-        store.release_clipboard_paths(std::mem::take(&mut self.deferred_core_staged_releases))
+        let mut releases = std::mem::take(&mut self.deferred_core_staged_releases);
+        if let Some(dsh) = &self.dsh {
+            let current = self.attachments.paths();
+            let (ready, leased) = releases
+                .into_iter()
+                .partition(|path| !current.contains(path) && !dsh.holds_attachment_path(path));
+            releases = ready;
+            self.deferred_core_staged_releases = leased;
+        }
+        store.release_clipboard_paths(releases)
     }
 
     pub(super) fn clear_attachment_draft(&mut self) {
@@ -300,12 +426,16 @@ impl App {
             return false;
         };
         match command {
+            Ok(AttachmentCommand::AddFiles(paths)) => self.stage_dsh_files(paths),
             Ok(AttachmentCommand::Add(paths)) => {
                 if let Err(error) = self.image_stager() {
                     self.flash_status(error);
                     return true;
                 }
-                let root = self.project.root().to_path_buf();
+                let root = match self.dsh.as_ref().filter(|dsh| dsh.is_typert()) {
+                    Some(dsh) => PathBuf::from(dsh.cwd()),
+                    None => self.project.root().to_path_buf(),
+                };
                 match self.attachments.add_paths(&root, paths) {
                     Ok(added) => self.flash_status(
                         UiMessage::new("tui.attached_summary")
@@ -352,10 +482,28 @@ impl App {
         }
         true
     }
+
+    fn stage_dsh_files(&mut self, paths: Vec<PathBuf>) {
+        let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.is_typert()) else {
+            self.flash_message(UiMessage::new("tui.dsh_attach_file_requires_dsh"));
+            return;
+        };
+        let root = PathBuf::from(dsh.cwd());
+        match self
+            .attachments
+            .add_sources(&root, paths, AttachmentDraft::from_file)
+        {
+            Ok(added) => {
+                self.flash_message(UiMessage::new("tui.dsh_files_attached").arg("count", added))
+            }
+            Err(error) => self.flash_status(error),
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum AttachmentCommand {
+    AddFiles(Vec<PathBuf>),
     Add(Vec<PathBuf>),
     Remove(u64),
     Move { id: u64, position: usize },
@@ -386,6 +534,13 @@ pub(super) fn parse_attachment_command(
     // None → 普通消息）。
     if value.starts_with("/attachments") {
         return Some(Err(UiMessage::new("tui.attachments_retired").into()));
+    }
+    if let Some(arguments) = value.strip_prefix("/attach-file")
+        && (arguments.is_empty() || arguments.starts_with(char::is_whitespace))
+    {
+        return Some(split_quoted_paths(arguments).map(|paths| {
+            AttachmentCommand::AddFiles(paths.into_iter().map(PathBuf::from).collect())
+        }));
     }
     if let Some(arguments) = value.strip_prefix("/attach") {
         if !arguments.is_empty() && !arguments.starts_with(char::is_whitespace) {

@@ -13,7 +13,9 @@
 //! 的间隙检测按陈旧丢弃（与旧 mux 基线重放同一语义）。
 
 use crate::dsh::backend::DshEvent;
-use crate::dsh::frames::{DshFrame, canonicalize_wire_event};
+use crate::dsh::frames::{
+    AssistantStream, AssistantStreamAttempt, DshFrame, canonicalize_wire_event,
+};
 use crate::dsh::ws::{self, FrameAssembler, WsMessage};
 use crate::session::event::SessionEvent;
 use serde_json::{Value, json};
@@ -33,6 +35,9 @@ const HEARTBEAT_SILENCE_LIMIT: Duration = Duration::from_secs(8);
 const STREAM_FOLLOW: &str = "follow";
 const STREAM_EVENTS: &str = "events";
 const STREAM_CONTROL: &str = "control";
+const STREAM_WORKSPACE: &str = "workspace";
+const STREAM_ACCOUNT: &str = "account";
+const STREAM_MCP: &str = "mcp";
 
 /// 连接内的 follow 身份。取消只发出请求，不意味着服务端已释放 ID。
 /// writer 独占换代；reader 在同一锁下选择路由，旧流不能污染新锚。
@@ -65,11 +70,16 @@ pub(crate) struct MuxCommand {
     reply: Option<Sender<Result<i64, String>>>,
 }
 
+enum WriterCommand {
+    Follow(MuxCommand),
+    Job(Vec<u8>),
+}
+
 /// 连接控制器：命令通道 + `$events` ready 帧学到的 clientId（Respond
 /// 经 HTTP `$events/result` 回填时要带，research §5）。
 #[derive(Clone)]
 pub(crate) struct MuxController {
-    commands: Sender<MuxCommand>,
+    commands: Sender<WriterCommand>,
     pub(crate) client_id: Arc<Mutex<Option<String>>>,
 }
 
@@ -84,10 +94,22 @@ impl std::fmt::Debug for MuxController {
 impl MuxController {
     #[cfg(test)]
     pub(crate) fn follow(&self, session: &str) {
-        let _ = self.commands.send(MuxCommand {
+        let _ = self.commands.send(WriterCommand::Follow(MuxCommand {
             session: session.to_owned(),
             reply: None,
-        });
+        }));
+    }
+
+    pub(crate) fn open_job(&self, stream: super::jobs::Stream<'_>) -> Option<JobStream> {
+        let id = format!("job-{}", uuid::Uuid::new_v4());
+        let (endpoint, args) = stream.open();
+        self.commands
+            .send(WriterCommand::Job(open_message(&id, endpoint, &args)))
+            .ok()?;
+        Some(JobStream {
+            id,
+            commands: self.commands.clone(),
+        })
     }
 
     /// History 必须锚定到 follow 已观察到的持久游标；-1 只代表空会话。
@@ -95,13 +117,26 @@ impl MuxController {
     pub(crate) fn history_cursor(&self, session: &str) -> Result<i64, String> {
         let (tx, rx) = channel();
         self.commands
-            .send(MuxCommand {
+            .send(WriterCommand::Follow(MuxCommand {
                 session: session.to_owned(),
                 reply: Some(tx),
-            })
+            }))
             .map_err(|_| "mux writer closed before history snapshot".to_owned())?;
         rx.recv_timeout(Duration::from_secs(30))
             .map_err(|error| format!("cannot obtain history snapshot cursor: {error}"))?
+    }
+}
+
+pub(crate) struct JobStream {
+    pub(crate) id: String,
+    commands: Sender<WriterCommand>,
+}
+
+impl Drop for JobStream {
+    fn drop(&mut self) {
+        let _ = self
+            .commands
+            .send(WriterCommand::Job(cancel_message(&self.id)));
     }
 }
 
@@ -136,12 +171,15 @@ pub(crate) fn open(
     let follow = Arc::new(Mutex::new(FollowState::new(session)));
 
     let client_id = Arc::new(Mutex::new(None));
-    let (command_tx, command_rx) = channel::<MuxCommand>();
+    let (command_tx, command_rx) = channel::<WriterCommand>();
 
     // 连接期开流：$events + control 恒开；follow 按初始会话。
     let mut opens = vec![
         open_message(STREAM_EVENTS, "$events", &json!({"args": {}})),
         open_message(STREAM_CONTROL, "session/control", &json!({"args": {}})),
+        open_message(STREAM_WORKSPACE, "workspace/follow", &json!({"args": {}})),
+        open_message(STREAM_ACCOUNT, "account/watch", &json!({"args": {}})),
+        open_message(STREAM_MCP, "mcpManager/watch", &json!({"args": {}})),
     ];
     if let Some(session) = session {
         opens.push(open_message(
@@ -185,7 +223,7 @@ pub(crate) fn open(
     })
 }
 
-/// follow 载荷：maxMessages=1（快照最小化——历史装载走 session/page
+/// follow 载荷：maxMessages=1（快照最小化——历史装载走 session/events
 /// 的 HTTP 路径，快照只作 Subscribed 锚 + 尾部对齐）。
 fn follow_payload(session: &str) -> Value {
     // S4 实证：follow(request, signal) 的 args 字段名 = `request`。
@@ -194,6 +232,7 @@ fn follow_payload(session: &str) -> Value {
             "request": {
                 "address": {"kind": "session", "sessionId": session},
                 "maxMessages": 1,
+                "assistantStream": true,
             }
         }
     })
@@ -225,12 +264,24 @@ fn write_frame(writer: &Mutex<TcpStream>, frame: &[u8]) -> Result<(), String> {
 
 fn spawn_writer(
     writer: Arc<Mutex<TcpStream>>,
-    commands: Receiver<MuxCommand>,
+    commands: Receiver<WriterCommand>,
     follow: Arc<Mutex<FollowState>>,
 ) {
     std::thread::spawn(move || {
         while let Ok(command) = commands.recv() {
-            let MuxCommand { session, reply } = command;
+            let MuxCommand { session, reply } = match command {
+                WriterCommand::Follow(command) => command,
+                WriterCommand::Job(frame) => {
+                    if write_frame(&writer, &frame).is_err() {
+                        let _ = writer
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .shutdown(std::net::Shutdown::Both);
+                        return;
+                    }
+                    continue;
+                }
+            };
             let mut active = follow.lock().unwrap_or_else(|error| error.into_inner());
             if active.closed {
                 if let Some(reply) = reply {
@@ -323,8 +374,7 @@ fn run_reader(
 ) {
     let mut assembler = FrameAssembler::new();
     // 在途 waterfall 的种类（cancel 帧到达时按 eventId 还原对应卡）。
-    let mut pending: std::collections::HashMap<String, &'static str> =
-        std::collections::HashMap::new();
+    let mut pending: PendingWaterfalls = std::collections::HashMap::new();
     let mut buffer = [0u8; 16 * 1024];
     let mut last_host_frame = Instant::now();
     loop {
@@ -478,7 +528,7 @@ fn read_with_heartbeat(
 fn translate_mux_text(
     text: &str,
     follow_session: &mut String,
-    pending: &mut std::collections::HashMap<String, &'static str>,
+    pending: &mut PendingWaterfalls,
     client_id: &Arc<Mutex<Option<String>>>,
     active_follow: Option<&str>,
 ) -> Vec<DshFrame> {
@@ -496,7 +546,20 @@ fn translate_mux_text(
         .get("streamId")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !matches!(stream_id, STREAM_EVENTS | STREAM_CONTROL) && active_follow != Some(stream_id) {
+    if stream_id
+        .strip_prefix("job-")
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    {
+        return vec![DshFrame::Job {
+            stream: stream_id.into(),
+            frame: super::jobs::translate(kind, &value),
+        }];
+    }
+    if !matches!(
+        stream_id,
+        STREAM_EVENTS | STREAM_CONTROL | STREAM_WORKSPACE | STREAM_ACCOUNT | STREAM_MCP
+    ) && active_follow != Some(stream_id)
+    {
         return Vec::new(); // 包括已取消流的迟到 item/error/end。
     }
     match kind {
@@ -505,9 +568,25 @@ fn translate_mux_text(
             match stream_id {
                 STREAM_EVENTS => translate_events_item(&item, pending, client_id),
                 STREAM_CONTROL => translate_control_item(&item),
+                STREAM_WORKSPACE => serde_json::from_value(item)
+                    .ok()
+                    .map(DshFrame::Workspace)
+                    .into_iter()
+                    .collect(),
+                STREAM_ACCOUNT => serde_json::from_value(item["state"].clone())
+                    .ok()
+                    .map(DshFrame::Account)
+                    .into_iter()
+                    .collect(),
+                STREAM_MCP => vec![DshFrame::Mcp(super::mcp::stream_item(item))],
                 _ => translate_follow_item(&item, follow_session),
             }
         }
+        "error" if stream_id == STREAM_MCP => vec![DshFrame::Mcp(super::mcp::stream_error(
+            value.pointer("/error/code").and_then(Value::as_str),
+        ))],
+        "end" if stream_id == STREAM_MCP => vec![DshFrame::Mcp(super::mcp::Frame::Ended)],
+        "error" if matches!(stream_id, STREAM_WORKSPACE | STREAM_ACCOUNT) => Vec::new(),
         "error" => vec![stream_error(stream_id, &value)],
         "end" => Vec::new(),
         other => vec![DshFrame::Unknown {
@@ -542,8 +621,7 @@ fn stream_error(stream_id: &str, value: &Value) -> DshFrame {
     }
 }
 
-/// follow item 三态：snapshot（Subscribed 锚 + records 重放）、event
-/// （含 approval/decided 的跨端解析派生）、assistant-stream（S3 丢弃）。
+/// Follow 提供快照、会话事件和助手增量。
 fn translate_follow_item(item: &Value, follow_session: &mut String) -> Vec<DshFrame> {
     let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
     match kind {
@@ -568,57 +646,56 @@ fn translate_follow_item(item: &Value, follow_session: &mut String) -> Vec<DshFr
                     }
                 }
             }
-            frames
-        }
-        "event" => {
-            let mut frames = Vec::new();
-            if let Some(frame) = record_event_frame(item, follow_session) {
-                if let DshFrame::SessionEvent { event, .. } = &frame {
-                    // approval/decided：跨端解析（其他客户端已答）→ 派生
-                    // ApprovalResolved 关卡（旧宿主由专用帧承载）。
-                    if event.event_type == "approval/decided" {
-                        frames.push(DshFrame::ApprovalResolved {
-                            session_id: follow_session.to_owned(),
-                            approval_id: event
-                                .data
-                                .get("approvalId")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                            outcome: event
-                                .data
-                                .get("outcome")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                        });
-                    }
-                }
-                frames.push(frame);
+            if let Some(attempt) = item.pointer("/assistantStream/activeAttempt") {
+                frames.push(assistant_baseline(follow_session, attempt));
+            }
+            if let Some(projections) = item.get("projections") {
+                frames.push(projection_baseline(follow_session, projections));
             }
             frames
         }
-        // assistant-stream（S4 接译）：'chunk' 帧的 chunk 字段与旧
-        // durable assistant/chunk 同形（text-delta 等）——合成 seq=0
-        // 事件复用整条渲染管线（transcript.apply_chunk 在 last_seq
-        // 推进判定**之前**独立应用，且 last_seq 只进不退——seq=0 永不
-        // 触发间隙补拉，流式收尾由落定的 assistant/message 自然终结）。
-        // start/end 帧不驱动渲染：开放态由首 chunk 开启、落定事件关闭。
-        "assistant-stream" => {
-            let frame = item.get("frame").cloned().unwrap_or(Value::Null);
-            if frame.get("type").and_then(Value::as_str) != Some("chunk") {
-                return Vec::new();
-            }
-            let Some(chunk) = frame.get("chunk") else {
-                return Vec::new();
-            };
-            let event = SessionEvent::new("assistant/chunk", 0, 0, json!({"chunk": chunk}));
-            vec![DshFrame::SessionEvent {
+        // Audit IDs pair journal events. Only the $events cancellation
+        // carries the delivery ID that can close another client's dialog.
+        "event" => record_event_frame(item, follow_session)
+            .into_iter()
+            .collect(),
+        "assistant-stream" => match serde_json::from_value(item["frame"].clone()) {
+            Ok(frame) => vec![DshFrame::AssistantStream {
                 session_id: follow_session.clone(),
-                event,
-            }]
-        }
+                frame,
+            }],
+            Err(error) => vec![DshFrame::StreamError {
+                message: format!("invalid DSH assistant stream frame: {error}"),
+                retryable: false,
+            }],
+        },
         _ => Vec::new(),
+    }
+}
+
+fn assistant_baseline(session: &str, attempt: &Value) -> DshFrame {
+    let decoded = serde_json::from_value::<AssistantStreamAttempt>(attempt.clone())
+        .map_err(|error| error.to_string())
+        .and_then(|attempt| {
+            let chunks = crate::session::decode_assistant_stream(&attempt.stream)?;
+            if chunks.len() as u64 != attempt.next_index {
+                return Err("assistant stream prefix length does not match nextIndex".into());
+            }
+            Ok(AssistantStream::Snapshot {
+                attempt_id: attempt.attempt_id,
+                next_index: attempt.next_index,
+                chunks,
+            })
+        });
+    match decoded {
+        Ok(frame) => DshFrame::AssistantStream {
+            session_id: session.to_owned(),
+            frame,
+        },
+        Err(error) => DshFrame::StreamError {
+            message: format!("invalid DSH assistant baseline: {error}"),
+            retryable: false,
+        },
     }
 }
 
@@ -633,10 +710,12 @@ fn record_event_frame(record: &Value, follow_session: &str) -> Option<DshFrame> 
     })
 }
 
+type PendingWaterfalls = std::collections::HashMap<String, (&'static str, String)>;
+
 /// $events item：ready / emit / waterfall / cancel。
 fn translate_events_item(
     item: &Value,
-    pending: &mut std::collections::HashMap<String, &'static str>,
+    pending: &mut PendingWaterfalls,
     client_id: &Arc<Mutex<Option<String>>>,
 ) -> Vec<DshFrame> {
     let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
@@ -668,7 +747,7 @@ fn translate_events_item(
                 // agentId ≡ sessionId（session-controller client 的
                 // context adapter 直按 sessionId resolve，research §7）。
                 "approval/request" => {
-                    pending.insert(event_id.clone(), "approval");
+                    pending.insert(event_id.clone(), ("approval", session.clone()));
                     vec![DshFrame::ApprovalRequested {
                         rpc_id: event_id.clone(),
                         session_id: session,
@@ -689,11 +768,11 @@ fn translate_events_item(
                     }]
                 }
                 "user-questions/request" => {
-                    pending.insert(event_id.clone(), "question");
+                    pending.insert(event_id.clone(), ("question", session.clone()));
                     vec![DshFrame::QuestionRequested {
                         rpc_id: event_id,
                         session_id: session,
-                        questions: request,
+                        questions: request.get("questions").cloned().unwrap_or(Value::Null),
                     }]
                 }
                 other => vec![DshFrame::Unknown {
@@ -708,13 +787,13 @@ fn translate_events_item(
                 .unwrap_or_default()
                 .to_owned();
             match pending.remove(&event_id) {
-                Some("approval") => vec![DshFrame::ApprovalResolved {
-                    session_id: String::new(),
+                Some(("approval", session_id)) => vec![DshFrame::ApprovalResolved {
+                    session_id,
                     approval_id: event_id,
                     outcome: "cancelled".to_owned(),
                 }],
-                Some("question") => vec![DshFrame::QuestionResolved {
-                    session_id: String::new(),
+                Some(("question", session_id)) => vec![DshFrame::QuestionResolved {
+                    session_id,
                     rpc_id: event_id,
                     outcome: Value::Null,
                 }],
@@ -768,10 +847,31 @@ fn translate_emit(item: &Value) -> Vec<DshFrame> {
     }
 }
 
-/// control item：仅 queue 快照（steering 回显/计数参考）；baseline/
-/// jobs/projection 增量 S3 丢弃。
 fn translate_control_item(item: &Value) -> Vec<DshFrame> {
     match item.get("type").and_then(Value::as_str).unwrap_or("") {
+        "baseline" => item["value"]["projections"]
+            .as_object()
+            .map(|sessions| {
+                sessions
+                    .iter()
+                    .map(|(session, baseline)| projection_baseline(session, baseline))
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![invalid_projection()]),
+        "projection" => {
+            let (Some(session), Some(seq), Ok(changes)) = (
+                item["sessionId"].as_str(),
+                item["seq"].as_i64(),
+                serde_json::from_value(item["changes"].clone()),
+            ) else {
+                return vec![invalid_projection()];
+            };
+            vec![DshFrame::ProjectionChanges {
+                session_id: session.to_owned(),
+                seq,
+                changes,
+            }]
+        }
         "queue" => vec![DshFrame::Queue {
             session_id: item
                 .get("sessionId")
@@ -784,6 +884,22 @@ fn translate_control_item(item: &Value) -> Vec<DshFrame> {
                 .unwrap_or(Value::Array(Vec::new())),
         }],
         _ => Vec::new(),
+    }
+}
+
+fn projection_baseline(session: &str, value: &Value) -> DshFrame {
+    serde_json::from_value(value.clone())
+        .map(|baseline| DshFrame::ProjectionBaseline {
+            session_id: session.to_owned(),
+            baseline,
+        })
+        .unwrap_or_else(|_| invalid_projection())
+}
+
+fn invalid_projection() -> DshFrame {
+    DshFrame::StreamError {
+        message: "invalid DSH session projection frame".into(),
+        retryable: false,
     }
 }
 
@@ -802,10 +918,10 @@ mod tests {
         let state = Arc::new(Mutex::new(FollowState::new(None)));
         spawn_writer(Arc::new(Mutex::new(writer)), rx, Arc::clone(&state));
         for session in ["a", "a", "b", "a"] {
-            tx.send(MuxCommand {
+            tx.send(WriterCommand::Follow(MuxCommand {
                 session: session.into(),
                 reply: None,
-            })
+            }))
             .unwrap();
         }
         drop(tx); // EOF is the barrier: all commands have been processed.
@@ -931,23 +1047,23 @@ mod tests {
         assert!(matches!(&frames[1], DshFrame::SessionEvent { event, .. } if event.seq == 40));
     }
 
-    /// follow 事件：approval/decided 派生 ApprovalResolved（跨端解析）。
     #[test]
-    fn follow_event_derives_cross_client_approval_resolution() {
+    fn approval_audit_event_keeps_its_journal_identity() {
         let item = json!({
             "type": "item",
             "streamId": "follow",
             "value": {"type": "event", "event": {
                 "type": "approval/decided", "seq": 7, "time": 2,
-                "data": {"approvalId": "ap-1", "outcome": "allowed-once"}
+                "data": {"id": "journal-approval", "outcome": "allowed-once"}
             }}
         });
         let frames = frames(&item.to_string());
-        assert_eq!(frames.len(), 2, "derived resolution + the raw event");
-        assert!(
-            matches!(&frames[0], DshFrame::ApprovalResolved { approval_id, outcome, .. }
-            if approval_id == "ap-1" && outcome == "allowed-once")
-        );
+        assert!(matches!(
+            frames.as_slice(),
+            [DshFrame::SessionEvent { event, .. }]
+                if event.event_type == "approval/decided"
+                    && event.data["id"] == "journal-approval"
+        ));
     }
 
     /// 0.2.0/V4 follow 使用 wire 的 startSeq/endSeq；实时流与分页
@@ -970,6 +1086,21 @@ mod tests {
 
     /// $events：ready 学 clientId；waterfall → ApprovalRequested
     /// （agentId ≡ sessionId）；cancel → 按 pending 种类还原。
+    #[test]
+    fn events_waterfall_reads_native_question_items() {
+        let questions = json!([{"id": "first", "question": "Which option?"}]);
+        let item = json!({"type":"item", "streamId":"events", "value":{
+            "type":"waterfall", "event":"user-questions/request",
+            "eventId":"ev-questions", "agentId":"session-9",
+            "request":{"questions":questions, "wait":{"callId":"call-9"}}
+        }});
+        assert!(matches!(
+            frames(&item.to_string()).as_slice(),
+            [DshFrame::QuestionRequested { rpc_id, session_id, questions: received }]
+                if rpc_id == "ev-questions" && session_id == "session-9" && received == &questions
+        ));
+    }
+
     #[test]
     fn events_waterfall_approval_round_trip() {
         let client_id = Arc::new(Mutex::new(None));
@@ -1019,8 +1150,8 @@ mod tests {
             Some(STREAM_FOLLOW),
         );
         assert!(
-            matches!(&frames[0], DshFrame::ApprovalResolved { approval_id, outcome, .. }
-            if approval_id == "ev-1" && outcome == "cancelled")
+            matches!(&frames[0], DshFrame::ApprovalResolved { session_id, approval_id, outcome }
+            if session_id == "session-9" && approval_id == "ev-1" && outcome == "cancelled")
         );
     }
 
@@ -1120,7 +1251,7 @@ mod tests {
             let _ = stream.write_all(response.as_bytes());
             return;
         }
-        if head.starts_with("POST /api/session/page") {
+        if head.starts_with("POST /api/session/events") {
             let body = head.split("\r\n\r\n").nth(1).unwrap_or_default();
             let mut rpc_id = "x".to_owned();
             let mut through_seq = -1;
@@ -1574,6 +1705,28 @@ mod tests {
             })),
             "$events/result carries the args-wrapped answer"
         );
+        let mut client = DshClient::new(host.port)
+            .with_cookie(&cookie)
+            .with_typert_era();
+        assert!(
+            backend::run_task(
+                &DshTask::DelegateInteraction {
+                    rpc_id: "ev-background".into()
+                },
+                &mut client,
+                &mut port,
+                Some(&controller),
+            )
+            .is_none()
+        );
+        assert_eq!(
+            host.results().last(),
+            Some(&json!({
+                "clientId": "client-7",
+                "eventId": "ev-background",
+                "outcome": {"kind": "next"}
+            }))
+        );
 
         // History：先切 follow 取得真实游标，但首屏只取尾页；上翻再用
         // beforeSeq 拉一页，worker 不得自行循环到起点。
@@ -1607,10 +1760,12 @@ mod tests {
             other => panic!("History reply: {other:?}"),
         }
         let older = backend::run_task(
-            &DshTask::OlderHistory {
+            &DshTask::OlderHistory(backend::OlderHistoryRequest {
+                id: uuid::Uuid::new_v4(),
                 session: "session-3".into(),
+                generation: 1,
                 before_seq: 3,
-            },
+            }),
             &mut {
                 DshClient::new(host.port)
                     .with_cookie(&cookie)
@@ -1621,13 +1776,15 @@ mod tests {
         );
         match older {
             Some(crate::dsh::backend::TaskReply::OlderHistory {
-                requested_before_seq,
-                events,
-                first_seq,
-                has_more,
-                ..
+                request,
+                result:
+                    Ok(backend::HistoryPage {
+                        events,
+                        first_seq,
+                        has_more,
+                    }),
             }) => {
-                assert_eq!(requested_before_seq, 3);
+                assert_eq!(request.before_seq, 3);
                 assert_eq!(
                     events.iter().map(|event| event.seq).collect::<Vec<_>>(),
                     vec![0]
@@ -1701,19 +1858,37 @@ mod tests {
                 "without backwards progress",
             ),
             (
-                crate::dsh::backend::DshTask::OlderHistory {
-                    session: "repeated-page".into(),
-                    before_seq: 3,
-                },
+                crate::dsh::backend::DshTask::OlderHistory(
+                    crate::dsh::backend::OlderHistoryRequest {
+                        id: uuid::Uuid::new_v4(),
+                        session: "repeated-page".into(),
+                        generation: 1,
+                        before_seq: 3,
+                    },
+                ),
                 "outside the requested cut",
             ),
         ] {
             let reply =
                 crate::dsh::backend::run_task(&task, &mut client, &mut port, Some(&controller));
-            assert!(
-                matches!(reply, Some(crate::dsh::backend::TaskReply::Failed(message)) if message.contains(expected)),
-                "bad pagination must fail, not publish partial history"
-            );
+            use crate::dsh::backend::{DshTask, TaskReply};
+            let message = match (task, reply) {
+                (DshTask::History { .. }, Some(TaskReply::Failed(message))) => message,
+                (
+                    DshTask::OlderHistory(request),
+                    Some(TaskReply::OlderHistory {
+                        request: reply,
+                        result: Err(message),
+                    }),
+                ) => {
+                    assert_eq!(request, reply);
+                    message
+                }
+                (_, reply) => {
+                    panic!("bad pagination must fail with the right ownership: {reply:?}")
+                }
+            };
+            assert!(message.contains(expected), "{message}");
         }
     }
 
@@ -1886,10 +2061,8 @@ mod tests {
         );
     }
 
-    /// S4：assistant-stream chunk 帧 → 合成 assistant/chunk 事件
-    /// （seq=0——不触发间隙补拉）；start/end 帧不产帧。
     #[test]
-    fn assistant_stream_chunks_translate_into_synthetic_chunk_events() {
+    fn assistant_frames_preserve_native_attempt_identity_and_index() {
         let chunk = json!({"type": "item", "streamId": "follow", "value": {
             "type": "assistant-stream",
             "frame": {"type": "chunk", "attemptId": "a-1", "revision": 1,
@@ -1897,12 +2070,9 @@ mod tests {
                       "chunk": {"type": "text-delta", "text": "par"}}
         }});
         let translated = frames(&chunk.to_string());
-        assert!(
-            matches!(&translated[0], DshFrame::SessionEvent { event, .. }
-            if event.event_type == "assistant/chunk"
-                && event.seq == 0
-                && event.data["chunk"]["text"] == json!("par"))
-        );
+        assert!(matches!(&translated[..], [DshFrame::AssistantStream {
+                frame: AssistantStream::Chunk { attempt_id, index: 2, chunk }, ..
+            }] if attempt_id == "a-1" && chunk["text"] == json!("par")));
 
         let start = json!({"type": "item", "streamId": "follow", "value": {
             "type": "assistant-stream",
@@ -1910,8 +2080,9 @@ mod tests {
                       "startedAfterSeq": 5, "turn": 1, "step": 1}
         }});
         assert!(
-            frames(&start.to_string()).is_empty(),
-            "start is render-neutral"
+            matches!(&frames(&start.to_string())[..], [DshFrame::AssistantStream {
+                frame: AssistantStream::Start { attempt_id }, ..
+            }] if attempt_id == "a-1")
         );
     }
 

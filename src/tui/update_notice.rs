@@ -17,6 +17,11 @@ pub(super) fn start(sender: SyncSender<UiEvent>) -> mpsc::Sender<()> {
                 let Ok(metadata) = discovery::fetch_release_metadata() else {
                     continue;
                 };
+                discovery::notify_observed_release(
+                    preferences.as_deref(),
+                    &metadata,
+                    env!("CARGO_PKG_VERSION"),
+                );
                 let Ok(version) =
                     discovery::newer_formal_version(&metadata, env!("CARGO_PKG_VERSION"))
                 else {

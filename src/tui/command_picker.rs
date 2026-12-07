@@ -43,6 +43,8 @@ pub(super) struct CommandPicker {
     selected: usize,
     request: u64,
     status: PresentedText,
+    skills_only: bool,
+    previewable_skills: std::collections::BTreeSet<String>,
 }
 
 fn skill_command(name: &str) -> bool {
@@ -85,6 +87,8 @@ impl CommandPicker {
             selected: 0,
             request,
             status: UiMessage::new("tui.commands_loading").into(),
+            skills_only: false,
+            previewable_skills: Default::default(),
         }
     }
 
@@ -96,6 +100,108 @@ impl CommandPicker {
         self.choices.extend(local_choices());
         self.status = UiMessage::new("tui.commands_empty").into();
     }
+
+    fn load_dsh(
+        &mut self,
+        catalog: Result<crate::dsh::commands::Catalog, crate::dsh::client::DshApiError>,
+        local: &[CommandInfo],
+    ) {
+        use super::dsh_events::commands::dsh_client_command;
+        self.choices = local
+            .iter()
+            .map(|entry| Choice {
+                text: format!("/{} ", entry.name),
+                label: format!("/{}", entry.name).into(),
+                description: entry.description.clone().into(),
+                hint: PresentedText::default(),
+                aliases: entry.aliases.join(" "),
+                unavailable: false,
+                skill: false,
+            })
+            .collect();
+        self.status = UiMessage::new(if self.skills_only {
+            "tui.dsh_skill_empty"
+        } else {
+            "tui.commands_empty"
+        })
+        .into();
+        self.previewable_skills.clear();
+        let catalog = match catalog {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                self.status = error.to_string().into();
+                return;
+            }
+        };
+        let command_names: std::collections::HashSet<_> = catalog
+            .commands
+            .iter()
+            .map(|command| command.name.as_str())
+            .collect();
+        self.choices.extend(
+            catalog
+                .commands
+                .iter()
+                .filter(|entry| !dsh_client_command(&entry.name))
+                .take(256)
+                .map(|entry| Choice {
+                    text: format!("/{} ", entry.name),
+                    label: format!("/{}", entry.name).into(),
+                    description: entry.description.clone().into(),
+                    hint: entry
+                        .input
+                        .as_ref()
+                        .map(|input| input.hint.clone().into())
+                        .unwrap_or_default(),
+                    aliases: String::new(),
+                    unavailable: false,
+                    skill: false,
+                }),
+        );
+        match catalog.skills {
+            Ok(skills) => self.push_dsh_skills(skills, &command_names),
+            Err(error) => self.status = error.to_string().into(),
+        }
+    }
+
+    fn push_dsh_skills(
+        &mut self,
+        skills: Vec<crate::dsh::commands::Skill>,
+        command_names: &std::collections::HashSet<&str>,
+    ) {
+        use super::dsh_events::commands::dsh_client_command;
+        self.choices.extend(
+            skills
+                .into_iter()
+                .filter(|entry| {
+                    !dsh_client_command(&entry.name) && !command_names.contains(entry.name.as_str())
+                })
+                .take(256)
+                .map(|entry| {
+                    let text = format!("/{} ", entry.name);
+                    if entry.path.is_some() {
+                        self.previewable_skills.insert(text.clone());
+                    }
+                    let description = if entry.model_invocable == Some(false) {
+                        UiMessage::new("tui.dsh_skill_user_only")
+                            .arg("description", entry.description)
+                            .into()
+                    } else {
+                        entry.description.into()
+                    };
+                    Choice {
+                        text,
+                        label: format!("/{}", entry.name).into(),
+                        description,
+                        hint: PresentedText::default(),
+                        aliases: String::new(),
+                        unavailable: false,
+                        skill: true,
+                    }
+                }),
+        );
+    }
+
     fn load_commands(&mut self, catalog: &Value) {
         for entry in catalog["commands"]
             .as_array()
@@ -220,6 +326,9 @@ impl CommandPicker {
             .choices
             .iter()
             .filter(|entry| {
+                if self.skills_only && !entry.skill {
+                    return false;
+                }
                 if !entry.skill && (bare_skill || argument.is_some()) {
                     return bare_skill
                         && (entry.text.trim() == "/skill"
@@ -275,7 +384,17 @@ impl CommandPicker {
         })
     }
 
+    fn previewable_skill(&self) -> Option<&str> {
+        let choices = self.filtered();
+        let selected = choices.get(self.selected)?;
+        (selected.skill && self.previewable_skills.contains(&selected.text))
+            .then(|| selected.text.trim().trim_start_matches('/'))
+    }
+
     fn enter_executes(&self, input: &str) -> bool {
+        if self.skills_only {
+            return false;
+        }
         let trimmed = input.trim();
         trimmed.strip_prefix('/').is_some_and(skill_command)
             || self.selected_command_matches(input)
@@ -302,17 +421,37 @@ impl App {
         if can_insert {
             items.push(shortcuts_bar::hint("Tab", "tui.shortcuts_insert"));
         }
+        if picker.previewable_skill().is_some() {
+            items.push(shortcuts_bar::hint("F2", "tui.dsh_skill_preview_action"));
+        }
         items
     }
 
-    pub(super) fn open_command_picker(&mut self) {
-        // DSH has no structured discovery feed. Keep '/' as ordinary input,
-        // including after /help has populated its presentation-only catalog.
-        if self.dsh.is_some() {
-            self.discovery.picker = None;
+    pub(super) fn open_dsh_skill_picker(&mut self, query: &str) {
+        if !self.request_dsh_commands(Some(self.input.generation())) {
+            self.flash_message(UiMessage::new("tui.dsh_no_session"));
             return;
         }
+        let mut picker = CommandPicker::new(self.input.generation());
+        picker.skills_only = true;
+        picker.query = query.to_owned();
+        self.discovery.picker = Some(picker);
+    }
+
+    pub(super) fn dsh_skill_preview_matches(&self, skill: &str, request: u64) -> bool {
+        self.discovery.picker.as_ref().is_some_and(|picker| {
+            picker.request == request && picker.previewable_skill() == Some(skill)
+        })
+    }
+
+    pub(super) fn open_command_picker(&mut self) {
         let request = self.input.generation();
+        if self.dsh.is_some() {
+            self.discovery.picker = self
+                .request_dsh_commands(Some(request))
+                .then(|| CommandPicker::new(request));
+            return;
+        }
         let mut picker = CommandPicker::new(request);
         if self.native.is_some() {
             if let Err(error) = self.request_command_discovery(request) {
@@ -329,6 +468,19 @@ impl App {
             }
         }
         self.discovery.picker = Some(picker);
+    }
+
+    pub(super) fn dsh_picker_loaded(
+        &mut self,
+        request: u64,
+        result: Result<crate::dsh::commands::Catalog, crate::dsh::client::DshApiError>,
+        local: &[CommandInfo],
+    ) {
+        if let Some(picker) = &mut self.discovery.picker
+            && picker.request == request
+        {
+            picker.load_dsh(result, local);
+        }
     }
 
     pub(super) fn discovery_loaded(
@@ -363,6 +515,24 @@ impl App {
             return false;
         }
         match key.code {
+            KeyCode::F(2) if self.dsh.is_some() => {
+                if let Some(skill) = picker.previewable_skill().map(str::to_owned) {
+                    let request = picker.request;
+                    self.fetch_dsh_skill_preview(skill, request);
+                    return true;
+                }
+                false
+            }
+            KeyCode::Backspace if picker.skills_only => {
+                picker.query.pop();
+                picker.selected = 0;
+                true
+            }
+            KeyCode::Char(ch) if picker.skills_only && !ch.is_control() => {
+                picker.query.push(ch);
+                picker.selected = 0;
+                true
+            }
             KeyCode::Up | KeyCode::Down => {
                 picker.move_selection(key.code == KeyCode::Down);
                 true
@@ -392,6 +562,14 @@ impl App {
     }
 
     pub(super) fn update_command_query(&mut self) {
+        if self
+            .discovery
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.skills_only)
+        {
+            return;
+        }
         if let Some(query) = picker_query(self.input.text()) {
             if let Some(picker) = &mut self.discovery.picker {
                 picker.query = query.into();
@@ -413,7 +591,11 @@ impl App {
         // 底部键位提示：正文与 footer 之间至少一个分隔空行（空间足够时），
         // footer 用现有对话框 footer 的 Dim 弱化（CMDPOP-1）。footer 自身
         // 超宽时按同一宽度折行（窄屏不截断键位语义）。
-        let footer = self.locale.text("tui.commands_keys");
+        let footer = if picker.skills_only {
+            self.locale.text("tui.dsh_skill_keys")
+        } else {
+            self.locale.text("tui.commands_keys")
+        };
         let footer_rows = wrap_text(footer, inner.saturating_sub(MARKER_WIDTH).max(1));
         let chrome = 2 + usize::from(modal_v_pad());
         let wanted = (body.len() + chrome + footer_rows.len() + 1) as u16;
@@ -427,7 +609,11 @@ impl App {
         self.layout.modal(rect);
         clear_popup_with_guards(frame, rect);
         frame.render_widget(
-            composer_popup_block(self.locale.text("tui.commands_title")),
+            composer_popup_block(self.locale.text(if picker.skills_only {
+                "tui.dsh_skill_title"
+            } else {
+                "tui.commands_title"
+            })),
             rect,
         );
         frame.render_widget(Paragraph::new(visible_body), layout.body);

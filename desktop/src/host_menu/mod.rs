@@ -80,6 +80,7 @@ pub(super) fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             app.manage(StopLock::default());
             app.manage(menu::State::default());
+            app.manage(Recheck::default());
             app.manage(crate::tray::allowance::State::default());
             let activity_config = config.clone();
             app.manage(crate::computer_use::observe(
@@ -143,9 +144,6 @@ struct Settings {
 }
 
 fn observe(app: tauri::AppHandle, config: Settings) {
-    let release = Arc::new(Mutex::new(None));
-    let visible = Arc::new(AtomicBool::new(false));
-    check_releases(config.preferences.clone(), release.clone(), visible.clone());
     std::thread::spawn(move || {
         let mut previous = None;
         let mut installed = InstalledVersion::default();
@@ -160,7 +158,8 @@ fn observe(app: tauri::AppHandle, config: Settings) {
                     return;
                 }
             }
-            let latest = release.lock().ok().and_then(|release| release.clone());
+            // TUI and Desktop record a signed release. This process does not fetch one.
+            let latest = discovery::load_observed_release(&config.preferences);
             let view = menu::View::read(
                 &config,
                 previous.is_some(),
@@ -168,7 +167,6 @@ fn observe(app: tauri::AppHandle, config: Settings) {
                 installed.get(&config.desktop),
             );
             previous = view.clone();
-            visible.store(previous.is_some(), Ordering::Relaxed);
             let handle = app.clone();
             let config = config.clone();
             let _ = app.run_on_main_thread(move || menu::host_changed(&handle, &config, view));
@@ -177,22 +175,23 @@ fn observe(app: tauri::AppHandle, config: Settings) {
     });
 }
 
-fn check_releases(prefs: PathBuf, result: Arc<Mutex<Option<Value>>>, visible: Arc<AtomicBool>) {
-    std::thread::spawn(move || {
-        std::thread::sleep(discovery::INITIAL_DELAY);
-        let mut next_check = std::time::Instant::now();
-        loop {
-            if !discovery::automatic_checks_enabled(&prefs) {
-                *result.lock().expect("release metadata") = None;
-                next_check = std::time::Instant::now();
-            } else if visible.load(Ordering::Relaxed) && std::time::Instant::now() >= next_check {
-                let release = discovery::fetch_release_metadata().ok();
-                *result.lock().expect("release metadata") = release;
-                next_check = std::time::Instant::now() + discovery::CHECK_INTERVAL;
-            }
-            std::thread::sleep(Duration::from_secs(10));
-        }
-    });
+#[derive(Default)]
+pub(crate) struct Recheck {
+    open: AtomicBool,
+}
+
+impl Recheck {
+    pub(crate) fn opened(&self) {
+        self.open.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn closed(&self) {
+        self.open.store(false, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Default)]
@@ -387,4 +386,19 @@ fn show_error(app: &tauri::AppHandle, config: &Settings, error: UiMessage) {
         .message(config.locale().render(&error))
         .kind(MessageDialogKind::Error)
         .show(|_| {});
+}
+
+#[cfg(test)]
+mod recheck_tests {
+    use super::*;
+
+    #[test]
+    fn host_menu_open_tracks_the_popup_without_fetching() {
+        let recheck = Recheck::default();
+        assert!(!recheck.is_open());
+        recheck.opened();
+        assert!(recheck.is_open());
+        recheck.closed();
+        assert!(!recheck.is_open());
+    }
 }

@@ -1,6 +1,125 @@
 use super::*;
 
+impl DshState {
+    fn select_session(&mut self, session: String) {
+        if self.is_typert() && self.current_session() != Some(session.as_str()) {
+            self.set_model_ids("?", "?");
+        }
+        self.current_session = Some(session);
+        self.pending_round_start = None;
+        self.fork_pending = false;
+        self.queue_pending = None;
+        self.stop_request = None;
+        self.admitted_inputs.clear();
+        self.projections = Default::default();
+    }
+
+    pub(super) fn resync_history(&mut self, session: &str) {
+        if !self.history_loading {
+            self.history_loading = true;
+            self.resyncing_history = true;
+            self.send_task(match self.transcript.last_applied() {
+                Some(after) => DshTask::CatchUpHistory {
+                    session: session.to_owned(),
+                    generation: self.generation,
+                    after,
+                },
+                None => DshTask::History {
+                    session: session.to_owned(),
+                },
+            });
+        }
+    }
+}
+
 impl App {
+    pub(super) fn dsh_fork_session(&mut self) {
+        let Some(dsh) = self.dsh.as_mut().filter(|dsh| dsh.connected) else {
+            self.flash_message(UiMessage::new("tui.dsh_connecting"));
+            return;
+        };
+        if dsh.fork_pending {
+            return;
+        }
+        let Some(session) = dsh.current_session() else {
+            self.flash_message(UiMessage::new("tui.dsh_no_session"));
+            return;
+        };
+        let task = DshTask::Fork {
+            session: session.to_owned(),
+            generation: dsh.generation,
+        };
+        if dsh.tasks.send(task).is_ok() {
+            dsh.fork_pending = true;
+            self.flash_message(UiMessage::new("tui.dsh_creating"));
+        } else {
+            self.flash_message(UiMessage::new("tui.dsh_connecting"));
+        }
+    }
+
+    pub(super) fn dsh_fork_finished(
+        &mut self,
+        source: &str,
+        generation: u64,
+        result: Result<String, crate::dsh::client::DshApiError>,
+    ) {
+        let Some(dsh) = self.dsh.as_mut().filter(|dsh| {
+            dsh.connected
+                && dsh.fork_pending
+                && dsh.current_session() == Some(source)
+                && dsh.generation == generation
+        }) else {
+            return;
+        };
+        dsh.fork_pending = false;
+        match result {
+            Ok(session) => {
+                self.dsh_switch_session(session);
+                self.flash_message(UiMessage::new("tui.dsh_created"));
+            }
+            Err(error) => self.flash_status(error.to_string()),
+        }
+    }
+
+    pub(super) fn dsh_follow_snapshot(&mut self, session: &str, cursor: i64) {
+        let Some(dsh) = self
+            .dsh
+            .as_mut()
+            .filter(|dsh| dsh.current_session() == Some(session))
+        else {
+            return;
+        };
+        if !dsh.is_typert() {
+            dsh.transcript.baseline(cursor);
+            return;
+        }
+        if let Ok(seq) = u64::try_from(cursor)
+            && dsh.transcript.last_applied().is_none_or(|last| seq > last)
+        {
+            dsh.resync_history(session);
+        }
+    }
+
+    pub(super) fn dsh_catch_up_history(
+        &mut self,
+        session: String,
+        generation: u64,
+        result: Result<HistoryPage, String>,
+    ) {
+        if !self.dsh.as_ref().is_some_and(|dsh| {
+            dsh.connected
+                && dsh.generation == generation
+                && dsh.current_session() == Some(&session)
+                && dsh.resyncing_history
+        }) {
+            return;
+        }
+        match result {
+            Ok(page) => self.dsh_load_history(session, page.events, page.first_seq, page.has_more),
+            Err(error) => self.handle_dsh_link_down(generation, error),
+        }
+    }
+
     pub(super) fn dsh_load_history(
         &mut self,
         session: String,
@@ -15,86 +134,95 @@ impl App {
             return;
         }
         let was_open = dsh.ws_open;
-        let mut staged = None;
         let initial_load = dsh.history_loading;
-        if initial_load {
-            dsh.history_loading = false;
-            staged = Some(std::mem::take(&mut dsh.staged_events));
+        dsh.history_loading = false;
+        let staged = std::mem::take(&mut dsh.staged_events);
+        let resyncing = std::mem::take(&mut dsh.resyncing_history);
+        let last_applied = dsh.transcript.last_applied();
+        let overlaps = last_applied
+            .zip(first_seq)
+            .is_some_and(|(last, first)| first <= last.saturating_add(1));
+        let replace = (initial_load && !resyncing)
+            || (!overlaps && self.conversation.is_empty())
+            || (resyncing && !overlaps && !events.is_empty());
+        let incoming = if replace {
             dsh.transcript.load_history(&mut self.conversation, &events);
-        } else if self.conversation.is_empty() {
-            // 空视图的补拉（Subscribed 基线锚定后触发）：无从判隙，
-            // 整页重放最稳。
-            dsh.transcript.load_history(&mut self.conversation, &events);
+            &events[..]
         } else {
-            let mut unseen = Vec::new();
-            for event in &events {
-                if dsh.transcript.gap_before(event).is_some() {
-                    unseen.push(event.clone());
-                }
-            }
-            for event in &unseen {
+            let offset =
+                last_applied.map_or(0, |last| events.partition_point(|event| event.seq <= last));
+            let unseen = &events[offset..];
+            for event in unseen {
                 dsh.transcript.apply(&mut self.conversation, event);
             }
-        }
-        if initial_load {
+            unseen
+        };
+        if replace {
             dsh.history_before_seq = first_seq;
+            dsh.older_history_request = None;
             self.conversation_has_more = has_more;
             self.conversation_history_loading = false;
             self.conversation_history_windowed = has_more;
         }
-        // 投影 fold 幂等（latest-wins）：整页重放与间隙补齐统一走全量。
-        self.dsh_fold_session_projections(&events);
-        if let Some(staged) = staged {
-            // 暂存的 live 帧在整页之上补放（已入页的会被 seq 判重跳过）。
-            for event in staged {
-                self.dsh_reduce_session_event(&session, event);
-            }
+        self.dsh_fold_session_projections(incoming);
+        self.dsh_publish_projections();
+        for event in staged {
+            self.dsh_stage_or_reduce(&session, event);
         }
         if !was_open {
             self.dsh_open_downlinks();
             self.flash_status("ready");
         }
+        self.refresh_dsh_changes();
     }
 
     pub(super) fn dsh_prepend_history(
         &mut self,
-        session: String,
-        requested_before_seq: u64,
-        events: Vec<SessionEvent>,
-        first_seq: Option<u64>,
-        has_more: bool,
+        request: OlderHistoryRequest,
+        result: Result<HistoryPage, String>,
     ) {
-        let Some(dsh) = self.dsh.as_mut() else {
+        let Some(dsh) = self.dsh.as_mut().filter(|dsh| {
+            dsh.connected
+                && dsh.generation == request.generation
+                && dsh.current_session() == Some(request.session.as_str())
+                && dsh.history_before_seq == Some(request.before_seq)
+                && dsh.older_history_request.as_ref() == Some(&request)
+        }) else {
             return;
         };
-        if dsh.current_session.as_deref() != Some(session.as_str())
-            || dsh.history_before_seq != Some(requested_before_seq)
-            || !self.conversation_history_loading
-        {
-            return;
+        dsh.older_history_request = None;
+        self.conversation_history_loading = false;
+        match result {
+            Ok(page) => {
+                let replay = dsh.transcript.older_history_replay(&page.events);
+                dsh.history_before_seq = page.first_seq.or(dsh.history_before_seq);
+                self.prepend_conversation_page(&replay, page.has_more);
+            }
+            Err(error) => self.flash_message(
+                UiMessage::new("tui.message_history_load_failed_value").arg("error", error),
+            ),
         }
-        let replay = dsh.transcript.older_history_replay(&events);
-        dsh.history_before_seq = first_seq.or(dsh.history_before_seq);
-        self.prepend_conversation_page(&replay, has_more);
     }
 
     pub(in crate::tui) fn dsh_load_older_history(&mut self) {
-        let Some(dsh) = self.dsh.as_mut() else {
+        let Some(dsh) = self.dsh.as_mut().filter(|dsh| dsh.connected) else {
             return;
         };
-        let Some(session) = dsh.current_session.clone() else {
+        let (Some(session), Some(before_seq)) =
+            (dsh.current_session.clone(), dsh.history_before_seq)
+        else {
             self.conversation_has_more = false;
             return;
         };
-        let Some(before_seq) = dsh.history_before_seq else {
-            self.conversation_has_more = false;
-            return;
+        let request = OlderHistoryRequest {
+            id: uuid::Uuid::new_v4(),
+            session,
+            generation: dsh.generation,
+            before_seq,
         };
         self.conversation_history_loading = true;
-        dsh.send_task(DshTask::OlderHistory {
-            session,
-            before_seq,
-        });
+        dsh.older_history_request = Some(request.clone());
+        dsh.send_task(DshTask::OlderHistory(request));
     }
 
     /// 装载失败的中止（审计 P2-1）：解除暂存态，已暂存的 live 帧走
@@ -103,15 +231,18 @@ impl App {
         let Some(dsh) = self.dsh.as_mut() else {
             return;
         };
-        self.conversation_history_loading = false;
+        if dsh.older_history_request.is_none() {
+            self.conversation_history_loading = false;
+        }
         if !dsh.history_loading {
             return;
         }
         dsh.history_loading = false;
+        dsh.resyncing_history = false;
         let staged = std::mem::take(&mut dsh.staged_events);
         if let Some(session) = dsh.current_session.clone() {
             for event in staged {
-                self.dsh_reduce_session_event(&session, event);
+                self.dsh_reduce_staged_event(&session, event);
             }
         }
     }
@@ -145,6 +276,9 @@ impl App {
                         dsh.usage.observe(usage);
                     }
                 }
+                "turn/start" if dsh.is_typert() => self.running = true,
+                "turn/end" if dsh.is_typert() => self.running = false,
+                "workspace/changes" => dsh.change_seq = Some(event.seq),
                 _ => {}
             }
         }
@@ -157,20 +291,11 @@ impl App {
         let memory_path = self.dsh_memory_path.clone();
         crate::dsh::last_session::remember_last_session_at(&memory_path, &session);
         // 先落目标会话：Typert mux 的 follow 目标从 current_session 取。
+        self.dsh_reset_session_interactions();
         if let Some(dsh) = self.dsh.as_mut() {
-            dsh.current_session = Some(session.clone());
-            dsh.pending_round_start = None;
+            dsh.select_session(session.clone());
         }
-        // DV-10 收尾（TUI 时序修复，负责人 dogfood 病历 2026-09-07）：
-        // Typert 世代的 History = page + controller.follow——mux 必须
-        // **先于** History 到位。旧编排沿 Legacy 的"历史装载完成后开
-        // WS"，Typert 下 History 永远先于 AdoptMux 进 worker，controller
-        // 恒缺席（状态栏 "typert history needs the mux controller
-        // (AdoptMux missing)"）。Legacy 双 WS 是宿主级、与次序无关，
-        // 维持原编排；同一任务的 FIFO 队列保证 AdoptMux → History 序
-        //（判别腿 `typert_restore_adopts_the_mux_before_requesting_
-        // history`）。失败降级：开下行失败时 History 仍发出，worker 侧
-        // 如实报错（与修复前同一可见形态，不静默）。
+        // 历史读取依赖 follow 游标。worker 按顺序接收 AdoptMux 和 History。
         if self
             .dsh
             .as_ref()
@@ -190,17 +315,17 @@ impl App {
             .rev()
             .collect();
         dsh.transcript = DshTranscript::new();
+        dsh.projections = Default::default();
+        dsh.change_seq = None;
         dsh.history_before_seq = None;
+        dsh.older_history_request = None;
         dsh.unknown_events = 0;
         dsh.preset = None;
         dsh.context_window = None;
         // 档位随目标会话重投影（历史 request/header fold 恢复）。
         dsh.current_effort = None;
         dsh.usage = DshUsageAcc::new();
-        dsh.pending_approval = None;
-        dsh.pending_question = None;
-        self.pending_permission = None;
-        self.pending_ask_user = None;
+        self.cancel_requested = false;
         self.session_title = None;
         self.running = false;
         self.phases.finish();
@@ -208,6 +333,8 @@ impl App {
         // 标题下——此前残留内容会把整页装载误判成间隙补齐而全数跳过
         // （fresh transcript 的 gap_before 恒 None），形成跨会话串线。
         self.conversation = self.discovery.reset_conversation(&[]);
+        self.p1.file_picker.close();
+        self.p1.command_palette = None;
         self.conversation_scroll_from_bottom = 0;
         self.pinned_question = None;
         self.conversation_has_more = false;
@@ -215,6 +342,7 @@ impl App {
         self.conversation_history_windowed = false;
         // 装载阶段显式化：整页回执前 live 帧入暂存区，回执后统一补放。
         dsh.history_loading = true;
+        dsh.resyncing_history = false;
         dsh.staged_events.clear();
         let session_for_names = session.clone();
         dsh.send_task(DshTask::History { session });
@@ -228,7 +356,22 @@ impl App {
                 session: session_for_names,
             });
         }
+        self.reset_dsh_changes();
         self.flash_message(UiMessage::new("tui.dsh_history"));
+    }
+
+    fn dsh_reset_session_interactions(&mut self) {
+        if let Some(dsh) = self.dsh.as_mut() {
+            dsh.pending_approval = None;
+            dsh.pending_question = None;
+            dsh.rename_pending = None;
+            dsh.late_answers.clear();
+        }
+        self.rename_dialog = None;
+        self.picker = None;
+        self.pending_permission = None;
+        self.permission_picker = None;
+        self.pending_ask_user = None;
     }
 
     // ---- WS 帧归约 ----

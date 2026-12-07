@@ -387,7 +387,9 @@ impl App {
                 if let Some(pending) = self.pending_ask_user.take() {
                     let _ = pending
                         .answer_tx
-                        .send(crate::interaction::AskAnswer::Declined);
+                        .send(super::dialogs::AskDialogAnswer::Single(
+                            crate::interaction::AskAnswer::Declined,
+                        ));
                 }
             }
             KeyCode::Enter

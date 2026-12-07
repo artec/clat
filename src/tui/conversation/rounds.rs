@@ -34,6 +34,9 @@ pub(super) struct RoundHeader {
     expanded: bool,
     running: bool,
     estimated: bool,
+    /// 正常完成（completed）的轮次将已自愈的失败工具卡一并收入折叠过程；
+    /// 异常失败或中止的轮次保持失败工具卡外露，便于一眼排查根因。
+    fold_failed_tools: bool,
     /// Exclusive item index of this round. The fold summary counts members in
     /// `start + 1..fold_end` with the same membership as the hide pass.
     fold_end: usize,
@@ -75,6 +78,31 @@ impl RoundHeader {
     /// Settled rounds expose their fold summary. `expanded` selects `+` or `-`.
     pub(in crate::tui::conversation) fn settled_fold(&self) -> Option<(bool, usize)> {
         (!self.running).then_some((self.expanded, self.fold_end))
+    }
+
+    pub(in crate::tui::conversation) fn folds_failed_tools(&self) -> bool {
+        !self.running && self.fold_failed_tools
+    }
+}
+
+/// 判定该轮是否正常完成（completed）：用于决定已自愈的失败工具卡是否一并折叠。
+fn round_completed_normally(
+    items: &[(ConversationItem, ItemCache)],
+    start: usize,
+    end: usize,
+) -> bool {
+    let end = end.min(items.len());
+    let Some((text, presentation)) = (start..end).rev().find_map(|index| match &items[index].0 {
+        ConversationItem::TurnEnd {
+            text, presentation, ..
+        } => Some((text.as_str(), presentation.as_ref())),
+        _ => None,
+    }) else {
+        return true;
+    };
+    match presentation {
+        Some(message) => message.key == "tui.turn_completed",
+        None => text.eq_ignore_ascii_case("completed"),
     }
 }
 
@@ -150,7 +178,7 @@ impl ConversationModel {
             elapsed_ms: None,
             expanded: None,
         });
-        self.invalidate_rendered();
+        self.invalidate_reflow_tail(self.items.len().saturating_sub(1));
     }
 
     pub(crate) fn finish_live_round(&mut self) {
@@ -217,7 +245,7 @@ impl ConversationModel {
             std::time::Instant::now().checked_sub(std::time::Duration::from_millis(elapsed))
         {
             round.started = start;
-            self.invalidate_rendered();
+            self.invalidate_reflow_tail(self.items.len().saturating_sub(1));
         }
     }
 
@@ -298,11 +326,13 @@ impl ConversationModel {
                 .get(&key)
                 .copied()
                 .unwrap_or(self.expand_settled_rounds);
+            let fold_failed_tools = round_completed_normally(&self.items, round.start, round.end);
             let header = RoundHeader {
                 elapsed_ms: round.estimated_duration_ms,
                 expanded,
                 running: false,
                 estimated: true,
+                fold_failed_tools,
                 fold_end: round.end,
             };
             self.stamp_settled_duration(&mut desired, round.start, round.end, &header);
@@ -327,12 +357,13 @@ impl ConversationModel {
                     ConversationItem::Assistant { .. } => flags.0 = true,
                     ConversationItem::ToolCard {
                         tool,
-                        state:
-                            CardState::Settled {
-                                is_error: false, ..
-                            },
+                        state: CardState::Settled { is_error, .. },
                         ..
-                    } if !matches!(tool.as_str(), "ask_user" | "exit_plan_mode") => flags.0 = true,
+                    } if !matches!(tool.as_str(), "ask_user" | "exit_plan_mode")
+                        && (!is_error || fold_failed_tools) =>
+                    {
+                        flags.0 = true
+                    }
                     ConversationItem::ProcessNotice { foldable: true, .. } => flags.0 = true,
                     _ => {}
                 }
@@ -376,12 +407,15 @@ impl ConversationModel {
             let elapsed = round
                 .elapsed_ms
                 .unwrap_or_else(|| round.started.elapsed().as_secs().saturating_mul(1000));
+            let fold_failed_tools =
+                round.end.is_some() && round_completed_normally(&self.items, start, end);
             let header = RoundHeader {
                 elapsed_ms: Some(elapsed),
                 expanded: round.end.is_none()
                     || round.expanded.unwrap_or(self.expand_settled_rounds),
                 running: round.end.is_none(),
                 estimated: false,
+                fold_failed_tools,
                 fold_end: end,
             };
             self.stamp_settled_duration(desired, start, end, &header);
@@ -412,12 +446,11 @@ impl ConversationModel {
                         ConversationItem::Assistant { .. } => flags.0 = true,
                         ConversationItem::ToolCard {
                             tool,
-                            state:
-                                CardState::Settled {
-                                    is_error: false, ..
-                                },
+                            state: CardState::Settled { is_error, .. },
                             ..
-                        } if !matches!(tool.as_str(), "ask_user" | "exit_plan_mode") => {
+                        } if !matches!(tool.as_str(), "ask_user" | "exit_plan_mode")
+                            && (!is_error || fold_failed_tools) =>
+                        {
                             flags.0 = true
                         }
                         ConversationItem::ProcessNotice { foldable: true, .. } => flags.0 = true,
@@ -745,6 +778,7 @@ fn round_preview(text: &str) -> String {
 }
 
 pub(crate) struct TurnAnchor {
+    pub identity: u64,
     pub row: usize,
     pub prompt: String,
     /// Right side of the pinned question: the send time while the turn is
@@ -773,6 +807,7 @@ impl ConversationModel {
                     return None;
                 }
                 Some(TurnAnchor {
+                    identity: cache.identity,
                     row: layout.user_row(cache.identity)?,
                     prompt: text
                         .lines()
@@ -1014,6 +1049,46 @@ mod tests {
         let opened = plain_rows(&mut model);
         assert!(opened.iter().any(|row| row.starts_with("- ")));
         assert!(opened.iter().any(|row| row.contains("intermediate")));
+    }
+
+    #[test]
+    fn round_fold_summary_has_no_elevated_user_background() {
+        let mut model = ConversationModel::default();
+        model.set_rounds_context(false);
+        model.push_user("question".into());
+        model.begin_live_round();
+        model.open_tool_card(
+            "t1".into(),
+            "read_file".into(),
+            serde_json::json!({"path": "README.md"}),
+        );
+        model.settle_tool_card(
+            "t1",
+            CardState::Settled {
+                output: serde_json::json!("ok"),
+                is_error: false,
+            },
+        );
+        model.push_assistant_for_test("final answer");
+        model.finish_live_round();
+        let spans = model.block_spans(60, ToolCardVisibility::Collapsed);
+        let opening = spans
+            .iter()
+            .find(|span| span.index == 0 && span.key & 1 == 0)
+            .expect("opening user question span");
+        let fold = spans
+            .iter()
+            .find(|span| span.key & 1 == 1)
+            .expect("round fold summary span");
+        // 灰色背景带（Elevated）仅归提问栏专有；缩略总结条必须保持无底色。
+        assert_eq!(
+            model.viewport_block(Some(opening), &[]).background,
+            crate::tui::scrollback::BlockBackground::Elevated
+        );
+        assert_eq!(
+            model.viewport_block(Some(fold), &[]).background,
+            crate::tui::scrollback::BlockBackground::None
+        );
     }
 
     #[test]
@@ -1495,43 +1570,73 @@ mod tests {
     }
 
     #[test]
-    fn failed_tool_result_remains_visible_even_when_tools_are_hidden() {
-        let events = [
-            user(1, 1, "question"),
-            ReplayEvent::ToolRequested {
-                seq: 2,
-                turn: 1,
-                time_ms: 2,
-                call: ToolCall {
-                    id: "call".into(),
-                    name: "run_command".into(),
-                    arguments: serde_json::json!({}),
+    fn failed_tool_result_folds_on_completed_round_and_stays_visible_on_failed_round_or_expand() {
+        let make_events = |reason: crate::session::replay::ReplayTurnEnd| {
+            [
+                user(1, 1, "question"),
+                ReplayEvent::ToolRequested {
+                    seq: 2,
+                    turn: 1,
+                    time_ms: 2,
+                    call: ToolCall {
+                        id: "call".into(),
+                        name: "run_command".into(),
+                        arguments: serde_json::json!({}),
+                    },
                 },
-            },
-            ReplayEvent::ToolFinished {
-                seq: 3,
-                turn: 1,
-                time_ms: 3,
-                call_id: "call".into(),
-                tool: "run_command".into(),
-                output: serde_json::json!("diagnostic"),
-                is_error: true,
-                content_blocks: vec![],
-            },
-            answer(4, 1, "answer"),
-            ReplayEvent::TurnEnded {
-                seq: 5,
-                turn: 1,
-                time_ms: 5,
-                reason: crate::session::replay::ReplayTurnEnd::Completed,
-            },
-        ];
-        let mut model = ConversationModel::from_replay(&events);
-        model.set_rounds_context(false);
-        model.ensure_rendered(80);
-        let (item, cache) = &model.items[1];
+                ReplayEvent::ToolFinished {
+                    seq: 3,
+                    turn: 1,
+                    time_ms: 3,
+                    call_id: "call".into(),
+                    tool: "run_command".into(),
+                    output: serde_json::json!("diagnostic"),
+                    is_error: true,
+                    content_blocks: vec![],
+                },
+                answer(4, 1, "answer"),
+                ReplayEvent::TurnEnded {
+                    seq: 5,
+                    turn: 1,
+                    time_ms: 5,
+                    reason,
+                },
+            ]
+        };
+
+        // 正常完成（Completed）的轮次：已自愈的失败工具卡折叠进过程，摘要计数包含失败项；
+        // 展开该轮后即便全局隐藏工具卡依然可见。
+        let completed_events = make_events(crate::session::replay::ReplayTurnEnd::Completed);
+        let mut completed = ConversationModel::from_replay(&completed_events);
+        completed.set_rounds_context(false);
+        completed.ensure_rendered(80);
+        let (_, cache) = &completed.items[1];
+        assert!(
+            cache.round_hidden,
+            "completed round must fold recovered tool error"
+        );
+        let rows = plain_rows(&mut completed).join("\n");
+        assert!(
+            rows.contains("1 failed"),
+            "fold summary should softly note failed count: {rows}"
+        );
+        assert!(completed.toggle_round_at_start(0));
+        completed.ensure_rendered(80);
+        let (item, cache) = &completed.items[1];
         assert!(!cache.round_hidden);
         assert!(item_row_count(item, cache, ToolCardVisibility::Hidden) > 0);
+
+        // 异常失败（Error）的轮次：失败工具卡必须保持外露以便一眼排查。
+        let failed_events = make_events(crate::session::replay::ReplayTurnEnd::Error {
+            message: "boom".into(),
+        });
+        let mut failed = ConversationModel::from_replay(&failed_events);
+        failed.set_rounds_context(false);
+        failed.ensure_rendered(80);
+        assert!(
+            !failed.items[1].1.round_hidden,
+            "failed round must keep tool error exposed"
+        );
     }
 
     #[test]

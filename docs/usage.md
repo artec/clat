@@ -362,7 +362,10 @@ in the editing client after saving. The other client reads them when it returns
 to the foreground or opens Settings. Existing clients keep their process
 display until either client explicitly saves that setting. New installations
 show summaries of completed turns. A manually opened or folded turn keeps its
-selection.
+selection. When a turn completes normally, recovered failed tool calls fold
+into its process summary (with the failure count shown in the TUI summary and
+readable error text surfaced ahead of raw recovery payloads); permission
+denials, interactive prompts, and failed or cancelled turns stay visible.
 
 Terminal appearance, wheel scroll lines, reduced motion, and completion
 sounds are local to the TUI. Reduced motion uses static indicators and retains
@@ -451,7 +454,7 @@ default keys.
 
 | Key | Action |
 |---|---|
-| `Enter` | submit when idle. During a CLAT run, queue text for the next turn, or send the oldest queued message as steering when the input is empty. With DSH, submit steering directly during a run |
+| `Enter` | submit when idle. During a run, queue the draft for the next turn or send the oldest queued message as steering when the input is empty |
 | `Ctrl+Enter` | send the current draft as steering during a run on terminals that report this chord |
 | `Ctrl+Q` | explicitly queue text for the next ordinary turn while a CLAT run is active |
 | `Alt+Q` | recall the newest next-turn item into the composer, preserving existing text |
@@ -491,7 +494,7 @@ default keys.
 | `Alt+C` | copy the active selection, or the latest assistant reply when nothing is selected |
 | `Cmd+C` / `Ctrl+Shift+C` | copy the current selection again |
 | `Cmd+X` / `Ctrl+Shift+X` | cut the input selection |
-| `Esc` | while a run is active: cancel it in the default host-attached TUI, or in `clat standalone` first recall the newest queued steering (if cancelled before any output, tool call, approval or question starts, the just-submitted prompt is returned to the composer without overwriting newer draft text); when idle, clear input |
+| `Esc` | while a run is active: cancel it in the default host-attached TUI. In `clat dsh`, first recall the newest pending text steering from the host. In `clat standalone`, first recall the newest queued steering (if cancelled before any output, tool call, approval or question starts, the just-submitted prompt is returned to the composer without overwriting newer draft text); when idle, clear input |
 | `Ctrl+C` | copy an active selection; otherwise quit |
 
 While a block is focused, any other unmodified character clears that focus and
@@ -632,7 +635,9 @@ structured discovery is not exposed by that host. Use `/help` for the existing
 DSH-mode command list, or type a complete command and press Enter.
 
 In conversation find, Enter/Shift+Enter visits the next/previous match, Alt+L
-loads one earlier page, and Esc closes find without changing the composer.
+loads one earlier page without jumping to the top, and Esc closes find without
+changing the composer. In `clat dsh`, an earlier page that fails to load leaves
+the current window available. Press Alt+L again to retry from that window.
 The panel distinguishes the loaded window from all-loaded history, excludes
 Think/tool output, and preserves the selected message across prefix loading
 and new tokens. Raw Markdown matches that are not visible in rendered text
@@ -3230,18 +3235,14 @@ failures exit non-zero for supervisors.
 
 ## DeepSeek Harness client (`clat dsh`)
 
-`clat dsh` reuses the CLAT TUI as a client of a local DSH web host:
+`clat dsh` opens the CLAT TUI against a local DSH web host. The minimum supported DSH version is `0.2.2-rc.5`.
 
 ```bash
 clat dsh
 clat dsh --port 3080
 ```
 
-Two host generations are supported. Legacy DSH (0.1.1-rc.2 era) is detected
-through the old `host.describe` fingerprint. DSH 0.1.2+ (including
-0.2.0-rc.2, where `host.describe` is absent) speaks the Typert
-Gateway (`/api/remote.mux` with browser-session authentication); for those
-hosts CLAT authenticates through one of two paths:
+CLAT uses the Typert Gateway (`/api/remote.mux`) with browser-session authentication.
 
 - If a host is already running and your `~/.dsh/.credentials.yaml` carries
   the browser-session record (it does once `dsh web` has run on this
@@ -3278,15 +3279,32 @@ and loads its history. It does not call `session/create`. On DSH 0.2.2-rc.5,
 turn is left untouched and the reply is a newly minted blank session. `/new`
 is the create path.
 
-The shared commands are `/new`, `/resume`, `/model`, `/perm`, `/rename`,
-`/clear`, `/help`, and `/quit` (alias `/exit`); `/perm` also accepts
-`/permission`. `/compact` and `/mcp` are unavailable because
-those concerns belong to the host. The DSH client reconnects after transport
-loss or a temporary host-service failure, but stops retrying on a protocol or
-request error and shows the host error code. It forwards
-prompts/steering/cancellation/approval answers through the API and shows
-host-reported usage without inventing local wallet data. A prompt whose
-receipt was lost during disconnection is never sent automatically again.
+- `/resume` opens immediately and loads the sessions visible to the host. Press Esc to close it while it loads. If an archive update removes the highlighted session, the picker first tries another visible session in the current workspace. Use P to pin or unpin, A to archive after confirmation, and F2 to view and restore archived sessions. `/fork` opens a new session at the last completed turn. `/perm` reads DSH's permission presets and the current session's selection. Switching to Full Access or Auto review from the picker requires confirmation. Auto review runs without a sandbox and asks the current model to review tool use. `/permission` also takes a preset argument.
+- Type `/` to browse the current session's host commands and skills. Command availability follows the selected DSH session and installed packages. For example, `/compact` is available when the host lists it.
+- Press Ctrl+P to open the CLAT command palette. It loads commands for the current DSH session and recent sessions from the host. Selecting a host command with arguments fills the composer for editing. Open CLAT's local TUI preferences with `/settings` in the palette or composer.
+- Type `@` to browse files and other sessions. Tab enters a directory, and Enter inserts the selected reference. If the connection drops, the picker closes and keeps the draft. Continue typing after reconnecting to refresh suggestions. Use `/attach-file <path>` to upload a file with the next message. Use `/attach <path>`, `@ <path>` with a space, or clipboard paste to include an image. A refused submission keeps its draft. If delivery cannot be confirmed, sending the unchanged draft again in the same session first checks for the original request and reuses its identity if another submission is needed. Once the host accepts it, the composer removes the attachments from that submission and preserves anything added meanwhile.
+- While a turn is running, Enter adds the current draft to the host's next-turn queue. Enter with an empty draft moves the first pending item to the active turn when the host allows it. Ctrl+Enter sends a draft directly as steering. Pending steering shown in the conversation comes from the host. Esc recalls the latest pending text steering into the composer after the host confirms removal, or cancels the turn when no steering is pending, even while a next-turn submission awaits acknowledgement. If steering is being sent, promoted, or recalled, Esc waits for that operation. Use the Stop button to cancel while steering is pending. From the queue details, use E to edit a pending text-only message or R to recall it. The F6 workbench also shows plan, goal, task list and token usage when the host provides them.
+- Stopping the current turn leaves pending messages in the host's queue. The host reports when the turn ends. If CLAT cannot confirm the stop request, you can retry while the turn is still running.
+- The workbench's Changes tab shows the last reported turn's file changes while the DSH host still serves them. The file list refreshes when the host reports new changes. An open diff stays on screen until you return to the list. Open Subagents from `Ctrl+P` to browse the active session's child catalog, read a child session, or request a stop.
+- `/rename` opens the title editor for the current DSH session. If the host rejects the title, the editor keeps the entered text for another try.
+- While a `/fork` request is pending, CLAT sends it once and opens the new session when the host confirms it. If you switch sessions while waiting, the child stays available in `/resume`.
+- `/account` opens the host's DeepSeek account panel with browser sign-in and wallet balance. `/presets` lists the host's agent presets. Use `/new <preset>` to start a session with one of them.
+- `/host-settings` opens the settings published by the DSH host. Select a section and setting with the arrow keys and Enter, then confirm to save. Use D to preview an inherited value and Ctrl+R to reload after a conflict. To change the default agent preset for new sessions, open `/host-settings agent-preset-registry`.
+- `/host-models` opens the model provider settings published by DSH. For a credential reference provided by the host, press Enter to replace its stored value or D to confirm removal. The reference appears in the dialog and the entered value is masked. Changes apply to every client or provider on the host that uses the same reference. To edit a configured provider’s declared model list, select its `models` field, press Enter, edit the JSON array, and confirm. Each model needs a unique `id`. If another client changed the list, reload with Ctrl+R, then reopen the field to edit the latest version.
+- `/mcp` shows live MCP status on the DSH host. Use A to add a disabled stdio or HTTP server, E to edit its endpoint, and Space to enable or disable it. P tests the connection, R restarts the server, and D removes entries created in the host's user configuration. Confirm each action in the panel. Use Ctrl+R to reload settings after another client changes them.
+- `/web` opens the DSH host's search and fetch settings. Use Enter to review a provider or billing choice, then confirm to save. Esc returns to the settings sections, including DeepSeek billing and Messages search. Provider names come from the host's registry. A registered provider can still require credentials before it serves requests.
+- `/skills` opens the active DSH session's skill list. Type to filter. Enter or Tab inserts the skill's slash name, and F2 previews its instruction file when the host publishes one.
+- `/jobs` lists background jobs visible to the current DSH session. Press Enter to follow the retained output or S to confirm a stop. A stop request and the eventual stopped status are reported separately. The panel also opens while a turn is running.
+- `/schedule` manages scheduled prompts on the host. Press A to add, E to edit, P to pause or resume, R to deliver immediately, H for delivery history, or D to remove. Enter opens details or confirms a reviewed change. Ctrl+R refreshes the host catalog. Timings include `after 600`, `at 2030-05-01T09:00:00Z`, `every 3600`, `daily 09:00:00 Asia/Shanghai`, `weekly 09:00:00 Asia/Shanghai 1,3,5`, `cron Asia/Shanghai 0 9 * * 1-5`, and `rrule` followed by the DTSTART and RRULE lines. Use `session <id>` for an existing conversation, `new_once` for a new conversation reused on later deliveries, or `new` for a fresh conversation each time. An immediate delivery confirms that the target accepted the prompt.
+- `/plugin` manages plugins on the DSH host. Press Tab to switch between bundles and profile entries, Enter for details, or Space to review an enable or disable action. In the bundle list, use I to inspect a package source, U to browse available registry versions, or D to review removal. Newly installed bundles stay disabled until explicitly enabled. While an installation is pending, press C to ask DSH to cancel it. The panel waits for the original installation result. Press Ctrl+R to reload the host catalog.
+
+CLAT reconnects after a transport or temporary host-service failure. If a prompt receipt is lost, CLAT checks the pending queue and recent history for that request. If the host still cannot confirm it, CLAT keeps the draft and leaves any resend to the user.
+
+Approval and question dialogs belong to the session you are viewing. If another client answers a pending approval first, the DSH host closes that request in CLAT. An answer sent after the host settles the request has no effect. CLAT returns requests for other sessions to the DSH host so another eligible client can answer or the host can finish without an answer. In a multiple-choice question that allows several selections, use Space to toggle an option, Enter to submit, or c to add a custom answer alongside the checked options. Press Esc in a blocking question dialog to dismiss the questions and let the turn continue.
+
+When a DSH plan review opens, choose **Approve** to leave plan mode, **Keep planning** to request another revision, or the custom-answer row to send specific feedback.
+
+If the DSH host's timed question has already let the agent continue, use `/questions` to reopen it in the current session. When several questions are available, use the listed `/questions <number>` command. Press Esc to close a reopened question. The host still owns the pending question.
 
 ## Session and workspace behavior
 

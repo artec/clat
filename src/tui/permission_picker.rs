@@ -6,7 +6,7 @@
 //! 冷切换没有待批的调用上下文，误触直达"不再有任何弹窗"，需要第二
 //! 次明确按 Enter；权限弹框内的热升级（w/f 键）有完整调用上下文在
 //! 眼前，单键直切（有意的不对称，对 DSH RiskConfirmation 的裁剪）。
-//! 已处于 FA 时再选 FA 无确认（无变化）。
+//! DSH 的 Auto 自动审查沿用二次确认。已处于目标档位时不重复确认。
 
 use crate::permission::PermissionMode;
 use crate::tui::theme;
@@ -32,6 +32,8 @@ pub(crate) const MODES: [PermissionMode; 3] = [
     PermissionMode::ProjectWrite,
     PermissionMode::FullAccess,
 ];
+const DSH_FULL_ACCESS: &str = "danger-full-access";
+const DSH_AUTO_REVIEW: &str = "auto";
 
 /// 词汇源：local（CLAT 文案）或 dsh（DSH preset 词汇 + prompt 通道
 /// Apply——/permission 命令经宿主落定，非 set_permission_mode）。
@@ -41,30 +43,46 @@ pub(crate) enum PermissionSource {
     Dsh,
 }
 
+#[derive(Clone, Copy)]
+enum Confirmation {
+    FullAccess,
+    AutoReview,
+}
+
 pub(crate) struct PermissionPicker {
     pub(crate) locale: clat_core::client_ports::presentation::LocaleContext,
     selected: usize,
-    /// FA 确认子态：true 时 Enter 生效、Esc 退回列表。
-    confirming_full_access: bool,
+    confirmation: Option<Confirmation>,
     scroll: usize,
     scroll_max: usize,
     source: PermissionSource,
+    dsh: Option<DshPresets>,
+}
+
+struct DshPresets {
+    request: u64,
+    current: Option<String>,
+    options: Vec<crate::dsh::commands::PermissionChoice>,
+    error: Option<String>,
+    loading: bool,
 }
 
 pub(crate) enum PermissionPickerAction {
     Continue,
     Cancel,
     Apply(PermissionMode),
+    ApplyDsh(String),
 }
 
 impl PermissionPicker {
     pub(super) fn shortcut_hints(&self) -> Vec<super::shortcuts_bar::Hint> {
         use super::shortcuts_bar::hints;
-        if self.confirming_full_access {
-            hints(&[
-                ("Enter", "tui.shortcuts_confirm_full_access"),
-                ("Esc", "tui.shortcuts_back"),
-            ])
+        if let Some(confirmation) = self.confirmation {
+            let label = match confirmation {
+                Confirmation::FullAccess => "tui.shortcuts_confirm_full_access",
+                Confirmation::AutoReview => "tui.shortcuts_confirm_dsh_auto",
+            };
+            hints(&[("Enter", label), ("Esc", "tui.shortcuts_back")])
         } else {
             hints(&[
                 ("Enter", "tui.shortcuts_select"),
@@ -81,10 +99,11 @@ impl PermissionPicker {
                 .iter()
                 .position(|mode| *mode == current)
                 .unwrap_or_default(),
-            confirming_full_access: false,
+            confirmation: None,
             scroll: 0,
             scroll_max: 0,
             source: PermissionSource::Local,
+            dsh: None,
         }
     }
 
@@ -97,11 +116,96 @@ impl PermissionPicker {
                 .iter()
                 .position(|mode| *mode == current)
                 .unwrap_or_default(),
-            confirming_full_access: false,
+            confirmation: None,
             scroll: 0,
             scroll_max: 0,
             source: PermissionSource::Dsh,
+            dsh: None,
         }
+    }
+
+    pub(super) fn dsh_loading(request: u64) -> Self {
+        let mut picker = Self::new_dsh(PermissionMode::default());
+        picker.dsh = Some(DshPresets {
+            request,
+            current: None,
+            options: Vec::new(),
+            error: None,
+            loading: true,
+        });
+        picker
+    }
+
+    pub(super) fn dsh_loaded(
+        &mut self,
+        request: u64,
+        current: Option<&str>,
+        result: Result<crate::dsh::commands::PermissionCatalog, crate::dsh::client::DshApiError>,
+    ) {
+        let Some(dsh) = self.dsh.as_mut().filter(|dsh| dsh.request == request) else {
+            return;
+        };
+        dsh.current = current.map(str::to_owned);
+        dsh.loading = false;
+        match result {
+            Ok(catalog) => {
+                dsh.options = catalog.options;
+                self.selected = dsh
+                    .options
+                    .iter()
+                    .position(|option| Some(option.value.as_str()) == current)
+                    .unwrap_or(0);
+            }
+            Err(error) => dsh.error = Some(error.to_string()),
+        }
+    }
+
+    pub(super) fn dsh_current(&mut self, current: Option<&str>) {
+        if let Some(dsh) = &mut self.dsh {
+            dsh.current = current.map(str::to_owned);
+        }
+    }
+
+    fn dsh_lines(&self, width: usize) -> Vec<Line<'static>> {
+        let dsh = self.dsh.as_ref().expect("a native DSH picker");
+        if dsh.loading {
+            return vec![Line::from(
+                self.locale
+                    .text("tui.dsh_permission_catalog_loading")
+                    .to_owned(),
+            )];
+        }
+        if let Some(error) = &dsh.error {
+            return super::popup::wrap_text(error, width)
+                .into_iter()
+                .map(Line::from)
+                .collect();
+        }
+        if dsh.options.is_empty() {
+            return vec![Line::from(
+                self.locale
+                    .text("tui.dsh_permission_catalog_empty")
+                    .to_owned(),
+            )];
+        }
+        dsh.options
+            .iter()
+            .enumerate()
+            .map(|(index, option)| {
+                let description = option.description.as_deref().unwrap_or("");
+                let row = format!("{}  {description}", option.name);
+                let row = crate::tui::picker_row(
+                    &row,
+                    dsh.current.as_deref() == Some(&option.value),
+                    width,
+                );
+                super::popup::selectable_row(
+                    row.strip_prefix(' ').unwrap_or(&row),
+                    "",
+                    index == self.selected,
+                )
+            })
+            .collect()
     }
 
     fn label(&self, mode: PermissionMode) -> String {
@@ -153,14 +257,24 @@ impl PermissionPicker {
         // 进入 FA 确认）。方向键不受限。
         let plain_enter = key.code == KeyCode::Enter && key.modifiers == KeyModifiers::NONE;
         let plain_esc = key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE;
-        if self.confirming_full_access {
+        if let Some(confirmation) = self.confirmation {
             if plain_enter {
-                self.confirming_full_access = false;
-                return PermissionPickerAction::Apply(PermissionMode::FullAccess);
+                self.confirmation = None;
+                return match confirmation {
+                    Confirmation::AutoReview => {
+                        PermissionPickerAction::ApplyDsh(DSH_AUTO_REVIEW.into())
+                    }
+                    Confirmation::FullAccess if self.dsh.is_some() => {
+                        PermissionPickerAction::ApplyDsh(DSH_FULL_ACCESS.into())
+                    }
+                    Confirmation::FullAccess => {
+                        PermissionPickerAction::Apply(PermissionMode::FullAccess)
+                    }
+                };
             }
             // Esc 只退出确认，回列表（用户可能想改选别的档）。
             if plain_esc {
-                self.confirming_full_access = false;
+                self.confirmation = None;
                 self.scroll = 0;
                 return PermissionPickerAction::Continue;
             }
@@ -181,21 +295,49 @@ impl PermissionPicker {
                 PermissionPickerAction::Continue
             }
             KeyCode::Down => {
-                self.selected = (self.selected + 1).min(MODES.len() - 1);
+                let count = self
+                    .dsh
+                    .as_ref()
+                    .map_or(MODES.len(), |dsh| dsh.options.len());
+                self.selected = (self.selected + 1).min(count.saturating_sub(1));
                 PermissionPickerAction::Continue
             }
             KeyCode::Esc if plain_esc => PermissionPickerAction::Cancel,
             KeyCode::Enter if plain_enter => {
+                if self.dsh.is_some() {
+                    return self.select_dsh_preset();
+                }
                 let mode = MODES[self.selected];
                 // 从非 FA 切到 FA 需要二次确认（P4）；已在 FA 则无变化。
                 if mode == PermissionMode::FullAccess && current != PermissionMode::FullAccess {
-                    self.confirming_full_access = true;
+                    self.confirmation = Some(Confirmation::FullAccess);
                     PermissionPickerAction::Continue
                 } else {
                     PermissionPickerAction::Apply(mode)
                 }
             }
             _ => PermissionPickerAction::Continue,
+        }
+    }
+
+    fn select_dsh_preset(&mut self) -> PermissionPickerAction {
+        let Some(dsh) = &self.dsh else {
+            return PermissionPickerAction::Continue;
+        };
+        let Some(option) = dsh.options.get(self.selected) else {
+            return PermissionPickerAction::Continue;
+        };
+        let confirmation = match option.value.as_str() {
+            DSH_FULL_ACCESS => Some(Confirmation::FullAccess),
+            DSH_AUTO_REVIEW => Some(Confirmation::AutoReview),
+            _ => None,
+        };
+        if confirmation.is_some() && dsh.current.as_deref() != Some(&option.value) {
+            self.confirmation = confirmation;
+            self.scroll = 0;
+            PermissionPickerAction::Continue
+        } else {
+            PermissionPickerAction::ApplyDsh(option.value.clone())
         }
     }
 
@@ -226,13 +368,17 @@ impl PermissionPicker {
         };
         let size = DialogSize::Small;
         let width = size.inner_width(area).max(1);
-        let confirming = self.confirming_full_access;
-        let mut lines = if confirming {
+        let confirming = self.confirmation.is_some();
+        let mut lines = if let Some(confirmation) = self.confirmation {
+            let (title, warning) = match confirmation {
+                Confirmation::FullAccess => ("tui.enable_full", "tui.full_warning"),
+                Confirmation::AutoReview => ("tui.dsh_enable_auto", "tui.dsh_auto_warning"),
+            };
             let mut lines = vec![Line::styled(
-                self.locale.text("tui.enable_full"),
+                self.locale.text(title),
                 theme::style(theme::Role::Bold),
             )];
-            for key in ["tui.full_warning", "tui.full_advice"] {
+            for key in [warning, "tui.full_advice"] {
                 lines.extend(
                     wrap_text(self.locale.text(key), width)
                         .into_iter()
@@ -240,6 +386,8 @@ impl PermissionPicker {
                 );
             }
             lines
+        } else if self.dsh.is_some() {
+            self.dsh_lines(width)
         } else {
             let label_width = if self.source == PermissionSource::Local {
                 14
@@ -254,10 +402,10 @@ impl PermissionPicker {
                 })
                 .collect()
         };
-        let key = if confirming {
-            "tui.full_confirm"
-        } else {
-            "tui.mode_footer"
+        let key = match self.confirmation {
+            Some(Confirmation::FullAccess) => "tui.full_confirm",
+            Some(Confirmation::AutoReview) => "tui.dsh_auto_confirm",
+            None => "tui.mode_footer",
         };
         let footer = super::render::wrap_keeping_phrases(self.locale.text(key), width);
         let layout = size.layout(area, 0, lines.len(), footer.len());

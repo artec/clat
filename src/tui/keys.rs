@@ -338,9 +338,46 @@ impl App {
     fn dispatch_terminal_input(&mut self, event: Event) {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
+            Event::Mouse(mouse) if self.dsh_jobs_mouse(mouse) => {}
+            Event::Mouse(mouse) if self.dsh_schedule_mouse(mouse) => {}
+            Event::Mouse(mouse) if self.dsh_plugin_manager_mouse(mouse) => {}
+            Event::Mouse(mouse) if self.dsh_mcp_mouse(mouse) => {}
+            Event::Mouse(mouse) if self.dsh_settings_mouse(mouse) => {}
             Event::Mouse(mouse) if self.settings_mouse(mouse) => {}
             Event::Mouse(mouse) if self.worktree_mouse(mouse) => {}
             Event::Mouse(mouse) if self.chrome_mouse(mouse) => {}
+            Event::Paste(text)
+                if self.dsh_plugin_manager_open()
+                    && self.pending_permission.is_none()
+                    && self.pending_ask_user.is_none() =>
+            {
+                self.paste_dsh_plugin_manager(&text);
+            }
+            Event::Paste(text)
+                if self.dsh_schedule_open()
+                    && self.pending_permission.is_none()
+                    && self.pending_ask_user.is_none() =>
+            {
+                self.paste_dsh_schedule(&text);
+            }
+            Event::Paste(_)
+                if self.dsh_jobs_open()
+                    && self.pending_permission.is_none()
+                    && self.pending_ask_user.is_none() => {}
+            Event::Paste(text)
+                if self.dsh_mcp_open()
+                    && self.pending_permission.is_none()
+                    && self.pending_ask_user.is_none() =>
+            {
+                self.paste_dsh_mcp(&text);
+            }
+            Event::Paste(text)
+                if self.dsh_settings_open()
+                    && self.pending_permission.is_none()
+                    && self.pending_ask_user.is_none() =>
+            {
+                self.paste_dsh_settings(&text);
+            }
             Event::Paste(text)
                 if self.settings.is_some()
                     && self.pending_permission.is_none()
@@ -821,7 +858,9 @@ impl App {
     fn handle_composer_esc(&mut self) {
         if self.running {
             if self.dsh.is_some() {
-                self.cancel_dsh();
+                if !self.recall_dsh_steering() {
+                    self.cancel_dsh();
+                }
                 return;
             }
             if !self.recall_local_steering() {
@@ -974,16 +1013,24 @@ impl App {
                 self.permission_picker = None;
                 self.flash_message(UiMessage::new("tui.unchanged_permission"));
             }
+            PermissionPickerAction::ApplyDsh(value) => {
+                self.permission_picker = None;
+                self.send_dsh_command(format!("/permission {value}"), None);
+            }
             PermissionPickerAction::Apply(mode) => {
                 self.permission_picker = None;
                 if self.native.is_some() {
                     self.apply_native_permission(mode);
                     return;
                 }
-                // dsh（§2.5 拍板通道核实）：/permission 走 prompt 通道
-                //（web 客户端 PermissionSelect 同款），宿主落定文本经
-                // 事件流回显、preset 投影由 sandbox/mode fold 刷新。
                 if let Some(dsh) = self.dsh.as_ref() {
+                    if dsh.is_typert() {
+                        self.send_dsh_command(
+                            format!("/permission {}", mode.journal_value()),
+                            None,
+                        );
+                        return;
+                    }
                     match dsh.current_session().map(str::to_owned) {
                         Some(session) => {
                             dsh.send_task(DshTask::Prompt {
@@ -1067,24 +1114,9 @@ impl App {
             Outcome::Pending => {}
             Outcome::Close => self.rename_dialog = None,
             Outcome::Commit(name) => {
-                // dsh（§2.5）：session.rename API；标题即时更新（宿主
-                // 回执只回 status，不带回标题）。
-                if let Some(dsh) = self.dsh.as_ref() {
-                    match dsh.current_session().map(str::to_owned) {
-                        Some(session) => {
-                            dsh.send_task(DshTask::Rename {
-                                session,
-                                title: name.clone(),
-                            });
-                            self.session_title = Some(name);
-                            self.rename_dialog = None;
-                            self.flash_message(UiMessage::new("tui.renaming_progress"));
-                        }
-                        None => self.flash_message(UiMessage::new("tui.no_active")),
-                    }
-                    return;
-                }
-                if self.native.is_some() {
+                if self.dsh.is_some() {
+                    self.commit_dsh_rename(name, true);
+                } else if self.native.is_some() {
                     self.commit_native_rename(name);
                 } else {
                     self.commit_local_rename(&name);
@@ -1132,7 +1164,14 @@ impl App {
         }
         let answer = self.pending_ask_user.as_mut().and_then(|pending| {
             if pending.custom.is_some() {
-                handle_ask_custom_key(pending, key)
+                handle_ask_custom_key(pending, key).map(|answer| match answer {
+                    crate::interaction::AskAnswer::Custom(text) if pending.checked.is_some() => {
+                        pending
+                            .multiple_answer(Some(text))
+                            .expect("multi-select mode")
+                    }
+                    answer => AskDialogAnswer::Single(answer),
+                })
             } else {
                 handle_ask_option_key(pending, key)
             }
@@ -1141,12 +1180,17 @@ impl App {
             && let Some(pending) = self.pending_ask_user.take()
         {
             let note = match &answer {
-                crate::interaction::AskAnswer::Selected(label)
-                | crate::interaction::AskAnswer::Custom(label) => self.locale.render(
+                AskDialogAnswer::Single(
+                    crate::interaction::AskAnswer::Selected(label)
+                    | crate::interaction::AskAnswer::Custom(label),
+                ) => self.locale.render(
                     &UiMessage::new("tui.message_answered_value").arg("label", (label).to_string()),
                 ),
-                crate::interaction::AskAnswer::Declined => {
+                AskDialogAnswer::Single(crate::interaction::AskAnswer::Declined) => {
                     self.locale.text("tui.answer_declined").to_owned()
+                }
+                AskDialogAnswer::Multiple { .. } => {
+                    self.locale.text("tui.dsh_question_answered").to_owned()
                 }
             };
             let _ = pending.answer_tx.send(answer);
@@ -1639,10 +1683,7 @@ fn handle_ask_custom_key(
 }
 
 /// `ask_user` 选项浏览态键位：上下选择、回车确认、自定义行直打字或 `Esc` 拒绝。
-fn handle_ask_option_key(
-    pending: &mut PendingAskUser,
-    key: KeyEvent,
-) -> Option<crate::interaction::AskAnswer> {
+fn handle_ask_option_key(pending: &mut PendingAskUser, key: KeyEvent) -> Option<AskDialogAnswer> {
     let custom_row = pending.question.allow_custom;
     let rows = pending.question.options.len() + usize::from(custom_row);
     let on_custom_row = custom_row && pending.selection == pending.question.options.len();
@@ -1677,6 +1718,13 @@ fn handle_ask_option_key(
             pending.scroll = pending.max_scroll;
             pending.follow_selection = false;
         }
+        KeyCode::Char(' ') if plain_char && !on_custom_row && pending.checked.is_some() => {
+            let checked = pending.checked.as_mut().expect("multi-select mode");
+            if !checked.remove(&pending.selection) {
+                checked.insert(pending.selection);
+            }
+            pending.follow_selection = true;
+        }
         KeyCode::Char('c' | 'C') if custom_row && !on_custom_row && plain_char => {
             pending.custom = Some(InputBuffer::default());
             pending.follow_selection = true;
@@ -1687,27 +1735,43 @@ fn handle_ask_option_key(
             pending.custom = Some(buffer);
             pending.follow_selection = true;
         }
-        KeyCode::Enter => {
-            if !pending.follow_selection
-                && !pending.selected_line.is_some_and(|row| {
-                    (pending.scroll..pending.scroll.saturating_add(pending.page_size))
-                        .contains(&row)
-                })
-            {
-                pending.follow_selection = true;
-                return None;
-            }
-            if on_custom_row {
-                pending.custom = Some(InputBuffer::default());
-                pending.follow_selection = true;
-            } else if let Some(option) = pending.question.options.get(pending.selection) {
-                return Some(crate::interaction::AskAnswer::Selected(
-                    option.label.clone(),
-                ));
-            }
+        KeyCode::Enter => return confirm_ask_option(pending, on_custom_row),
+        KeyCode::Esc => {
+            return Some(AskDialogAnswer::Single(
+                crate::interaction::AskAnswer::Declined,
+            ));
         }
-        KeyCode::Esc => return Some(crate::interaction::AskAnswer::Declined),
         _ => {}
     }
     None
+}
+
+fn confirm_ask_option(
+    pending: &mut PendingAskUser,
+    on_custom_row: bool,
+) -> Option<AskDialogAnswer> {
+    if !pending.follow_selection
+        && !pending.selected_line.is_some_and(|row| {
+            (pending.scroll..pending.scroll.saturating_add(pending.page_size)).contains(&row)
+        })
+    {
+        pending.follow_selection = true;
+        return None;
+    }
+    if on_custom_row {
+        pending.custom = Some(InputBuffer::default());
+        pending.follow_selection = true;
+        return None;
+    }
+    pending.multiple_answer(None).or_else(|| {
+        pending
+            .question
+            .options
+            .get(pending.selection)
+            .map(|option| {
+                AskDialogAnswer::Single(crate::interaction::AskAnswer::Selected(
+                    option.label.clone(),
+                ))
+            })
+    })
 }

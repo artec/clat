@@ -20,6 +20,11 @@ impl App {
             }
             Some(Surface::Theme) => return self.theme_key(key),
             Some(Surface::Settings) => return self.handle_settings_key(key),
+            Some(Surface::DshSettings) => return self.dsh_settings_key(key),
+            Some(Surface::DshMcp) => return self.dsh_mcp_key(key),
+            Some(Surface::DshJobs) => return self.dsh_jobs_key(key),
+            Some(Surface::DshSchedule) => return self.dsh_schedule_key(key),
+            Some(Surface::DshPluginManager) => return self.dsh_plugin_manager_key(key),
             Some(Surface::Plugin) => return self.plugin_key(key),
             Some(Surface::Palette) => return self.handle_command_palette_key(key),
             Some(Surface::Info) => {

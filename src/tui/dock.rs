@@ -930,15 +930,22 @@ mod tests {
             ctrl(&mut harness, '\\');
             assert_eq!(harness.app.layout.dock.focus, PaneFocus::Dock);
             assert!(!harness.app.p1.file_picker.open);
+            let before = harness.app.workbench.as_ref().unwrap().selected_row();
             harness.key(KeyCode::Down);
-            assert_eq!(harness.app.workbench.as_ref().unwrap().selected_row(), 1);
+            assert_eq!(
+                harness.app.workbench.as_ref().unwrap().selected_row(),
+                before + 1
+            );
             harness.key(KeyCode::Esc);
             assert!(harness.app.workbench.is_some());
             assert!(!harness.app.workbench_docked());
             assert_eq!(harness.app.layout.dock.focus, PaneFocus::Main);
             ctrl(&mut harness, 'b');
             assert!(harness.app.workbench_docked());
-            assert_eq!(harness.app.workbench.as_ref().unwrap().selected_row(), 1);
+            assert_eq!(
+                harness.app.workbench.as_ref().unwrap().selected_row(),
+                before + 1
+            );
         }
 
         #[test]
@@ -948,11 +955,15 @@ mod tests {
             ctrl(&mut harness, '\\');
             harness.app.open_settings();
             harness.draw_projection();
+            let before = harness.app.workbench.as_ref().unwrap().selected_row();
             ctrl(&mut harness, 'b');
             wheel(&mut harness, geometry.dock, MouseEventKind::ScrollDown);
             assert!(harness.app.settings.is_some());
             assert!(harness.app.workbench_docked());
-            assert_eq!(harness.app.workbench.as_ref().unwrap().selected_row(), 0);
+            assert_eq!(
+                harness.app.workbench.as_ref().unwrap().selected_row(),
+                before
+            );
             harness.key(KeyCode::Esc);
             assert_eq!(harness.app.layout.dock.focus, PaneFocus::Main);
             assert!(harness.app.workbench_docked());
@@ -964,10 +975,11 @@ mod tests {
             let geometry = harness.app.layout.dock.geometry.unwrap();
             ctrl(&mut harness, '\\');
             let start = harness.app.conversation_scroll_from_bottom;
+            let before = harness.app.workbench.as_ref().unwrap().selected_row();
             wheel(&mut harness, geometry.dock, MouseEventKind::ScrollDown);
             assert_eq!(harness.app.layout.dock.focus, PaneFocus::Main);
             let selected = harness.app.workbench.as_ref().unwrap().selected_row();
-            assert!(selected > 0);
+            assert!(selected > before);
             assert_eq!(harness.app.conversation_scroll_from_bottom, start);
             ctrl(&mut harness, '\\');
             wheel(&mut harness, geometry.main, MouseEventKind::ScrollUp);

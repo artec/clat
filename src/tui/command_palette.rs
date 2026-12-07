@@ -91,7 +91,7 @@ fn is_word_sep_char(ch: char) -> bool {
     ch.is_ascii() && is_word_sep(ch as u8)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum PaletteGroup {
     Commands,
     Actions,
@@ -150,6 +150,29 @@ pub(super) struct CommandPalette {
     pub(super) entries: Vec<PaletteEntry>,
     pub(super) selected: usize,
     pub(super) scroll: usize,
+    pub(super) dsh_sessions_request: Option<uuid::Uuid>,
+    pub(super) dsh_catalog_request: Option<uuid::Uuid>,
+}
+
+fn dsh_session_entry(row: crate::dsh::files::DshSessionRow) -> PaletteEntry {
+    let title = row
+        .title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(row.session_id.as_str())
+        .to_owned();
+    let detail = if row.workspace_title.trim().is_empty() {
+        row.session_id.clone()
+    } else {
+        format!("{} · {}", row.workspace_title, row.session_id)
+    };
+    PaletteEntry {
+        group: PaletteGroup::Sessions,
+        label: title,
+        detail,
+        keywords: format!("resume session {} {}", row.session_id, row.workspace_title),
+        action: PaletteAction::SwitchDshSession(Box::new(row)),
+    }
 }
 
 impl CommandPalette {
@@ -159,13 +182,17 @@ impl CommandPalette {
             entries,
             selected: 0,
             scroll: 0,
+            dsh_sessions_request: None,
+            dsh_catalog_request: None,
         }
     }
 
     pub(super) fn filtered_indices(&self) -> Vec<usize> {
         let query = self.query.text().trim();
         if query.is_empty() {
-            return (0..self.entries.len()).collect();
+            let mut indices: Vec<_> = (0..self.entries.len()).collect();
+            indices.sort_by_key(|&index| self.entries[index].group);
+            return indices;
         }
         let mut scored: Vec<(i32, usize)> = self
             .entries
@@ -196,6 +223,49 @@ impl CommandPalette {
         }
     }
 
+    pub(super) fn add_dsh_sessions(&mut self, rows: Vec<crate::dsh::files::DshSessionRow>) {
+        self.append_entries(rows.into_iter().take(12).map(dsh_session_entry));
+    }
+
+    pub(super) fn add_dsh_commands(&mut self, commands: Vec<crate::dsh::commands::Command>) {
+        let mut seen: std::collections::BTreeSet<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.group == PaletteGroup::Commands)
+            .map(|entry| entry.label.clone())
+            .collect();
+        self.append_entries(commands.into_iter().filter_map(|command| {
+            let text = format!("/{}", command.name);
+            if !seen.insert(text.clone()) {
+                return None;
+            }
+            let (keywords, action) = if let Some(input) = command.input {
+                (input.hint, PaletteAction::FillInput(format!("{text} ")))
+            } else {
+                (String::new(), PaletteAction::RunSlash(text.clone()))
+            };
+            Some(PaletteEntry {
+                group: PaletteGroup::Commands,
+                label: text,
+                detail: command.description,
+                keywords,
+                action,
+            })
+        }));
+    }
+
+    fn append_entries(&mut self, entries: impl IntoIterator<Item = PaletteEntry>) {
+        let prior = self.filtered_indices().get(self.selected).copied();
+        self.entries.extend(entries);
+        let filtered = self.filtered_indices();
+        if let Some(index) =
+            prior.and_then(|prior| filtered.iter().position(|&index| index == prior))
+        {
+            self.selected = index;
+        }
+        self.clamp_selection(filtered.len());
+    }
+
     pub(super) fn paste_filter(&mut self, text: &str) {
         let single = text.replace(['\r', '\n'], " ");
         self.query.insert_str(&single);
@@ -211,6 +281,7 @@ impl App {
         }
         let entries = self.build_palette_entries();
         self.p1.command_palette = Some(CommandPalette::new(entries));
+        self.request_dsh_palette_entries();
     }
 
     pub(super) fn update_palette_host_sessions(&mut self) {
@@ -275,8 +346,15 @@ impl App {
                     action,
                 });
             }
-        } else if !self.discovery.help_commands.is_empty() {
-            for cmd in &self.discovery.help_commands {
+        } else {
+            let dsh_commands;
+            let commands = if self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()) {
+                dsh_commands = super::dsh_events::dsh_help_commands(self.locale);
+                &dsh_commands
+            } else {
+                &self.discovery.help_commands
+            };
+            for cmd in commands {
                 if !seen.insert(cmd.name.clone()) {
                     continue;
                 }
@@ -342,7 +420,7 @@ impl App {
                 PaletteAction::RunSlash("/settings".into()),
             ),
         ] {
-            if seen.insert(name.to_owned()) {
+            if seen.insert(name.trim_start_matches('/').to_owned()) {
                 entries.push(PaletteEntry {
                     group: PaletteGroup::Commands,
                     label: name.to_owned(),
@@ -361,12 +439,11 @@ impl App {
         {
             if (action == PaletteAction::ToggleDock && !self.dock_allowed_for_width())
                 || (action == PaletteAction::FocusDock && !self.workbench_docked())
+                || (action == PaletteAction::OpenQueue && !self.workbench_tab_available(1))
+                || (action == PaletteAction::OpenSubagents && !self.workbench_tab_available(7))
                 || (matches!(
                     action,
-                    PaletteAction::OpenQueue
-                        | PaletteAction::OpenOperations
-                        | PaletteAction::OpenRewind
-                        | PaletteAction::OpenSubagents
+                    PaletteAction::OpenOperations | PaletteAction::OpenRewind
                 ) && self.dsh.is_some())
             {
                 continue;
@@ -497,6 +574,9 @@ impl App {
     }
 
     fn push_palette_sessions(&self, entries: &mut Vec<PaletteEntry>) {
+        if self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()) {
+            return;
+        }
         if let Some(native) = &self.native {
             for session in native.cached_sessions.iter().take(12) {
                 let title = session
@@ -519,29 +599,7 @@ impl App {
             if let Some(home) = crate::dsh::files::dsh_home()
                 && let Some(rows) = crate::dsh::files::read_sessions(&home)
             {
-                for row in rows.into_iter().take(12) {
-                    let title = row
-                        .title
-                        .as_deref()
-                        .filter(|t| !t.trim().is_empty())
-                        .unwrap_or(row.session_id.as_str())
-                        .to_owned();
-                    let detail = if row.workspace_title.trim().is_empty() {
-                        row.session_id.clone()
-                    } else {
-                        format!("{} · {}", row.workspace_title, row.session_id)
-                    };
-                    entries.push(PaletteEntry {
-                        group: PaletteGroup::Sessions,
-                        label: title,
-                        detail,
-                        keywords: format!(
-                            "resume session {} {}",
-                            row.session_id, row.workspace_title
-                        ),
-                        action: PaletteAction::SwitchDshSession(Box::new(row)),
-                    });
-                }
+                entries.extend(rows.into_iter().take(12).map(dsh_session_entry));
             }
             return;
         }
@@ -748,6 +806,9 @@ impl App {
 
     fn dispatch_palette_slash(&mut self, command: String) {
         if self.dsh.is_some() {
+            if self.handle_local_presentation_command(&command) {
+                return;
+            }
             self.submit_dsh(command);
         } else if self.native.is_some() {
             self.submit_native(command);

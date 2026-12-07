@@ -286,7 +286,10 @@ impl ConversationModel {
         rows: &[Line<'static>],
     ) -> super::scrollback::BlockOutput {
         use super::scrollback::{BlockBackground, BlockLine, BlockOutput};
+        // 合成摘要槽位（RoundFold 与探索组头，key & 1 == 1）只借用首项索引，
+        // 不继承原条目的背景带；灰色 Elevated 仅归提问栏专有。
         let item = span
+            .filter(|s| s.key & 1 == 0)
             .and_then(|s| self.items.get(s.index))
             .map(|pair| &pair.0);
         let background = match item {
@@ -441,6 +444,7 @@ pub(crate) struct ConversationModel {
     items: Vec<(ConversationItem, ItemCache)>,
     rendered_for: Option<(usize, jiff::civil::Date)>,
     reflow_cursor: Option<usize>,
+    reflow_tail_from: Option<usize>,
     cached_round_summaries: std::cell::RefCell<Option<std::sync::Arc<[RoundSummary]>>>,
     transcript_layout: std::cell::RefCell<Option<std::sync::Arc<viewport::TranscriptLayout>>>,
     /// Exclusive cursor for loading the page immediately before this model.
@@ -549,7 +553,7 @@ impl ConversationModel {
     // ---- 共享构造器（live 与 replay 的唯一汇合点，G8）----
 
     fn push_item(&mut self, item: ConversationItem) {
-        self.invalidate_rendered();
+        self.invalidate_reflow_tail(self.open_assistant_index().unwrap_or(self.items.len()));
         self.assistant_open = false;
         self.items.push((item, ItemCache::fresh()));
     }
@@ -671,6 +675,13 @@ impl ConversationModel {
         self.pending_generation += 1;
     }
 
+    pub(super) fn set_pending_steering(&mut self, items: VecDeque<String>) {
+        if self.pending_steering != items {
+            self.pending_steering = items;
+            self.pending_generation += 1;
+        }
+    }
+
     pub(crate) fn forget_pending_steering(&mut self, text: &str) {
         if let Some(index) = self
             .pending_steering
@@ -742,7 +753,7 @@ impl ConversationModel {
     }
 
     fn open_assistant(&mut self, provider: String, model: String) {
-        self.invalidate_rendered();
+        self.invalidate_reflow_tail(self.open_assistant_index().unwrap_or(self.items.len()));
         self.assistant_open = true;
         self.items.push((
             ConversationItem::Assistant {
@@ -858,7 +869,7 @@ impl ConversationModel {
     /// 重复呈现。
     pub(crate) fn discard_open_stream_assistant(&mut self) {
         if self.assistant_open {
-            self.invalidate_rendered();
+            self.invalidate_reflow_tail(self.items.len().saturating_sub(1));
             self.items.pop();
             self.assistant_open = false;
         }
@@ -1221,6 +1232,7 @@ impl ConversationModel {
             return;
         }
         self.reflow_cursor = None;
+        self.reflow_tail_from = None;
         self.transcript_layout.get_mut().take();
         self.refresh_replay_rounds();
         let open_index = self.open_assistant_index();
@@ -1236,6 +1248,17 @@ impl ConversationModel {
     fn invalidate_rendered(&mut self) {
         self.rendered_for = None;
         self.reflow_cursor = None;
+        self.reflow_tail_from = None;
+        self.cached_round_summaries.get_mut().take();
+        self.transcript_layout.get_mut().take();
+    }
+
+    fn invalidate_reflow_tail(&mut self, first: usize) {
+        if self.reflow_cursor.is_none() {
+            self.invalidate_rendered();
+            return;
+        }
+        self.reflow_tail_from = Some(self.reflow_tail_from.map_or(first, |old| old.min(first)));
         self.cached_round_summaries.get_mut().take();
         self.transcript_layout.get_mut().take();
     }
@@ -2239,7 +2262,7 @@ fn render_tool_card_localized(
                     )));
                 }
                 lines.push(Line::from(Span::styled(
-                    format!("✗ {}", value_display_text(output)),
+                    format!("✗ {}", concise_error_text(output)),
                     theme::style(theme::Role::Error),
                 )));
             } else {
@@ -2374,6 +2397,21 @@ fn value_display_text(value: &Value) -> String {
         Value::String(text) => text.clone(),
         other => serde_json::to_string(other).unwrap_or_default(),
     }
+}
+
+/// 失败工具卡默认呈现人类可读的 error/message 摘要，避免把 argument_recovery 等
+/// 机器恢复 JSON 直接糊进对话流；完整原始 JSON 仍保留在展开技术详情中。
+fn concise_error_text(value: &Value) -> String {
+    if let Some(error) = value
+        .get("error")
+        .or_else(|| value.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        return error.to_owned();
+    }
+    value_display_text(value)
 }
 
 /// 从 Markdown 文本中提取最后一个围栏代码块正文（支持 3+ 个 `` ` `` 或 `~` 围栏）。
@@ -2915,6 +2953,42 @@ mod tests {
         assert_eq!(
             failed.last().unwrap().spans[0].style,
             theme::style(theme::Role::Error)
+        );
+
+        // 带机器恢复 JSON（argument_recovery / edit_recovery）的失败输出，
+        // 默认渲染只显示人类可读的 error 摘要，完整原始 JSON 保留在技术详情（tool_block_text）。
+        let recovery_output = serde_json::json!({
+            "error": "edit_file: 'old_str' not found — read the file and copy the exact text",
+            "edit_recovery": { "code": "not_found", "edit_index": 0 }
+        });
+        let state = CardState::Settled {
+            output: recovery_output,
+            is_error: true,
+        };
+        let rendered = render_tool_card(
+            "edit_file",
+            &serde_json::json!({"path": "src/lib.rs"}),
+            &state,
+            100,
+        );
+        let text = rendered
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("edit_file: 'old_str' not found"));
+        assert!(
+            !text.contains("edit_recovery"),
+            "raw recovery JSON must not clutter card summary: {text}"
+        );
+        let detail = tool_block_text(
+            "edit_file",
+            &serde_json::json!({"path": "src/lib.rs"}),
+            &state,
+        );
+        assert!(
+            detail.contains("edit_recovery"),
+            "expanded technical detail must keep original diagnostics: {detail}"
         );
     }
 

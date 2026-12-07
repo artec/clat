@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+#[path = "common/tui_dsh_performance.rs"]
+mod dsh;
 #[path = "common/tui_pty.rs"]
 mod tui_pty;
 
@@ -167,12 +169,23 @@ fn dock_open(screen: &Screen) -> bool {
     screen
         .find("Conversation turns")
         .is_some_and(|(x, y)| x >= 73 && y == 0)
+        || screen
+            .row(1)
+            .chars()
+            .skip(73)
+            .collect::<String>()
+            .contains("Turns  ")
 }
 
 fn rounds_readable(screen: &Screen) -> bool {
-    screen
-        .find("question-00001")
-        .is_some_and(|(x, y)| x >= 73 && (2..24).contains(&y))
+    (2..24).any(|row| {
+        screen
+            .row(row)
+            .chars()
+            .skip(73)
+            .collect::<String>()
+            .contains("question-")
+    })
 }
 
 struct BenchmarkHost(std::process::Child);
@@ -238,7 +251,7 @@ fn fixture(endpoint: &str, turns: usize) -> Fixture {
 }
 
 fn run_fixture(binary: &Path, turns: usize, count: usize, host: bool, stream_bytes: usize) {
-    let (endpoint, start_chunks) = start_provider(stream_bytes, count);
+    let (endpoint, start_chunks) = start_provider(stream_bytes, count, ProviderWire::Chat);
     let fixture = fixture(&endpoint, turns);
     let _host = host.then(|| BenchmarkHost::start(binary, &fixture));
     let (sender, receiver) = mpsc::channel();
@@ -263,16 +276,36 @@ fn run_fixture(binary: &Path, turns: usize, count: usize, host: bool, stream_byt
         ROWS,
         Some(sender),
     );
+    let case = format!("{}-{turns}", if host { "host" } else { "standalone" });
+    measure_fixture(
+        &mut session,
+        receiver,
+        turns,
+        count,
+        &case,
+        start_chunks,
+        b"\x03",
+    );
+}
+
+fn measure_fixture(
+    session: &mut PtySession,
+    receiver: Receiver<OutputChunk>,
+    turns: usize,
+    count: usize,
+    case: &str,
+    start_chunks: mpsc::Sender<()>,
+    quit: &[u8],
+) {
     let mut frames = Frames::new(receiver);
     let last = format!("answer-{turns:05}");
     frames.read_matching_frame("history opened at newest turn", |screen| {
         screen.find(&last).is_some()
     });
-    let case = format!("{}-{turns}", if host { "host" } else { "standalone" });
-    load_all_history(&session, &mut frames, turns, &case);
+    load_all_history(session, &mut frames, turns, case);
     report(
         &format!("{case}-static"),
-        &scroll(&session, &mut frames, count, Duration::ZERO),
+        &scroll(session, &mut frames, count, Duration::ZERO),
     );
     let sent = Instant::now();
     session.send_bytes(F6);
@@ -298,19 +331,17 @@ fn run_fixture(binary: &Path, turns: usize, count: usize, host: bool, stream_byt
     );
     report(
         &format!("{case}-f6-scroll"),
-        &scroll(&session, &mut frames, count, Duration::ZERO),
+        &scroll(session, &mut frames, count, Duration::ZERO),
     );
-    let close = frames.input(&session, ESC, "F6 panel closed", |screen| {
-        !dock_open(screen)
-    });
+    let close = frames.input(session, ESC, "F6 panel closed", |screen| !dock_open(screen));
     report(&format!("{case}-f6-close"), &[close]);
-    let hot = frames.input(&session, F6, "warm open", dock_open);
+    let hot = frames.input(session, F6, "warm open", dock_open);
     report(&format!("{case}-f6-hot"), &[hot]);
-    frames.input(&session, ESC, "warm close", |screen| !dock_open(screen));
+    frames.input(session, ESC, "warm close", |screen| !dock_open(screen));
     if std::env::var_os("CLAT_TUI_BENCH_REPLAY_ONLY").is_none() {
-        measure_stream(&session, &mut frames, count, turns, &case, start_chunks);
+        measure_stream(session, &mut frames, count, turns, case, start_chunks);
     }
-    session.send_bytes(b"\x03");
+    session.send_bytes(quit);
     assert!(
         session
             .wait_exit(tui_pty::EXIT_WAIT)
@@ -373,18 +404,19 @@ fn measure_stream(
     frames.input(session, b"benchmark stream\r", "stream starts", |screen| {
         screen.find("stream-start").is_some()
     });
-    for _ in 0..turns.min(650) {
-        let previous = position(&frames.screen);
+    for _ in 0..(turns / 4).clamp(1, 140) {
+        let previous = transcript_rows(&frames.screen);
         frames.input(
             session,
             b"\x1b[5~",
             "read earlier history before stream load",
-            |screen| {
-                let current = position(screen);
-                !current.is_empty() && current != previous
-            },
+            |screen| transcript_rows(screen) != previous,
         );
     }
+    assert!(
+        !position(&frames.screen).is_empty(),
+        "scroll reaches history before release"
+    );
     start_chunks.send(()).expect("release benchmark stream");
     let samples = scroll(session, frames, count, Duration::from_millis(20));
     report(&format!("{case}-stream-scroll"), &samples);
@@ -395,13 +427,23 @@ fn measure_stream(
     });
 }
 
-fn start_provider(total: usize, count: usize) -> (String, mpsc::Sender<()>) {
+fn transcript_rows(screen: &Screen) -> Vec<String> {
+    (3..ROWS as usize - 8).map(|row| screen.row(row)).collect()
+}
+
+#[derive(Clone, Copy)]
+enum ProviderWire {
+    Chat,
+    Messages,
+}
+
+fn start_provider(total: usize, count: usize, wire: ProviderWire) -> (String, mpsc::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (start, chunks) = mpsc::channel();
     std::thread::spawn(move || {
         if let Ok((mut stream, _)) = listener.accept() {
-            serve(&mut stream, total, count, chunks).expect("local benchmark provider");
+            serve(&mut stream, total, count, chunks, wire).expect("local benchmark provider");
         }
     });
     (endpoint, start)
@@ -412,6 +454,7 @@ fn serve(
     total: usize,
     count: usize,
     chunks: Receiver<()>,
+    wire: ProviderWire,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(tui_pty::BOOT_WAIT))?;
     let mut reader = BufReader::new(&mut *stream);
@@ -433,7 +476,10 @@ fn serve(
     stream.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
     )?;
-    send_delta(stream, "stream-start\n\n", None)?;
+    if matches!(wire, ProviderWire::Messages) {
+        dsh::begin_reply(stream)?;
+    }
+    send_provider_text(stream, "stream-start\n\n", wire, false)?;
     if chunks.recv_timeout(tui_pty::BOOT_WAIT).is_err() {
         return Ok(());
     }
@@ -441,10 +487,27 @@ fn serve(
     let chunk = paragraph.repeat(total.div_ceil(paragraph.len() * count));
     for _ in 0..count {
         std::thread::sleep(Duration::from_millis(20));
-        send_delta(stream, &chunk, None)?;
+        send_provider_text(stream, &chunk, wire, false)?;
     }
-    send_delta(stream, "stream-finished", Some("stop"))?;
-    stream.write_all(b"data: [DONE]\n\n")
+    send_provider_text(stream, "stream-finished", wire, true)
+}
+
+fn send_provider_text(
+    stream: &mut TcpStream,
+    text: &str,
+    wire: ProviderWire,
+    finish: bool,
+) -> std::io::Result<()> {
+    match wire {
+        ProviderWire::Messages => dsh::send_text(stream, text, finish),
+        ProviderWire::Chat => {
+            send_delta(stream, text, finish.then_some("stop"))?;
+            if finish {
+                stream.write_all(b"data: [DONE]\n\n")?;
+            }
+            Ok(())
+        }
+    }
 }
 
 fn send_delta(stream: &mut TcpStream, text: &str, finish: Option<&str>) -> std::io::Result<()> {
@@ -477,7 +540,12 @@ fn measure_tui_performance() {
     };
     for turns in scenarios {
         for _ in 0..repeats {
-            run_fixture(
+            let run = if std::env::var_os("CLAT_TUI_BENCH_DSH_BIN").is_some() {
+                dsh::run_fixture
+            } else {
+                run_fixture
+            };
+            run(
                 &binary,
                 turns,
                 count,

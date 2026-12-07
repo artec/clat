@@ -21,10 +21,22 @@ thread_local! {
     static CAPTURE: RefCell<Option<Vec<Arc<str>>>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Vec<LinkRun>> = const { RefCell::new(Vec::new()) };
     static LINK_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static OCCLUDED: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn set_link_root(root: Option<PathBuf>) {
     LINK_ROOT.with_borrow_mut(|slot| *slot = root);
+}
+
+/// 标记浮层遮挡区域：该区域内的底层链接不再触发悬停、命中或 OSC 8 输出。
+pub(super) fn occlude_rect(rect: Rect) {
+    if !rect.is_empty() {
+        OCCLUDED.with_borrow_mut(|rects| rects.push(rect));
+    }
+}
+
+fn is_occluded(column: u16, row: u16) -> bool {
+    OCCLUDED.with_borrow(|rects| rects.iter().any(|rect| rect.contains((column, row).into())))
 }
 
 // A temporary underline color travels through ordinary Markdown wrapping. It is
@@ -84,6 +96,7 @@ pub(super) fn capture(
 
 pub(super) fn begin_frame() {
     QUEUE.with_borrow_mut(Vec::clear);
+    OCCLUDED.with_borrow_mut(Vec::clear);
 }
 
 pub(super) fn queue_item(runs: &[LinkRun], start: usize, view: usize, area: Rect, skip: usize) {
@@ -157,26 +170,121 @@ pub(super) fn bare_url(text: &str) -> Option<&str> {
     sanitize_url(text[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']))
 }
 
-fn plain_links(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+/// 行内代码路径转文件链接（要求含路径分隔符或扩展名，并校验文件真实存在）。
+pub(super) fn code_file_link_url(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty()
+        || raw.contains("://")
+        || (!raw.contains('/') && !raw.contains('\\') && !raw.contains('.'))
+    {
+        return None;
+    }
+    file_link_url(raw)
+}
+
+/// 将 `file://` 链接还原为本地文件路径。
+pub(super) fn file_path_from_url(raw: &str) -> Option<PathBuf> {
+    let url = url::Url::parse(raw).ok()?;
+    (url.scheme() == "file")
+        .then(|| url.to_file_path().ok())
+        .flatten()
+}
+
+fn plain_links(text: &str) -> Vec<Range<usize>> {
     let mut end = 0;
-    text.match_indices("://").filter_map(move |(delimiter, _)| {
-        let start = [5, 4].into_iter().find_map(|len| {
-            let start = delimiter.checked_sub(len)?;
-            let tail = text.get(start..)?;
-            let boundary = text[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|ch| !ch.is_ascii_alphanumeric() && !matches!(ch, '+' | '-' | '.'));
-            (start >= end && boundary && web_scheme(tail) == Some(len + 3)).then_some(start)
-        })?;
-        end = start + bare_url(&text[start..])?.len();
-        Some(start..end)
-    })
+    let mut url_ranges: Vec<Range<usize>> = text
+        .match_indices("://")
+        .filter_map(|(delimiter, _)| {
+            let start = [5, 4].into_iter().find_map(|len| {
+                let start = delimiter.checked_sub(len)?;
+                let tail = text.get(start..)?;
+                let boundary = text[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|ch| !ch.is_ascii_alphanumeric() && !matches!(ch, '+' | '-' | '.'));
+                (start >= end && boundary && web_scheme(tail) == Some(len + 3)).then_some(start)
+            })?;
+            end = start + bare_url(&text[start..])?.len();
+            Some(start..end)
+        })
+        .collect();
+    if text.contains('/') {
+        let file_ranges = bare_file_links(text, &url_ranges);
+        if !file_ranges.is_empty() {
+            url_ranges.extend(file_ranges);
+            url_ranges.sort_by_key(|range| range.start);
+        }
+    }
+    url_ranges
+}
+
+fn is_path_delimiter(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_control()
+        || "<>\"'`\\{}|()[]，。；：！？、（）【】《》“”‘’…".contains(ch)
+}
+
+fn looks_like_bare_file_candidate(candidate: &str) -> bool {
+    let stripped = strip_line_col_suffix(candidate);
+    if stripped.contains("://") || !stripped.contains('/') {
+        return false;
+    }
+    if let Some(rest) = stripped
+        .strip_prefix("~/")
+        .or_else(|| stripped.strip_prefix('/'))
+    {
+        let mut parts = rest.split('/').filter(|part| !part.is_empty());
+        return parts.next().is_some() && parts.next().is_some();
+    }
+    let Some((_, last)) = stripped.rsplit_once('/') else {
+        return false;
+    };
+    let Some((stem, ext)) = last.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty() && !ext.is_empty() && ext.chars().all(|ch| ch.is_ascii_alphanumeric())
+}
+
+fn bare_file_links(text: &str, url_ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut token_start = None;
+    let mut push_token = |start: usize, end: usize| {
+        let slice = &text[start..end];
+        let trimmed = slice.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        let trimmed_end = start + trimmed.len();
+        if trimmed.is_empty()
+            || url_ranges
+                .iter()
+                .any(|range| start < range.end && range.start < trimmed_end)
+            || !looks_like_bare_file_candidate(trimmed)
+        {
+            return;
+        }
+        if file_link_url(trimmed).is_some() {
+            out.push(start..trimmed_end);
+        }
+    };
+    for (idx, ch) in text.char_indices() {
+        if is_path_delimiter(ch) {
+            if let Some(start) = token_start.take() {
+                push_token(start, idx);
+            }
+        } else if token_start.is_none() {
+            token_start = Some(idx);
+        }
+    }
+    if let Some(start) = token_start {
+        push_token(start, text.len());
+    }
+    out
 }
 
 pub(super) fn tag_plain_links(line: &mut Line<'static>) {
     if !CAPTURE.with_borrow(Option::is_some)
-        || !line.spans.iter().any(|span| span.content.contains(':'))
+        || !line
+            .spans
+            .iter()
+            .any(|span| span.content.contains(':') || span.content.contains('/'))
     {
         return;
     }
@@ -198,6 +306,7 @@ pub(super) fn tag_plain_links(line: &mut Line<'static>) {
         })
         .collect();
     let mut links = plain_links(&text)
+        .into_iter()
         .filter(|candidate| {
             !text[candidate.end..].starts_with('…')
                 && !existing
@@ -248,7 +357,7 @@ pub(super) fn tag_plain_links(line: &mut Line<'static>) {
 }
 
 pub(super) fn wrap_plain(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
-    if !text.contains("://") {
+    if !text.contains("://") && !text.contains('/') {
         return super::popup::wrap_text(text, width)
             .into_iter()
             .map(|line| Line::styled(line, style))
@@ -264,7 +373,11 @@ pub(super) fn wrap_plain(text: &str, width: usize, style: Style) -> Vec<Line<'st
 }
 
 pub(super) fn queue_plain_row(area: Rect, row: usize, line: &Line<'static>) {
-    if !line.spans.iter().any(|span| span.content.contains(':')) {
+    if !line
+        .spans
+        .iter()
+        .any(|span| span.content.contains(':') || span.content.contains('/'))
+    {
         return;
     }
     let (_, runs) = capture(|| vec![line.clone()]);
@@ -282,6 +395,7 @@ pub(super) fn visible_links(buffer: &Buffer) -> Vec<(Rect, Arc<str>)> {
                 for glyph in run.text.graphemes(true) {
                     let width = glyph.width() as u16;
                     if width > 0
+                        && !is_occluded(column, row)
                         && buffer
                             .cell((column, row))
                             .is_some_and(|cell| cell.symbol() == glyph)
@@ -347,7 +461,9 @@ pub(super) fn drain_overlay(
         let mut x = run.column as u16;
         for g in run.text.graphemes(true) {
             let at = (x, run.row as u16);
-            if let Some(cell) = buffer.cell(at).filter(|cell| cell.symbol() == g) {
+            if !is_occluded(at.0, at.1)
+                && let Some(cell) = buffer.cell(at).filter(|cell| cell.symbol() == g)
+            {
                 current.insert(at, (run.target.clone(), cell.clone()));
             }
             x = x.saturating_add(g.width() as u16);
@@ -380,6 +496,39 @@ pub(super) fn drain_overlay(
     Ok(bytes)
 }
 
+/// 剥离路径末尾的 `:line` 或 `:line:col` 定位后缀（保留 Windows 盘符冒号）。
+fn strip_line_col_suffix(raw: &str) -> &str {
+    let strip_digits = |value: &str| -> Option<&str> {
+        let (head, tail) = value.rsplit_once(':')?;
+        (!head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(head)
+    };
+    let once = strip_digits(raw).unwrap_or(raw);
+    strip_digits(once).unwrap_or(once)
+}
+
+fn resolve_file_candidate(raw: &str) -> Option<PathBuf> {
+    if let Ok(url) = url::Url::parse(raw)
+        && url.scheme() == "file"
+    {
+        return url.to_file_path().ok();
+    }
+    if raw.contains("://") {
+        return None;
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+        return Some(lexical_normalize(&PathBuf::from(home).join(rest)));
+    }
+    let path = std::path::Path::new(raw);
+    if path.is_absolute() {
+        return Some(path.to_path_buf());
+    }
+    let root = LINK_ROOT.with_borrow(|root| root.clone())?;
+    let joined = lexical_normalize(&root.join(path));
+    joined.starts_with(lexical_normalize(&root)).then_some(joined)
+}
+
 fn file_link_url(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty()
@@ -388,28 +537,12 @@ fn file_link_url(raw: &str) -> Option<String> {
     {
         return None;
     }
-    let path = if let Ok(url) = url::Url::parse(raw)
-        && url.scheme() == "file"
-    {
-        url.to_file_path().ok()?
-    } else if raw.contains("://") {
-        return None;
-    } else {
-        let path = std::path::Path::new(raw);
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            let root = LINK_ROOT.with_borrow(|root| root.clone())?;
-            let joined = lexical_normalize(&root.join(path));
-            if !joined.starts_with(lexical_normalize(&root)) {
-                return None;
-            }
-            joined
-        }
-    };
-    path.is_file()
-        .then(|| url::Url::from_file_path(&path).ok())
-        .flatten()
+    let stripped = strip_line_col_suffix(raw);
+    let path = [raw, stripped]
+        .into_iter()
+        .find_map(|candidate| resolve_file_candidate(candidate).filter(|path| path.is_file()))?;
+    url::Url::from_file_path(&path)
+        .ok()
         .map(|url| url.to_string())
 }
 

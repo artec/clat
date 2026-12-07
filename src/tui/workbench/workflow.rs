@@ -9,6 +9,11 @@ pub(super) struct WorkflowEntry {
 
 impl App {
     pub(super) fn open_workbench_workflow(&mut self) {
+        if self.dsh.is_some() {
+            self.workbench.as_mut().expect("open workbench").view = View::Workflow;
+            self.refresh_dsh_workbench_workflow();
+            return;
+        }
         let request = uuid::Uuid::new_v4().to_string();
         let native = self.native_plugin_context();
         let view = self.workbench.as_mut().expect("open workbench");
@@ -49,6 +54,83 @@ impl App {
                 None => view.workflow_failed = true,
             }
         }
+    }
+
+    pub(in crate::tui) fn refresh_dsh_workbench_workflow(&mut self) {
+        if self
+            .workbench
+            .as_ref()
+            .is_none_or(|view| view.view.tab() != 3)
+        {
+            return;
+        }
+        let entries = self.dsh_workflow_entries();
+        let view = self.workbench.as_mut().expect("workflow workbench");
+        view.workflow_entries = entries;
+        view.workflow_loading = false;
+        view.selection = view
+            .selection
+            .min(view.workflow_entries.len().saturating_sub(1));
+        if view.workflow_entries.is_empty() {
+            view.view = View::Workflow;
+        }
+    }
+
+    fn dsh_workflow_entries(&self) -> Vec<WorkflowEntry> {
+        let mut entries = Vec::new();
+        if let Some(plan) = self.dsh_projection("plan")
+            && let Some(active) = plan["active"].as_bool()
+        {
+            let state = self.locale.text(if plan["pending"] == true {
+                "tui.dsh_plan_pending"
+            } else if active {
+                "workflow.planning"
+            } else {
+                "workflow.normal"
+            });
+            entries.push(WorkflowEntry {
+                title: self.locale.text("workflow.work_mode").into(),
+                text: state.into(),
+            });
+        }
+        if let Some(projection) = self.dsh_projection("goal")
+            && let Some(objective) = projection["goal"]["objective"].as_str()
+        {
+            let goal = &projection["goal"];
+            let key = match goal["phase"].as_str() {
+                Some("active") => "tui.dsh_goal_active",
+                Some("paused") => "workflow.paused",
+                Some("blocked") => "workflow.blocked",
+                Some("complete") => "workflow.complete",
+                _ => "tui.workbench_unavailable",
+            };
+            let mut detail = format!("{}\n\n{}", self.locale.text(key), objective);
+            if let Some(reason) = goal["blockedReason"]["message"].as_str() {
+                detail.push_str("\n\n");
+                detail.push_str(reason);
+            }
+            entries.push(WorkflowEntry {
+                title: self.locale.text("workflow.current_goal").into(),
+                text: detail,
+            });
+        }
+        if let Some(todos) = self.dsh_projection("todos").and_then(Value::as_array) {
+            entries.extend(todos.iter().filter_map(|item| {
+                let content = item["content"].as_str()?;
+                let key = match item["status"].as_str()? {
+                    "pending" => "workflow.todo_pending",
+                    "in_progress" => "workflow.todo_in_progress",
+                    "completed" => "workflow.todo_completed",
+                    _ => return None,
+                };
+                let status = self.locale.text(key);
+                Some(WorkflowEntry {
+                    title: format!("{content} · {status}"),
+                    text: format!("{status}\n\n{content}"),
+                })
+            }));
+        }
+        entries
     }
 
     pub(in crate::tui) fn workbench_workflow_reply(

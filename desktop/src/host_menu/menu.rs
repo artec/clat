@@ -155,6 +155,7 @@ fn refresh(
     let tray = app.tray_by_id(ID);
     let Some(view) = view else {
         crate::tray::allowance::clear(app);
+        remember(app, None);
         return tray.map_or(Ok(()), |tray| tray.set_visible(false));
     };
     let live = live.filter(|live| {
@@ -175,6 +176,7 @@ fn refresh(
     if prefetch {
         crate::tray::allowance::refresh(app);
     }
+    remember(app, Some(&menu));
     if let Some(tray) = tray {
         tray.set_menu(Some(menu))?;
         return tray.set_visible(true);
@@ -195,16 +197,76 @@ fn refresh(
     Ok(())
 }
 
+fn remember(app: &tauri::AppHandle, menu: Option<&Menu<tauri::Wry>>) {
+    if let Some(state) = app.try_state::<State>() {
+        *state.menu.lock().expect("host menu") = menu.cloned();
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Presentation {
+    Title,
+    Rebuild,
+}
+
+fn same_except_update(current: &View, next: &View) -> bool {
+    current.runtime == next.runtime
+        && current.locale == next.locale
+        && current.recent == next.recent
+        && current.update != next.update
+}
+
+fn presentation(current: &Option<View>, next: &Option<View>, open: bool) -> Presentation {
+    match (open, current, next) {
+        (true, Some(current), Some(next)) if same_except_update(current, next) => {
+            Presentation::Title
+        }
+        _ => Presentation::Rebuild,
+    }
+}
+
+fn apply_open_version(menu: &Mutex<Option<Menu<tauri::Wry>>>, view: &View) -> bool {
+    let item = {
+        let guard = menu.lock().expect("host menu");
+        let Some(menu) = guard.as_ref() else {
+            return false;
+        };
+        let Some(kind) = menu.get(tray::OPEN_UPDATE) else {
+            return false;
+        };
+        kind.as_menuitem().cloned()
+    };
+    let Some(item) = item else {
+        return false;
+    };
+    let Some(title) = view.version(&LocaleContext::new(view.locale)) else {
+        return false;
+    };
+    item.set_text(title).is_ok() && item.set_enabled(view.update.is_some()).is_ok()
+}
+
 #[derive(Default)]
 pub(super) struct State {
     host: Mutex<Option<View>>,
     live: Mutex<Option<Live>>,
+    menu: Mutex<Option<Menu<tauri::Wry>>>,
 }
 
 pub(super) fn host_changed(app: &tauri::AppHandle, config: &Settings, view: Option<View>) {
     let state = app.state::<State>();
     let mut current = state.host.lock().expect("host tray");
     if *current == view {
+        return;
+    }
+    // Replacing the menu while it is open dismisses the popup.
+    let open = app
+        .try_state::<super::Recheck>()
+        .is_some_and(|recheck| recheck.is_open());
+    if presentation(&current, &view, open) == Presentation::Title
+        && let Some(next) = view.as_ref()
+        && apply_open_version(&state.menu, next)
+    {
+        *current = view;
         return;
     }
     let live = state.live.lock().expect("computer use tray");
@@ -308,5 +370,73 @@ mod tests {
         assert!(available_update(Some(&valid), "2.3.0", target).is_none());
         assert!(available_update(Some(&valid), "2.2.0", "darwin-x86_64").is_none());
         assert!(available_update(None, "2.2.0", target).is_none());
+    }
+
+    fn view(update: Option<&str>, locale: Locale) -> View {
+        View {
+            runtime: Some(Runtime {
+                instance: "live".into(),
+                version: "2.4.4".into(),
+                busy: false,
+            }),
+            update: update.map(str::to_owned),
+            locale,
+            recent: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn host_menu_updates_only_the_version_row_while_open() {
+        let current = view(None, Locale::English);
+        let newer = view(Some("2.5.0"), Locale::English);
+        assert_eq!(
+            presentation(&Some(current.clone()), &Some(newer.clone()), true),
+            Presentation::Title
+        );
+        assert_eq!(
+            presentation(&Some(current.clone()), &Some(newer.clone()), false),
+            Presentation::Rebuild
+        );
+        let mut translated = newer.clone();
+        translated.locale = Locale::Simplified;
+        assert_eq!(
+            presentation(&Some(current.clone()), &Some(translated), true),
+            Presentation::Rebuild
+        );
+        assert_eq!(
+            presentation(&Some(current), &None, true),
+            Presentation::Rebuild
+        );
+    }
+
+    #[test]
+    fn host_menu_shows_a_release_recorded_by_tui_or_desktop() {
+        let root = std::env::temp_dir().join(format!(
+            "clat-observed-release-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let preferences = root.join("preferences.json");
+        let target = "darwin-aarch64";
+        let release = json!({
+            "version": "2.3.0",
+            "platforms": {
+                target: {
+                    "url": "https://github.com/artec/clat/releases/download/v2.3.0/clat-desktop-v2.3.0-macos-arm64.app.tar.gz"
+                }
+            }
+        });
+        discovery::notify_observed_release(Some(&preferences), &release, "2.2.0");
+        let recorded = discovery::load_observed_release(&preferences).unwrap();
+        assert_eq!(
+            available_update(Some(&recorded), "2.2.0", target).as_deref(),
+            Some("2.3.0")
+        );
+        assert!(available_update(Some(&recorded), "2.3.0", target).is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -68,6 +68,11 @@ async fn checked_update(app: &tauri::AppHandle) -> Result<Option<Update>, UiMess
     let metadata = tauri::async_runtime::spawn_blocking(discovery::fetch_release_metadata)
         .await
         .map_err(|_| "index verification worker failed")??;
+    discovery::notify_observed_release(
+        discovery::desktop_preferences_path().as_deref(),
+        &metadata,
+        env!("CARGO_PKG_VERSION"),
+    );
     let mut pending = updater
         .restore_update(metadata)
         .map_err(|e| UiMessage::new("update.check_failed").arg("detail", e.to_string()))?;

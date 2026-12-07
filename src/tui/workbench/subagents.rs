@@ -55,6 +55,10 @@ impl App {
     pub(super) fn open_workbench_subagents(&mut self) {
         let view = self.workbench.as_mut().expect("workbench");
         view.view = View::Subagents;
+        if self.dsh.is_some() {
+            self.refresh_dsh_subagent_catalog();
+            return;
+        }
         self.request_subagents(None);
     }
 

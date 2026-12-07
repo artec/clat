@@ -16,6 +16,12 @@ pub(super) const INSPECTOR_TABS: [(&str, usize); 4] = [
     ("tui.inspector_tab_git", 4),   // 变更
     ("tui.inspector_tab_quota", 2), // 额度
 ];
+const DSH_INSPECTOR_TABS: [(&str, usize); 4] = [
+    ("tui.inspector_tab_turns", 0),
+    ("tui.inspector_tab_plan", 3),
+    ("tui.inspector_tab_git", 4),
+    ("tui.dsh_usage_tab", 2),
+];
 
 impl View {
     pub(super) fn tab(self) -> usize {
@@ -38,11 +44,6 @@ impl View {
             Self::Rounds | Self::Workflow | Self::WorkflowDetail | Self::Git | Self::Allowance
         )
     }
-
-    pub(super) fn inspector_slot(self) -> Option<usize> {
-        let tab = self.tab();
-        INSPECTOR_TABS.iter().position(|(_, idx)| *idx == tab)
-    }
 }
 impl Workbench {
     pub(in crate::tui) fn is_inspector_tab(&self) -> bool {
@@ -59,6 +60,31 @@ impl Workbench {
     }
 }
 impl App {
+    pub(in crate::tui) fn workbench_tab_available(&self, index: usize) -> bool {
+        if self.dsh.is_none() {
+            return index < TABS.len();
+        }
+        match index {
+            0 => true,
+            1 => self.dsh_queue_available(),
+            2 => self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()),
+            3 => self.dsh_workflow_available(),
+            4 => self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()),
+            7 => self.dsh_projection("subagentCatalog").is_some(),
+            _ => false,
+        }
+    }
+
+    fn inspector_tabs(&self) -> Vec<(&'static str, usize)> {
+        let tabs = if self.dsh.is_none() {
+            INSPECTOR_TABS
+        } else {
+            DSH_INSPECTOR_TABS
+        };
+        tabs.into_iter()
+            .filter(|(_, index)| self.workbench_tab_available(*index))
+            .collect()
+    }
     pub(in crate::tui) fn workbench_rounds_pending(&self) -> bool {
         (self.workbench_docked() || self.workbench_is_modal())
             && self
@@ -73,6 +99,40 @@ impl App {
         {
             view.rounds = self.conversation.round_summaries();
             view.rounds_pending = false;
+        } else {
+            return;
+        }
+        self.sync_workbench_active_round(self.conversation_start);
+    }
+
+    /// 将右侧“轮次”选中项与主区当前贴顶提问（活跃轮次）同步。
+    /// 仅当主区滚动跨越到新轮次或首次同步时更新，不干扰用户在右侧用 ↑/↓ 手动浏览。
+    pub(in crate::tui) fn sync_workbench_active_round(&mut self, start: usize) {
+        let Some(view) = self
+            .workbench
+            .as_mut()
+            .filter(|view| matches!(view.view, View::Rounds) && !view.rounds_pending)
+        else {
+            return;
+        };
+        let anchors = self.conversation.turn_anchors(self.card_visibility);
+        if anchors.is_empty() {
+            return;
+        }
+        let active = anchors
+            .partition_point(|anchor| anchor.row <= start)
+            .saturating_sub(1);
+        let active_id = anchors[active].identity;
+        if view.synced_round_identity == Some(active_id) {
+            return;
+        }
+        view.synced_round_identity = Some(active_id);
+        if let Some(index) = view
+            .rounds
+            .iter()
+            .position(|round| round.identity == active_id)
+        {
+            view.selection = index;
         }
     }
 
@@ -103,7 +163,7 @@ impl App {
         {
             return;
         }
-        if index >= TABS.len() || (index > 0 && self.dsh.is_some()) {
+        if !self.workbench_tab_available(index) {
             return;
         }
         if self
@@ -123,11 +183,18 @@ impl App {
         self.focus_workbench();
         match index {
             0 => {
-                let view = self.workbench.as_mut().unwrap();
-                if let Some(rounds) = self.conversation.ready_round_summaries() {
-                    view.rounds = rounds;
-                } else {
-                    view.rounds_pending = true;
+                let ready = self.conversation.ready_round_summaries();
+                let mut synced = false;
+                if let Some(view) = self.workbench.as_mut() {
+                    if let Some(rounds) = ready {
+                        view.rounds = rounds;
+                        synced = true;
+                    } else {
+                        view.rounds_pending = true;
+                    }
+                }
+                if synced {
+                    self.sync_workbench_active_round(self.conversation_start);
                 }
             }
             1 => {
@@ -135,6 +202,9 @@ impl App {
                 let w = self.workbench.as_mut().unwrap();
                 w.queue = queue;
                 w.view = View::Queue;
+            }
+            2 if self.dsh.is_some() => {
+                self.workbench.as_mut().expect("workbench").view = View::Allowance
             }
             2 => self.open_workbench_allowance(),
             3 => self.open_workbench_workflow(),
@@ -148,15 +218,15 @@ impl App {
         let Some(view) = self.workbench.as_ref() else {
             return false;
         };
-        let Some(slot) = view.view.inspector_slot() else {
+        let items = self.inspector_tabs();
+        let Some(slot) = items
+            .iter()
+            .position(|(_, index)| *index == view.view.tab())
+        else {
             return false;
         };
-        let count = if self.dsh.is_some() {
-            1
-        } else {
-            INSPECTOR_TABS.len()
-        };
-        if count < 2 || !view.tab_switching_allowed() {
+        let count = items.len();
+        if count < 2 || slot >= count || !view.tab_switching_allowed() {
             return false;
         }
         let list = match view.view {
@@ -177,8 +247,10 @@ impl App {
             }
             _ => return false,
         };
-        if next_slot != slot {
-            self.select_workbench_tab(INSPECTOR_TABS[next_slot].1);
+        if next_slot != slot
+            && let Some((_, tab)) = items.get(next_slot)
+        {
+            self.select_workbench_tab(*tab);
         }
         true
     }
@@ -197,13 +269,8 @@ impl App {
         let Some(current) = self.workbench.as_ref().map(|w| w.view.tab()) else {
             return;
         };
-        let count = if self.dsh.is_some() {
-            1
-        } else {
-            INSPECTOR_TABS.len()
-        };
-        let items = &INSPECTOR_TABS[..count];
-        let gap = inspector_tab_gap(items, self.locale, usize::from(tabs_area.width));
+        let items = self.inspector_tabs();
+        let gap = inspector_tab_gap(&items, self.locale, usize::from(tabs_area.width));
         let p = theme::current();
         let mut spans = Vec::new();
         let mut x = tabs_area.x;

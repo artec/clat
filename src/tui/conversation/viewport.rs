@@ -200,6 +200,7 @@ impl ConversationModel {
             self.rendered_for = Some((width, now.date()));
         }
         self.refresh_pending_lines(width);
+        self.refresh_reflow_tail(width, &now);
         // Refine the slider a bounded amount each frame. The viewport below
         // always gets exact rows, even if no background rows have been measured.
         self.reflow_background(width, &now);
@@ -212,6 +213,28 @@ impl ConversationModel {
             &now,
         );
         self.total_lines(visibility)
+    }
+
+    fn refresh_reflow_tail(&mut self, width: usize, now: &jiff::Zoned) {
+        let Some(first) = self.reflow_tail_from.take() else {
+            return;
+        };
+        self.refresh_replay_rounds();
+        if let Some(cursor) = &mut self.reflow_cursor
+            && let Some(index) = self
+                .items
+                .iter()
+                .take((*cursor).min(first))
+                .position(|(_, cache)| cache.dirty)
+        {
+            *cursor = index;
+        }
+        // Newly added items have no estimated height yet. Give the tail
+        // actual rows so following the live output still lands at the end.
+        for index in first..self.items.len() {
+            self.measure_reflow_item(index, width, now);
+        }
+        self.transcript_layout.get_mut().take();
     }
 
     fn reflow_background(&mut self, width: usize, now: &jiff::Zoned) {
@@ -555,6 +578,46 @@ mod tests {
                 .contains(witness)
         );
         assert_ne!(row, start);
+    }
+
+    #[test]
+    fn new_stream_keeps_an_in_progress_width_reflow() {
+        let mut model = ConversationModel::new();
+        let visibility = ToolCardVisibility::Collapsed;
+        model.set_rounds_context(false);
+        for index in 0..512 {
+            model.push_user(format!("historical prompt {index}"));
+            model.push_assistant_for_test("A previous answer.");
+        }
+        model.ensure_rendered(80);
+        let anchor = model.reading_anchor(0, visibility, true).unwrap();
+        let reading = Some(ViewportReading {
+            start: 0,
+            anchor: Some(anchor),
+        });
+        model.render_viewport(48, 10, reading, None, visibility);
+        assert!(model.reflow_pending());
+
+        model.push_user("new prompt".into());
+        model.begin_live_round();
+        model.set_live_host_started(jiff::Timestamp::now().as_millisecond() as u64);
+        model.open_stream_assistant("provider", "model");
+        model.append_stream_text("The new answer is still streaming.");
+        model.render_viewport(48, 10, reading, None, visibility);
+
+        assert!(
+            model.reflow_pending(),
+            "one appended turn must not rewrap the full history"
+        );
+        assert_eq!(model.items[800].1.rendered.width, Some(80));
+        assert_eq!(model.row_for_reading_anchor(anchor, visibility), Some(0));
+        let end = model.render_viewport(48, 10, None, None, visibility);
+        assert!(
+            model
+                .rendered_visible_lines(end - 6, 6, visibility)
+                .iter()
+                .any(|line| line.to_string().contains("still streaming"))
+        );
     }
 
     #[test]

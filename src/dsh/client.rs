@@ -46,26 +46,72 @@ pub(crate) struct DshClient {
 }
 
 impl DshClient {
-    pub(crate) fn new(port: u16) -> Self {
+    pub(super) fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, DshApiError> {
+        let url = format!("{}/api/{endpoint}", self.base);
+        let mut request = self.agent.get(url).query_pairs(query.iter().copied());
+        if let Some(cookie) = &self.cookie {
+            request = request.header("Cookie", cookie);
+        }
+        let response = request.call().map_err(|error| DshApiError {
+            code: "transport".into(),
+            message: error.to_string(),
+        })?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(DshApiError {
+                code: format!("http-{status}"),
+                message: format!("{endpoint} returned HTTP {status}"),
+            });
+        }
+        let text = super::budget::read_string_capped(
+            response.into_body().into_reader(),
+            super::budget::HTTP_BODY_CAP,
+            endpoint,
+        )
+        .map_err(|message| DshApiError {
+            code: "transport".into(),
+            message,
+        })?;
+        serde_json::from_str(&text).map_err(|error| DshApiError {
+            code: "protocol".into(),
+            message: error.to_string(),
+        })
+    }
+    fn agent(timeout: Duration, connect: Duration) -> ureq::Agent {
         // 连接池禁用（CI 2026-09-10 病历）：ureq 默认池化 keep-alive
         // 连接，而宿主随时可能关掉空闲连接（测试假宿主一回包即关；
         // 真实网关也有空闲超时）——复用一条已被对端关闭的连接时
         // POST 直接传输失败，且本客户端无重试层兜底（那次 CI 红就是
         // rename 静默丢失）。DSH 调用是任务粒度、走 loopback，每次
         // 调用新建连接的成本可忽略；不复用 = 该竞态结构性不存在。
-        let agent = ureq::Agent::config_builder()
+        ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .max_redirects(0)
             .max_idle_connections(0)
             .max_idle_connections_per_host(0)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .timeout_connect(Some(Duration::from_secs(3)))
+            .timeout_global(Some(timeout))
+            .timeout_connect(Some(connect))
             .build()
-            .new_agent();
+            .new_agent()
+    }
+
+    pub(crate) fn new(port: u16) -> Self {
         Self {
-            agent,
+            agent: Self::agent(Duration::from_secs(30), Duration::from_secs(3)),
             base: format!("http://127.0.0.1:{port}"),
             cookie: None,
             era: DshEra::Legacy,
+        }
+    }
+
+    pub(super) fn with_timeout(&self, timeout: Duration) -> Self {
+        Self {
+            agent: Self::agent(timeout, Duration::from_secs(3)),
+            ..self.clone()
         }
     }
 
@@ -89,16 +135,18 @@ impl DshClient {
 
     /// 探测变体：连接/全局超时压到 1s——指纹探测高频重试的形态。
     pub(crate) fn probe_describe(&self, port: u16) -> Result<Value, DshApiError> {
-        let mut probe = Self::new(port);
-        probe.agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_idle_connections(0)
-            .max_idle_connections_per_host(0)
-            .timeout_global(Some(Duration::from_secs(1)))
-            .timeout_connect(Some(Duration::from_secs(1)))
-            .build()
-            .new_agent();
-        probe.call("host.describe", json!({}))
+        Self::new(port).short_probe("host.describe")
+    }
+
+    pub(crate) fn probe_gateway(&self) -> Result<Value, DshApiError> {
+        self.clone()
+            .with_typert_era()
+            .short_probe("session/canOpenWorkspacePath")
+    }
+
+    fn short_probe(mut self, endpoint: &str) -> Result<Value, DshApiError> {
+        self.agent = Self::agent(Duration::from_secs(1), Duration::from_secs(1));
+        self.call(endpoint, json!({}))
     }
 
     /// 一次一元调用：信封包装 → POST → 信封解包。

@@ -285,17 +285,16 @@ fn shows_round_fold(items: &[(ConversationItem, ItemCache)], index: usize) -> bo
     let Some((ConversationItem::User { .. }, cache)) = items.get(index) else {
         return false;
     };
-    let Some((_, end)) = cache
-        .round_header
-        .as_ref()
-        .and_then(|header| header.settled_fold())
-    else {
+    let Some(header) = cache.round_header.as_ref() else {
         return false;
     };
-    !fold_counts(items, index, end).is_empty()
+    let Some((_, end)) = header.settled_fold() else {
+        return false;
+    };
+    !fold_counts(items, index, end, header.folds_failed_tools()).is_empty()
 }
 
-const FOLD_KEYS: [&str; 9] = [
+const FOLD_KEYS: [&str; 10] = [
     "round.fold_thought",
     "round.fold_command",
     "round.fold_shell",
@@ -305,9 +304,10 @@ const FOLD_KEYS: [&str; 9] = [
     "round.fold_edit",
     "round.fold_web",
     "round.fold_tool",
+    "round.fold_failed",
 ];
 
-struct FoldCounts([usize; 9]);
+struct FoldCounts([usize; 10]);
 
 impl FoldCounts {
     fn is_empty(&self) -> bool {
@@ -333,9 +333,14 @@ impl FoldCounts {
 
 /// Counts exactly the members the round hide pass conceals. Thoughts are
 /// hidden assistant turns, plus reasoning kept off a still-visible final reply.
-fn fold_counts(items: &[(ConversationItem, ItemCache)], start: usize, end: usize) -> FoldCounts {
+fn fold_counts(
+    items: &[(ConversationItem, ItemCache)],
+    start: usize,
+    end: usize,
+    fold_failed_tools: bool,
+) -> FoldCounts {
     let end = end.min(items.len());
-    let mut counts = [0usize; 9];
+    let mut counts = [0usize; 10];
     if start >= end {
         return FoldCounts(counts);
     }
@@ -355,14 +360,15 @@ fn fold_counts(items: &[(ConversationItem, ItemCache)], start: usize, end: usize
             ConversationItem::Assistant { .. } => counts[0] += 1,
             ConversationItem::ToolCard {
                 tool,
-                state:
-                    CardState::Settled {
-                        is_error: false, ..
-                    },
+                state: CardState::Settled { is_error, .. },
                 ..
-            } => {
+            } if !is_error || fold_failed_tools => {
                 if let Some(bucket) = fold_bucket(tool) {
-                    counts[bucket] += 1;
+                    if *is_error {
+                        counts[9] += 1;
+                    } else {
+                        counts[bucket] += 1;
+                    }
                 }
             }
             _ => {}
@@ -392,15 +398,17 @@ fn render_round_fold(
     start: usize,
     locale: LocaleContext,
 ) -> Line<'static> {
-    let (expanded, end) = items[start]
-        .1
-        .round_header
-        .as_ref()
+    let header = items[start].1.round_header.as_ref();
+    let (expanded, end) = header
         .and_then(|header| header.settled_fold())
         .unwrap_or((false, start));
+    let fold_failed = header.is_some_and(|header| header.folds_failed_tools());
     let mark = if expanded { "- " } else { "+ " };
     Line::from(Span::styled(
-        format!("{mark}{}", fold_counts(items, start, end).label(locale)),
+        format!(
+            "{mark}{}",
+            fold_counts(items, start, end, fold_failed).label(locale)
+        ),
         theme::style(theme::Role::Dim),
     ))
 }

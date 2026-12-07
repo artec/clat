@@ -81,11 +81,38 @@ pub mod interaction {
 }
 pub mod draft {
     pub use crate::draft::DraftImageStore;
+
+    pub fn image_snapshot(path: &std::path::Path) -> Result<(&'static str, Vec<u8>), String> {
+        let bytes = file_snapshot(path, crate::media::MAX_ATTACHMENT_BYTES)?;
+        crate::media::validate_source_header(path, &bytes)?;
+        let mime = crate::media::media_type_for_path(path).ok_or("unknown image type")?;
+        Ok((mime, bytes))
+    }
+
+    pub fn file_snapshot(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
+        use crate::session::attachments::{
+            open_private_regular_file_no_follow, read_open_file_verified_snapshot,
+        };
+
+        let (mut file, metadata) =
+            open_private_regular_file_no_follow(path).map_err(|error| error.to_string())?;
+        if metadata.len() > limit {
+            return Err("attachment exceeds the configured byte limit".into());
+        }
+        read_open_file_verified_snapshot(&mut file, path, metadata.len())
+            .map_err(|error| error.to_string())
+    }
 }
 pub mod private_fs {
     pub use crate::private_fs::write_text_atomic;
 }
 pub mod session {
+    pub fn decode_assistant_stream(
+        value: &serde_json::Value,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        crate::session::assistant_stream::expand_assistant_stream(value)
+            .map(|chunks| chunks.into_iter().map(|chunk| chunk.chunk).collect())
+    }
     pub mod catalog {
         pub use crate::session::catalog::is_known_type;
     }

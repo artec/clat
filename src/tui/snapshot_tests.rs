@@ -5595,6 +5595,7 @@ fn dsh_resume_rows_fixture() -> Vec<crate::dsh::files::DshSessionRow> {
             title: Some("Fix the flaky test".into()),
             created_at_ms: 1_787_400_000_000,
             activity_ms: 1_787_493_900_000,
+            migration_required: false,
         },
         crate::dsh::files::DshSessionRow {
             session_id: "session-dsh-snap-0002".into(),
@@ -5603,6 +5604,7 @@ fn dsh_resume_rows_fixture() -> Vec<crate::dsh::files::DshSessionRow> {
             title: None,
             created_at_ms: 1_787_400_000_000,
             activity_ms: 1_787_400_000_000,
+            migration_required: false,
         },
         crate::dsh::files::DshSessionRow {
             session_id: "session-dsh-snap-0003".into(),
@@ -5611,6 +5613,7 @@ fn dsh_resume_rows_fixture() -> Vec<crate::dsh::files::DshSessionRow> {
             title: Some("Older alpha work".into()),
             created_at_ms: 1_787_300_000_000,
             activity_ms: 1_787_300_000_000,
+            migration_required: false,
         },
     ]
 }
@@ -5620,7 +5623,13 @@ fn dsh_resume_rows_fixture() -> Vec<crate::dsh::files::DshSessionRow> {
 #[test]
 fn dsh_model_picker_snapshot() {
     let mut harness = harness_dsh("snap-dsh-model", 80, 24);
-    harness.event(UiEvent::Dsh(DshEvent::Reply(TaskReply::Models(json!({
+    let scope = crate::dsh::backend::ModelScope {
+        session: DSH_SNAP_SESSION.into(),
+        generation: harness.app.dsh.as_ref().unwrap().generation,
+    };
+    harness.event(UiEvent::Dsh(DshEvent::Reply(TaskReply::Models {
+        scope,
+        result: Ok(json!({
         "groups": [
             {"id": "deepseek", "name": "DeepSeek", "models": [
                 {"id": "deepseek-chat", "name": "DeepSeek Chat",
@@ -5641,7 +5650,8 @@ fn dsh_model_picker_snapshot() {
         ],
         "current": {"provider": "deepseek", "model": "deepseek-chat",
                     "reasoningEffort": "high"}
-    })))));
+        })),
+    })));
     assert!(
         harness.app.picker.is_some(),
         "models reply opens the picker"
@@ -5656,7 +5666,13 @@ fn dsh_model_picker_snapshot() {
 #[ignore = "Manual visual acceptance; excluded from CI"]
 fn visual_snapshot_dsh_model_effort_snapshot() {
     let mut harness = harness_dsh("snap-dsh-effort", 80, 24);
-    harness.event(UiEvent::Dsh(DshEvent::Reply(TaskReply::Models(json!({
+    let scope = crate::dsh::backend::ModelScope {
+        session: DSH_SNAP_SESSION.into(),
+        generation: harness.app.dsh.as_ref().unwrap().generation,
+    };
+    harness.event(UiEvent::Dsh(DshEvent::Reply(TaskReply::Models {
+        scope,
+        result: Ok(json!({
         "groups": [
             {"id": "deepseek", "name": "DeepSeek", "models": [
                 {"id": "deepseek-chat", "name": "DeepSeek Chat",
@@ -5671,7 +5687,8 @@ fn visual_snapshot_dsh_model_effort_snapshot() {
         ],
         "current": {"provider": "deepseek", "model": "deepseek-chat",
                     "reasoningEffort": "high"}
-    })))));
+        })),
+    })));
     // 进二级（Enter）→ Shift+Tab：当前 high → pending max。
     harness.key(KeyCode::Enter);
     harness.key(KeyCode::BackTab);

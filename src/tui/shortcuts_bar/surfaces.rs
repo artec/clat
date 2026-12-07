@@ -35,6 +35,11 @@ pub(in crate::tui) enum Surface {
     Workbench,
     Worktree,
     Settings,
+    DshSettings,
+    DshMcp,
+    DshJobs,
+    DshSchedule,
+    DshPluginManager,
     Followups,
     Conversation(ShortcutContext),
 }
@@ -220,6 +225,11 @@ impl App {
             (self.pending_ask_user.is_some(), Surface::Question),
             (self.worktree_panel.is_some(), Surface::Worktree),
             (self.settings.is_some(), Surface::Settings),
+            (self.dsh_settings_open(), Surface::DshSettings),
+            (self.dsh_mcp_open(), Surface::DshMcp),
+            (self.dsh_jobs_open(), Surface::DshJobs),
+            (self.dsh_schedule_open(), Surface::DshSchedule),
+            (self.dsh_plugin_manager_open(), Surface::DshPluginManager),
             (self.theme_picker.is_some(), Surface::Theme),
             (self.plugins.dialog.is_some(), Surface::Plugin),
             (self.command_palette_active(), Surface::Palette),
@@ -457,9 +467,10 @@ impl App {
     fn running_shortcut_hints(&self) -> Vec<Hint> {
         use crate::tui::next_turn::RunningEnter;
         let mut items = Vec::new();
-        let recall = self.native.is_none()
+        let recall = (self.native.is_none()
             && self.dsh.is_none()
-            && self.conversation.pending_steering_count() > 0;
+            && self.conversation.pending_steering_count() > 0)
+            || self.dsh_has_pending_steering();
         if !self.cancel_requested
             && self
                 .native
@@ -546,6 +557,11 @@ impl Surface {
                 ("Enter", "tui.shortcuts_open"),
                 ("r", "tui.shortcuts_refresh"),
             ],
+            Self::DshSettings => &[
+                ("↑/↓", "tui.shortcuts_select"),
+                ("Enter", "common.confirm"),
+                ("Ctrl+R", "tui.shortcuts_refresh"),
+            ],
             _ => &[],
         }));
         items
@@ -573,6 +589,11 @@ impl Surface {
             Self::Workbench => "tui.workbench",
             Self::Worktree => "worktree.title",
             Self::Settings => "tui.settings_title",
+            Self::DshSettings => "tui.dsh_host_settings_title",
+            Self::DshMcp => "tui.dsh_mcp_title",
+            Self::DshJobs => "tui.dsh_jobs_title",
+            Self::DshSchedule => "tui.dsh_schedule_title",
+            Self::DshPluginManager => "tui.dsh_plugin_title",
             Self::Followups => "tui.shortcuts_followups",
             Self::Conversation(ShortcutContext::Composer) => "tui.shortcut_focus_input",
             Self::Conversation(ShortcutContext::Running) => "tui.header_running",

@@ -1419,7 +1419,7 @@ function finishRun(event) {
   state.turnTarget = null;
   state.turnRevision++;
   state.run = null;
-  conversationRounds.finish();
+  conversationRounds.finish(event.type === 'run_completed');
   const restoredText = finishTextSteering();
   // INV-OE3：未 claim 的乐观回显在终态一并移除（现代 input.submit 路径
   // 的条目仍留在 Host 队列，由队列 UI 继续展示，下一 run 重新入转录）。
@@ -2688,7 +2688,20 @@ function openToolCard(name, argsText, rawId, key) {
 }
 
 function uiToolError(toolName, output, isError) {
-  return isError && /^ui_(apps|tree|wait|act)$/.test(toolName) ? output?.presentation : undefined;
+  if (!isError || !output || typeof output !== 'object') return undefined;
+  if (/^ui_(apps|tree|wait|act)$/.test(toolName) && output.presentation) return output.presentation;
+  // 结构化错误含额外机器恢复字段（如 argument_recovery / edit_recovery）时，
+  // 顶部呈现人类可读的 error/message 摘要，原始 JSON 保留在下方技术详情中。
+  const keys = Object.keys(output);
+  const summary = typeof output.error === 'string'
+    ? output.error
+    : typeof output.message === 'string'
+      ? output.message
+      : '';
+  if (summary.trim() && keys.length > 1) {
+    return summary.trim();
+  }
+  return undefined;
 }
 
 function settleToolCard(rawId, explicitKey, outputText, isError, toolName, stateText, presentation) {
@@ -2724,7 +2737,7 @@ function settleToolCard(rawId, explicitKey, outputText, isError, toolName, state
     }
     body.querySelector('.tool-output-presentation')?.remove();
     if (presentation) {
-      output.before(el('div', 'tool-output-presentation', () => CLATI18n.present(presentation)));
+      output.before(el('div', 'tool-output-presentation', () => typeof presentation === 'string' ? presentation : CLATI18n.present(presentation)));
     }
     // 幂等：重复/迟到落定替换同一输出行，不追加第二份结果。
     output.replaceChildren(document.createTextNode(outputText || ''));

@@ -63,7 +63,7 @@ function createConversationRounds(){
   function stop(){clearInterval(timer);timer=null;}
   function reset(){modelRequestPresentation.begin();stop();seats.clear();owners=new WeakMap();live=null;scopeId=null;}
   function seat(id){
-    if(!seats.has(id))seats.set(id,{id,nodes:[],start:null,end:null,ended:false,manual:null,header:null});
+    if(!seats.has(id))seats.set(id,{id,nodes:[],start:null,end:null,ended:false,completed:false,manual:null,header:null});
     return seats.get(id);
   }
   function header(value){
@@ -90,7 +90,10 @@ function createConversationRounds(){
     if(first.dataset.turn)value.header.dataset.turn=first.dataset.turn;
     const final=value.ended?nodes.findLast(n=>n.matches('.msg.assistant')&&n.querySelector('.body')?.textContent.trim()):null;
     for(const node of nodes){
-      const pinned=node.matches('.msg.user,.is-error,.verdict,.approval-card,.question-card,.interaction-anchor,.compaction-disclosure')||node.matches('.is-warning:not([data-event=retry_scheduled])')||node.querySelector('.is-error,.is-warning');
+      // 已正常完成（completed）的轮次将自愈失败的工具卡一并收进折叠过程；
+      // 权限拒绝（.is-warning）、异常中断/失败轮次与整轮终态告警继续外露。
+      const recoveredToolError=value.completed&&node.matches('.tool-card.is-error:not(.is-warning)');
+      const pinned=!recoveredToolError&&(node.matches('.msg.user,.is-error,.verdict,.approval-card,.question-card,.interaction-anchor,.compaction-disclosure')||node.matches('.is-warning:not([data-event=retry_scheduled])')||node.querySelector('.is-error,.is-warning'));
       const hiding=!expanded&&!pinned&&node!==final;
       if(hiding&&node.contains(document.activeElement))value.header.focus({preventScroll:true});
       node.classList.toggle('round-process-hidden',hiding);
@@ -117,15 +120,15 @@ function createConversationRounds(){
   }
   function begin(){modelRequestPresentation.begin();scopeId=state.sessionId;live=seat('live:'+ ++serial);live.start=Date.now();live.approximate=true;tick();}
   function capture(node){if(live&&!live.ended&&!state.history.replaying&&!state.history.replayTarget){add(live,node);if(!live.header)paint(live);}}
-  function finish(){
+  function finish(completed=false){
     if(!live||live.ended)return;
-    live.ended=true;live.end=Date.now();paint(live);stop();
+    live.ended=true;live.completed=Boolean(completed);live.end=Date.now();paint(live);stop();
   }
   function replay(event,node){
     if(event.type==='compaction')return;
     const value=seat('turn:'+event.turn);add(value,node);
     if(event.type==='user_message'&&value.start===null&&event.time_ms>0){value.start=event.time_ms;value.approximate=true;}
-    if(event.type==='turn_ended'){value.ended=true;value.end=event.time_ms>0?event.time_ms:null;}
+    if(event.type==='turn_ended'){value.ended=true;value.completed=event.reason==='completed';value.end=event.time_ms>0?event.time_ms:null;}
   }
   function refresh(){for(const value of seats.values())paint(value);if(!live)live=[...seats.values()].findLast(value=>!value.ended);}
   function tick(){

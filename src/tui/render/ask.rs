@@ -8,6 +8,7 @@ pub(super) fn option_lines_with_selection_range(
     selection: usize,
     width: usize,
     locale: LocaleContext,
+    checked: Option<&std::collections::BTreeSet<usize>>,
 ) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
     let mut lines = Vec::new();
     let mut selected_range = None;
@@ -27,6 +28,13 @@ pub(super) fn option_lines_with_selection_range(
                 theme::Role::Faint
             }),
         )];
+        if let Some(checked) = checked {
+            spans.push(Span::raw(if checked.contains(&index) {
+                "[x] "
+            } else {
+                "[ ] "
+            }));
+        }
         spans.push(if selected {
             Span::styled(
                 question.option_text(index, locale),
@@ -42,9 +50,10 @@ pub(super) fn option_lines_with_selection_range(
             row
         });
         if let Some(description) = &option.description {
-            for wrapped in wrap_text(description, width.saturating_sub(2)) {
+            let indent = if checked.is_some() { "       " } else { "   " };
+            for wrapped in wrap_text(description, width.saturating_sub(indent.len())) {
                 lines.push(Line::from(Span::styled(
-                    format!("   {wrapped}"),
+                    format!("{indent}{wrapped}"),
                     theme::style(theme::Role::Faint),
                 )));
             }

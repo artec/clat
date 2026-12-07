@@ -74,10 +74,109 @@ pub(crate) enum DshEvent {
     },
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum SessionListTarget {
+    Resume {
+        current: Option<String>,
+        request: uuid::Uuid,
+    },
+    Palette {
+        request: uuid::Uuid,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CommandCatalogTarget {
+    Help,
+    Picker(u64),
+    Palette(uuid::Uuid),
+}
+
+/// The older page belongs to one view and one in-flight read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct OlderHistoryRequest {
+    pub(crate) id: uuid::Uuid,
+    pub(crate) session: String,
+    pub(crate) generation: u64,
+    pub(crate) before_seq: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenameRequest {
+    pub(crate) id: uuid::Uuid,
+    pub(crate) session: String,
+    pub(crate) generation: u64,
+    pub(crate) dialog_generation: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ModelScope {
+    pub(crate) session: String,
+    pub(crate) generation: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct SelectedModel {
+    pub(crate) provider: String,
+    pub(crate) model: String,
+    pub(crate) effort: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct HistoryPage {
+    pub(crate) events: Vec<SessionEvent>,
+    pub(crate) first_seq: Option<u64>,
+    pub(crate) has_more: bool,
+}
+
 /// HTTP 任务（D-1 WorkerTask 十变体原样；`Create` 扩展收养参数；
 /// DV-9/S3 增 `AdoptMux`）。
 #[derive(Debug)]
 pub(crate) enum DshTask {
+    Presets {
+        generation: u64,
+    },
+    CreatePreset {
+        generation: u64,
+        source: Option<String>,
+        cwd: String,
+        preset: String,
+    },
+    Organize {
+        session: String,
+        generation: u64,
+        operation: super::workspace::Operation,
+    },
+    Fork {
+        session: String,
+        generation: u64,
+    },
+    ListSessions {
+        generation: u64,
+        target: SessionListTarget,
+    },
+    Queue {
+        session: String,
+        generation: u64,
+        request: uuid::Uuid,
+        operation: super::queue::Operation,
+    },
+    PermissionCatalog {
+        session: String,
+        generation: u64,
+        request: u64,
+    },
+    Commands {
+        session: String,
+        generation: u64,
+        target: CommandCatalogTarget,
+    },
+    Command {
+        session: String,
+        generation: u64,
+        line: String,
+        draft: Option<u64>,
+    },
     /// `prefer` = 客户端自记的最后打开会话（拍板 A，2026-08-24）：仍在
     /// 宿主列表（仍存在）则优先恢复它；缺席/已删 → 列表头。
     Restore {
@@ -88,9 +187,6 @@ pub(crate) enum DshTask {
         steer: bool,
         text: String,
     },
-    Cancel {
-        session: String,
-    },
     /// `session_id = Some` 只表示新铸或复用一个仍空白的会话。
     /// 0.2.2-rc.5 对已有 `turn/start` 的 id 会另铸空白会话。
     Create {
@@ -100,13 +196,13 @@ pub(crate) enum DshTask {
     History {
         session: String,
     },
-    OlderHistory {
+    OlderHistory(OlderHistoryRequest),
+    CatchUpHistory {
         session: String,
-        before_seq: u64,
+        generation: u64,
+        after: u64,
     },
-    Models {
-        session: Option<String>,
-    },
+    Models(ModelScope),
     /// 启动期的名字目录 prime（标题栏展示名解析，2026-08-23 负责人
     /// dogfood 反馈）：同一 `session.models` 调用，但失败走 `Status`
     /// 不走 `Failed`——装饰性获取不得触发 UI 的 fail-soft/装载中止
@@ -115,7 +211,7 @@ pub(crate) enum DshTask {
         session: String,
     },
     Select {
-        session: String,
+        scope: ModelScope,
         provider: String,
         model: String,
         /// reasoningEffort（档位接入 2026-08-23）：Some → 随 selectModel
@@ -123,12 +219,19 @@ pub(crate) enum DshTask {
         effort: Option<String>,
     },
     Rename {
-        session: String,
+        request: RenameRequest,
         title: String,
+    },
+    AnswerContinued {
+        target: super::questions::ReplyTarget,
+        answers: Vec<Value>,
     },
     Respond {
         rpc_id: String,
         result: Value,
+    },
+    DelegateInteraction {
+        rpc_id: String,
     },
     /// DV-9/S3：App 开完 mux 连接后把控制器移交 worker（History 的
     /// follow 切换与 Respond 的 clientId 都在 worker 侧消费）。
@@ -142,6 +245,131 @@ pub(crate) enum DshTask {
 /// （与初始连接线程同一条 App 侧处理路径）。
 #[derive(Debug)]
 pub(crate) enum TaskReply {
+    Renamed {
+        request: RenameRequest,
+        result: Result<(), DshApiError>,
+    },
+    ContinuedAnswered {
+        target: super::questions::ReplyTarget,
+        result: Result<bool, DshApiError>,
+    },
+    CatchUpHistory {
+        session: String,
+        generation: u64,
+        result: Result<HistoryPage, String>,
+    },
+    Cancelled {
+        session: String,
+        generation: u64,
+        request: uuid::Uuid,
+        result: Result<(), DshApiError>,
+    },
+    Presets {
+        generation: u64,
+        result: Result<Vec<super::presets::Preset>, DshApiError>,
+    },
+    PresetCreated {
+        generation: u64,
+        source: Option<String>,
+        result: Result<String, DshApiError>,
+    },
+    Account {
+        generation: u64,
+        request: u64,
+        result: Result<super::account::Reply, DshApiError>,
+    },
+    SkillPreview {
+        session: String,
+        generation: u64,
+        skill: String,
+        picker: u64,
+        result: Result<super::commands::SkillPreview, DshApiError>,
+    },
+    PluginManager {
+        generation: u64,
+        request: u64,
+        cancellation: bool,
+        result: Result<super::plugins::Reply, DshApiError>,
+    },
+    Schedule {
+        generation: u64,
+        request: u64,
+        result: Result<super::schedule::Reply, DshApiError>,
+    },
+    JobKilled {
+        generation: u64,
+        session: String,
+        roster: String,
+        result: Result<super::jobs::KillOutcome, DshApiError>,
+    },
+    Mcp {
+        generation: u64,
+        request: u64,
+        result: Result<super::mcp::Reply, DshApiError>,
+    },
+    Settings {
+        generation: u64,
+        request: u64,
+        result: Result<super::settings::Reply, DshApiError>,
+    },
+    Subagent {
+        session: String,
+        generation: u64,
+        request: String,
+        result: Result<super::subagents::Reply, DshApiError>,
+    },
+    Changes {
+        session: String,
+        generation: u64,
+        request: String,
+        result: Result<super::changes::Reply, DshApiError>,
+    },
+    Organized {
+        generation: u64,
+        result: Result<(), DshApiError>,
+    },
+    Forked {
+        source: String,
+        generation: u64,
+        result: Result<String, DshApiError>,
+    },
+    SessionList {
+        generation: u64,
+        target: SessionListTarget,
+        result: Result<Vec<files::DshSessionRow>, DshApiError>,
+    },
+    Queue {
+        session: String,
+        generation: u64,
+        request: uuid::Uuid,
+        operation: super::queue::Operation,
+        result: Result<(), DshApiError>,
+    },
+    FileReferences {
+        generation: u64,
+        session: String,
+        seq: u64,
+        result: super::references::Matches,
+    },
+    PermissionCatalog {
+        session: String,
+        generation: u64,
+        request: u64,
+        result: Result<super::commands::PermissionCatalog, DshApiError>,
+    },
+    Commands {
+        session: String,
+        generation: u64,
+        target: CommandCatalogTarget,
+        result: Result<super::commands::Catalog, DshApiError>,
+    },
+    Command {
+        session: String,
+        generation: u64,
+        line: String,
+        draft: Option<u64>,
+        result: Result<super::commands::Submission, DshApiError>,
+    },
     Restored {
         session: Option<String>,
         /// 选中会话的 workspace（session.list 条目的 cwd passthrough；
@@ -155,16 +383,16 @@ pub(crate) enum TaskReply {
         has_more: bool,
     },
     OlderHistory {
-        session: String,
-        requested_before_seq: u64,
-        events: Vec<SessionEvent>,
-        first_seq: Option<u64>,
-        has_more: bool,
+        request: OlderHistoryRequest,
+        result: Result<HistoryPage, String>,
     },
     Status(String),
     Created(String),
     /// 宿主 `session.models` 原始应答（groups/failures/current）。
-    Models(Value),
+    Models {
+        scope: ModelScope,
+        result: Result<Value, DshApiError>,
+    },
     /// 同一应答的 prime 形态（`DshTask::ModelNames`）：UI 只折名字
     /// 索引与 `current` 校正，不开 picker——与用户 `/model` 的
     /// `Models` 应答区分开。
@@ -173,9 +401,8 @@ pub(crate) enum TaskReply {
     /// flash 不刷新的缺陷）。effort 是宿主解析后的落定档位
     /// （`selected.reasoningEffort`，可能与请求值不同）。
     Selected {
-        provider: String,
-        model: String,
-        effort: Option<String>,
+        scope: ModelScope,
+        result: Result<SelectedModel, DshApiError>,
     },
     Failed(String),
     /// 重连尝试失败（审计 P1-3）：独立于 `Failed`——UI 须凭它复位
@@ -196,7 +423,7 @@ pub(crate) enum TaskReply {
 pub(crate) fn spawn_connect(preferred_port: u16, events: SyncSender<DshEvent>) {
     std::thread::spawn(move || {
         let home = files::dsh_home();
-        match connect::ensure_online(preferred_port, "dsh", home.as_deref()) {
+        match connect::ensure_native_online(preferred_port, "dsh", home.as_deref()) {
             Ok(online) => {
                 let _ = deliver_reconnected(
                     &events,
@@ -439,7 +666,7 @@ pub(crate) fn question_answer_entry(
     custom: Option<String>,
 ) -> Value {
     match custom {
-        Some(custom) => json!({"id": id, "selected": [], "custom": custom}),
+        Some(custom) => json!({"id": id, "selected": selected, "custom": custom}),
         None => json!({"id": id, "selected": selected}),
     }
 }
@@ -455,7 +682,7 @@ pub(crate) fn run_task(
     //（审计 P1-3：UI 凭它重新武装自动重试）。
     if matches!(task, DshTask::Reconnect) {
         let home = files::dsh_home();
-        return match connect::ensure_online(*port, "dsh", home.as_deref()) {
+        return match connect::ensure_native_online(*port, "dsh", home.as_deref()) {
             Ok(online) => {
                 *port = online.port;
                 let era = online.era;
@@ -482,6 +709,124 @@ pub(crate) fn run_task(
             )),
         };
     }
+    if let DshTask::CatchUpHistory {
+        session,
+        generation,
+        after,
+    } = task
+    {
+        return Some(TaskReply::CatchUpHistory {
+            session: session.clone(),
+            generation: *generation,
+            result: read_catch_up_history(client, mux, session, *after),
+        });
+    }
+    native_task(task, client).or_else(|| session_task(task, client, mux))
+}
+
+fn native_task(task: &DshTask, client: &DshClient) -> Option<TaskReply> {
+    preset_task(task, client).or_else(|| native_session_task(task, client))
+}
+
+fn preset_task(task: &DshTask, client: &DshClient) -> Option<TaskReply> {
+    if let DshTask::Presets { generation } = task {
+        return Some(TaskReply::Presets {
+            generation: *generation,
+            result: super::presets::list(client),
+        });
+    }
+    if let DshTask::CreatePreset {
+        generation,
+        source,
+        cwd,
+        preset,
+    } = task
+    {
+        return Some(TaskReply::PresetCreated {
+            generation: *generation,
+            source: source.clone(),
+            result: super::presets::create(client, cwd, preset),
+        });
+    }
+    None
+}
+
+fn native_session_task(task: &DshTask, client: &DshClient) -> Option<TaskReply> {
+    match task {
+        DshTask::Organize {
+            session,
+            generation,
+            operation,
+        } => Some(TaskReply::Organized {
+            generation: *generation,
+            result: operation.execute(client, session),
+        }),
+        DshTask::Fork {
+            session,
+            generation,
+        } => Some(TaskReply::Forked {
+            source: session.clone(),
+            generation: *generation,
+            result: files::fork_session(client, session),
+        }),
+        DshTask::ListSessions { generation, target } => Some(TaskReply::SessionList {
+            generation: *generation,
+            target: target.clone(),
+            result: files::list_sessions(client),
+        }),
+        DshTask::Queue {
+            session,
+            generation,
+            request,
+            operation,
+        } => Some(TaskReply::Queue {
+            session: session.clone(),
+            generation: *generation,
+            request: *request,
+            result: operation.execute(client, session),
+            operation: operation.clone(),
+        }),
+        DshTask::PermissionCatalog {
+            session,
+            generation,
+            request,
+        } => Some(TaskReply::PermissionCatalog {
+            session: session.clone(),
+            generation: *generation,
+            request: *request,
+            result: super::commands::PermissionCatalog::read(client),
+        }),
+        DshTask::Commands {
+            session,
+            generation,
+            target,
+        } => Some(TaskReply::Commands {
+            session: session.clone(),
+            generation: *generation,
+            target: *target,
+            result: super::commands::Catalog::read(client, session),
+        }),
+        DshTask::Command {
+            session,
+            generation,
+            line,
+            draft,
+        } => Some(TaskReply::Command {
+            session: session.clone(),
+            generation: *generation,
+            line: line.clone(),
+            draft: *draft,
+            result: super::commands::submit(client, session, line, draft.is_some()),
+        }),
+        _ => None,
+    }
+}
+
+fn session_task(
+    task: &DshTask,
+    client: &DshClient,
+    mux: Option<&MuxController>,
+) -> Option<TaskReply> {
     match task {
         DshTask::Restore { prefer } => {
             let list_method = era_method(client.era, "session.list", "session/list");
@@ -537,12 +882,6 @@ pub(crate) fn run_task(
             );
             call_status(client, &method, payload, "prompt sent")
         }
-        DshTask::Cancel { session } => call_status(
-            client,
-            &era_method(client.era, "session.cancel", "session/cancel"),
-            era_request_args(client.era, Some("request"), json!({"sessionId": session})),
-            "cancel sent",
-        ),
         DshTask::Create { session_id, cwd } => {
             let mut payload = serde_json::Map::new();
             if let Some(session_id) = session_id {
@@ -573,7 +912,15 @@ pub(crate) fn run_task(
             // 前缀，不是“最新”。只取尾部 50 条；更早页由 TUI 上翻
             // 显式请求，不能在 worker 内急切循环到会话起点。
             if client.era == DshEra::Typert {
-                return Some(run_typert_history_page(client, mux, session, None));
+                return Some(match read_typert_history_page(client, mux, session, None) {
+                    Ok(page) => TaskReply::History {
+                        session: session.clone(),
+                        events: page.events,
+                        first_seq: page.first_seq,
+                        has_more: page.has_more,
+                    },
+                    Err(error) => TaskReply::Failed(error),
+                });
             }
             let value = match client.call("session.history", json!({"sessionId": session})) {
                 Ok(value) => value,
@@ -597,31 +944,43 @@ pub(crate) fn run_task(
                 has_more: false,
             })
         }
-        DshTask::OlderHistory {
-            session,
-            before_seq,
-        } => {
-            if client.era != DshEra::Typert {
-                return Some(TaskReply::Failed(
-                    "older history pages require the DSH session/page protocol".into(),
-                ));
-            }
-            Some(run_typert_history_page(
+        DshTask::OlderHistory(request) => Some(TaskReply::OlderHistory {
+            request: request.clone(),
+            result: read_typert_history_page(
                 client,
                 mux,
-                session,
-                Some(*before_seq),
-            ))
+                &request.session,
+                Some(request.before_seq),
+            ),
+        }),
+        DshTask::Models(_) | DshTask::ModelNames { .. } | DshTask::Select { .. } => {
+            model_task(task, client)
         }
-        DshTask::Models { session } => {
-            let Some(session) = session else {
-                return Some(TaskReply::Failed("no active session".to_owned()));
-            };
-            Some(match request_model_catalog(client, session) {
-                Ok(value) => TaskReply::Models(value),
-                Err(error) => TaskReply::Failed(error.to_string()),
-            })
+        DshTask::Rename { request, title } => Some(TaskReply::Renamed {
+            request: request.clone(),
+            result: rename_session(client, &request.session, title),
+        }),
+        DshTask::AnswerContinued { target, answers } => Some(TaskReply::ContinuedAnswered {
+            target: target.clone(),
+            result: super::questions::answer(client, target, answers),
+        }),
+        DshTask::Respond { rpc_id, result } => respond(client, mux, rpc_id, result),
+        DshTask::DelegateInteraction { rpc_id } => {
+            send_event_result(client, mux, rpc_id, json!({"kind": "next"}))
+                .err()
+                .map(TaskReply::Failed)
         }
+        DshTask::AdoptMux { .. } => unreachable!("intercepted by the worker loop"),
+        _ => unreachable!("handled by native task or reconnect"),
+    }
+}
+
+fn model_task(task: &DshTask, client: &DshClient) -> Option<TaskReply> {
+    match task {
+        DshTask::Models(scope) => Some(TaskReply::Models {
+            scope: scope.clone(),
+            result: request_model_catalog(client, &scope.session),
+        }),
         DshTask::ModelNames { session } => {
             // prime 形态：同一调用；失败降 Status（装饰性获取——名字
             // 缺席只是标签回落裸 id，不配触发 Failed 的 fail-soft/装载
@@ -632,81 +991,95 @@ pub(crate) fn run_task(
             })
         }
         DshTask::Select {
-            session,
+            scope,
             provider,
             model,
             effort,
         } => {
-            let payload = select_model_payload(session, provider, model, effort.as_deref());
+            let payload = select_model_payload(&scope.session, provider, model, effort.as_deref());
             let (provider, model) = (provider.clone(), model.clone());
             let select_method =
                 era_method(client.era, "session.selectModel", "session/selectModel");
             let payload = era_request_args(client.era, Some("request"), payload);
-            match client.call(&select_method, payload) {
-                Ok(value) => Some(TaskReply::Selected {
+            let result = client
+                .call(&select_method, payload)
+                .map(|value| SelectedModel {
                     provider,
                     model,
                     effort: selected_effort(&value),
-                }),
-                Err(error) => Some(TaskReply::Failed(error.to_string())),
-            }
-        }
-        DshTask::Rename { session, title } => call_status(
-            client,
-            &era_method(client.era, "session.rename", "session/rename"),
-            era_request_args(
-                client.era,
-                Some("request"),
-                json!({"sessionId": session, "title": title}),
-            ),
-            "renamed",
-        ),
-        DshTask::Respond { rpc_id, result } => {
-            // DV-9/S3：Typert 应答走 `$events/result`（research §5：
-            // payload 带 {args:…} 包裹）。outcome 词汇两代同源
-            //（allowed-once/rejected…）；问答答案取 `answer` 字段。
-            if client.era == DshEra::Typert {
-                let Some(controller) = mux else {
-                    return Some(TaskReply::Failed(
-                        "answers need the mux controller (AdoptMux missing)".to_owned(),
-                    ));
-                };
-                let client_id = controller
-                    .client_id
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clone();
-                let Some(client_id) = client_id else {
-                    return Some(TaskReply::Failed(
-                        "the host event stream is not ready yet (no clientId)".to_owned(),
-                    ));
-                };
-                let outcome_value = result
-                    .get("outcome")
-                    .cloned()
-                    .or_else(|| result.get("answer").cloned())
-                    .unwrap_or(Value::Null);
-                let payload = json!({
-                    "clientId": client_id,
-                    "eventId": rpc_id,
-                    "outcome": {"kind": "result", "value": outcome_value},
                 });
-                return match client.call("$events/result", payload) {
-                    Ok(_) => Some(TaskReply::Status("answer accepted".to_owned())),
-                    Err(error) => Some(TaskReply::Failed(error.to_string())),
-                };
-            }
-            match client.respond(rpc_id, result.clone()) {
-                Ok(true) => Some(TaskReply::Status("answer accepted".to_owned())),
-                Ok(false) => Some(TaskReply::Status(
-                    "answer not pending (first answer wins)".to_owned(),
-                )),
-                Err(error) => Some(TaskReply::Failed(error.to_string())),
-            }
+            Some(TaskReply::Selected {
+                scope: scope.clone(),
+                result,
+            })
         }
-        DshTask::AdoptMux { .. } => unreachable!("intercepted by the worker loop"),
-        DshTask::Reconnect => unreachable!("handled above"),
+        _ => unreachable!("not a DSH model task"),
     }
+}
+
+fn respond(
+    client: &DshClient,
+    mux: Option<&MuxController>,
+    rpc_id: &str,
+    result: &Value,
+) -> Option<TaskReply> {
+    // DV-9/S3：Typert 应答走 `$events/result`（research §5：
+    // payload 带 {args:…} 包裹）。outcome 词汇两代同源
+    //（allowed-once/rejected…）；问答答案取 `answer` 字段。
+    if client.era == DshEra::Typert {
+        // The gateway also acknowledges a late answer to an already settled
+        // event. The transport receipt does not confirm a user decision.
+        return typert_interaction_outcome(result)
+            .and_then(|outcome| send_event_result(client, mux, rpc_id, outcome))
+            .err()
+            .map(TaskReply::Failed);
+    }
+    match client.respond(rpc_id, result.clone()) {
+        Ok(true) => Some(TaskReply::Status("answer accepted".to_owned())),
+        Ok(false) => Some(TaskReply::Status(
+            "answer not pending (first answer wins)".to_owned(),
+        )),
+        Err(error) => Some(TaskReply::Failed(error.to_string())),
+    }
+}
+
+fn typert_interaction_outcome(result: &Value) -> Result<Value, String> {
+    if result["type"] == "client-response-error"
+        && result.pointer("/result/error/code").and_then(Value::as_str) == Some("cancelled")
+    {
+        return Ok(json!({"kind": "rejected", "error": {
+            "name": "UserQuestionError",
+            "code": "ASK_CANCELLED",
+            "message": "the user cancelled ask_user_question",
+        }}));
+    }
+    result
+        .get("outcome")
+        .or_else(|| result.get("answer"))
+        .map(|value| json!({"kind": "result", "value": value}))
+        .ok_or_else(|| "DSH interaction reply has no outcome".to_owned())
+}
+
+fn send_event_result(
+    client: &DshClient,
+    mux: Option<&MuxController>,
+    rpc_id: &str,
+    outcome: Value,
+) -> Result<(), String> {
+    let controller = mux.ok_or("answers need the mux controller (AdoptMux missing)")?;
+    let client_id = controller
+        .client_id
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+        .ok_or("the host event stream is not ready yet (no clientId)")?;
+    client
+        .call(
+            "$events/result",
+            json!({"clientId": client_id, "eventId": rpc_id, "outcome": outcome}),
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 fn request_model_catalog(client: &DshClient, session: &str) -> Result<Value, DshApiError> {
@@ -719,22 +1092,85 @@ fn request_model_catalog(client: &DshClient, session: &str) -> Result<Value, Dsh
     }
 }
 
-fn run_typert_history_page(
+fn read_typert_history_page(
     client: &DshClient,
     mux: Option<&MuxController>,
     session: &str,
     before_seq: Option<u64>,
-) -> TaskReply {
-    let through_seq = if let Some(controller) = mux {
-        match controller.history_cursor(session) {
-            Ok(cursor) => cursor,
-            Err(error) => return TaskReply::Failed(error),
+) -> Result<HistoryPage, String> {
+    if client.era != DshEra::Typert {
+        return Err("history pages require the DSH session/events protocol".into());
+    }
+    let through_seq = mux
+        .ok_or("typert history needs the mux controller (AdoptMux missing)")?
+        .history_cursor(session)?;
+    read_history_at(client, session, through_seq, before_seq)
+}
+
+fn read_catch_up_history(
+    client: &DshClient,
+    mux: Option<&MuxController>,
+    session: &str,
+    after: u64,
+) -> Result<HistoryPage, String> {
+    let cut = mux
+        .ok_or("catch-up requires a DSH follow cursor")?
+        .history_cursor(session)?;
+    let cut = u64::try_from(cut).map_err(|_| "catch-up cursor is empty")?;
+    collect_history_gap(after, cut, |before| {
+        read_history_at(client, session, cut as i64, before)
+    })
+}
+
+fn collect_history_gap(
+    after: u64,
+    through: u64,
+    mut read: impl FnMut(Option<u64>) -> Result<HistoryPage, String>,
+) -> Result<HistoryPage, String> {
+    let mut pages = Vec::new();
+    let mut before = None;
+    let mut expected_end = through;
+    while expected_end > after {
+        let page = read(before)?;
+        let first = page.first_seq.ok_or("empty DSH catch-up page")?;
+        if page.events.last().map(|event| event.seq) != Some(expected_end)
+            || page
+                .events
+                .windows(2)
+                .any(|pair| pair[0].seq.checked_add(1) != Some(pair[1].seq))
+        {
+            return Err("DSH catch-up page has missing events".into());
         }
-    } else {
-        return TaskReply::Failed(
-            "typert history needs the mux controller (AdoptMux missing)".to_owned(),
-        );
-    };
+        let end_of_gap = first <= after + 1;
+        if !end_of_gap && !page.has_more {
+            return Err("DSH history no longer covers the previous cursor".into());
+        }
+        let events = page
+            .events
+            .into_iter()
+            .filter(|event| event.seq > after)
+            .collect::<Vec<_>>();
+        pages.push(events);
+        if end_of_gap {
+            break;
+        }
+        before = Some(first);
+        expected_end = first - 1;
+    }
+    let events: Vec<_> = pages.into_iter().rev().flatten().collect();
+    Ok(HistoryPage {
+        first_seq: events.first().map(|event| event.seq),
+        events,
+        has_more: false,
+    })
+}
+
+fn read_history_at(
+    client: &DshClient,
+    session: &str,
+    through_seq: i64,
+    before_seq: Option<u64>,
+) -> Result<HistoryPage, String> {
     let mut request = json!({
         "address": {"kind": "session", "sessionId": session},
         "throughSeq": through_seq,
@@ -744,53 +1180,69 @@ fn run_typert_history_page(
         request["beforeSeq"] = json!(before);
     }
     let payload = era_request_args(client.era, Some("request"), request);
-    let value = match client.call("session/page", payload) {
-        Ok(value) => value,
-        Err(error) => return TaskReply::Failed(error.to_string()),
-    };
-    let Some(records) = value.get("records").and_then(Value::as_array) else {
-        return TaskReply::Failed("session/page reply lacks records".into());
-    };
-    let Some(has_more) = value.get("hasMore").and_then(Value::as_bool) else {
-        return TaskReply::Failed("session/page reply lacks hasMore".into());
-    };
+    let value = client
+        .call("session/events", payload)
+        .map_err(|error| error.to_string())?;
+    let records = value["records"]
+        .as_array()
+        .ok_or("session/events reply lacks records")?;
+    let has_more = value["hasMore"]
+        .as_bool()
+        .ok_or("session/events reply lacks hasMore")?;
     let mut events = Vec::with_capacity(records.len());
-    let mut first_seq = None;
     for record in records {
         let mut event_value = record.get("event").cloned().unwrap_or(Value::Null);
         crate::dsh::frames::canonicalize_wire_event(&mut event_value);
-        let event = match serde_json::from_value::<SessionEvent>(event_value) {
-            Ok(event) => event,
-            Err(error) => return TaskReply::Failed(format!("invalid history event: {error}")),
-        };
+        let event = serde_json::from_value::<SessionEvent>(event_value)
+            .map_err(|error| format!("invalid history event: {error}"))?;
         if i64::try_from(event.seq).map_or(true, |seq| seq > through_seq)
             || before_seq.is_some_and(|before| event.seq >= before)
         {
-            return TaskReply::Failed(
-                "session/page returned an event outside the requested cut".into(),
-            );
+            return Err("session/events returned an event outside the requested cut".into());
         }
-        first_seq = Some(first_seq.map_or(event.seq, |seq: u64| seq.min(event.seq)));
         events.push(event);
     }
-    if has_more && first_seq.is_none_or(|seq| seq == 0) {
-        return TaskReply::Failed("session/page hasMore without backwards progress".into());
-    }
     events.sort_by_key(|event| event.seq);
-    match before_seq {
-        Some(requested_before_seq) => TaskReply::OlderHistory {
-            session: session.to_owned(),
-            requested_before_seq,
-            events,
-            first_seq,
-            has_more,
-        },
-        None => TaskReply::History {
-            session: session.to_owned(),
-            events,
-            first_seq,
-            has_more,
-        },
+    let first_seq = events.first().map(|event| event.seq);
+    if has_more && first_seq.is_none_or(|seq| seq == 0) {
+        return Err("session/events hasMore without backwards progress".into());
+    }
+    Ok(HistoryPage {
+        events,
+        first_seq,
+        has_more,
+    })
+}
+
+pub(crate) fn cancel_session(client: &DshClient, session: &str) -> Result<(), DshApiError> {
+    let result = client.call(
+        &era_method(client.era, "session.cancel", "session/cancel"),
+        era_request_args(client.era, Some("request"), json!({"sessionId": session})),
+    )?;
+    if client.era == DshEra::Legacy || result["accepted"] == true {
+        Ok(())
+    } else {
+        Err(DshApiError {
+            code: "protocol".into(),
+            message: "session/cancel reply did not confirm acceptance".into(),
+        })
+    }
+}
+
+fn rename_session(client: &DshClient, session: &str, title: &str) -> Result<(), DshApiError> {
+    let result = client.call(
+        "session/rename",
+        json!({"request": {
+            "sessionId": session, "title": title
+        }}),
+    )?;
+    if result["title"].as_str().is_some() && result["seq"].as_u64().is_some() {
+        Ok(())
+    } else {
+        Err(DshApiError {
+            code: "protocol".into(),
+            message: "session/rename reply lacks the title or event sequence".into(),
+        })
     }
 }
 
@@ -970,6 +1422,18 @@ mod tests {
     /// 取消信封：client-response-error + code cancelled（宿主
     /// claimQuestion 按 result.error.code 分支）。
     #[test]
+    fn typert_question_cancel_rejects_instead_of_returning_an_answer() {
+        let outcome = typert_interaction_outcome(&question_cancelled_response()).unwrap();
+        assert_eq!(outcome["kind"], "rejected");
+        assert_eq!(outcome["error"]["name"], "UserQuestionError");
+        assert_eq!(outcome["error"]["code"], "ASK_CANCELLED");
+        assert!(outcome.get("value").is_none());
+        let answer = json!({"answers":[{"id":"q", "selected":["A"]}]});
+        let result = typert_interaction_outcome(&json!({"answer":answer})).unwrap();
+        assert_eq!(result, json!({"kind":"result", "value":answer}));
+    }
+
+    #[test]
     fn cancelled_envelope_matches_the_pinned_shape() {
         let envelope = question_cancelled_response();
         assert_eq!(envelope["type"], json!("client-response-error"));
@@ -1138,6 +1602,7 @@ mod tests {
                                 "failures": []
                             }),
                             "session/create" => json!({"sessionId": "s-new"}),
+                            "session/rename" => json!({"title": "t", "seq": 8}),
                             "session/selectModel" => json!({"selected": {
                                 "provider": "p", "model": "m", "reasoningEffort": "max"
                             }}),
@@ -1205,9 +1670,10 @@ mod tests {
             ),
         ] {
             let models = run_task(
-                &DshTask::Models {
-                    session: Some(session.into()),
-                },
+                &DshTask::Models(ModelScope {
+                    session: session.into(),
+                    generation: 1,
+                }),
                 &mut client,
                 &mut port,
                 None,
@@ -1220,8 +1686,12 @@ mod tests {
                 &mut port,
                 None,
             );
-            let (Some(TaskReply::Models(models)), Some(TaskReply::ModelNames(names))) =
-                (models, names)
+            let (
+                Some(TaskReply::Models {
+                    result: Ok(models), ..
+                }),
+                Some(TaskReply::ModelNames(names)),
+            ) = (models, names)
             else {
                 panic!("both callers must receive the catalog");
             };
@@ -1278,19 +1748,7 @@ mod tests {
             "requestId rides inside args.request: {prompt}"
         );
 
-        let reply = run_task(
-            &DshTask::Cancel {
-                session: "s-1".into(),
-            },
-            &mut client,
-            &mut port,
-            None,
-        );
-        assert!(
-            matches!(reply, Some(TaskReply::Status(_))),
-            "cancel reply must not fail silently (a transport failure here once masqueraded \
-             as a missing-method assertion): {reply:?}"
-        );
+        cancel_session(&client, "s-1").expect("native cancellation acknowledgement");
         let reply = run_task(
             &DshTask::Create {
                 session_id: None,
@@ -1303,15 +1761,18 @@ mod tests {
         assert!(matches!(reply, Some(TaskReply::Created(id)) if id == "s-new"));
 
         let reply = run_task(
-            &DshTask::Models {
-                session: Some("s-1".into()),
-            },
+            &DshTask::Models(ModelScope {
+                session: "s-1".into(),
+                generation: 1,
+            }),
             &mut client,
             &mut port,
             None,
         );
         match reply {
-            Some(TaskReply::Models(value)) => {
+            Some(TaskReply::Models {
+                result: Ok(value), ..
+            }) => {
                 assert_eq!(value["current"]["model"], json!("m"), "catalog folded");
                 assert_eq!(value["groups"][0]["models"][0]["id"], json!("m"));
             }
@@ -1325,7 +1786,10 @@ mod tests {
 
         let reply = run_task(
             &DshTask::Select {
-                session: "s-1".into(),
+                scope: ModelScope {
+                    session: "s-1".into(),
+                    generation: 1,
+                },
                 provider: "p".into(),
                 model: "m".into(),
                 effort: Some("high".into()),
@@ -1336,12 +1800,17 @@ mod tests {
         );
         assert!(matches!(
             reply,
-            Some(TaskReply::Selected { effort: Some(e), .. }) if e == "max"
+            Some(TaskReply::Selected { result: Ok(SelectedModel { effort: Some(e), .. }), .. }) if e == "max"
         ));
 
         let reply = run_task(
             &DshTask::Rename {
-                session: "s-1".into(),
+                request: RenameRequest {
+                    id: uuid::Uuid::new_v4(),
+                    session: "s-1".into(),
+                    generation: 1,
+                    dialog_generation: None,
+                },
                 title: "t".into(),
             },
             &mut client,
@@ -1349,7 +1818,7 @@ mod tests {
             None,
         );
         assert!(
-            matches!(&reply, Some(TaskReply::Status(message)) if message == "renamed"),
+            matches!(&reply, Some(TaskReply::Renamed { result: Ok(()), .. })),
             "rename reply must reach the host (CI 2026-09-10: a pooled-connection reuse \
              failure surfaced as a missing session/rename): {reply:?}"
         );
@@ -1428,13 +1897,17 @@ mod tests {
                 session_id: Some("s-1".into()),
                 cwd: Some("/w".into()),
             },
-            DshTask::Models {
-                session: Some("s-1".into()),
-            },
+            DshTask::Models(ModelScope {
+                session: "s-1".into(),
+                generation: 1,
+            }),
         ] {
             let reply = run_task(&task, &mut client, &mut port, None);
             assert!(
-                matches!(reply, Some(TaskReply::Failed(_))),
+                matches!(
+                    reply,
+                    Some(TaskReply::Failed(_) | TaskReply::Models { result: Err(_), .. })
+                ),
                 "{task:?} must surface its call failure, got {reply:?}"
             );
         }

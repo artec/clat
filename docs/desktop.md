@@ -732,11 +732,14 @@ visible allowance row must retain its provider name and remaining value. Move
 the pointer across the allowance rows during a refresh. They must stay
 inactive, and the neighbouring commands must still respond at their positions.
 With automatic update checks enabled, a newer desktop package for this Mac
-from the signed release index appears on the second row, next to the running
-Host version. The update is based on the installed desktop version. Clicking
-the row opens **About & updates** at the current download or installation
-stage. Download and installation use the desktop updater's normal checks and
-confirmations. **Quit CLAT** in this menu
+appears on the second row, next to the running Host version. The update is
+based on the installed desktop version. The helper stays with the Host and
+does not contact the release index. When the TUI or Desktop has found a newer
+formal release, it records that signed result. The row appears when the record
+is a newer installable package for this Mac, including while the menu stays
+open. Clicking the row opens **About & updates** at the current download or
+installation stage. Download and installation use the desktop updater's normal
+checks and confirmations. **Quit CLAT** in this menu
 stops the displayed Host and closes the desktop window if it is open. It asks for
 confirmation when work is running, naming the project and the work. Confirming
 interrupts running conversations, closes open terminal processes, and stops

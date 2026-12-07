@@ -7,20 +7,38 @@
 //! backend 任务编排。绝不写 `~/.dsh`（INV-D1）；live 事件渲染借道
 //! ReplayEvent 通路（INV-D6 / INV-U4 协议语义零改动）。
 
+pub(crate) mod account;
 pub(crate) mod backend;
 pub(crate) mod budget;
+pub(crate) mod changes;
 pub(crate) mod client;
+pub(crate) mod commands;
 pub(crate) mod connect;
 pub(crate) mod credentials;
 pub(crate) mod files;
 pub(crate) mod frames;
+pub(crate) mod jobs;
 pub(crate) mod last_session;
+pub(crate) mod mcp;
 pub(crate) mod mux;
+pub(crate) mod plugins;
+pub(crate) mod presets;
+pub(crate) mod projections;
+pub(crate) mod questions;
+pub(crate) mod queue;
+pub(crate) mod references;
+pub(crate) mod schedule;
+pub(crate) mod settings;
+pub(crate) mod subagents;
 pub(crate) mod transcript;
+pub(crate) mod workspace;
 pub(crate) mod ws;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::read_http_request as read_test_http_request;
 
 #[cfg(test)]
 mod live_tests;
