@@ -223,10 +223,12 @@ impl CommandHandler for GoalCommand {
             }
             "resume" => {
                 let view = current(application)?;
-                let view = application
-                    .goal_resume(view.state.revision)
+                application
+                    .goal_resume_and_arm(view.state.revision)
                     .map_err(failed)?;
-                Ok(CommandOutcome::Status(render_goal(&view).into()))
+                Ok(CommandOutcome::StartGoalRun {
+                    message: application.goal_run_message(),
+                })
             }
             "complete" => {
                 let view = current(application)?;
@@ -249,7 +251,15 @@ impl CommandHandler for GoalCommand {
                     crate::i18n::UiMessage::new("command.goal_cleared").into(),
                 ))
             }
-            _ => Err(usage()),
+            "edit" => edit_goal(application, rest),
+            _ => apply_goal_creation(
+                application,
+                CreateArgs {
+                    objective: args.trim().into(),
+                    acceptance: GoalAcceptance::User,
+                    run: true,
+                },
+            ),
         }
     }
 }
@@ -370,11 +380,50 @@ fn failed(error: impl ToString) -> CommandError {
     }
 }
 
+fn edit_goal(
+    application: &mut TrustedProjectApplication,
+    rest: &str,
+) -> Result<CommandOutcome, CommandError> {
+    let objective = rest.trim();
+    if objective.is_empty() {
+        return Err(usage());
+    }
+    let view = current(application)?;
+    if view.state.phase == crate::goal::GoalPhase::Complete {
+        return apply_goal_creation(
+            application,
+            CreateArgs {
+                objective: objective.to_owned(),
+                acceptance: view.state.acceptance.clone(),
+                run: false,
+            },
+        );
+    }
+    let edited = application
+        .goal_edit(view.state.revision, objective)
+        .map_err(failed)?;
+    if edited.state.revision == view.state.revision {
+        return Ok(CommandOutcome::Status(render_goal(&edited).into()));
+    }
+    Ok(CommandOutcome::Status(
+        crate::i18n::UiMessage::new("command.goal_edited")
+            .arg("id", edited.state.id.clone())
+            .arg("revision", edited.state.revision)
+            .into(),
+    ))
+}
+
 fn create_goal(
     application: &mut TrustedProjectApplication,
     rest: &str,
 ) -> Result<CommandOutcome, CommandError> {
-    let parsed = parse_create(rest)?;
+    apply_goal_creation(application, parse_create(rest)?)
+}
+
+fn apply_goal_creation(
+    application: &mut TrustedProjectApplication,
+    parsed: CreateArgs,
+) -> Result<CommandOutcome, CommandError> {
     let view = application
         .goal_create(
             &parsed.objective,

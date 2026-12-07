@@ -741,8 +741,24 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
     HY_K3,
     HY_MINIMAX_M3,
     HY_MINIMAX_M31_FLASH,
+    // VA Coding Plan（2026-12-03 负责人令；同日二次令裁掉 economy 与
+    // v4-flash，十收窄为八）：火山方舟订阅网关八预设——Doubao 主力+
+    // 辅助两条、GLM 两条、DeepSeek 两条（v4.1-flash 多模态 + v4-pro
+    // 旗舰）、Kimi 两条。glm-5.4 不收（负责人令）；kimi-k3 即将下线
+    // 不收；MiniMax 已下线无在列条目（其官方订阅 M Plan 见上方 Kimi
+    // 块后的独立条目）。2026-12-07 负责人令：厂商升至 OpenCode Go 前
+    //（OpenCode Go 保持最末）。钉值与接入纪律见 presets/va_plan.rs。
+    VA_DOUBAO_SEED_21_PRO,
+    VA_DOUBAO_SEED_21_LITE,
+    VA_GLM_53,
+    VA_GLM_53_FLASH,
+    VA_DEEPSEEK_V41_FLASH,
+    VA_DEEPSEEK_V4_PRO,
+    VA_KIMI_K31_PRO,
+    VA_KIMI_K28_PREVIEW,
     // OC-Go（2026-11-18）：OpenCode Go 合规网关八开源预设；2026-11-19
-    // 负责人令追加四海外闭源预设。钉值与接入纪律见 presets/opencode.rs。
+    // 负责人令追加四海外闭源预设。2026-12-07 负责人令：保持末位。
+    // 钉值与接入纪律见 presets/opencode.rs。
     OC_DEEPSEEK_V4_PRO,
     OC_DEEPSEEK_V41_FLASH,
     OC_KIMI_K31_PRO,
@@ -755,20 +771,6 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
     OC_GPT_6_LUNA,
     OC_GEMINI_4_ARGON,
     OC_GROK_4_7,
-    // VA Coding Plan（2026-12-03 负责人令；同日二次令裁掉 economy 与
-    // v4-flash，十收窄为八）：火山方舟订阅网关八预设——Doubao 主力+
-    // 辅助两条、GLM 两条、DeepSeek 两条（v4.1-flash 多模态 + v4-pro
-    // 旗舰）、Kimi 两条。glm-5.4 不收（负责人令）；kimi-k3 即将下线
-    // 不收；MiniMax 已下线无在列条目（其官方订阅 M Plan 见上方 Kimi
-    // 块后的独立条目）。钉值与接入纪律见 presets/va_plan.rs。
-    VA_DOUBAO_SEED_21_PRO,
-    VA_DOUBAO_SEED_21_LITE,
-    VA_GLM_53,
-    VA_GLM_53_FLASH,
-    VA_DEEPSEEK_V41_FLASH,
-    VA_DEEPSEEK_V4_PRO,
-    VA_KIMI_K31_PRO,
-    VA_KIMI_K28_PREVIEW,
 ];
 
 pub fn preset_by_id(id: &str) -> Option<&'static ModelPreset> {
@@ -2010,7 +2012,8 @@ mod tests {
         let vendors = preset_vendors();
         // 2026-11-28 负责人令：Kimi Coding Plan 紧随 GLM Coding Plan，
         // Qwen Token Plan 居后（表内首次出现顺序）；2026-12-03 负责人
-        // 令：MiniMax M Plan 紧随 Kimi Coding Plan，VA Coding Plan 居末。
+        // 令：MiniMax M Plan 紧随 Kimi Coding Plan；2026-12-07 负责人令：
+        // VA Coding Plan 升至 OpenCode Go 前，OpenCode Go 保持最末。
         assert_eq!(
             vendors,
             vec![
@@ -2020,8 +2023,8 @@ mod tests {
                 "MiniMax M Plan",
                 "Qwen Token Plan",
                 "Hy Token Plan",
-                "OpenCode Go",
                 "VA Coding Plan",
+                "OpenCode Go",
             ]
         );
         assert_eq!(presets_by_vendor("DeepSeek").len(), 2);

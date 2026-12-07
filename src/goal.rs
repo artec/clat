@@ -141,12 +141,15 @@ pub(crate) enum GoalContinuation {
 #[derive(Default)]
 struct LiveState {
     pending: Option<GoalState>,
+    pending_events: Vec<Value>,
     armed_session: Option<SessionId>,
     round_started: Option<Instant>,
     low_allowance: Option<handoff::LowAllowance>,
     requested_handoff: Option<String>,
 }
 
+mod activation;
+pub use activation::command_starts_goal;
 mod clock;
 mod facts;
 mod handoff;
@@ -287,6 +290,7 @@ impl GoalService {
         } else {
             let mut live = self.live.lock().map_err(|_| "goal lock poisoned")?;
             live.pending = Some(state.clone());
+            live.pending_events = vec![snapshot_payload("create", &state)];
             live.armed_session = None;
             // A pending goal may be armed only when its first round is
             // materialized. Keep that intent by using the sentinel below.
@@ -297,6 +301,33 @@ impl GoalService {
         Ok(GoalView { state, armed: arm })
     }
 
+    pub fn edit_objective(
+        &self,
+        expected_revision: u64,
+        objective: &str,
+    ) -> Result<GoalView, String> {
+        let objective = objective.trim();
+        if objective.is_empty() {
+            return Err("goal edit requires a non-empty objective".into());
+        }
+        let current = self.current()?.ok_or("no current goal")?;
+        require_revision(&current.state, expected_revision)?;
+        if current.state.phase == GoalPhase::Complete {
+            return Err("a complete goal is replaced by creating a new goal".into());
+        }
+        if current.state.objective == objective {
+            return Ok(current);
+        }
+        let objective = objective.to_owned();
+        self.transition(expected_revision, "edit", move |state| {
+            if state.phase == GoalPhase::Complete {
+                return Err("a complete goal cannot be edited".into());
+            }
+            state.objective = objective;
+            Ok(true)
+        })
+    }
+
     pub fn pause(&self, expected_revision: u64) -> Result<GoalView, String> {
         self.transition(expected_revision, "pause", |state| {
             if state.phase != GoalPhase::Active {
@@ -304,22 +335,6 @@ impl GoalService {
             }
             state.phase = GoalPhase::Paused;
             state.blocked_reason = None;
-            Ok(false)
-        })
-    }
-
-    pub fn resume(&self, expected_revision: u64) -> Result<GoalView, String> {
-        self.transition(expected_revision, "resume", |state| {
-            if !matches!(
-                state.phase,
-                GoalPhase::Active | GoalPhase::Paused | GoalPhase::Blocked
-            ) {
-                return Err("a complete goal cannot be resumed".into());
-            }
-            state.phase = GoalPhase::Active;
-            state.blocked_reason = None;
-            // Resume changes durable eligibility only. Starting continuation
-            // is a separate explicit `/goal run` authority grant.
             Ok(false)
         })
     }
@@ -460,7 +475,9 @@ impl GoalService {
                 }))
                 .map_err(|error| error.to_string())?;
         } else {
-            self.live.lock().map_err(|_| "goal lock poisoned")?.pending = None;
+            let mut live = self.live.lock().map_err(|_| "goal lock poisoned")?;
+            live.pending = None;
+            live.pending_events.clear();
         }
         self.disarm();
         Ok(())
@@ -472,55 +489,7 @@ impl GoalService {
         operation: &str,
         mutate: impl FnOnce(&mut GoalState) -> Result<bool, String>,
     ) -> Result<GoalView, String> {
-        let _lane = self
-            .write_lane
-            .lock()
-            .map_err(|_| "goal write lock poisoned")?;
-        let current = self.current()?.ok_or("no current goal")?;
-        require_revision(&current.state, expected_revision)?;
-        let was_armed = current.armed;
-        let mut state = current.state;
-        // Mutations may preserve an existing explicit arm, but no model-facing
-        // progress path may manufacture one. This distinction is what keeps an
-        // ordinary user run from silently turning into goal continuation.
-        let preserve_arm = mutate(&mut state)?;
-        let armed = preserve_arm && was_armed;
-        state.revision = state
-            .revision
-            .checked_add(1)
-            .ok_or("goal revision exhausted")?;
-        state.updated_at = state.updated_at.max(crate::session::event::now_ms());
-        if let Some(session) = self.sessions.active_id() {
-            self.append_snapshot(operation, &state)?;
-            self.set_armed(session, armed)?;
-        } else {
-            let mut live = self.live.lock().map_err(|_| "goal lock poisoned")?;
-            live.pending = Some(state.clone());
-            live.armed_session = armed.then(|| SessionId::new("__pending_goal__"));
-        }
-        Ok(GoalView { state, armed })
-    }
-
-    pub(crate) fn pending_birth_event(&self) -> Result<Option<NewSessionEvent>, String> {
-        if self.sessions.active_id().is_some() {
-            return Ok(None);
-        }
-        let live = self.live.lock().map_err(|_| "goal lock poisoned")?;
-        Ok(live
-            .pending
-            .as_ref()
-            .map(|state| NewSessionEvent::new("goal/change", snapshot_payload("create", state))))
-    }
-
-    pub(crate) fn materialized(&self, session: &SessionId) -> Result<(), String> {
-        let mut live = self.live.lock().map_err(|_| "goal lock poisoned")?;
-        let pending_armed = live
-            .armed_session
-            .as_ref()
-            .is_some_and(|id| id.as_str() == "__pending_goal__");
-        live.pending = None;
-        live.armed_session = pending_armed.then(|| session.clone());
-        Ok(())
+        self.transition_with_activation(expected_revision, operation, false, mutate)
     }
 
     pub(crate) fn session_boundary(&self) {
@@ -766,7 +735,14 @@ pub(crate) fn validate_change_payload(data: &Value) -> Result<(), String> {
     }
     if !matches!(
         operation,
-        "create" | "pause" | "resume" | "complete" | "block" | "progress" | "handoff-configure"
+        "create"
+            | "pause"
+            | "resume"
+            | "complete"
+            | "block"
+            | "progress"
+            | "edit"
+            | "handoff-configure"
     ) {
         return Err("goal/change operation is invalid".into());
     }
@@ -862,7 +838,7 @@ fn validate_transition(
     if next.id != previous.id || next.revision != next_revision {
         return Err("goal mutation must advance the current ref by one revision".into());
     }
-    if next.objective != previous.objective
+    if (operation != "edit" && next.objective != previous.objective)
         || next.acceptance != previous.acceptance
         || next.limits != previous.limits
         || next.created_at != previous.created_at
@@ -893,6 +869,7 @@ fn validate_phase_transition(
     operation: &str,
 ) -> Result<(), String> {
     let valid_phase = match operation {
+        "edit" => previous.phase != GoalPhase::Complete && next.phase == previous.phase,
         "handoff-configure" => {
             previous.phase != GoalPhase::Complete
                 && next.phase == previous.phase

@@ -1015,10 +1015,7 @@ fn command_run(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result
     let words = trimmed.split_whitespace().collect::<Vec<_>>();
     let wants_task_run =
         words.first().copied() == Some("/task") && words.get(1).copied() == Some("continue");
-    let wants_goal_run = wants_task_run
-        || words.first().copied() == Some("/goal")
-            && (words.get(1).copied() == Some("run")
-                || (words.get(1).copied() == Some("create") && words.contains(&"--run")));
+    let wants_goal_run = wants_task_run || crate::goal::command_starts_goal(trimmed);
     let claimed_goal_run = wants_goal_run.then(|| uuid::Uuid::new_v4().to_string());
     if let Some(rpc_id) = &claimed_goal_run
         && !shared.try_claim_run(rpc_id, super::state::now_ms())

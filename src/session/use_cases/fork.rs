@@ -19,13 +19,40 @@ impl SessionService {
             "sourcePath":source.project.header_cwd, "sourceSession":source.id,
         })
         .to_string();
-        match self.backend.header_snapshot(&target) {
-            Ok(_) => {
-                let dir = self.backend.open_session_dir(&target)?;
-                return check_lineage(&dir, &lineage, &target.id);
+        self.materialize_completed_fork(source, target, Some((LINEAGE_FILE, lineage)))
+    }
+
+    /// Copy the completed-turn prefix into a new session in the same workspace.
+    /// The source session is not modified.
+    pub(crate) fn fork_workspace_session(
+        &self,
+        source: &SessionKey,
+        target: SessionKey,
+    ) -> Result<(), SessionError> {
+        if source.project != target.project || source.id == target.id {
+            return Err(SessionError::Conflict(target.id.to_string()));
+        }
+        if self.backend.header_snapshot(&target).is_ok() {
+            return Err(SessionError::Conflict(target.id.to_string()));
+        }
+        self.materialize_completed_fork(source, target, None)
+    }
+
+    fn materialize_completed_fork(
+        &self,
+        source: &SessionKey,
+        target: SessionKey,
+        lineage: Option<(&str, String)>,
+    ) -> Result<(), SessionError> {
+        if let Some((file, expected)) = &lineage {
+            match self.backend.header_snapshot(&target) {
+                Ok(_) => {
+                    let dir = self.backend.open_session_dir(&target)?;
+                    return check_lineage(&dir, expected, file, &target.id);
+                }
+                Err(SessionError::NotFound(_)) => {}
+                Err(error) => return Err(error),
             }
-            Err(SessionError::NotFound(_)) => {}
-            Err(error) => return Err(error),
         }
         let (original, events) = self.backend.read_committed(source)?;
         if original.version != crate::session::compat::SESSION_FORMAT_VERSION || original.is_seeded
@@ -44,8 +71,10 @@ impl SessionService {
             .map_err(|error| SessionError::Corruption(error.to_string()))?;
         crate::session::surface::Surface::fold(&events).map_err(SessionError::Corruption)?;
         let dir = self.backend.create_session_dir(&target)?;
-        if crate::private_fs::write_text_new_atomic_in_dir(&dir, LINEAGE_FILE, &lineage).is_err() {
-            check_lineage(&dir, &lineage, &target.id)?;
+        if let Some((file, expected)) = &lineage {
+            if crate::private_fs::write_text_new_atomic_in_dir(&dir, file, expected).is_err() {
+                check_lineage(&dir, expected, file, &target.id)?;
+            }
         }
         self.copy_fork_attachments(source, &target, &events)?;
         let prepared = self.backend.create(target, header)?;
@@ -107,11 +136,10 @@ impl SessionService {
 fn check_lineage(
     dir: &cap_std::fs::Dir,
     expected: &str,
+    file: &str,
     id: &SessionId,
 ) -> Result<(), SessionError> {
-    match crate::private_fs::read_private_text(dir, LINEAGE_FILE, 32 * 1024)
-        .map_err(SessionError::Io)?
-    {
+    match crate::private_fs::read_private_text(dir, file, 32 * 1024).map_err(SessionError::Io)? {
         Some(lineage) if lineage == expected => Ok(()),
         _ => Err(SessionError::Conflict(id.to_string())),
     }

@@ -29,8 +29,9 @@ vision icon only when the active route accepts images. Its settings icon opens
 
 Choose **Built-in presets** or **Custom models** first. Built-in presets are
 grouped by **connection channel** (DeepSeek, GLM Coding Plan, Qwen Token Plan,
-Kimi Coding Plan, Hy Token Plan, OpenCode Go, VA Coding Plan and MiniMax M
-Plan); choosing a channel reveals only its models. The channel is not the
+Kimi Coding Plan, Hy Token Plan, VA Coding Plan, OpenCode Go and MiniMax M
+Plan; owner ordering 2026-12-07 puts VA ahead of OpenCode Go, which stays
+last); choosing a channel reveals only its models. The channel is not the
 maker: OpenCode Go, VA Coding Plan and MiniMax M Plan can serve models from
 several makers. Saved custom profiles are displayed directly as a separate list.
 The picker does not ask for an API key; configure or change credentials under
@@ -77,6 +78,14 @@ The shipped catalog is the source used by both the picker and runtime:
 | Kimi K3 · Hy Common | `hy-k3` | `https://tokenhub.tencentmaas.com/plan/v3` | 1M | 128K |
 | MiniMax M3 · Hy Common | `hy-minimax-m3` | `https://tokenhub.tencentmaas.com/plan/v3` | 1M | 128K |
 | MiniMax M3.1 Flash · Hy Common | `hy-minimax-m3.1-flash` | `https://tokenhub.tencentmaas.com/plan/v3` | 1M | 128K |
+| Doubao Seed 2.1 Pro · VA Coding Plan | `va-doubao-seed-2.1-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 256K |
+| Doubao Seed 2.1 Lite · VA Coding Plan | `va-doubao-seed-2.1-lite` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 256K |
+| GLM 5.3 · VA Coding Plan | `va-glm-5.3` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
+| GLM 5.3 Flash · VA Coding Plan | `va-glm-5.3-flash` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
+| DeepSeek V4.1 Flash · VA Coding Plan | `va-deepseek-v4.1-flash` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 384K |
+| DeepSeek V4.0 Pro · VA Coding Plan | `va-deepseek-v4-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 384K |
+| Kimi K3.1 Pro · VA Coding Plan | `va-kimi-k3.1-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
+| Kimi K2.8 Preview · VA Coding Plan | `va-kimi-k2.8-preview` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
 | DeepSeek V4 Pro · OpenCode Go | `opencode-deepseek-v4-pro` | `https://opencode.ai/inference/go/v1` | 1M | 384K |
 | DeepSeek V4.1 Flash · OpenCode Go | `opencode-deepseek-v4.1-flash` | `https://opencode.ai/inference/go/v1` | 1M | 384K |
 | Kimi K3.1 Pro · OpenCode Go | `opencode-kimi-k3.1-pro` | `https://opencode.ai/inference/go/v1` | 1M | 256K |
@@ -89,14 +98,6 @@ The shipped catalog is the source used by both the picker and runtime:
 | GPT-6 Luna · OpenCode Go | `opencode-gpt-6-luna` | `https://opencode.ai/inference/go/v1` | 1.05M | 128K |
 | Gemini 4 Argon · OpenCode Go | `opencode-gemini-4-argon` | `https://opencode.ai/inference/go/v1` | 1M | 64K |
 | Grok 4.7 · OpenCode Go | `opencode-grok-4.7` | `https://opencode.ai/inference/go/v1` | 500K | 256K |
-| Doubao Seed 2.1 Pro · VA Coding Plan | `va-doubao-seed-2.1-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 256K |
-| Doubao Seed 2.1 Lite · VA Coding Plan | `va-doubao-seed-2.1-lite` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 256K |
-| GLM 5.3 · VA Coding Plan | `va-glm-5.3` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
-| GLM 5.3 Flash · VA Coding Plan | `va-glm-5.3-flash` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
-| DeepSeek V4.1 Flash · VA Coding Plan | `va-deepseek-v4.1-flash` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 384K |
-| DeepSeek V4.0 Pro · VA Coding Plan | `va-deepseek-v4-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 384K |
-| Kimi K3.1 Pro · VA Coding Plan | `va-kimi-k3.1-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
-| Kimi K2.8 Preview · VA Coding Plan | `va-kimi-k2.8-preview` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
 
 In **Settings → Models**, the GLM Coding Plan heading lets you choose
 **bigmodel.cn** (China, the default) or **z.ai** (international). With a GLM

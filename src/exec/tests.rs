@@ -295,14 +295,19 @@ fn headless_goal_continuation_rejection_commits_no_goal_mutation() {
         ExecOutcome::Success { .. }
     ));
 
-    let mut options = args(None);
-    options.continue_session = true;
-    options.command = Some("/goal create must-not-commit --run".into());
-    let (io, _) = ExecIo::capture(&[]);
-    assert!(matches!(
-        exec(&project, &storage_root, TestBehavior::Success, options, io,),
-        ExecOutcome::UsageError(_)
-    ));
+    for command in [
+        "/goal create must-not-commit --run",
+        "/goal must not commit",
+    ] {
+        let mut options = args(None);
+        options.continue_session = true;
+        options.command = Some(command.into());
+        let (io, _) = ExecIo::capture(&[]);
+        assert!(matches!(
+            exec(&project, &storage_root, TestBehavior::Success, options, io,),
+            ExecOutcome::UsageError(_)
+        ));
+    }
 
     let application = BootstrapApplication::open(project.clone(), storage_root.clone())
         .unwrap()
@@ -383,7 +388,7 @@ fn pu_headless_content_views_print_to_stdout_and_plan_conflicts_are_read_only() 
             .collect::<Vec<_>>()
     };
     let before_events = workflow_events();
-    for command in ["/goal run", "/goal create forbidden --run"] {
+    for command in ["/goal run", "/goal resume", "/goal create forbidden --run"] {
         let mut options = args(None);
         options.continue_session = true;
         options.command = Some(command.into());

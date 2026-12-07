@@ -2192,12 +2192,6 @@ fn pu_workflow_markers_follow_core_and_preserve_permission_color() {
         .unwrap()
         .dispatch_command("/goal resume")
         .unwrap();
-    dsh.app
-        .application
-        .as_mut()
-        .unwrap()
-        .dispatch_command("/goal run")
-        .unwrap();
     assert!(!dsh.project().contains("Goal ·"));
     dsh.app
         .application

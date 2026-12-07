@@ -24,10 +24,10 @@ impl TrustedProjectApplication {
         let pending_goal = self
             .goal
             .as_ref()
-            .map(|goal| goal.pending_birth_event())
+            .map(|goal| goal.pending_birth_events())
             .transpose()
-            .map(Option::flatten)
-            .map_err(ApplicationError::new)?;
+            .map_err(ApplicationError::new)?
+            .unwrap_or_default();
         let materialized = self.attach_run_session()?;
         let id = self
             .sessions
@@ -124,7 +124,7 @@ impl TrustedProjectApplication {
     fn run_birth_events(
         &self,
         materialized: bool,
-        pending_goal: Option<NewSessionEvent>,
+        pending_goal: Vec<NewSessionEvent>,
     ) -> (Vec<NewSessionEvent>, bool) {
         let mut events = Vec::new();
         let plan_birth = materialized
@@ -141,8 +141,8 @@ impl TrustedProjectApplication {
         if plan_birth {
             events.push(NewSessionEvent::new("plan/mode", json!({ "active": true })));
         }
-        if materialized && let Some(event) = pending_goal {
-            events.push(event);
+        if materialized {
+            events.extend(pending_goal);
         }
         (events, plan_birth)
     }

@@ -454,6 +454,18 @@ impl TrustedProjectApplication {
             .map_err(ApplicationError::new)
     }
 
+    pub fn goal_edit(
+        &self,
+        expected_revision: u64,
+        objective: &str,
+    ) -> Result<crate::goal::GoalView, ApplicationError> {
+        self.goal_service()?;
+        self.reject_session_switch_while_busy()?;
+        self.goal_service()?
+            .edit_objective(expected_revision, objective)
+            .map_err(ApplicationError::new)
+    }
+
     pub fn goal_pause(
         &self,
         expected_revision: u64,
@@ -479,6 +491,18 @@ impl TrustedProjectApplication {
         self.check_goal_task_exclusion()?;
         self.goal_service()?
             .resume(expected_revision)
+            .map_err(ApplicationError::new)
+    }
+
+    pub(crate) fn goal_resume_and_arm(
+        &self,
+        expected_revision: u64,
+    ) -> Result<(), ApplicationError> {
+        self.reject_session_switch_while_busy()?;
+        self.check_goal_activation()?;
+        self.goal_service()?
+            .resume_armed(expected_revision)
+            .map(|_| ())
             .map_err(ApplicationError::new)
     }
 
@@ -1038,6 +1062,33 @@ impl TrustedProjectApplication {
             todo_service.restore(None, &[]);
         }
         quiesce.map_err(ApplicationError::with_selection_changed)
+    }
+
+    /// Copy the current session's completed turns into a new session in this
+    /// workspace, then open that session. The source conversation stays intact.
+    pub fn fork_workspace_session(&mut self) -> Result<SessionSnapshot, ApplicationError> {
+        self.reject_pending_input_session_switch()?;
+        self.reject_session_switch_while_busy()?;
+        let source_id = self.current_session_id().ok_or_else(|| {
+            ApplicationError::presented(crate::i18n::UiMessage::new("command.fork_needs_turn"))
+        })?;
+        let source = self.session_key(&source_id);
+        let id = SessionId::generate();
+        let target = crate::session::key::SessionKey {
+            project: source.project.clone(),
+            id: id.clone(),
+        };
+        self.sessions
+            .fork_workspace_session(&source, target)
+            .map_err(|error| match error {
+                crate::session::persistence::SessionError::NotFound(_) => {
+                    ApplicationError::presented(crate::i18n::UiMessage::new(
+                        "command.fork_needs_turn",
+                    ))
+                }
+                other => session_error(other),
+            })?;
+        self.switch_session(id)
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, ApplicationError> {

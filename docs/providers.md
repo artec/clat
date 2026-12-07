@@ -65,6 +65,14 @@ The preset catalog configures the OpenAI-compatible adapter:
 | Kimi K3 · Hy Common | `hy-k3` | 1M | 128K | — (always on) |
 | MiniMax M3 · Hy Common | `hy-minimax-m3` | 1M | 128K | — (always on) |
 | MiniMax M3.1 Flash · Hy Common | `hy-minimax-m3.1-flash` | 1M | 128K | — (always on) |
+| Doubao Seed 2.1 Pro · VA Coding Plan | `va-doubao-seed-2.1-pro` | 1M | 256K | `high` |
+| Doubao Seed 2.1 Lite · VA Coding Plan | `va-doubao-seed-2.1-lite` | 1M | 256K | `high` |
+| GLM 5.3 · VA Coding Plan | `va-glm-5.3` | 1M | 128K | `high` |
+| GLM 5.3 Flash · VA Coding Plan | `va-glm-5.3-flash` | 1M | 128K | `high` |
+| DeepSeek V4.1 Flash · VA Coding Plan | `va-deepseek-v4.1-flash` | 1M | 384K | `high` |
+| DeepSeek V4.0 Pro · VA Coding Plan | `va-deepseek-v4-pro` | 1M | 384K | `high` |
+| Kimi K3.1 Pro · VA Coding Plan | `va-kimi-k3.1-pro` | 1M | 128K | `high` |
+| Kimi K2.8 Preview · VA Coding Plan | `va-kimi-k2.8-preview` | 1M | 128K | — (no thinking) |
 | DeepSeek V4 Pro · OpenCode Go | `opencode-deepseek-v4-pro` | 1M | 384K | `high` |
 | DeepSeek V4.1 Flash · OpenCode Go | `opencode-deepseek-v4.1-flash` | 1M | 384K | `high` |
 | Kimi K3.1 Pro · OpenCode Go | `opencode-kimi-k3.1-pro` | 1M | 256K | `high` |
@@ -77,14 +85,6 @@ The preset catalog configures the OpenAI-compatible adapter:
 | GPT-6 Luna · OpenCode Go | `opencode-gpt-6-luna` | 1.05M | 128K | `medium` |
 | Gemini 4 Argon · OpenCode Go | `opencode-gemini-4-argon` | 1M | 64K | `medium` |
 | Grok 4.7 · OpenCode Go | `opencode-grok-4.7` | 500K | 256K | `medium` |
-| Doubao Seed 2.1 Pro · VA Coding Plan | `va-doubao-seed-2.1-pro` | 1M | 256K | `high` |
-| Doubao Seed 2.1 Lite · VA Coding Plan | `va-doubao-seed-2.1-lite` | 1M | 256K | `high` |
-| GLM 5.3 · VA Coding Plan | `va-glm-5.3` | 1M | 128K | `high` |
-| GLM 5.3 Flash · VA Coding Plan | `va-glm-5.3-flash` | 1M | 128K | `high` |
-| DeepSeek V4.1 Flash · VA Coding Plan | `va-deepseek-v4.1-flash` | 1M | 384K | `high` |
-| DeepSeek V4.0 Pro · VA Coding Plan | `va-deepseek-v4-pro` | 1M | 384K | `high` |
-| Kimi K3.1 Pro · VA Coding Plan | `va-kimi-k3.1-pro` | 1M | 128K | `high` |
-| Kimi K2.8 Preview · VA Coding Plan | `va-kimi-k2.8-preview` | 1M | 128K | — (no thinking) |
 
 Vision capability is hardcoded per preset, never probed at runtime: the
 vendor-declared

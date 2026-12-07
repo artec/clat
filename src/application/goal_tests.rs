@@ -535,6 +535,142 @@ fn resuming_a_blocked_goal_never_arms_continuation_implicitly() {
 }
 
 #[test]
+fn goal_objective_command_starts_and_does_not_replace_an_existing_goal() {
+    let (storage, root) = roots("goal-command-objective");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut app = BootstrapApplication::open(Project::new(root), storage.clone())
+        .unwrap()
+        .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Success,
+        }))
+        .unwrap();
+    configure_test_model(&app);
+    assert!(matches!(
+        app.dispatch_command("/goal verify  spacing before release")
+            .unwrap(),
+        crate::CommandOutcome::StartGoalRun { .. }
+    ));
+    let goal = app.goal().unwrap().unwrap();
+    assert_eq!(goal.state.objective, "verify  spacing before release");
+    assert!(goal.armed);
+    assert!(app.dispatch_command("/goal replace this").is_err());
+    assert_eq!(app.goal().unwrap().unwrap().state.id, goal.state.id);
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
+}
+
+#[test]
+fn goal_resume_command_explicitly_arms_the_same_goal() {
+    let (storage, root) = roots("goal-command-resume");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut app = BootstrapApplication::open(Project::new(root), storage.clone())
+        .unwrap()
+        .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Scripted(Arc::new(ProviderCancelledScript)),
+        }))
+        .unwrap();
+    configure_test_model(&app);
+    let created = app
+        .goal_create(
+            "continue this objective",
+            GoalAcceptance::User,
+            GoalLimits::default(),
+            false,
+        )
+        .unwrap();
+    app.goal_pause(created.state.revision).unwrap();
+    assert!(matches!(
+        app.dispatch_command("/goal resume").unwrap(),
+        crate::CommandOutcome::StartGoalRun { .. }
+    ));
+    let resumed = app.goal().unwrap().unwrap();
+    assert_eq!(resumed.state.id, created.state.id);
+    assert_eq!(resumed.state.objective, created.state.objective);
+    assert!(resumed.armed);
+    assert!(app.dispatch_command("/goal resume").is_err());
+    assert_eq!(
+        app.goal().unwrap().unwrap().state.revision,
+        resumed.state.revision
+    );
+    let (completion, result) = mpsc::channel();
+    let (handle, _) = app
+        .start_goal_run(ApplicationRunRequest {
+            message: crate::message::PendingMessage::text(""),
+            asker: None,
+            approver: Arc::new(CountingApprover(Arc::new(AtomicUsize::new(0)))),
+            events: Box::new(SharedEvents(Arc::new(Mutex::new(Vec::new())))),
+            completion,
+        })
+        .unwrap();
+    handle.join().unwrap();
+    let _ = result.recv_timeout(crate::test_support::HANG).unwrap();
+    assert_eq!(app.goal().unwrap().unwrap().state.id, created.state.id);
+    assert!(!app.goal().unwrap().unwrap().armed);
+    let backend = JsonlBackend::new(storage.join("sessions"), JsonlCompression::Zstd, false);
+    let header = backend.list_headers().unwrap().remove(0);
+    let key = SessionKey {
+        project: ProjectKey::from_cwd(header.cwd.as_ref().unwrap()),
+        id: header.id,
+    };
+    let operations: Vec<_> = backend
+        .load(&key, false)
+        .unwrap()
+        .events
+        .into_iter()
+        .filter(|event| event.event_type == "goal/change")
+        .map(|event| event.data["operation"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(&operations[..3], ["create", "pause", "resume"]);
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
+}
+
+#[test]
+fn goal_edit_keeps_unfinished_identity_and_replaces_a_completed_goal() {
+    let (storage, root) = roots("goal-command-edit");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut app = BootstrapApplication::open(Project::new(root), storage.clone())
+        .unwrap()
+        .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Success,
+        }))
+        .unwrap();
+    configure_test_model(&app);
+    let created = app
+        .goal_create(
+            "original objective",
+            GoalAcceptance::User,
+            GoalLimits::default(),
+            true,
+        )
+        .unwrap();
+    app.goal_pause(created.state.revision).unwrap();
+    let outcome = app
+        .dispatch_command("/goal edit revised objective")
+        .unwrap();
+    let crate::CommandOutcome::Status(message) = outcome else {
+        panic!("expected status");
+    };
+    assert!(message.raw.contains(&created.state.id));
+    let edited = app.goal().unwrap().unwrap();
+    assert_eq!(edited.state.id, created.state.id);
+    assert_eq!(edited.state.phase, GoalPhase::Paused);
+    assert_eq!(edited.state.objective, "revised objective");
+    assert!(!edited.armed);
+    assert_eq!(edited.state.revision, created.state.revision + 2);
+    app.goal_complete(edited.state.revision, "done").unwrap();
+    app.dispatch_command("/goal edit a fresh objective")
+        .unwrap();
+    let replacement = app.goal().unwrap().unwrap();
+    assert_ne!(replacement.state.id, created.state.id);
+    assert_eq!(replacement.state.objective, "a fresh objective");
+    assert_eq!(replacement.state.phase, GoalPhase::Active);
+    assert_eq!(replacement.state.revision, 1);
+    assert!(!replacement.armed);
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
+}
+
 fn provider_cancelled_round_disarms_without_starting_another_round() {
     let (storage_root, project_root) = roots("goal-provider-cancel");
     std::fs::create_dir_all(&project_root).unwrap();

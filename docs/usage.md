@@ -1170,13 +1170,22 @@ another goal in the same session:
 
 ```text
 /goal show
+/goal <objective>
 /goal create <objective> [--run]
              [--accept user|file-exists:path|file-contains:path:text]
+/goal edit <objective>
 /goal run | pause | resume | complete [summary] | cancel
+/fork
 ```
 
+`/goal <objective>` creates and starts a goal. `/goal edit` changes the objective
+of an unfinished goal and keeps its identity, phase, and whether it is armed.
+Editing a completed goal creates a new disarmed goal. `/fork` copies the
+completed turns of the current session into a new session in the same workspace
+and leaves the source session unchanged. It is not a git worktree fork.
 `/goal clear` is an alias of `/goal cancel`: both clear and disarm the current
-goal. In the CLI, `--run` and `/goal run` explicitly arm continuation. Web/Desktop
+goal. In the CLI, `--run`, `/goal run` and `/goal resume` explicitly arm continuation. Resume
+continues the same goal, including an active goal that was disarmed on reopen. Web/Desktop
 also provide typed **Approve and execute** and composer Goal controls. Restart,
 session switch, an ordinary user prompt, cancellation, or a terminal goal state
 removes that process-local authority. Goal state itself is durable and uses

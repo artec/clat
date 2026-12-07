@@ -128,6 +128,13 @@ fn conversation_specs() -> Vec<CommandSpec> {
         spec(
             Conversation,
             3,
+            &["fork"],
+            "fork the current session into a new session in this workspace",
+            run_fork,
+        ),
+        spec(
+            Conversation,
+            3,
             &["rename"],
             "rename the current conversation",
             run_rename,
@@ -257,6 +264,19 @@ fn run_compact(
                     .arg("error", error.to_string()),
             )
         })
+}
+
+fn run_fork(application: &mut TrustedProjectApplication) -> Result<CommandOutcome, CommandError> {
+    application
+        .fork_workspace_session()
+        .map(|snapshot| {
+            CommandOutcome::Status(
+                crate::i18n::UiMessage::new("command.session_forked")
+                    .arg("id", snapshot.id.to_string())
+                    .into(),
+            )
+        })
+        .map_err(|error| CommandError::presented(error.presentation()))
 }
 
 fn run_resume(application: &mut TrustedProjectApplication) -> Result<CommandOutcome, CommandError> {

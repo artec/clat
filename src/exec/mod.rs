@@ -574,11 +574,7 @@ fn run_headless_command(
 ) -> ExecOutcome {
     // 与 run 路径同一可见性通道：CompactionUpdated 的 stderr 通知。
     let mut forwarder = headless_command_forwarder(&application, args, io, io_state);
-    let goal_words = command.split_whitespace().collect::<Vec<_>>();
-    let interactive_goal_run = goal_words.first().copied() == Some("/goal")
-        && (goal_words.get(1).copied() == Some("run")
-            || (goal_words.get(1).copied() == Some("create") && goal_words.contains(&"--run")));
-    let outcome = if interactive_goal_run {
+    let outcome = if crate::goal::command_starts_goal(command) {
         if let Err(error) = application.check_goal_activation() {
             ExecOutcome::Failure((error.to_string()).into())
         } else {

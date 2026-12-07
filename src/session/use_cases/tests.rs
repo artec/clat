@@ -3481,6 +3481,57 @@ fn target_writer_concurrent_last_releases_close_before_reopen() {
 }
 
 #[test]
+fn workspace_fork_keeps_the_source_and_only_completed_turns() {
+    use crate::session::event::TurnEndReason;
+    use crate::session::run_journal::NewSessionEvent as Event;
+    let (service, root) = service("workspace-fork");
+    let project = project();
+    let source = SessionKey {
+        id: service.new_session(&project).unwrap().id,
+        project: project.clone(),
+    };
+    let child = SessionKey {
+        id: SessionId::generate(),
+        project,
+    };
+    let journal = service.journal().unwrap();
+    journal
+        .append_atomic(&[
+            Event::new("turn/start", payloads::turn_start(1)),
+            Event::new("user/message", payloads::user_message("finished prompt")).append(vec![]),
+            Event::new("turn/end", payloads::turn_end(1, &TurnEndReason::Completed)),
+            Event::new("turn/start", payloads::turn_start(2)),
+            Event::new("user/message", payloads::user_message("unfinished prompt")).append(vec![]),
+        ])
+        .unwrap();
+    journal.flush().unwrap();
+    let (_, before) = service.backend.read_from(&source, 0).unwrap();
+    service
+        .fork_workspace_session(&source, child.clone())
+        .unwrap();
+    let (_, after) = service.backend.read_from(&source, 0).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert!(
+        after
+            .iter()
+            .any(|event| event.data.to_string().contains("unfinished prompt"))
+    );
+    service.quiesce_active().unwrap();
+    let (_, forked) = service.backend.read_from(&child, 0).unwrap();
+    assert!(
+        forked
+            .iter()
+            .any(|event| event.data.to_string().contains("finished prompt"))
+    );
+    assert!(
+        !forked
+            .iter()
+            .any(|event| event.data.to_string().contains("unfinished prompt"))
+    );
+    assert_eq!(service.active_id().as_ref(), None);
+    crate::test_support::cleanup_tree(&root);
+}
+
 fn worktree_fork_materializes_completed_turns_without_inheriting_authority() {
     use crate::session::event::TurnEndReason;
     use crate::session::run_journal::NewSessionEvent as Event;

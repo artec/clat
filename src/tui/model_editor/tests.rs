@@ -550,30 +550,9 @@ fn cycling_preset_applies_official_deepseek_parameters() {
     // 端点级钉值：plan/v3 上零思考参数（TC-0，hy4 先例）。
     assert_eq!(config.endpoint, "https://tokenhub.tencentmaas.com/plan/v3");
     assert_eq!(config.extra_body, serde_json::json!({}));
-    // OC-Go（2026-11-18）：腾讯预设之后接连排布 OpenCode Go 网关预设
-    // （presets/opencode.rs 钉值；2026-11-19 追加四海外闭源模型殿后），
-    // 然后是 VA Coding Plan 八预设（2026-12-03），最后回落 Custom
-    //（None；MiniMax M Plan 已随排位令前移至 Kimi 块之后）。
-    for expected in [
-        "opencode-deepseek-v4-pro",
-        "opencode-deepseek-v4.1-flash",
-        "opencode-kimi-k3.1-pro",
-        "opencode-kimi-k3",
-        "opencode-glm-5.3",
-        "opencode-glm-5.3-flash",
-        "opencode-qwen4-max",
-        "opencode-minimax-m3",
-        "opencode-claude-haiku-5-5",
-        "opencode-gpt-6-luna",
-        "opencode-gemini-4-argon",
-        "opencode-grok-4.7",
-    ] {
-        editor.handle_key(key(KeyCode::Right));
-        assert_eq!(editor.preset.map(|preset| preset.id), Some(expected));
-    }
     // VA Coding Plan（2026-12-03，presets/va_plan.rs；同日二次令裁掉
-    // economy 与 v4-flash 后八条）：OC-Go 之后接连排布；再后是
-    // MiniMax M Plan 两条，最后回落 Custom（None）。
+    // economy 与 v4-flash 后八条）：2026-12-07 负责人排位令升至
+    // OpenCode Go 前，腾讯预设之后接连排布。
     for expected in [
         "va-doubao-seed-2.1-pro",
         "va-doubao-seed-2.1-lite",
@@ -596,7 +575,27 @@ fn cycling_preset_applies_official_deepseek_parameters() {
     );
     assert!(config.extra_body.get("reasoning_effort").is_none());
     assert_eq!(config.extra_body["stream_options"]["include_usage"], true);
-    // VA 之后回落 Custom（None）——MiniMax 已随排位令前移至 Kimi 块后。
+    // OC-Go（2026-11-18）殿后（2026-12-07 负责人排位令保持末位）：
+    // VA 之后接连排布 OpenCode Go 网关预设（presets/opencode.rs 钉值；
+    // 2026-11-19 追加四海外闭源模型），最后回落 Custom（None）。
+    for expected in [
+        "opencode-deepseek-v4-pro",
+        "opencode-deepseek-v4.1-flash",
+        "opencode-kimi-k3.1-pro",
+        "opencode-kimi-k3",
+        "opencode-glm-5.3",
+        "opencode-glm-5.3-flash",
+        "opencode-qwen4-max",
+        "opencode-minimax-m3",
+        "opencode-claude-haiku-5-5",
+        "opencode-gpt-6-luna",
+        "opencode-gemini-4-argon",
+        "opencode-grok-4.7",
+    ] {
+        editor.handle_key(key(KeyCode::Right));
+        assert_eq!(editor.preset.map(|preset| preset.id), Some(expected));
+    }
+    // OC-Go 之后回落 Custom（None）——MiniMax 已随排位令前移至 Kimi 块后。
     editor.handle_key(key(KeyCode::Right));
     assert_eq!(editor.preset, None);
 }
@@ -805,7 +804,7 @@ fn preset_cycle_skips_plan_gated_presets_on_plus() {
     );
 
     // Hy 套餐（hy 档）：hy4 → hy4-flash（两条都在 Hy 名单）→ 跳过
-    // 通用八预设直落下一厂商（OC 网关，无门槛）。
+    // 通用八预设直落下一厂商（2026-12-07 排位令后是 VA，再下一家 OC）。
     let hy4 = preset_by_id("hy4").expect("preset");
     let mut hy = ModelEditor::new_with_descriptors(
         &config,
@@ -824,9 +823,23 @@ fn preset_cycle_skips_plan_gated_presets_on_plus() {
     hy.handle_key(key(KeyCode::Right));
     assert_eq!(
         hy.preset.map(|preset| preset.id),
-        Some("opencode-deepseek-v4-pro"),
+        Some("va-doubao-seed-2.1-pro"),
         "common-plan presets are skipped on the Hy tier"
     );
+    // VA 八预设之后是殿后的 OC 网关（无门槛）。
+    for expected in [
+        "va-doubao-seed-2.1-lite",
+        "va-glm-5.3",
+        "va-glm-5.3-flash",
+        "va-deepseek-v4.1-flash",
+        "va-deepseek-v4-pro",
+        "va-kimi-k3.1-pro",
+        "va-kimi-k2.8-preview",
+        "opencode-deepseek-v4-pro",
+    ] {
+        hy.handle_key(key(KeyCode::Right));
+        assert_eq!(hy.preset.map(|preset| preset.id), Some(expected));
+    }
 }
 
 /// U1（INV-U1 原位返回）：Custom 档案列表 Esc 返回一级时，光标
