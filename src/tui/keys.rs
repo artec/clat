@@ -139,9 +139,8 @@ impl App {
             }
             UiEvent::Terminal(event) => self.handle_terminal_event(event),
             UiEvent::HeaderBranch(project, branch) => {
-                if self.project.root() == project
-                    && self.layout.branch_project.as_ref() == Some(&project)
-                {
+                // 会话工作目录可以不同于启动 clat 的项目根。只接受仍对应当前顶栏的结果。
+                if self.layout.branch_project.as_ref() == Some(&project) {
                     self.layout.branch = branch;
                 }
             }

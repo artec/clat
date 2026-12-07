@@ -537,6 +537,7 @@ mod tests {
         let mut table = vec![
             "/new, /clear",
             "/resume",
+            "/fork",
             "/rename",
             "/task",
             "/history",

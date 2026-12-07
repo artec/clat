@@ -53,15 +53,13 @@ impl App {
             .len()
             .saturating_sub(first)
             .min(usize::from(layout.body.height));
-        panel.hit_rows = (!panel.is_editing() && !panel.pending && visible_count > 0).then(|| {
-            (
-                Rect {
-                    height: visible_count as u16,
-                    ..layout.body
-                },
-                first,
-            )
-        });
+        panel.hit_rows = (!panel.is_editing() && !panel.pending && visible_count > 0).then_some((
+            Rect {
+                height: visible_count as u16,
+                ..layout.body
+            },
+            first,
+        ));
         let title = match panel.scope {
             Scope::Models => "tui.dsh_host_models_title",
             Scope::Web => "tui.dsh_web_title",

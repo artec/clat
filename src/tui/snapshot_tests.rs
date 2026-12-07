@@ -837,15 +837,9 @@ fn tui2_dsh_command_picker_waits_for_the_host_catalog() {
     assert!(harness.app.info_dialog.is_some());
     assert!(!harness.app.discovery.help_commands.is_empty());
     harness.key(KeyCode::Esc);
-    harness.type_text("/exit");
-    harness.key(KeyCode::Enter);
-    harness.event(UiEvent::Dsh(DshEvent::Reply(TaskReply::Command {
-        session: DSH_SNAP_SESSION.into(),
-        generation: harness.app.dsh.as_ref().unwrap().generation,
-        line: "/exit".into(),
-        draft: Some(harness.app.input.generation()),
-        result: Ok(crate::dsh::commands::Submission::Unknown),
-    })));
+    harness.app.input.clear();
+    harness.app.input.insert_str("/exit");
+    harness.app.submit_input();
     assert!(harness.app.should_quit);
 }
 

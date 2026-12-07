@@ -1737,19 +1737,50 @@ impl App {
         )
     }
 
-    fn input_permission_badge(&self) -> Option<Line<'static>> {
+    /// Host plan projection for the composer. Pending wins, because the switch
+    /// has not reached the next step yet. An inactive settled projection draws nothing.
+    pub(in crate::tui) fn dsh_plan_label_key(&self) -> Option<&'static str> {
+        let plan = self.dsh_projection("plan")?;
+        let pending = plan.get("pending").and_then(serde_json::Value::as_bool) == Some(true);
+        let active = plan.get("active").and_then(serde_json::Value::as_bool) == Some(true);
+        if pending {
+            Some("tui.dsh_plan_pending")
+        } else if active {
+            Some("web.plan")
+        } else {
+            None
+        }
+    }
+
+    fn dsh_composer_badge(&self) -> Option<Line<'static>> {
+        let dsh = self.dsh.as_ref()?;
+        let mut spans = Vec::new();
+        if let Some(key) = self.dsh_plan_label_key() {
+            spans.push(Span::styled(
+                format!(" {} ", self.locale.text(key)),
+                theme::style(theme::Role::PlanBadge),
+            ));
+        }
+        if let Some(preset) = dsh.permission_preset() {
+            if !spans.is_empty() {
+                spans.push(Span::styled("· ", theme::style(theme::Role::Faint)));
+            }
+            let style = if self.dsh_full_access_active() {
+                theme::style(theme::Role::Warning)
+            } else {
+                theme::style(theme::Role::Faint)
+            };
+            let label = dsh_preset_label_localized(preset, self.locale);
+            spans.push(Span::styled(format!("{label} "), style));
+        }
+        (!spans.is_empty()).then(|| Line::from(spans))
+    }
+
+    pub(in crate::tui) fn input_permission_badge(&self) -> Option<Line<'static>> {
         if let Some(badge) = self.native_permission_badge() {
             Some(badge)
-        } else if let Some(dsh) = &self.dsh {
-            dsh.permission_preset().map(|preset| {
-                let style = if self.dsh_full_access_active() {
-                    theme::style(theme::Role::Warning)
-                } else {
-                    theme::style(theme::Role::Faint)
-                };
-                let label = dsh_preset_label_localized(preset, self.locale);
-                Line::from(format!(" {label} ")).style(style)
-            })
+        } else if self.dsh.is_some() {
+            self.dsh_composer_badge()
         } else if let Some(application) = self.application.as_ref() {
             let mode = application.permission_mode();
             let style = if mode == PermissionMode::FullAccess {

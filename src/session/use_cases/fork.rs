@@ -71,10 +71,10 @@ impl SessionService {
             .map_err(|error| SessionError::Corruption(error.to_string()))?;
         crate::session::surface::Surface::fold(&events).map_err(SessionError::Corruption)?;
         let dir = self.backend.create_session_dir(&target)?;
-        if let Some((file, expected)) = &lineage {
-            if crate::private_fs::write_text_new_atomic_in_dir(&dir, file, expected).is_err() {
-                check_lineage(&dir, expected, file, &target.id)?;
-            }
+        if let Some((file, expected)) = &lineage
+            && crate::private_fs::write_text_new_atomic_in_dir(&dir, file, expected).is_err()
+        {
+            check_lineage(&dir, expected, file, &target.id)?;
         }
         self.copy_fork_attachments(source, &target, &events)?;
         let prepared = self.backend.create(target, header)?;

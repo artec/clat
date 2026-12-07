@@ -136,7 +136,7 @@ pub(super) fn billing_operation(
     }
 }
 
-pub(super) fn section_label<'a>(ns: &'a str, locale: LocaleContext) -> &'a str {
+pub(super) fn section_label(ns: &str, locale: LocaleContext) -> &str {
     let key = match ns {
         SELECTION_NS => "tui.dsh_web_providers",
         API_NS => "tui.dsh_web_api",

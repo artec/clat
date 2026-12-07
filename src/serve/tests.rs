@@ -1892,7 +1892,7 @@ fn command_run_starts_and_settles_an_explicit_web_goal_continuation() {
     assert_eq!(status, 200);
     let result = result.unwrap();
     assert_eq!(result["kind"], "status");
-    let _ = client;
+    drop(_client);
     let (status, shown) = post(
         handle.addr,
         TEST_TOKEN,

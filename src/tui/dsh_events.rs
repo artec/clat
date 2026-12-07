@@ -1833,12 +1833,17 @@ impl App {
 
     pub(super) fn dispatch_dsh_command(&mut self, input: &str) {
         let name = input.split_whitespace().next().unwrap_or_default();
+        // Closing this terminal never asks the host. A 401 from another Web
+        // client's carrier must not trap /exit in the composer.
+        if matches!(name, "/quit" | "/exit") && self.dispatch_dsh_client_command(input) {
+            return;
+        }
         let ready = self
             .dsh
             .as_ref()
             .is_some_and(|dsh| dsh.connected && dsh.current_session().is_some());
         if !ready
-            && (matches!(name, "/quit" | "/exit" | "/help")
+            && (matches!(name, "/help")
                 || name == "/new" && self.dsh.as_ref().is_some_and(|dsh| dsh.connected))
             && self.dispatch_dsh_client_command(input)
         {

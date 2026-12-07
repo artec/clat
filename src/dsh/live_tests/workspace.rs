@@ -51,17 +51,15 @@ fn wait_for(
 ) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while let Ok(event) = events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        match event {
-            DshEvent::Frame {
-                frame: DshFrame::Workspace(frame),
-                ..
-            } => {
-                apply(state, frame);
-                if state.as_ref().is_some_and(&ready) {
-                    return;
-                }
+        if let DshEvent::Frame {
+            frame: DshFrame::Workspace(frame),
+            ..
+        } = event
+        {
+            apply(state, frame);
+            if state.as_ref().is_some_and(&ready) {
+                return;
             }
-            _ => {}
         }
         assert!(
             Instant::now() < deadline,

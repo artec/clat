@@ -437,6 +437,10 @@ impl TrustedProjectApplication {
     }
 }
 
+fn terminal_turn_changed() -> ApplicationError {
+    ApplicationError::presented(crate::i18n::UiMessage::new("input.turn_changed"))
+}
+
 #[cfg(test)]
 mod share_size_tests {
     use super::*;
@@ -461,8 +465,4 @@ mod share_size_tests {
         let error = validate_share_size("", oversized.iter().map(String::as_str)).unwrap_err();
         assert_eq!(error.presentation().key, "input.share_too_large");
     }
-}
-
-fn terminal_turn_changed() -> ApplicationError {
-    ApplicationError::presented(crate::i18n::UiMessage::new("input.turn_changed"))
 }

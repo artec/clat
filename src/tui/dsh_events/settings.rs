@@ -39,7 +39,7 @@ struct Draft {
 }
 
 enum Change {
-    Scalar(InputBuffer),
+    Scalar(Box<InputBuffer>),
     Preset(String),
     WebChoice(Option<String>),
     Reset,
@@ -184,7 +184,7 @@ impl Panel {
         } else {
             let mut buffer = InputBuffer::new(Vec::new());
             buffer.insert_str(&scalar_text(&field.value));
-            Change::Scalar(buffer)
+            Change::Scalar(Box::new(buffer))
         };
         self.draft = Some(Draft {
             path: field.path,

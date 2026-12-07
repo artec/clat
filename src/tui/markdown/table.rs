@@ -395,7 +395,7 @@ impl CellWrap {
         let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
         if ch == ' ' {
             self.flush_word();
-            if self.current_w > 0 && self.current_w + 1 <= self.width {
+            if self.current_w > 0 && self.current_w < self.width {
                 push_styled_char(&mut self.current, ' ', style);
                 self.current_w += 1;
             }

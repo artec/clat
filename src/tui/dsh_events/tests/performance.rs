@@ -165,7 +165,7 @@ fn exercise_stream(
             );
         }
     }
-    text.push_str("終");
+    text.push('終');
     settle_stream(app, attempt, turns + 1, base + 2, &text);
     draw(app, terminal);
     assert_eq!(

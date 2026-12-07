@@ -30,6 +30,85 @@ fn dsh_app() -> (App, Receiver<DshTask>) {
 }
 
 #[test]
+fn dsh_header_branch_follows_the_session_directory() {
+    let root = std::env::temp_dir().join(format!("clat-dsh-branch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let init = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["init", "-b", "main"])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let (mut app, _requests) = dsh_app();
+    app.dsh.as_mut().unwrap().workspace = Some(root.display().to_string());
+    let (tx, rx) = mpsc::sync_channel(4);
+    app.event_sender = Some(tx);
+    app.request_header_branch();
+    let event = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("session branch");
+    app.handle_ui_event(event);
+    assert_eq!(app.layout.branch.as_deref(), Some("main"));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn dsh_exit_closes_the_terminal_without_calling_the_host() {
+    let (mut app, requests) = dsh_app();
+    app.input.insert_str("/exit");
+    app.submit_input();
+    assert!(app.should_quit);
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
+fn dsh_composer_shows_plan_mode_without_opening_the_workbench() {
+    use crate::dsh::projections::Change;
+
+    let (mut app, _requests) = dsh_app();
+    app.dsh_projection_baseline(
+        "session-test",
+        serde_json::from_value(json!({
+            "asOfSeq": 1,
+            "values": {
+                "plan": {"active": false, "pending": false},
+                "permissions": {"currentValue": "workspace-write"}
+            }
+        }))
+        .unwrap(),
+    );
+    assert_eq!(app.dsh_plan_label_key(), None);
+    let set_plan = |app: &mut App, seq, value| {
+        app.dsh_projection_changes(
+            "session-test",
+            seq,
+            vec![Change {
+                key: "plan".into(),
+                val: value,
+            }],
+        );
+    };
+    set_plan(&mut app, 2, json!({"active": false, "pending": true}));
+    assert_eq!(app.dsh_plan_label_key(), Some("tui.dsh_plan_pending"));
+    set_plan(&mut app, 3, json!({"active": true, "pending": false}));
+    assert_eq!(app.dsh_plan_label_key(), Some("web.plan"));
+    let badge = app
+        .input_permission_badge()
+        .expect("composer badge")
+        .spans
+        .into_iter()
+        .map(|span| span.content.to_string())
+        .collect::<String>();
+    assert!(badge.contains(app.locale.text("web.plan")));
+    assert!(badge.contains("·"));
+    set_plan(&mut app, 4, json!({"active": false, "pending": false}));
+    assert_eq!(app.dsh_plan_label_key(), None);
+    assert!(!app.workbench_has_key_focus());
+}
+
+#[test]
 fn bare_dsh_skills_survives_composer_refresh_and_enter_only_inserts() {
     use crate::dsh::commands::{Catalog, Skill};
 
@@ -2703,7 +2782,7 @@ fn dsh_attachment_alias_stages_image_and_ack_keeps_same_path_replacement() {
 
     app.input.insert_str(&format!("@ \"{}\"", path.display()));
     app.handle_ui_event(enter());
-    assert_eq!(app.attachments.paths(), [path.clone()]);
+    assert_eq!(app.attachments.paths(), std::slice::from_ref(&path));
     assert!(
         requests.try_recv().is_err(),
         "the existing alias stages locally"
@@ -2738,7 +2817,7 @@ fn dsh_attachment_alias_stages_image_and_ack_keeps_same_path_replacement() {
     });
     assert_eq!(
         app.attachments.paths(),
-        [path.clone()],
+        std::slice::from_ref(&path),
         "a new draft entry can reference the same path"
     );
     assert_eq!(app.input.text(), "first draft with newer text");
@@ -2780,7 +2859,7 @@ fn dsh_attachment_ack_retires_only_sent_entries_and_failure_preserves_them() {
             message: "denied".into(),
         }),
     });
-    assert_eq!(app.attachments.paths(), [first.clone()]);
+    assert_eq!(app.attachments.paths(), std::slice::from_ref(&first));
     assert!(first.is_file());
 
     app.handle_ui_event(enter());
@@ -2803,7 +2882,7 @@ fn dsh_attachment_ack_retires_only_sent_entries_and_failure_preserves_them() {
         operation,
         result: Ok(()),
     });
-    assert_eq!(app.attachments.paths(), [second.clone()]);
+    assert_eq!(app.attachments.paths(), std::slice::from_ref(&second));
     assert!(!first.exists());
     assert!(second.exists());
 }
@@ -2965,7 +3044,7 @@ fn dsh_rename_dialog_waits_for_the_host_before_closing() {
         app.rename_dialog
             .as_ref()
             .map(|dialog| dialog.buffer.text()),
-        Some("replacement".into())
+        Some("replacement")
     );
     assert_eq!(app.session_title.as_deref(), Some("before"));
     app.handle_dsh_reply(TaskReply::Renamed {

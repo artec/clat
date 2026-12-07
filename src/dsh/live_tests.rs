@@ -245,9 +245,11 @@ fn live_typert_host_round_trip() {
     }
     let completed_fork = model::exercise(
         &client,
-        &DshClient::new(port).with_cookie(&cookie),
-        port,
-        &cookie,
+        model::BusyPeer {
+            other: &DshClient::new(port).with_cookie(&cookie),
+            port,
+            cookie: &cookie,
+        },
         &session,
         &provider,
         &events_rx,

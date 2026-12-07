@@ -106,14 +106,17 @@ impl LayoutRects {
     }
 }
 impl App {
-    pub(super) fn request_header_branch(&mut self) {
+    pub(in crate::tui) fn request_header_branch(&mut self) {
         use clat_core::client_ports::git_read::GitReadQuery;
+        if self.trust_prompt || self.dsh_connect.is_some() {
+            return;
+        }
+        if self.dsh.is_some() {
+            self.request_dsh_header_branch();
+            return;
+        }
         let project = self.project.root();
-        if self.trust_prompt
-            || self.dsh.is_some()
-            || self.dsh_connect.is_some()
-            || self.layout.branch_project.as_deref() == Some(project)
-        {
+        if self.layout.branch_project.as_deref() == Some(project) {
             return;
         }
         let Some(ui) = self.event_sender.clone() else {
@@ -151,6 +154,58 @@ impl App {
         });
     }
 
+    /// `clat dsh` 的顶栏路径来自会话工作目录，分支也从那里读。
+    fn request_dsh_header_branch(&mut self) {
+        let Some(cwd) = self.dsh.as_ref().map(|dsh| dsh.cwd()) else {
+            return;
+        };
+        let project = std::path::PathBuf::from(cwd.trim());
+        if project.as_os_str().is_empty()
+            || self.layout.branch_project.as_deref() == Some(project.as_path())
+        {
+            return;
+        }
+        let Some(ui) = self.event_sender.clone() else {
+            return;
+        };
+        self.layout.branch_project = Some(project.clone());
+        self.layout.branch = None;
+        std::thread::spawn(move || {
+            let branch = git_branch_name(&project);
+            let _ = ui.send(UiEvent::HeaderBranch(project, branch));
+        });
+    }
+}
+
+fn git_branch_name(dir: &std::path::Path) -> Option<String> {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(dir).args([
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "-c",
+        "core.pager=",
+        "-c",
+        "color.ui=false",
+        "symbolic-ref",
+        "--quiet",
+        "--short",
+        "HEAD",
+    ]);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    let output = command.env("GIT_TERMINAL_PROMPT", "0").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8(output.stdout).ok()?;
+    let name = name.trim();
+    (!name.is_empty() && !name.contains(['\n', '\r'])).then(|| name.to_owned())
+}
+
+impl App {
     pub(in crate::tui) fn draw_turn_status(&mut self, frame: &mut Frame, area: Rect, tick: u64) {
         self.layout.stop = Rect::default();
         if area.is_empty() {
@@ -361,7 +416,8 @@ impl App {
             .application
             .as_ref()
             .is_some_and(|a| a.plan_mode_active())
-            || self.native_plan_active();
+            || self.native_plan_active()
+            || self.dsh_plan_label_key().is_some();
         if plan {
             p.accent_plan
         } else if self.dsh_full_access_active()

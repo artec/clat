@@ -310,18 +310,22 @@ pub(super) fn read_request(stream: &TcpStream) -> std::io::Result<(String, Strin
     Ok((request, String::from_utf8_lossy(&body).into_owned()))
 }
 
+pub(super) struct BusyPeer<'a> {
+    pub other: &'a DshClient,
+    pub port: u16,
+    pub cookie: &'a str,
+}
+
 pub(super) fn exercise(
     client: &DshClient,
-    other: &DshClient,
-    port: u16,
-    cookie: &str,
+    peer: BusyPeer<'_>,
     session: &str,
     provider: &Server,
     frames: &mpsc::Receiver<DshEvent>,
     home: &std::path::Path,
 ) -> String {
     exercise_initial_image(client, session, provider, home);
-    super::cross::exercise_while_busy(client, other, port, cookie, session);
+    super::cross::exercise_while_busy(client, peer.other, peer.port, peer.cookie, session);
     enqueue(client, session, "original queued text");
     let pending = queue(client, session);
     let id = pending[0]["id"]

@@ -99,21 +99,21 @@ impl App {
         if key.code != KeyCode::Enter {
             return false;
         }
-        if self.running && key.modifiers == KeyModifiers::CONTROL && self.dsh.is_some() {
-            self.steer_dsh_composer();
+        if self.running && key.modifiers == KeyModifiers::CONTROL {
+            if self.dsh.is_some() {
+                self.steer_dsh_composer();
+            } else {
+                self.steer_input();
+            }
             return true;
         }
-        let next_step = self.running && key.modifiers == KeyModifiers::CONTROL;
-        if !key.modifiers.is_empty() && !next_step {
+        if !key.modifiers.is_empty() {
             return false;
         }
         match self.running_enter() {
             RunningEnter::Legacy => return false,
-            RunningEnter::Enqueue if next_step => {
-                self.enqueue_local_composer(InputPlacement::NextStep)
-            }
             RunningEnter::Enqueue => self.change_next_turn_queue(true),
-            RunningEnter::Promote if !next_step => self.promote_queue_head(),
+            RunningEnter::Promote => self.promote_queue_head(),
             RunningEnter::Waiting => self.flash_message(UiMessage::new("tui.queue_waiting")),
             RunningEnter::Offline => self.flash_message(UiMessage::new("tui.queue_offline")),
             RunningEnter::HoldAttachments => {
@@ -165,9 +165,9 @@ impl App {
         if self.dsh.is_some() {
             if enqueue {
                 self.enqueue_dsh_next_turn();
-            } else if self.retry_pending_recall() {
-                return;
-            } else if let Some(item) = self.dsh_next_turn_items().first() {
+            } else if !self.retry_pending_recall()
+                && let Some(item) = self.dsh_next_turn_items().first()
+            {
                 self.select_dsh_pending_input(&item.id, true);
             }
         } else if enqueue {
