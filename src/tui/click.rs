@@ -1,12 +1,48 @@
 use super::*;
 use std::sync::Arc;
 
-#[derive(PartialEq, Eq)]
 enum Action {
-    Followup { block: u64, index: usize },
+    Followup {
+        block: u64,
+        index: usize,
+    },
     ViewUserBlock(u64),
-    OpenWeb(Arc<str>),
+    OpenLink {
+        anchor: Rect,
+        url: Arc<str>,
+    },
+    CopyTable {
+        format: super::markdown::TableCopyFormat,
+        data: Arc<super::markdown::TableData>,
+    },
 }
+
+impl PartialEq for Action {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Followup { block: a, index: i }, Self::Followup { block: b, index: j }) => {
+                a == b && i == j
+            }
+            (Self::ViewUserBlock(a), Self::ViewUserBlock(b)) => a == b,
+            (Self::OpenLink { anchor: a, url: u1 }, Self::OpenLink { anchor: b, url: u2 }) => {
+                a == b && u1 == u2
+            }
+            (
+                Self::CopyTable {
+                    format: f1,
+                    data: d1,
+                },
+                Self::CopyTable {
+                    format: f2,
+                    data: d2,
+                },
+            ) => f1 == f2 && Arc::ptr_eq(d1, d2),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Action {}
 
 pub(super) struct Press {
     point: (u16, u16),
@@ -31,11 +67,25 @@ impl App {
         {
             return Some(Action::Followup { block, index });
         }
+        if let Some((_, format, data)) = self
+            .layout
+            .table_actions
+            .iter()
+            .find(|(rect, _, _)| rect.contains(point.into()))
+        {
+            return Some(Action::CopyTable {
+                format: *format,
+                data: data.clone(),
+            });
+        }
         self.layout
             .links
             .iter()
             .find(|(rect, _)| rect.contains(point.into()))
-            .map(|(_, url)| Action::OpenWeb(url.clone()))
+            .map(|(rect, url)| Action::OpenLink {
+                anchor: *rect,
+                url: url.clone(),
+            })
     }
 
     pub(super) fn route_content_click(&mut self, mouse: &MouseEvent) -> bool {
@@ -58,7 +108,8 @@ impl App {
                             self.layout.block_focus = Some(block);
                             self.open_focused_block();
                         }
-                        Action::OpenWeb(url) => self.open_transcript_url(&url),
+                        Action::OpenLink { anchor, url } => self.open_link_popover(anchor, url),
+                        Action::CopyTable { format, data } => self.copy_table_data(format, &data),
                     }
                     return true;
                 }
@@ -87,9 +138,24 @@ impl App {
         .then_some(press.action)
     }
 
-    fn open_transcript_url(&mut self, url: &str) {
+    pub(super) fn open_transcript_url(&mut self, url: &str) {
         if !crate::host::open_link(url) {
             self.flash_message(UiMessage::new("web.open_url_failed"));
+        }
+    }
+
+    fn copy_table_data(
+        &mut self,
+        format: super::markdown::TableCopyFormat,
+        data: &super::markdown::TableData,
+    ) {
+        let payload = data.format(format);
+        if self.copy_text_to_clipboard(&payload) {
+            self.flash_message(
+                UiMessage::new("tui.table_copied_format").arg("format", format.format_name()),
+            );
+        } else {
+            self.flash_message(UiMessage::new("tui.copy_failed"));
         }
     }
 
@@ -107,6 +173,20 @@ impl App {
         {
             for x in rect.x..rect.right() {
                 frame.buffer_mut()[(x, rect.y)].set_bg(theme::current().bg_hover);
+            }
+        }
+        for (rect, _, _) in self
+            .layout
+            .table_actions
+            .iter()
+            .filter(|(rect, _, _)| rect.contains(point.into()))
+        {
+            for x in rect.x..rect.right() {
+                let cell = &mut frame.buffer_mut()[(x, rect.y)];
+                cell.fg = theme::current().text_primary;
+                if !theme::current().is_bandless() {
+                    cell.set_bg(theme::current().bg_hover);
+                }
             }
         }
         for (rect, _) in self
@@ -190,7 +270,7 @@ mod tests {
         let app = &mut harness.app;
         app.route_content_click(&mouse(MouseEventKind::Down(MouseButton::Left)));
         assert!(
-            matches!(app.release_content_click(point, KeyModifiers::NONE), Some(Action::OpenWeb(target)) if target.as_ref() == url)
+            matches!(app.release_content_click(point, KeyModifiers::NONE), Some(Action::OpenLink { url: target, .. }) if target.as_ref() == url)
         );
         app.route_content_click(&mouse(MouseEventKind::Down(MouseButton::Left)));
         app.route_content_click(&mouse(MouseEventKind::Drag(MouseButton::Left)));
@@ -245,5 +325,40 @@ mod tests {
         let logo = header.find("CLAT").expect(&header);
         assert!(bar < file && file < logo, "{header}");
         assert!(target.ends_with("/docs/notes.md"));
+    }
+
+    #[test]
+    fn table_copy_action_bar_exposes_clickable_buttons_and_formats_payload() {
+        let mut harness = Harness::trusted("table-copy-hit", 90, 24);
+        harness.app.conversation.push_assistant_for_test(
+            "| step | pct |\n| --- | :---: |\n| link | 65% |\n| table | 100% |",
+        );
+        harness.draw_projection();
+        assert_eq!(
+            harness.app.layout.table_actions.len(),
+            4,
+            "four table copy buttons should be hit-testable"
+        );
+        let (tsv_rect, fmt, data) = harness.app.layout.table_actions[0].clone();
+        assert_eq!(fmt, super::super::markdown::TableCopyFormat::Tsv);
+        assert_eq!(data.to_tsv(), "step\tpct\nlink\t65%\ntable\t100%");
+
+        let point = (tsv_rect.x, tsv_rect.y);
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: point.0,
+            row: point.1,
+            modifiers: KeyModifiers::NONE,
+        };
+        harness
+            .app
+            .route_content_click(&mouse(MouseEventKind::Down(MouseButton::Left)));
+        assert!(matches!(
+            harness.app.release_content_click(point, KeyModifiers::NONE),
+            Some(Action::CopyTable {
+                format: super::super::markdown::TableCopyFormat::Tsv,
+                ..
+            })
+        ));
     }
 }

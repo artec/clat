@@ -350,6 +350,14 @@ impl App {
                     .layout
                     .enlarge_button
                     .is_some_and(|rect| rect.contains(hit))
+                || self.layout.link_popover.as_ref().is_some_and(|popover| {
+                    popover.buttons.iter().any(|(rect, _)| rect.contains(hit))
+                })
+                || self
+                    .layout
+                    .table_actions
+                    .iter()
+                    .any(|(rect, _, _)| rect.contains(hit))
                 || self.layout.links.iter().any(|(rect, _)| rect.contains(hit))
         });
         if on_target {

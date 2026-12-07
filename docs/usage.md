@@ -329,16 +329,22 @@ The main screen has three surfaces:
   Enter, Space, `Alt+V`, or `[↗]` opens the block viewer. Assistant and
   compaction blocks render as Markdown there; `r` shows the source, and other
   blocks open as source text. `n` toggles line numbers. The viewer has its own
-  scrollbar. `c` or `[⎘]` copies the source text. Click a Markdown link or
-  plain HTTP(S) URL in the conversation or block viewer to open it. A web
-  address opens in the system browser. A Markdown link to a file that exists
-  opens with the system handler; a relative path must stay inside the project
-  directory. While the pointer is on a link, its text turns solid and the
-  title bar shows the address just to the right of the working directory,
-  after a `|`. Terminals that honor OSC 8 draw the resting
+  scrollbar. `c` or `[⎘]` copies the source text. Click a Markdown link,
+  plain HTTP(S) URL, or existing project file path (including bare paths and
+  inline-code paths) in the conversation or block viewer to open an anchored
+  action popover directly below the link (flipping above when near the bottom)
+  with **Open**, **Preview** (for readable documents, opening inside the
+  built-in block viewer), **Copy**, and **Esc** (`←/→`, `Enter`, `Esc`, or
+  mouse). A web address opens in the system browser; a relative file path must
+  stay inside the project directory. While the pointer is on a link, its text
+  turns solid and the title bar shows the address just to the right of the
+  working directory, after a `|`. Terminals that honor OSC 8 draw the resting
   underline as a dashed line and can change the pointer. A URL that wraps
   still opens its full address. Drag to select text. File targets on tool
-  cards use the same hyperlinks. Fenced code uses editor syntax colors.
+  cards use the same hyperlinks. Settled Markdown tables render with
+  box-drawing borders, proportional multi-line cell wrapping, and a compact
+  copy bar (`TSV`, `CSV`, `HTML`, `Markdown`) underneath. Fenced code uses
+  editor syntax colors.
 - **Message input** — Unicode-aware editing, multiline input, queued steering,
   and attachment chips. The model name, thinking effort, and active permission
   mode appear on the lower right border.

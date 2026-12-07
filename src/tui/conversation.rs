@@ -13,7 +13,10 @@ use crate::RunEvent;
 use crate::ToolCall;
 use crate::model::ModelEvent;
 use crate::session::replay::{ReplayEvent, ReplayTurnEnd};
-use crate::tui::markdown::{render_markdown, render_markdown_streaming};
+use crate::tui::markdown::{
+    RenderedTableBar, TableCopyFormat, TableData, render_markdown, render_markdown_streaming,
+    render_markdown_with_tables,
+};
 use crate::tui::theme;
 use crate::tui::tool_argument_lines_localized;
 use crate::tui::wrap_text;
@@ -113,6 +116,7 @@ struct ItemCache {
 #[derive(Clone, Debug, Default)]
 struct RenderedItem {
     links: Vec<super::osc8::LinkRun>,
+    table_bars: Vec<RenderedTableBar>,
     folded_user_row: Option<usize>,
     day: Option<jiff::civil::Date>,
     width: Option<usize>,
@@ -202,6 +206,42 @@ impl ConversationModel {
             area,
             skip,
         );
+    }
+
+    /// 收集当前视口内可见表格复制按钮的屏幕命中矩形。
+    pub(super) fn collect_table_actions(
+        &self,
+        span: &super::scrollback::BlockSpan,
+        view: usize,
+        area: ratatui::layout::Rect,
+        skip: usize,
+        out: &mut Vec<(
+            ratatui::layout::Rect,
+            TableCopyFormat,
+            std::sync::Arc<TableData>,
+        )>,
+    ) {
+        for bar in &self.items[span.index].1.rendered.table_bars {
+            let Some(visible_row) = (span.start + bar.row).checked_sub(view) else {
+                continue;
+            };
+            if visible_row < skip || visible_row >= usize::from(area.height) {
+                continue;
+            }
+            let y = area.y + visible_row as u16;
+            for button in &bar.buttons {
+                if button.column + button.width > usize::from(area.width) {
+                    continue;
+                }
+                let rect = ratatui::layout::Rect::new(
+                    area.x + button.column as u16,
+                    y,
+                    button.width as u16,
+                    1,
+                );
+                out.push((rect, button.format, bar.data.clone()));
+            }
+        }
     }
 
     pub(super) fn followup_row_choices(
@@ -1300,9 +1340,11 @@ impl ConversationModel {
         }
         let steering = self.user_is_steering(index);
         let mut folded_user_row = None;
+        let mut table_bars = Vec::new();
         let (rendered, links) = super::osc8::capture(|| {
-            let (rows, folded) = self.render_cached_rows(index, width, marker, now, steering);
+            let (rows, folded, bars) = self.render_cached_rows(index, width, marker, now, steering);
             folded_user_row = folded;
+            table_bars = bars;
             rows
         });
         let (_, cache) = &mut self.items[index];
@@ -1310,6 +1352,7 @@ impl ConversationModel {
             &mut cache.rendered,
             RenderedItem {
                 links,
+                table_bars,
                 folded_user_row,
                 lines: rendered,
                 width: Some(width),
@@ -1335,14 +1378,17 @@ impl ConversationModel {
         }
         let steering = self.user_is_steering(index);
         let mut folded_user_row = None;
+        let mut table_bars = Vec::new();
         let (rendered, links) = super::osc8::capture(|| {
-            let (rows, folded) = self.render_cached_rows(index, width, None, &now, steering);
+            let (rows, folded, bars) = self.render_cached_rows(index, width, None, &now, steering);
             folded_user_row = folded;
+            table_bars = bars;
             rows
         });
         let (_, cache) = &mut self.items[index];
         cache.rendered = RenderedItem {
             links,
+            table_bars,
             folded_user_row,
             lines: rendered,
             width: Some(width),
@@ -1359,8 +1405,9 @@ impl ConversationModel {
         marker: Option<&'static str>,
         now: &jiff::Zoned,
         steering: bool,
-    ) -> (Vec<Line<'static>>, Option<usize>) {
+    ) -> (Vec<Line<'static>>, Option<usize>, Vec<RenderedTableBar>) {
         let (item, cache) = &self.items[index];
+        let mut table_bars = Vec::new();
         let mut rendered = render_item(
             item,
             width,
@@ -1369,6 +1416,7 @@ impl ConversationModel {
             cache.round_hide_reasoning,
             self.locale,
             steering,
+            &mut table_bars,
         );
         let user = matches!(item, ConversationItem::User { .. });
         let mut folded = if user {
@@ -1401,7 +1449,7 @@ impl ConversationModel {
         {
             append_round_duration(&mut rendered, header, self.locale);
         }
-        (rendered, folded)
+        (rendered, folded, table_bars)
     }
 
     fn refresh_pending_lines(&mut self, width: usize) {
@@ -1907,6 +1955,7 @@ fn append_round_duration(
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_item(
     item: &ConversationItem,
     width: usize,
@@ -1915,6 +1964,7 @@ fn render_item(
     hide_reasoning: bool,
     locale: LocaleContext,
     steering: bool,
+    table_bars: &mut Vec<RenderedTableBar>,
 ) -> Vec<Line<'static>> {
     match item {
         ConversationItem::User { text } if steering => render_steering_block(text, width),
@@ -1942,6 +1992,7 @@ fn render_item(
             width,
             stream_marker,
             locale,
+            table_bars,
         ),
         ConversationItem::ToolCard {
             tool,
@@ -2647,6 +2698,7 @@ fn render_user_block(text: &str, width: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_assistant(
     text: &str,
     reasoning: Option<&str>,
@@ -2655,6 +2707,7 @@ fn render_assistant(
     width: usize,
     stream_marker: Option<&'static str>,
     locale: LocaleContext,
+    table_bars: &mut Vec<RenderedTableBar>,
 ) -> Vec<Line<'static>> {
     // 流式进行中的 assistant 以"太阳"四分圆帧作前缀（灰色，保持圆形
     // 字形——与落定 ⏺ 同色族，与状态栏蓝色盲文 spinner 不同形不同
@@ -2696,12 +2749,15 @@ fn render_assistant(
 
     if !text.is_empty() {
         let text_width = width.saturating_sub(2).max(1);
+        let rendered = render_assistant_markdown(
+            text,
+            text_width,
+            lines.len(),
+            stream_marker.is_some(),
+            locale,
+            table_bars,
+        );
         let has_reasoning = reasoning.is_some();
-        let rendered = if stream_marker.is_some() {
-            render_markdown_streaming(text, text_width)
-        } else {
-            render_markdown(text, text_width)
-        };
         lines.extend(rendered.into_iter().enumerate().map(|(index, line)| {
             let mut spans = vec![if index == 0 && !has_reasoning {
                 marker.clone()
@@ -2718,6 +2774,28 @@ fn render_assistant(
         lines.push(Line::from(marker));
     }
     lines
+}
+
+fn render_assistant_markdown(
+    text: &str,
+    text_width: usize,
+    row_offset: usize,
+    streaming: bool,
+    locale: LocaleContext,
+    table_bars: &mut Vec<RenderedTableBar>,
+) -> Vec<Line<'static>> {
+    if streaming {
+        return render_markdown_streaming(text, text_width);
+    }
+    let (rows, mut bars) = render_markdown_with_tables(text, text_width, locale);
+    for bar in &mut bars {
+        bar.row += row_offset;
+        for button in &mut bar.buttons {
+            button.column += 2;
+        }
+    }
+    table_bars.extend(bars);
+    rows
 }
 
 fn truncate_display_width(text: &str, max: usize) -> String {

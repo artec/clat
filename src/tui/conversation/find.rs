@@ -53,7 +53,9 @@ impl ConversationModel {
                             let body_rows = if cache.rendered.marker.is_some() {
                                 render_markdown_streaming(text, body_width).len()
                             } else {
-                                render_markdown(text, body_width).len()
+                                render_markdown_with_tables(text, body_width, self.locale)
+                                    .0
+                                    .len()
                             };
                             search_lines.len().saturating_sub(body_rows)
                         }

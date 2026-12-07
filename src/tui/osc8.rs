@@ -192,22 +192,21 @@ pub(super) fn file_path_from_url(raw: &str) -> Option<PathBuf> {
 
 fn plain_links(text: &str) -> Vec<Range<usize>> {
     let mut end = 0;
-    let mut url_ranges: Vec<Range<usize>> = text
-        .match_indices("://")
-        .filter_map(|(delimiter, _)| {
-            let start = [5, 4].into_iter().find_map(|len| {
-                let start = delimiter.checked_sub(len)?;
-                let tail = text.get(start..)?;
-                let boundary = text[..start]
-                    .chars()
-                    .next_back()
-                    .is_none_or(|ch| !ch.is_ascii_alphanumeric() && !matches!(ch, '+' | '-' | '.'));
-                (start >= end && boundary && web_scheme(tail) == Some(len + 3)).then_some(start)
-            })?;
-            end = start + bare_url(&text[start..])?.len();
-            Some(start..end)
-        })
-        .collect();
+    let mut url_ranges: Vec<Range<usize>> =
+        text.match_indices("://")
+            .filter_map(|(delimiter, _)| {
+                let start = [5, 4].into_iter().find_map(|len| {
+                    let start = delimiter.checked_sub(len)?;
+                    let tail = text.get(start..)?;
+                    let boundary = text[..start].chars().next_back().is_none_or(|ch| {
+                        !ch.is_ascii_alphanumeric() && !matches!(ch, '+' | '-' | '.')
+                    });
+                    (start >= end && boundary && web_scheme(tail) == Some(len + 3)).then_some(start)
+                })?;
+                end = start + bare_url(&text[start..])?.len();
+                Some(start..end)
+            })
+            .collect();
     if text.contains('/') {
         let file_ranges = bare_file_links(text, &url_ranges);
         if !file_ranges.is_empty() {
@@ -496,15 +495,16 @@ pub(super) fn drain_overlay(
     Ok(bytes)
 }
 
+fn strip_trailing_colon_digits(value: &str) -> Option<&str> {
+    let (head, tail) = value.rsplit_once(':')?;
+    (!head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(head)
+}
+
 /// 剥离路径末尾的 `:line` 或 `:line:col` 定位后缀（保留 Windows 盘符冒号）。
 fn strip_line_col_suffix(raw: &str) -> &str {
-    let strip_digits = |value: &str| -> Option<&str> {
-        let (head, tail) = value.rsplit_once(':')?;
-        (!head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
-            .then_some(head)
-    };
-    let once = strip_digits(raw).unwrap_or(raw);
-    strip_digits(once).unwrap_or(once)
+    let once = strip_trailing_colon_digits(raw).unwrap_or(raw);
+    strip_trailing_colon_digits(once).unwrap_or(once)
 }
 
 fn resolve_file_candidate(raw: &str) -> Option<PathBuf> {
@@ -526,7 +526,9 @@ fn resolve_file_candidate(raw: &str) -> Option<PathBuf> {
     }
     let root = LINK_ROOT.with_borrow(|root| root.clone())?;
     let joined = lexical_normalize(&root.join(path));
-    joined.starts_with(lexical_normalize(&root)).then_some(joined)
+    joined
+        .starts_with(lexical_normalize(&root))
+        .then_some(joined)
 }
 
 fn file_link_url(raw: &str) -> Option<String> {
@@ -692,6 +694,44 @@ mod tests {
         assert_eq!(link_url(&url).as_deref(), Some(url.as_str()));
         set_link_root(None);
         assert!(link_url("docs/notes.md").is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bare_and_inline_code_file_paths_link_real_files_only_and_honor_occlusion() {
+        let root = std::env::temp_dir().join(format!("clat-bare-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("docs/research")).unwrap();
+        std::fs::write(root.join("docs/research/README.md"), b"# Notes").unwrap();
+        std::fs::write(root.join("Cargo.toml"), b"[package]").unwrap();
+        set_link_root(Some(root.clone()));
+
+        let text = "写入 docs/research/README.md，排除 session/fork 与 /mem，以及 `Cargo.toml` 和 `docs/research/README.md:3`。";
+        let (rows, links) = capture(|| crate::tui::markdown::render_markdown(text, 120));
+        let targets: Vec<&str> = links.iter().map(|link| link.target.as_ref()).collect();
+        assert_eq!(
+            targets.len(),
+            3,
+            "only real files become links: {targets:?}"
+        );
+        assert!(targets[0].ends_with("/docs/research/README.md"));
+        assert!(targets[1].ends_with("/Cargo.toml"));
+        assert!(targets[2].ends_with("/docs/research/README.md"));
+
+        // 遮挡矩形内不得暴露可见链接或 OSC 8 序列。
+        let area = Rect::new(0, 0, 120, rows.len() as u16);
+        let mut buf = Buffer::empty(area);
+        Paragraph::new(rows).render(area, &mut buf);
+        begin_frame();
+        queue_item(&links, 0, 0, area, 0);
+        let before = visible_links(&buf);
+        assert_eq!(before.len(), 3);
+        occlude_rect(before[0].0);
+        let after = visible_links(&buf);
+        assert_eq!(after.len(), 2, "occluded link must be masked out");
+
+        begin_frame();
+        set_link_root(None);
         let _ = std::fs::remove_dir_all(root);
     }
 }

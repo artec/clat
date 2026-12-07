@@ -7,6 +7,7 @@
 //! render. No external markdown crate: the dependency budget stays lean
 //! and the output is tuned for ratatui styling.
 
+use clat_core::client_ports::presentation::LocaleContext;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -14,6 +15,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::tui::theme;
 
 mod streaming;
+mod table;
+
+pub(crate) use table::{RenderedTableBar, TableCopyFormat, TableData};
 
 /// 流式输出期 Markdown 渲染（TUI-OC-10）：暂扣尾行裸起手符并自愈未闭合行内标记，
 /// 消除流式 token 生长时的符号闪烁与版式跳变；落定态仍直接调用 `render_markdown`。
@@ -23,10 +27,28 @@ pub(crate) fn render_markdown_streaming(text: &str, width: usize) -> Vec<Line<'s
 }
 
 pub(crate) fn render_markdown(text: &str, width: usize) -> Vec<Line<'static>> {
+    render_markdown_inner(text, width, None).0
+}
+
+/// 渲染会话内落定 Markdown，同时在每个 GFM 表格底边下方附带交互复制动作栏并返回按钮布局。
+pub(crate) fn render_markdown_with_tables(
+    text: &str,
+    width: usize,
+    locale: LocaleContext,
+) -> (Vec<Line<'static>>, Vec<RenderedTableBar>) {
+    render_markdown_inner(text, width, Some(locale))
+}
+
+fn render_markdown_inner(
+    text: &str,
+    width: usize,
+    table_actions_locale: Option<LocaleContext>,
+) -> (Vec<Line<'static>>, Vec<RenderedTableBar>) {
     let width = width.max(1);
     let normalized = text.replace("\r\n", "\n");
     let raw_lines: Vec<&str> = normalized.split('\n').collect();
     let mut lines = Vec::new();
+    let mut table_bars = Vec::new();
     let mut start = 0usize;
     // 文档起始 YAML Frontmatter 转为紧凑暗灰元信息行，避免误判为水平线。
     if let Some((entries, next_index)) = parse_frontmatter(&raw_lines) {
@@ -51,7 +73,13 @@ pub(crate) fn render_markdown(text: &str, width: usize) -> Vec<Line<'static>> {
             continue;
         }
         if let Some((fence_ch, fence_len, lang)) = parse_opening_fence(raw) {
-            flush_table(&mut lines, &std::mem::take(&mut table_lines), width);
+            flush_table(
+                &mut lines,
+                &mut table_bars,
+                &std::mem::take(&mut table_lines),
+                width,
+                table_actions_locale,
+            );
             flush_quote_block(&mut lines, &std::mem::take(&mut quote_lines), width);
             code_fence = Some((fence_ch, fence_len, lang));
             continue;
@@ -61,7 +89,13 @@ pub(crate) fn render_markdown(text: &str, width: usize) -> Vec<Line<'static>> {
             table_lines.push(raw.trim().to_owned());
             continue;
         }
-        flush_table(&mut lines, &std::mem::take(&mut table_lines), width);
+        flush_table(
+            &mut lines,
+            &mut table_bars,
+            &std::mem::take(&mut table_lines),
+            width,
+            table_actions_locale,
+        );
         if raw.trim_start().starts_with('>') {
             quote_lines.push((*raw).to_owned());
             continue;
@@ -69,12 +103,18 @@ pub(crate) fn render_markdown(text: &str, width: usize) -> Vec<Line<'static>> {
         flush_quote_block(&mut lines, &std::mem::take(&mut quote_lines), width);
         render_block_line(raw, width, &mut lines);
     }
-    flush_table(&mut lines, &table_lines, width);
+    flush_table(
+        &mut lines,
+        &mut table_bars,
+        &table_lines,
+        width,
+        table_actions_locale,
+    );
     flush_quote_block(&mut lines, &quote_lines, width);
     if let Some((_, _, lang)) = code_fence {
         flush_code_block(&mut lines, &code_lines, &lang, width);
     }
-    lines
+    (lines, table_bars)
 }
 
 fn parse_opening_fence(raw: &str) -> Option<(char, usize, String)> {
@@ -171,203 +211,27 @@ fn push_frontmatter(lines: &mut Vec<Line<'static>>, entries: &[(String, String)]
 
 /// 表格块出口：结构合法（首行表头、次行分隔行）→ 网格渲染；否则逐行
 /// 走普通块渲染（降级不丢内容）。
-fn flush_table(lines: &mut Vec<Line<'static>>, rows: &[String], width: usize) {
+fn flush_table(
+    lines: &mut Vec<Line<'static>>,
+    table_bars: &mut Vec<RenderedTableBar>,
+    rows: &[String],
+    width: usize,
+    action_locale: Option<LocaleContext>,
+) {
     if rows.is_empty() {
         return;
     }
-    let Some(rendered) = render_table(rows, width) else {
+    let base_row = lines.len();
+    let Some((rendered, bar)) = table::render_table(rows, width, action_locale, base_row) else {
         for row in rows {
             render_block_line(row, width, lines);
         }
         return;
     };
     lines.extend(rendered);
-}
-
-/// 把 `| a | b |` 拆成单元格（去掉首尾管道，`\|` 转义暂不支持）。
-fn split_table_row(line: &str) -> Vec<String> {
-    let mut body = line.trim();
-    body = body.strip_prefix('|').unwrap_or(body);
-    body = body.strip_suffix('|').unwrap_or(body);
-    body.split('|').map(|cell| cell.trim().to_owned()).collect()
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum ColumnAlign {
-    Left,
-    Center,
-    Right,
-}
-
-fn parse_delimiter(cells: &[String]) -> Option<Vec<ColumnAlign>> {
-    if cells.is_empty() {
-        return None;
+    if let Some(bar) = bar {
+        table_bars.push(bar);
     }
-    cells
-        .iter()
-        .map(|cell| {
-            let left = cell.starts_with(':');
-            let right = cell.ends_with(':');
-            let dashes = &cell[usize::from(left)..cell.len() - usize::from(right)];
-            if dashes.is_empty() || !dashes.chars().all(|ch| ch == '-') {
-                return None;
-            }
-            Some(match (left, right) {
-                (true, true) => ColumnAlign::Center,
-                (false, true) => ColumnAlign::Right,
-                _ => ColumnAlign::Left,
-            })
-        })
-        .collect()
-}
-
-/// GFM 表格渲染：列宽 = 内容最大显示宽（表头参与）；总宽超预算时从
-/// 最宽列逐列压缩（下限 1），单元格超宽截断加 `…`。表头加粗、分隔行
-/// 退隐色；单元格内联样式（bold/code）保留。
-fn render_table(rows: &[String], width: usize) -> Option<Vec<Line<'static>>> {
-    if rows.len() < 2 {
-        return None;
-    }
-    let header = split_table_row(&rows[0]);
-    let aligns = parse_delimiter(&split_table_row(&rows[1]))?;
-    let columns = header.len();
-    if columns == 0
-        || aligns.len() != columns
-        || columns.saturating_mul(4).saturating_add(1) > width
-    {
-        return None;
-    }
-    let body: Vec<Vec<String>> = rows[2..]
-        .iter()
-        .map(|row| {
-            let cells = split_table_row(row);
-            let mut fixed = cells;
-            fixed.resize(columns, String::new());
-            fixed
-        })
-        .collect();
-
-    // 列宽以**去标记后的纯文本**测量（渲染走 parse_inline，宽度口径
-    // 必须一致，否则 `**bold**` 会让单元格错位）。
-    let plain = |cell: &str| -> String {
-        parse_inline(cell)
-            .into_iter()
-            .map(|(text, _)| text)
-            .collect()
-    };
-    let header_plain: Vec<String> = header.iter().map(|cell| plain(cell)).collect();
-    let body_plain: Vec<Vec<String>> = body
-        .iter()
-        .map(|row| row.iter().map(|cell| plain(cell)).collect())
-        .collect();
-
-    // 每列自然宽度 = 表头与全部单元格的最大显示宽度。
-    let mut widths = vec![0usize; columns];
-    for column in 0..columns {
-        widths[column] = UnicodeWidthStr::width(header_plain[column].as_str());
-        for row in &body_plain {
-            widths[column] = widths[column].max(UnicodeWidthStr::width(row[column].as_str()));
-        }
-    }
-    // 行布局 `| a | b |`：总宽 = Σ(w_i + 3) + 1（与分隔行逐字符一致）；
-    // 超预算从最宽列压缩（下限 1）。
-    let total = |widths: &[usize]| widths.iter().map(|w| w + 3).sum::<usize>() + 1;
-    while total(&widths) > width {
-        let widest = widths
-            .iter()
-            .enumerate()
-            .max_by_key(|(index, w)| (*w, columns - *index))
-            .map(|(index, _)| index)
-            .unwrap_or(0);
-        if widths[widest] <= 1 {
-            break;
-        }
-        // Compress very long cells in one step until they reach the next column.
-        let next = widths
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != widest)
-            .map(|(_, w)| *w)
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        widths[widest] -= (total(&widths) - width).min(widths[widest].saturating_sub(next).max(1));
-    }
-
-    let row_line = |plain: &[String], raw: &[String], header: bool| {
-        table_row(plain, raw, &widths, &aligns, header)
-    };
-
-    let mut out = vec![row_line(&header_plain, &header, true)];
-    let separator = format!(
-        " {} ",
-        widths
-            .iter()
-            .map(|w| "─".repeat(w + 2))
-            .collect::<Vec<_>>()
-            .join("┼")
-    );
-    out.push(Line::from(Span::styled(
-        separator,
-        theme::style(theme::Role::Faint),
-    )));
-    for (plain_row, raw_row) in body_plain.iter().zip(&body) {
-        out.push(row_line(plain_row, raw_row, false));
-    }
-    Some(out)
-}
-
-fn table_row(
-    plain_cells: &[String],
-    raw_cells: &[String],
-    widths: &[usize],
-    aligns: &[ColumnAlign],
-    is_header: bool,
-) -> Line<'static> {
-    let columns = widths.len();
-    let mut spans = vec![Span::raw("  ")];
-    for column in 0..columns {
-        let w = widths[column];
-        let plain_width = UnicodeWidthStr::width(plain_cells[column].as_str());
-        let truncated = plain_width > w;
-        let text = if truncated {
-            // 截断加省略号：留 1 列给 …，按列截断（截断单元格退化为
-            // 纯文本，内联样式不保留——仅溢出场景）。
-            super::popup::truncate_display_width(&plain_cells[column], w)
-        } else {
-            plain_cells[column].clone()
-        };
-        let text_width = UnicodeWidthStr::width(text.as_str());
-        let pad = w.saturating_sub(text_width);
-        let (left_pad, right_pad) = match aligns[column] {
-            ColumnAlign::Left => (0, pad),
-            ColumnAlign::Center => (pad / 2, pad - pad / 2),
-            ColumnAlign::Right => (pad, 0),
-        };
-        if left_pad > 0 {
-            spans.push(Span::raw(" ".repeat(left_pad)));
-        }
-        if is_header {
-            spans.push(Span::styled(text, theme::style(theme::Role::Bold)));
-        } else if truncated {
-            spans.push(Span::raw(text));
-        } else {
-            let inline = parse_inline(&raw_cells[column]);
-            spans.extend(
-                inline
-                    .into_iter()
-                    .map(|(text, style)| Span::styled(text, style)),
-            );
-        }
-        if right_pad > 0 {
-            spans.push(Span::raw(" ".repeat(right_pad)));
-        }
-        if column + 1 < columns {
-            spans.push(Span::styled(" │ ", theme::style(theme::Role::Faint)));
-        }
-    }
-    spans.push(Span::raw("  "));
-    Line::from(spans)
 }
 
 /// Renders a fenced code block as a solid, softly highlighted rectangle:
@@ -1171,7 +1035,7 @@ mod tests {
 
     #[test]
     fn renders_gfm_tables_with_bold_header_and_faint_separator() {
-        // 全左对齐、无内联标记：精确断言网格。
+        // 全左对齐、无内联标记：精确断言 Grok 风格全框线与行间分隔线。
         let text = "| file | lines |\n| --- | --- |\n| a.rs | 12 |\n| b.rs | 345 |";
         let lines = render_markdown(text, 40);
         let plain: Vec<String> = lines
@@ -1181,23 +1045,26 @@ mod tests {
         assert_eq!(
             plain,
             vec![
-                "  file │ lines  ",
-                " ──────┼─────── ",
-                "  a.rs │ 12     ",
-                "  b.rs │ 345    ",
+                "┌──────┬───────┐",
+                "│ file │ lines │",
+                "├──────┼───────┤",
+                "│ a.rs │ 12    │",
+                "├──────┼───────┤",
+                "│ b.rs │ 345   │",
+                "└──────┴───────┘",
             ]
-        );
-        assert!(
-            lines[0]
-                .spans
-                .iter()
-                .any(|s| s.content == "file" && s.style.add_modifier.contains(Modifier::BOLD))
         );
         assert!(
             lines[1]
                 .spans
                 .iter()
-                .any(|s| s.content == " ──────┼─────── ")
+                .any(|s| s.content == "file" && s.style.add_modifier.contains(Modifier::BOLD))
+        );
+        assert!(
+            lines[2]
+                .spans
+                .iter()
+                .any(|s| s.content == "├──────┼───────┤")
         );
     }
 
@@ -1211,13 +1078,13 @@ mod tests {
             .map(|l| l.spans.iter().map(|s| s.content.clone()).collect())
             .collect();
         // 列宽 = max(name=4/alpha=5, status=6/retrying=8) = {5, 8}。
-        assert_eq!(plain[0], "  name  │  status   ");
+        assert_eq!(plain[1], "│ name  │  status  │");
         // 居中：ok 两侧留白。
-        assert_eq!(plain[2], "  alpha │    ok     ");
-        assert_eq!(plain[3], "  beta  │ retrying  ");
+        assert_eq!(plain[3], "│ alpha │    ok    │");
+        assert_eq!(plain[5], "│ beta  │ retrying │");
         // bold 分段仍在。
         assert!(
-            lines[3]
+            lines[5]
                 .spans
                 .iter()
                 .any(|s| s.content == "retrying" && s.style.add_modifier.contains(Modifier::BOLD))
@@ -1237,13 +1104,52 @@ mod tests {
     }
 
     #[test]
-    fn wide_tables_shrink_columns_to_fit() {
-        let text = "| a_very_long_header | another_long_column |\n| --- | --- |\n| value | v |";
-        let lines = render_markdown(text, 20);
+    fn wide_tables_wrap_cells_proportionally_and_fit_width() {
+        let text = "| 步骤 | 完成度 | 依据 |\n| --- | :---: | --- |\n| 1. 连接 | 65% | 版本检查与事件流已有隔离证据，长说明应当自动折行而不是截断丢失 |";
+        let lines = render_markdown(text, 48);
         for line in &lines {
             let width: usize = line.spans.iter().map(UnicodeWidthStr::width).sum();
-            assert!(width <= 20, "row must fit: {width}");
+            assert!(width <= 48, "row must fit: {width}");
         }
+        let joined: String = lines.iter().map(plain_text).collect::<Vec<_>>().join("\n");
+        assert!(joined.contains("65%"), "{joined}");
+        assert!(
+            joined.contains("而不是截断丢失"),
+            "长单元格不应被省略号截断: {joined}"
+        );
+        assert!(!joined.contains('…'), "{joined}");
+    }
+
+    #[test]
+    fn table_action_bar_and_export_formats_preserve_cells() {
+        let text = "| Col,A | Note |\n| --- | ---: |\n| **hi** | a < b & \"c\" |";
+        let locale = clat_core::client_ports::presentation::LocaleContext::new(
+            clat_core::client_ports::presentation::Locale::English,
+        );
+        let (lines, bars) = render_markdown_with_tables(text, 80, locale);
+        assert_eq!(bars.len(), 1);
+        let bar = &bars[0];
+        let bar_text = plain_text(&lines[bar.row]);
+        assert!(bar_text.contains("[Copy TSV]"), "{bar_text}");
+        assert!(bar_text.contains("[Copy CSV]"), "{bar_text}");
+        assert!(bar_text.contains("[Copy HTML]"), "{bar_text}");
+        assert!(bar_text.contains("[Copy Markdown]"), "{bar_text}");
+        assert_eq!(bar.buttons.len(), 4);
+
+        assert_eq!(bar.data.to_tsv(), "Col,A\tNote\nhi\ta < b & \"c\"");
+        assert_eq!(
+            bar.data.to_csv(),
+            "\"Col,A\",Note\nhi,\"a < b & \"\"c\"\"\""
+        );
+        assert!(
+            bar.data
+                .to_html()
+                .contains("<td>a &lt; b &amp; &quot;c&quot;</td>")
+        );
+        assert_eq!(
+            bar.data.to_markdown(),
+            "| Col,A | Note |\n| --- | ---: |\n| **hi** | a < b & \"c\" |"
+        );
     }
 
     #[test]
@@ -1251,11 +1157,21 @@ mod tests {
         let input = "| 名称 | model |\n| --- | --- |\n| 超长中文列 | 模型 |";
         for width in [16, 26, 80] {
             let rows = render_markdown(input, width);
-            let rule = rows[1].to_string();
-            assert!(rule.contains('┼') && rule.contains('─'));
-            let column = |row: String, sep| UnicodeWidthStr::width(row.split_once(sep).unwrap().0);
-            assert_eq!(column(rule, '┼'), column(rows[2].to_string(), '│'));
-            assert!(rows.iter().all(|r| r.width() <= width));
+            let sep_idx = rows
+                .iter()
+                .position(|row| row.to_string().contains('┼'))
+                .expect("separator row");
+            let rule = rows[sep_idx].to_string();
+            assert!(rule.contains('─'), "{rule}");
+            let rule_col = UnicodeWidthStr::width(rule.split_once('┼').unwrap().0);
+            let body_row = rows[sep_idx + 1].to_string();
+            let after_left = &body_row['│'.len_utf8()..];
+            let body_col =
+                UnicodeWidthStr::width(&body_row[..'│'.len_utf8() + after_left.find('│').unwrap()]);
+            assert_eq!(rule_col, body_col);
+            let expected_width = rows[0].width();
+            assert!(expected_width <= width);
+            assert!(rows.iter().all(|r| r.width() == expected_width));
         }
     }
 

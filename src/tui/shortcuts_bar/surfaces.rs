@@ -16,6 +16,7 @@ fn settings_hints() -> Vec<Hint> {
 #[derive(Clone, Copy)]
 pub(in crate::tui) enum Surface {
     Language,
+    LinkPopover,
     Viewer,
     Trust,
     Approval,
@@ -198,6 +199,8 @@ impl App {
     pub(super) fn shortcut_surface(&self) -> Surface {
         if self.language_picker.is_some() {
             Surface::Language
+        } else if self.layout.link_popover.is_some() {
+            Surface::LinkPopover
         } else if self.viewer_active() {
             Surface::Viewer
         } else if self.trust_prompt {
@@ -570,6 +573,7 @@ impl Surface {
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Language => "tui.shortcuts_language",
+            Self::LinkPopover => "tui.shortcuts_link_popover",
             Self::Viewer => "tui.shortcuts_viewer",
             Self::Trust => "tui.shortcuts_trust",
             Self::Approval => "tui.shortcuts_approval",
@@ -610,6 +614,11 @@ impl Surface {
             | Self::Session => hints(&[
                 ("Enter", "tui.shortcuts_select"),
                 ("↑/↓", "tui.shortcuts_select"),
+                ("Esc", "tui.shortcuts_close"),
+            ]),
+            Self::LinkPopover => hints(&[
+                ("←/→", "tui.shortcuts_move"),
+                ("Enter", "tui.shortcuts_execute"),
                 ("Esc", "tui.shortcuts_close"),
             ]),
             Self::Viewer => hints(&[

@@ -423,6 +423,14 @@ impl App {
         if self.shortcuts_help.is_some() {
             super::draw_pipeline::reset_cursor();
             self.draw_shortcuts_help(frame, area);
+        } else if !self.discovery_modal_open() {
+            self.paint_link_popover(frame);
+        }
+        if let Some(popover) = &self.layout.link_popover {
+            let occluded = popover.area;
+            self.layout
+                .table_actions
+                .retain(|(rect, _, _)| !occluded.intersects(*rect));
         }
         self.layout.links = super::osc8::visible_links(frame.buffer_mut());
         self.paint_content_hover(frame);
@@ -430,7 +438,7 @@ impl App {
         self.sync_hover_pointer();
     }
 
-    fn link_root(&self) -> std::path::PathBuf {
+    pub(super) fn link_root(&self) -> std::path::PathBuf {
         self.dsh
             .as_ref()
             .map(|dsh| std::path::PathBuf::from(dsh.cwd()))
@@ -543,6 +551,7 @@ impl App {
         self.layout.workbench_rows = Rect::default();
         self.layout.followups.clear();
         self.layout.folded_users.clear();
+        self.layout.table_actions.clear();
         self.layout.earlier.set(Rect::default());
         self.layout.later.set(Rect::default());
         self.picker_rows_area = None;
@@ -1338,6 +1347,13 @@ impl App {
         }) {
             self.conversation
                 .queue_block_links(span, start, area, skip, lines);
+            self.conversation.collect_table_actions(
+                span,
+                start,
+                area,
+                skip,
+                &mut self.layout.table_actions,
+            );
             if let Some(row) = self.conversation.folded_user_row(span.index)
                 && let Some(visible) = (span.start + row)
                     .checked_sub(start)

@@ -24,6 +24,7 @@ mod dsh_events;
 mod followups;
 mod glyphs;
 mod input;
+mod link_popover;
 mod logo;
 mod markdown;
 mod model_editor;

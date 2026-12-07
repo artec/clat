@@ -482,6 +482,9 @@ impl App {
         if self.language_key(key) {
             return;
         }
+        if self.handle_link_popover_key(key) {
+            return;
+        }
         if self.viewer_active() && self.viewer_key(key) {
             return;
         }
@@ -1236,25 +1239,35 @@ impl App {
         true
     }
 
-    fn handle_mouse(&mut self, mouse: MouseEvent) {
+    fn route_picker_mouse(&mut self, mouse: MouseEvent) -> bool {
         if let (Some(picker), Some(area)) = (self.session_picker.as_mut(), self.picker_rows_area) {
             let action = picker.handle_mouse(mouse, area);
             self.apply_resume_action(action);
-            return;
+            return true;
         }
         if let (Some(picker), Some(area)) = (self.picker.as_mut(), self.picker_rows_area) {
             let action = picker.handle_mouse(mouse, area);
             self.apply_picker_action(action);
-            return;
+            return true;
         }
         if let (Some(editor), Some(area)) = (&mut self.editor, self.picker_rows_area) {
             let action = editor.handle_mouse(mouse, area);
             self.apply_editor_action(action);
+            return true;
+        }
+        false
+    }
+
+    fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.route_picker_mouse(mouse) {
             return;
         }
         if (self.discovery_modal_open() && !self.inline_dock_active())
             || self.language_picker.is_some()
         {
+            return;
+        }
+        if self.handle_link_popover_mouse(&mouse) {
             return;
         }
         if !self.discovery_modal_open()

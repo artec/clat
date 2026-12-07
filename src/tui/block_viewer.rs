@@ -88,6 +88,11 @@ impl Viewer {
         viewer
     }
 
+    pub(super) fn set_markdown(&mut self, markdown: bool) {
+        self.markdown = markdown;
+        self.cache.replace(None);
+    }
+
     pub(super) fn note_viewport(&self, width: u16, height: u16) {
         self.viewport.set((width, height));
     }
