@@ -16,17 +16,32 @@ pub(in crate::tui) struct State {
 }
 
 impl App {
+    pub(super) fn open_dsh_usage(&mut self) {
+        if let Some(view) = self.workbench.as_mut() {
+            view.view = View::DshUsage;
+        }
+    }
+
+    pub(super) fn dsh_usage_account_summary(&self) -> Option<&'static str> {
+        let state = self.dsh.as_ref()?.account.snapshot.as_ref()?;
+        Some(self.locale.text(if state.status == "credential-stored" {
+            "tui.dsh_account_signed_in"
+        } else {
+            "tui.dsh_account_signed_out"
+        }))
+    }
+
     pub(in crate::tui) fn open_dsh_account(&mut self) {
         if let Some(dsh) = self.dsh.as_mut() {
             dsh.account.sign_out = false;
         }
-        self.select_workbench_tab(2);
+        self.select_workbench_tab(tabs::DSH_USAGE);
         if let Some(view) = self
             .workbench
             .as_mut()
-            .filter(|view| view.view == View::Allowance)
+            .filter(|view| matches!(view.view, View::DshUsage | View::DshAccount))
         {
-            view.dsh_account_visible = true;
+            view.view = View::DshAccount;
             view.offset.set(0);
             self.send_dsh_account(account::Action::Refresh);
         }
@@ -71,7 +86,7 @@ impl App {
             && self
                 .workbench
                 .as_ref()
-                .is_some_and(|view| view.dsh_account_visible)
+                .is_some_and(|view| view.view == View::DshAccount)
         {
             if state.loading {
                 state.needs_refresh = true;
@@ -114,7 +129,7 @@ impl App {
         if !self
             .workbench
             .as_ref()
-            .is_some_and(|view| view.dsh_account_visible)
+            .is_some_and(|view| view.view == View::DshAccount)
         {
             return false;
         }

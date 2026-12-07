@@ -10,10 +10,30 @@ pub(crate) enum DraftPart {
     File(PathBuf),
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Placement {
+    #[default]
+    NextTurn,
+    NextStep,
+}
+
+impl Placement {
+    fn key(self) -> &'static str {
+        match self {
+            Self::NextTurn => "next-turn",
+            Self::NextStep => "next-step",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub(crate) struct Item {
     pub(crate) id: String,
-    content: Vec<Value>,
+    pub(crate) content: Vec<Value>,
+    #[serde(skip)]
+    pub(crate) placement: Placement,
+    #[serde(flatten)]
+    metadata: serde_json::Map<String, Value>,
 }
 
 impl Item {
@@ -30,22 +50,30 @@ impl Item {
 }
 
 pub(crate) fn next_turn(value: Option<&Value>) -> Vec<Item> {
-    items(value, "next-turn", |_| true)
+    items(value, Placement::NextTurn, |_| true)
 }
 
 pub(crate) fn pending_steering(value: Option<&Value>) -> Vec<Item> {
-    items(value, "next-step", |entry| {
+    items(value, Placement::NextStep, |entry| {
         entry["source"]["kind"] == "user"
     })
 }
 
-fn items(value: Option<&Value>, target: &str, include: impl Fn(&Value) -> bool) -> Vec<Item> {
+fn items(
+    value: Option<&Value>,
+    placement: Placement,
+    include: impl Fn(&Value) -> bool,
+) -> Vec<Item> {
     value
-        .and_then(|inbox| inbox[target].as_array())
+        .and_then(|inbox| inbox[placement.key()].as_array())
         .into_iter()
         .flatten()
         .filter(|entry| include(entry))
-        .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
+        .filter_map(|entry| {
+            let mut item: Item = serde_json::from_value(entry.clone()).ok()?;
+            item.placement = placement;
+            Some(item)
+        })
         .collect()
 }
 
@@ -270,6 +298,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inbox_rows_keep_placement_attachments_and_revision() {
+        let message = |revision| {
+            json!({
+                "id": "queued",
+                "revision": revision,
+                "source": {"kind": "user"},
+                "content": [
+                    {"type": "text", "text": "Read the attachment"},
+                    {"type": "file", "name": "notes.txt", "receiptId": "receipt"}
+                ]
+            })
+        };
+        let original = json!({"next-turn": [message(1)]});
+        let revised = json!({"next-turn": [message(2)]});
+        let moved = json!({"next-step": [message(1)]});
+        let original = &next_turn(Some(&original))[0];
+        assert_eq!(original.placement, Placement::NextTurn);
+        assert_eq!(original.content[1]["receiptId"], "receipt");
+        assert!(
+            original.text().is_none(),
+            "a text edit may not discard attachments"
+        );
+        assert_ne!(original, &next_turn(Some(&revised))[0]);
+        let moved = &pending_steering(Some(&moved))[0];
+        assert_eq!(moved.placement, Placement::NextStep);
+        assert_ne!(original, moved);
+    }
+
+    #[test]
     fn receipt_reconciliation_requires_the_exact_native_identity() {
         let queued = json!([{"id":"item", "rpcId":"queued"}]);
         let records = json!([{"event":{"type":"user/message", "data":{
@@ -390,9 +447,7 @@ fn read_after_lost_prompt_receipt_prevents_a_second_write() {
             .unwrap();
         }
     });
-    let client = DshClient::new(port)
-        .with_typert_era()
-        .with_timeout(Duration::from_secs(2));
+    let client = DshClient::new(port).with_timeout(Duration::from_secs(2));
     let submit = |retry| Operation::Enqueue {
         prompt_id,
         retry,

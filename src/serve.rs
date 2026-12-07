@@ -33,7 +33,6 @@ mod inputs;
 mod mcp_settings;
 mod model_setup;
 mod models;
-mod next_turn;
 mod notifications;
 mod page_queries;
 mod plugins;

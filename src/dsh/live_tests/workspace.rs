@@ -12,7 +12,7 @@ pub(super) fn exercise(client: &DshClient, port: u16, cookie: &str, session: &st
     let (right_tx, right_rx) = sync_channel(64);
     let _left = mux::open(port, cookie, None, left_tx, 1, &epoch).unwrap();
     let _right = mux::open(port, cookie, None, right_tx, 1, &epoch).unwrap();
-    let other = DshClient::new(port).with_cookie(cookie).with_typert_era();
+    let other = DshClient::new(port).with_cookie(cookie);
     let mut left_state = None;
     let mut right_state = None;
     let flags = |state: &State| {

@@ -1011,7 +1011,7 @@ impl TrustedProjectApplication {
     /// 指针写失败时旧会话原样保留；指针写成功后旧会话的清理失败也不
     /// 会让指针与内存分叉（Fresh + 无活动会话是自洽状态）。
     pub fn new_session(&mut self) -> Result<(), ApplicationError> {
-        self.reject_next_turn_session_switch()?;
+        self.reject_pending_input_session_switch()?;
         self.persist_selection(None)?;
         self.selection = None;
         let quiesce = self.sessions.quiesce_active().map_err(session_error);
@@ -1091,7 +1091,7 @@ impl TrustedProjectApplication {
         seq: u64,
     ) -> Result<Option<(String, u64)>, ApplicationError> {
         if self.current_session_id().as_ref() != Some(id)
-            || self.reject_next_turn_session_switch().is_err()
+            || self.reject_pending_input_session_switch().is_err()
             || self.pending_inputs().interrupting
             || self.plan_mode_active()
             // Keep unfinished goals fenced. A completed goal in the retained
@@ -1195,7 +1195,7 @@ impl TrustedProjectApplication {
         id: SessionId,
         max_messages: Option<usize>,
     ) -> Result<crate::application::HistoryWindow<SessionSnapshot>, ApplicationError> {
-        self.reject_next_turn_session_switch()?;
+        self.reject_pending_input_session_switch()?;
         let staged = self
             .sessions
             .stage_resume(&self.session_key(&id))

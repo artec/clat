@@ -2,7 +2,10 @@ use super::*;
 use crate::dsh::questions::{self as api, Continued, ReplyTarget};
 
 pub(super) enum Channel {
-    Waterfall(String),
+    Waterfall {
+        rpc_id: String,
+        wait: Option<api::Wait>,
+    },
     Continued(String),
 }
 
@@ -21,12 +24,49 @@ enum State {
 }
 
 impl App {
+    pub(in crate::tui) fn dsh_question_can_hide(&self) -> bool {
+        match self
+            .dsh
+            .as_ref()
+            .and_then(|dsh| dsh.pending_question.as_ref())
+        {
+            Some(pending) => match &pending.channel {
+                Channel::Waterfall { wait: Some(_), .. } | Channel::Continued(_) => true,
+                Channel::Waterfall { wait: None, .. } => false,
+            },
+            None => false,
+        }
+    }
+
+    pub(in crate::tui) fn hide_dsh_question(&mut self) -> bool {
+        if !self.dsh_question_can_hide() {
+            return false;
+        }
+        let Some(dsh) = self.dsh.as_mut() else {
+            return false;
+        };
+        let Some(pending) = dsh.pending_question.as_mut() else {
+            return false;
+        };
+        if matches!(pending.channel, Channel::Continued(_)) {
+            dsh.pending_question = None;
+            self.pending_ask_user = None;
+        } else {
+            pending.hidden = self.pending_ask_user.take();
+        }
+        true
+    }
+
     pub(super) fn open_dsh_continued_questions(&mut self, args: &str) {
-        let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.connected) else {
+        let Some(dsh) = self.dsh.as_mut().filter(|dsh| dsh.connected) else {
             self.flash_message(UiMessage::new("tui.dsh_connecting"));
             return;
         };
-        if self.pending_ask_user.is_some() || dsh.pending_question.is_some() {
+        if self.pending_ask_user.is_some() {
+            return;
+        }
+        if let Some(pending) = &mut dsh.pending_question {
+            self.pending_ask_user = pending.hidden.take();
             return;
         }
         let Some(session) = dsh.current_session().map(str::to_owned) else {
@@ -196,13 +236,22 @@ impl App {
             }
             true
         });
-        if let Some(DshPendingQuestion {
-            channel: Channel::Continued(call),
-            ..
-        }) = &dsh.pending_question
-            && (!active.iter().any(|question| question.call_id == *call)
-                || api::reply_is_queued(inbox, call))
-        {
+        let retire = dsh
+            .pending_question
+            .as_ref()
+            .is_some_and(|pending| match &pending.channel {
+                Channel::Continued(call) => {
+                    !active.iter().any(|question| question.call_id == *call)
+                        || api::reply_is_queued(inbox, call)
+                }
+                Channel::Waterfall {
+                    wait: Some(wait), ..
+                } if wait.timed => active
+                    .iter()
+                    .any(|question| question.call_id == wait.call_id),
+                Channel::Waterfall { .. } => false,
+            });
+        if retire {
             dsh.pending_question = None;
             self.pending_ask_user = None;
         }

@@ -108,6 +108,7 @@ impl DshTranscript {
     }
 
     /// 订阅基线锚：`session/subscribed.lastSeq`（-1 = 空会话）。
+    #[cfg(test)]
     pub(crate) fn baseline(&mut self, last_seq: i64) {
         self.last_seq = if last_seq < 0 {
             None

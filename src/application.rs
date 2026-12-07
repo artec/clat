@@ -103,10 +103,8 @@ mod language_intelligence_tests;
 #[cfg(test)]
 mod memory_tests;
 mod model_settings;
-mod next_turn;
-mod rewind;
-pub use next_turn::NextTurnItem;
 mod plugin_control;
+mod rewind;
 pub use model_settings::{
     ModelProfileEdit, ModelRouteView, ModelSettingsView, ModelSetupOperation, ModelSetupView,
     UtilitySettingsEdit, UtilitySettingsView,

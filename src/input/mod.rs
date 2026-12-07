@@ -30,6 +30,8 @@ pub struct InputDraft {
     pub(crate) session_share_summaries: Vec<SessionShareSummary>,
     #[serde(skip)]
     pub(crate) frozen_shares: Vec<Arc<str>>,
+    #[serde(skip)]
+    pub(crate) terminal_sources: Vec<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -42,19 +44,29 @@ pub struct PendingInputEdit {
     pub draft_scope_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InputPlacement {
+    NextTurn,
+    #[default]
+    NextStep,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingInputView {
     pub id: String,
     pub version: u64,
-    pub phase: &'static str,
+    pub phase: String,
+    #[serde(default)]
+    pub placement: InputPlacement,
     pub prioritized: bool,
     pub text: String,
     pub images: Vec<crate::message::AttachmentDescriptor>,
     pub draft: InputDraft,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingInputsView {
     pub session_id: Option<String>,
@@ -67,6 +79,7 @@ pub struct PendingInputsView {
 pub(crate) struct Entry {
     pub view: PendingInputView,
     pub message: PendingMessage,
+    bound_step: bool,
 }
 
 #[derive(Default)]
@@ -112,6 +125,31 @@ impl InputQueue {
         }
     }
 
+    pub(crate) fn has_queued(&self, placement: Option<InputPlacement>) -> bool {
+        self.0
+            .lock()
+            .expect("pending input")
+            .entries
+            .iter()
+            .any(|entry| {
+                entry.view.phase == "queued" && placement.is_none_or(|p| p == entry.view.placement)
+            })
+    }
+
+    pub(crate) fn summary(&self) -> Option<(usize, String)> {
+        let state = self.0.lock().expect("pending input");
+        let head = state.entries.front()?;
+        Some((
+            state.entries.len(),
+            head.view.text.chars().take(35).collect(),
+        ))
+    }
+
+    pub(crate) fn active_round(&self) -> Option<u64> {
+        let state = self.0.lock().expect("pending input");
+        state.accepts_round(state.round).then_some(state.round)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.lock().expect("pending input").entries.is_empty()
     }
@@ -124,7 +162,8 @@ impl InputQueue {
             && state.handoff.is_none()
             && state
                 .entries
-                .front()
+                .iter()
+                .find(|e| e.view.placement == InputPlacement::NextStep)
                 .is_some_and(|e| e.view.phase == "queued");
         if !ready {
             state.terminal = true;
@@ -142,12 +181,46 @@ impl InputQueue {
             .map(|e| e.message.clone())
     }
 
+    pub(crate) fn matches_submission(
+        &self,
+        id: &str,
+        message: &PendingMessage,
+        placement: InputPlacement,
+        draft: &InputDraft,
+    ) -> bool {
+        self.0
+            .lock()
+            .expect("pending input")
+            .entries
+            .iter()
+            .any(|entry| {
+                entry.view.id == id
+                    && entry.message.request_digest() == message.request_digest()
+                    && entry.view.placement == placement
+                    && entry.view.draft.uploads == draft.uploads
+                    && entry.view.draft.references == draft.references
+                    && entry.view.draft.draft_scope_id == draft.draft_scope_id
+            })
+    }
+
+    #[cfg(test)]
     pub(crate) fn enqueue(
         &self,
         id: String,
         message: PendingMessage,
         draft: InputDraft,
         expected_round: Option<u64>,
+    ) -> Result<(), crate::ApplicationError> {
+        self.enqueue_at(id, message, draft, expected_round, InputPlacement::NextStep)
+    }
+
+    pub(crate) fn enqueue_at(
+        &self,
+        id: String,
+        message: PendingMessage,
+        draft: InputDraft,
+        expected_round: Option<u64>,
+        placement: InputPlacement,
     ) -> Result<(), crate::ApplicationError> {
         use crate::ApplicationError;
         let mut state = self
@@ -157,6 +230,7 @@ impl InputQueue {
         if let Some(e) = state.entries.iter().find(|e| e.view.id == id) {
             return if e.message.request_digest() == message.request_digest()
                 && e.view.draft == draft
+                && e.view.placement == placement
             {
                 Ok(())
             } else {
@@ -189,7 +263,8 @@ impl InputQueue {
         let view = PendingInputView {
             id,
             version: 1,
-            phase: "queued",
+            phase: "queued".into(),
+            placement,
             prioritized: false,
             text: message.content.plain_text(),
             images,
@@ -198,7 +273,11 @@ impl InputQueue {
         if state.terminal || state.paused {
             state.resume_after_terminal = true;
         }
-        state.entries.push_back(Entry { view, message });
+        state.entries.push_back(Entry {
+            view,
+            message,
+            bound_step: placement == InputPlacement::NextStep && expected_round.is_some(),
+        });
         state.paused = false;
         Ok(())
     }
@@ -208,16 +287,27 @@ impl InputQueue {
         if state.paused {
             return None;
         }
+        if state
+            .entries
+            .iter()
+            .any(|entry| entry.view.phase == "claiming")
+        {
+            return None;
+        }
         let index = match state.handoff.as_ref().or(state.initial.as_ref()) {
             Some(id) if ordinary => state.entries.iter().position(|e| &e.view.id == id)?,
             Some(_) => return None,
-            None => 0,
+            None if ordinary => 0,
+            None => state
+                .entries
+                .iter()
+                .position(|entry| entry.view.placement == InputPlacement::NextStep)?,
         };
         let entry = state.entries.get_mut(index)?;
-        if !matches!(entry.view.phase, "queued" | "interrupting") {
+        if !matches!(entry.view.phase.as_str(), "queued" | "interrupting") {
             return None;
         }
-        entry.view.phase = "claiming";
+        entry.view.phase = "claiming".into();
         let mut message = entry.message.clone();
         message
             .append_session_share_texts(entry.view.draft.frozen_shares.iter().map(AsRef::as_ref));
@@ -263,10 +353,15 @@ impl InputQueue {
             state.paused = true;
         }
         for entry in &mut state.entries {
+            if entry.bound_step {
+                entry.view.placement = InputPlacement::NextTurn;
+                entry.bound_step = false;
+                entry.view.prioritized = false;
+            }
             if entry.view.phase == "claiming"
                 || (failed_handoff && entry.view.phase == "interrupting")
             {
-                entry.view.phase = "queued";
+                entry.view.phase = "queued".into();
             }
         }
         if outcome != InputSettlement::Completed
@@ -285,9 +380,13 @@ impl InputQueue {
         state.initial = None;
         for entry in &mut state.entries {
             if entry.view.phase == "interrupting" {
-                entry.view.phase = "queued";
+                entry.view.phase = "queued".into();
             }
         }
+    }
+
+    pub(crate) fn resume_after_prompt(&self) {
+        self.0.lock().expect("pending input").paused = false;
     }
 
     pub(crate) fn begin_run(&self) {

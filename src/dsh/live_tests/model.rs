@@ -664,7 +664,7 @@ pub(super) fn exercise_changes(
     let path = home.join(CHANGE_FILE);
     std::fs::write(&path, "before the CLAT fixture\n").unwrap();
     assert!(matches!(
-        submit(client, session, "/permission workspace-write", false).unwrap(),
+        submit(client, session, "/permission workspace-write").unwrap(),
         Submission::Executed(execution) if matches!(execution.result, CommandOutcome::Success { .. })
     ));
     enqueue(client, session, CHANGE_PROMPT);
@@ -721,7 +721,7 @@ pub(super) fn exercise_approval_delegation(
     use crate::dsh::commands::{CommandOutcome, Submission, submit};
 
     assert!(matches!(
-        submit(client, session, "/permission read-only", false).unwrap(),
+        submit(client, session, "/permission read-only").unwrap(),
         Submission::Executed(execution) if matches!(execution.result, CommandOutcome::Success { .. })
     ));
     enqueue(client, session, APPROVAL_PROMPT);
@@ -777,7 +777,7 @@ pub(super) fn exercise_cross_client_approval(
         let session = crate::dsh::presets::create(client, &home.to_string_lossy(), "standard")
             .expect("new approval session");
         assert!(matches!(
-            submit(client, &session, "/permission read-only", false).unwrap(),
+            submit(client, &session, "/permission read-only").unwrap(),
             Submission::Executed(execution) if matches!(execution.result, CommandOutcome::Success { .. })
         ));
         let epoch = Arc::new(AtomicU64::new(1));
@@ -1023,7 +1023,7 @@ pub(super) fn exercise_plan_review(
     use crate::dsh::commands::{CommandOutcome, Submission, submit};
 
     assert!(matches!(
-        submit(client, session, "/plan", false).unwrap(),
+        submit(client, session, "/plan").unwrap(),
         Submission::Executed(execution) if matches!(execution.result, CommandOutcome::Success { .. })
     ));
     let feedback = "Please add an acceptance case.";
@@ -1075,6 +1075,7 @@ fn receive_plan_review(frames: &mpsc::Receiver<DshEvent>, session: &str, call: &
                     rpc_id,
                     session_id,
                     questions,
+                    ..
                 },
             ..
         } = frame
@@ -1103,6 +1104,7 @@ fn receive_fixture_question(
                     rpc_id,
                     session_id,
                     questions,
+                    ..
                 },
             ..
         } = frame

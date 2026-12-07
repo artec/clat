@@ -626,10 +626,21 @@ fn workbench_tabs_switch_by_tab_key_and_mouse_click_preserving_dsh_restriction()
     let mut dsh = harness_dsh("appearance-dsh-tabs", 100, 30);
     dsh.key(KeyCode::F(6));
     dsh.key(KeyCode::Tab);
-    dsh.key(KeyCode::Char('4'));
     dsh.draw();
-    assert_eq!(dsh.app.layout.tabs.len(), 1);
-    assert!(active(&dsh, 0));
+    assert_eq!(
+        dsh.app
+            .layout
+            .tabs
+            .iter()
+            .map(|(_, index)| *index)
+            .collect::<Vec<_>>(),
+        [0, 9, 8]
+    );
+    assert!(active(&dsh, 1));
+    let usage = dsh.app.layout.tabs[2].0;
+    click(&mut dsh, usage);
+    dsh.draw();
+    assert!(active(&dsh, 2));
 }
 
 #[test]

@@ -374,3 +374,62 @@ fn pending_input_failed_handoff_restores_selected_item_and_pauses() {
         ["first", "urgent"]
     );
 }
+
+#[test]
+fn placement_controls_admission_and_promotion_targets_only_the_selected_item() {
+    let queue = InputQueue::default();
+    queue.begin_run();
+    queue.agent_started();
+    for id in ["first", "selected", "last"] {
+        queue
+            .enqueue_at(
+                id.into(),
+                PendingMessage::from_front_end(id, Some(id.into()), Vec::new()),
+                InputDraft::default(),
+                None,
+                InputPlacement::NextTurn,
+            )
+            .unwrap();
+    }
+    assert!(queue.claim(false).is_none());
+    assert!(queue.interject_at("selected", 1, Some(0)).is_err());
+    queue.interject_at("selected", 1, Some(1)).unwrap();
+    let snapshot = serde_json::to_value(queue.snapshot()).unwrap();
+    assert_eq!(snapshot["items"][0]["placement"], "next-step");
+    assert_eq!(snapshot["items"][1]["placement"], "next-turn");
+    assert_eq!(snapshot["items"][0]["id"], "selected");
+    assert_eq!(snapshot["items"][2]["id"], "last");
+    assert!(!queue.seal_if_no_steer());
+    let message = queue.claim(false).unwrap();
+    assert_eq!(message.client_message_id.as_deref(), Some("selected"));
+    queue
+        .committed("selected", &message.request_digest())
+        .unwrap();
+    assert!(queue.claim(false).is_none());
+    assert!(queue.seal_if_no_steer());
+    assert_eq!(
+        queue.claim(true).unwrap().client_message_id.as_deref(),
+        Some("first")
+    );
+}
+
+#[test]
+fn a_cancelled_turn_recovers_an_unclaimed_interjection_as_next_turn() {
+    let queue = InputQueue::default();
+    queue.begin_run();
+    queue.agent_started();
+    queue
+        .enqueue_at(
+            "draft".into(),
+            PendingMessage::from_front_end("keep this", Some("draft".into()), Vec::new()),
+            InputDraft::default(),
+            Some(1),
+            InputPlacement::NextStep,
+        )
+        .unwrap();
+    queue.settled(InputSettlement::Cancelled);
+    let snapshot = queue.snapshot();
+    assert_eq!(snapshot.items[0].text, "keep this");
+    assert_eq!(snapshot.items[0].placement, InputPlacement::NextTurn);
+    assert!(snapshot.paused);
+}

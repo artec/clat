@@ -66,7 +66,7 @@ use unicode_width::UnicodeWidthStr;
 /// pending 档位（`fast general model · max ●`）。
 /// 2026-09-02 批量刷新与新增（SC 组技能与命令面，A1/A2/A3 裁定）：
 /// help-dialog 重钉——命令节按权威顺序表十五行重排（会话→上下文→
-/// 模型→安全→扩展→实验→元；/mem /sub 成为主名，/skill 落扩展组），
+/// 模型→安全→扩展→实验→元；/local-memory /sub 成为主名，/skill 落扩展组），
 /// 并新增前端本地 Composer 节（/attach /paste-image /attachments clear，
 /// INV-SC-3）；context-dialog 重钉——新增 "Invoked skill" 估算行（SC-2，
 /// 未武装时为 0）；新场景 skills-dialog——/skill 列表弹窗（bundled 五条
@@ -818,19 +818,34 @@ fn tui2_tab_and_incomplete_enter_only_fill_without_dispatch() {
 }
 
 #[test]
-fn tui2_dsh_has_no_command_picker_before_or_after_help() {
+fn tui2_dsh_command_picker_waits_for_the_host_catalog() {
     let mut harness = harness_dsh("tui2-dsh-discovery", 100, 30);
     harness.type_text("/");
-    assert!(harness.app.discovery.picker.is_none());
+    assert!(harness.app.discovery.picker.is_some());
     assert_eq!(harness.app.input.text(), "/");
-    harness.type_text("help");
+    harness.key(KeyCode::Esc);
+    harness.key(KeyCode::Backspace);
+    harness.type_text("/help");
     harness.key(KeyCode::Enter);
+    harness.event(UiEvent::Dsh(DshEvent::Reply(TaskReply::Command {
+        session: DSH_SNAP_SESSION.into(),
+        generation: harness.app.dsh.as_ref().unwrap().generation,
+        line: "/help".into(),
+        draft: Some(harness.app.input.generation()),
+        result: Ok(crate::dsh::commands::Submission::Unknown),
+    })));
     assert!(harness.app.info_dialog.is_some());
     assert!(!harness.app.discovery.help_commands.is_empty());
     harness.key(KeyCode::Esc);
     harness.type_text("/exit");
-    assert!(harness.app.discovery.picker.is_none());
     harness.key(KeyCode::Enter);
+    harness.event(UiEvent::Dsh(DshEvent::Reply(TaskReply::Command {
+        session: DSH_SNAP_SESSION.into(),
+        generation: harness.app.dsh.as_ref().unwrap().generation,
+        line: "/exit".into(),
+        draft: Some(harness.app.input.generation()),
+        result: Ok(crate::dsh::commands::Submission::Unknown),
+    })));
     assert!(harness.app.should_quit);
 }
 
@@ -2213,7 +2228,7 @@ fn pu_content_dialogs_use_real_dispatch_and_scroll_without_editing() {
         .unwrap()
         .memory_add(crate::memory::MemoryScope::Project, &content, None)
         .unwrap();
-    harness.type_text(&format!("/mem show {}", record.id));
+    harness.type_text(&format!("/local-memory show {}", record.id));
     harness.key(KeyCode::Enter);
     assert!(
         harness
@@ -5533,10 +5548,9 @@ fn dsh_running_phase_snapshot() {
     harness.snapshot("dsh-running-phase");
 }
 
-/// 宿主审批帧 → CLAT PendingPermission 弹框（与 local
-/// permission-dialog 形态对拍——同一 draw 管线）。
+/// 宿主审批显示原始理由和一次性决定。
 #[test]
-fn dsh_approval_dialog_snapshot() {
+fn dsh_approval_dialog_shows_reason_and_one_shot_decisions() {
     let mut harness = harness_dsh("snap-dsh-approval", 80, 24);
     harness.dsh_frame(crate::dsh::frames::DshFrame::ApprovalRequested {
         rpc_id: "rpc-approval-1".into(),
@@ -5546,9 +5560,13 @@ fn dsh_approval_dialog_snapshot() {
         call_id: Some("call-7".into()),
         reason: Some("writes outside the workspace".into()),
     });
-    assert!(harness.app.pending_permission.is_some());
+    assert!(harness.app.dsh_approval_open());
+    assert!(harness.app.pending_permission.is_none());
     harness.settle_dsh_status();
-    harness.snapshot("dsh-approval-dialog");
+    let screen = harness.draw_projection();
+    assert!(screen.contains("writes outside the workspace"));
+    assert!(screen.contains("Allow once"));
+    assert!(screen.contains("Reject"));
 }
 
 /// 宿主问答帧 → PendingAskUser 弹框（多题：(1/2) 前缀融入题面）。
@@ -5558,6 +5576,7 @@ fn dsh_ask_dialog_snapshot() {
     harness.dsh_frame(crate::dsh::frames::DshFrame::QuestionRequested {
         rpc_id: "rpc-question-1".into(),
         session_id: DSH_SNAP_SESSION.into(),
+        wait: None,
         questions: json!([
             {"id": "q1", "question": "Which database?", "options": [
                 {"label": "Postgres"}, {"label": "SQLite"}
@@ -5701,20 +5720,20 @@ fn visual_snapshot_dsh_model_effort_snapshot() {
 #[test]
 fn dsh_permission_picker_snapshot() {
     let mut harness = harness_dsh("snap-dsh-perm", 80, 24);
-    harness.dsh_session_event(crate::session::event::SessionEvent::new(
-        "sandbox/mode",
-        10,
-        1_700_000_040_000,
-        json!({"mode": "workspace-write"}),
-    ));
-    assert_eq!(
-        harness.app.dsh.as_ref().unwrap().preset.as_deref(),
+    let mut picker = PermissionPicker::dsh_loading(1);
+    picker.dsh_loaded(
+        1,
         Some("workspace-write"),
-        "sandbox/mode folds into the preset projection"
+        Ok(serde_json::from_value(json!({
+            "options": [
+                {"value":"read-only", "name":"Read Only"},
+                {"value":"workspace-write", "name":"Workspace Write"},
+                {"value":"danger-full-access", "name":"Full Access"}
+            ]
+        }))
+        .unwrap()),
     );
-    harness.app.permission_picker = Some(PermissionPicker::new_dsh(
-        crate::PermissionMode::ProjectWrite,
-    ));
+    harness.app.permission_picker = Some(picker);
     harness.settle_dsh_status();
     harness.snapshot("dsh-permission-picker");
 }
@@ -5847,10 +5866,36 @@ fn next_turn_tui_keys_render_recall_and_automatic_dispatch() {
     harness.key(KeyCode::Enter);
     assert_eq!(harness.app.input.text(), "");
     assert_eq!(
-        harness.app.application.as_ref().unwrap().next_turn_queue()[0].text,
+        harness
+            .app
+            .application
+            .as_ref()
+            .unwrap()
+            .pending_inputs()
+            .items[0]
+            .text,
         queued
     );
     assert!(harness.draw_projection().contains("Next 1: second task"));
+    let item = harness.app.local_pending_queue().items.remove(0);
+    assert!(
+        harness
+            .app
+            .change_pending_queue_item(&item, "update", Some("edited draft".into()))
+    );
+    let changed = harness.app.local_pending_queue().items.remove(0);
+    assert_eq!(changed.id, item.id);
+    assert_eq!(changed.placement, item.placement);
+    assert_eq!(changed.text, "edited draft");
+    assert!(
+        harness
+            .app
+            .change_pending_queue_item(&changed, "delete", None)
+    );
+    assert!(harness.app.local_pending_queue().items.is_empty());
+    harness.app.input.insert_str(queued);
+    harness.key(KeyCode::Enter);
+
     harness.app.input.insert_str("still editing");
     harness.key_with_modifiers(KeyCode::Char('q'), KeyModifiers::ALT);
     assert_eq!(harness.app.input.text(), format!("{queued}\nstill editing"));
@@ -5877,7 +5922,8 @@ fn next_turn_tui_keys_render_recall_and_automatic_dispatch() {
             .application
             .as_ref()
             .unwrap()
-            .next_turn_queue()
+            .pending_inputs()
+            .items
             .is_empty(),
         "queue failed to dispatch; results={outcomes:?}; projection={}",
         harness.draw_projection()
@@ -5920,22 +5966,26 @@ fn next_turn_promotion_tui_uses_head_only_on_a_second_press() {
     tui.key_with_modifiers(KeyCode::Char('q'), KeyModifiers::CONTROL);
     assert_eq!(tui.app.input.text(), "newer queued question");
     tui.key(KeyCode::F(12));
-    let before = tui.app.application.as_ref().unwrap().next_turn_queue();
+    let before = tui.app.local_pending_queue().items;
     assert_eq!(before.len(), 2);
+    let first_id = before[0].id.clone();
     let mut repeat = KeyEvent::from(KeyCode::Enter);
     repeat.kind = crossterm::event::KeyEventKind::Repeat;
     tui.event(UiEvent::Terminal(Event::Key(repeat)));
     assert_eq!(
-        tui.app.application.as_ref().unwrap().next_turn_queue(),
-        before
+        tui.app.local_pending_queue().items[0].placement,
+        clat_core::client_ports::input::InputPlacement::NextTurn
     );
     assert_eq!(tui.app.conversation.pending_steering_count(), 0);
     tui.key(KeyCode::Enter);
-    assert_eq!(tui.app.conversation.pending_steering_count(), 1);
+    let after = tui.app.local_pending_queue().items;
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0].id, first_id);
     assert_eq!(
-        tui.app.application.as_ref().unwrap().next_turn_queue(),
-        before[1..]
+        after[0].placement,
+        clat_core::client_ports::input::InputPlacement::NextStep
     );
+    assert_eq!(after[1].id, before[1].id);
     gate.release();
     while tui.app.running {
         tui.event(events.recv_timeout(ADMISSION_WAIT).unwrap());

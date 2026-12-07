@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const path = require('node:path');
 const { LIVE, hostInfo, openWorkbench } = require('../helpers/workbench');
 
 async function openCommandSession(page) {
@@ -10,12 +11,20 @@ async function openCommandSession(page) {
   await page.evaluate(() => rpc('permission.set', { mode: 'read-only' }));
 }
 
-test('typing and sending an interjection keeps one active turn', async ({ page }) => {
+for (const desktop of [false, true]) test(`queue placements and workflow phase in ${desktop ? 'Desktop renderer' : 'PWA'}`, async ({ page }) => {
+  if (desktop) {
+    await page.addInitScript(() => {
+      window.__CLAT_NATIVE_FRAME__ = 'macos';
+      window.__TAURI__ = { event: { listen: async () => () => {} }, core: { invoke: async () => ({}) } };
+    });
+  }
   await openCommandSession(page);
   const prompt = page.locator('#prompt');
   const send = page.locator('#send');
   const interjection = '请补充这条说明';
   const priority = '请优先处理这条补充';
+  const phase = () => page.evaluate(async () => (await rpc('workflow.details', {})).plan.phase);
+  expect(await phase()).toBe('disabled');
   await prompt.fill('Run the test command');
   await send.click();
   const approval = page.locator('.approval-card').last();
@@ -43,16 +52,35 @@ test('typing and sending an interjection keeps one active turn', async ({ page }
   await expect(prompt).toHaveValue(interjection);
   await expect(approval).toBeVisible();
   await expect(send).toBeHidden(LIVE);
-  await prompt.press('Enter');
+  await prompt.press('Control+Enter');
   await expect(page.locator('#transcript .msg.user').last()).toContainText(interjection, LIVE);
   await prompt.fill(priority);
   await prompt.press('Enter');
-  await expect(page.locator('#transcript .msg.user').last()).toContainText(priority, LIVE);
-  expect(submittedTurns).toEqual([target, target]);
+  await expect(page.locator('#transcript .msg.user').last()).not.toContainText(priority);
+  expect(submittedTurns).toEqual([target, undefined]);
   const queue = page.locator('#pending-input-trigger');
   await queue.click();
   const queuedMessage = page.locator('.pending-input-row').filter({ hasText: priority });
   await expect(queuedMessage).toBeVisible(LIVE);
+  await expect(queuedMessage).toHaveAttribute('data-placement', 'next-turn');
+  await queue.click();
+  await page.setInputFiles('#attachment-input', path.resolve(__dirname, '../../icons/icon-192.png'));
+  await expect(page.locator('.attachment-chip .attachment-state')).toHaveAttribute('data-i18n-key', 'web.staged_locally', LIVE);
+  await prompt.fill('Hold an image with this queued draft');
+  await prompt.press('Enter');
+  await expect(prompt).toHaveValue('', LIVE);
+  await queue.click();
+  const withImage = page.locator('.pending-input-row').filter({hasText:'Hold an image with this queued draft'});
+  await expect(withImage.locator('img')).toHaveAttribute('src', /^blob:/, LIVE);
+  const attachmentId = await withImage.getAttribute('data-input-id');
+  await withImage.getByRole('button', {name: await page.evaluate(() => CLATI18n.t('input.edit')), exact:true}).click();
+  await withImage.locator('textarea').fill('Edited while retaining the image');
+  await withImage.getByRole('button', {name: await page.evaluate(() => CLATI18n.t('input.save')), exact:true}).click();
+  const edited = page.locator('.pending-input-row').filter({hasText:'Edited while retaining the image'});
+  await expect(edited).toHaveAttribute('data-input-id', attachmentId, LIVE);
+  await expect(edited.locator('img')).toHaveAttribute('src', /^blob:/, LIVE);
+  await edited.getByRole('button', {name: await page.evaluate(() => CLATI18n.t('input.delete')), exact:true}).click();
+  await expect(edited).toHaveCount(0, LIVE);
   let releasePromotion;
   const promotionGate = new Promise(resolve => { releasePromotion = resolve; });
   await page.route('**/api/input.interject', async route => {
@@ -70,6 +98,7 @@ test('typing and sending an interjection keeps one active turn', async ({ page }
   expect((await (await promoted).json()).ok).toBe(true);
   await expect.poll(() => page.evaluate(async () => (await rpc('input.pending', {})).items[0]?.prioritized), LIVE).toBe(true);
   await expect(interject).toBeDisabled(LIVE);
+  await expect(queuedMessage).toHaveAttribute('data-placement', 'next-step');
   await page.keyboard.press('Escape');
   await expect(queuedMessage).toBeHidden(LIVE);
   await approval.getByRole('button', { name: 'Allow', exact: true }).focus();
@@ -90,6 +119,10 @@ test('typing and sending an interjection keeps one active turn', async ({ page }
   });
   await expect(page.locator('#transcript .msg.user').last()).toContainText(interjection, LIVE);
   expect(cancellationRequests).toEqual([]);
+  await page.evaluate(() => rpc('command.run', { command: '/plan on' }));
+  expect(await phase()).toBe('enabled');
+  await page.evaluate(() => rpc('command.run', { command: '/plan off' }));
+  expect(await phase()).toBe('disabled');
 });
 
 test('an interjection arriving after its turn ends stays in the composer', async ({ page }) => {
@@ -111,7 +144,7 @@ test('an interjection arriving after its turn ends stays in the composer', async
   const reply = page.waitForResponse(response => response.url().endsWith('/api/input.submit'));
   try {
     await prompt.fill(supplement);
-    await prompt.press('Enter');
+    await prompt.press('Control+Enter');
     await submission;
     await approval.click();
     await expect(page.locator('#cancel')).toBeHidden(LIVE);

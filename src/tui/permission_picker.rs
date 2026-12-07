@@ -8,6 +8,7 @@
 //! 眼前，单键直切（有意的不对称，对 DSH RiskConfirmation 的裁剪）。
 //! DSH 的 Auto 自动审查沿用二次确认。已处于目标档位时不重复确认。
 
+use crate::dsh::commands::{PermissionConfirmation, permission_confirmation};
 use crate::permission::PermissionMode;
 use crate::tui::theme;
 use ratatui::Frame;
@@ -15,38 +16,33 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-/// 三档的说明文案（弹框行 + /help 共用）。
-pub(crate) fn dsh_mode_description(
-    mode: PermissionMode,
-    locale: clat_core::client_ports::presentation::LocaleContext,
-) -> &'static str {
-    match mode {
-        PermissionMode::ReadOnly => "",
-        PermissionMode::ProjectWrite => locale.text("tui.dsh_write_description"),
-        PermissionMode::FullAccess => locale.text("tui.dsh_full_description"),
-    }
-}
-
 pub(crate) const MODES: [PermissionMode; 3] = [
     PermissionMode::ReadOnly,
     PermissionMode::ProjectWrite,
     PermissionMode::FullAccess,
 ];
-const DSH_FULL_ACCESS: &str = "danger-full-access";
-const DSH_AUTO_REVIEW: &str = "auto";
-
-/// 词汇源：local（CLAT 文案）或 dsh（DSH preset 词汇 + prompt 通道
-/// Apply——/permission 命令经宿主落定，非 set_permission_mode）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PermissionSource {
-    Local,
-    Dsh,
+enum Confirmation {
+    LocalFullAccess,
+    Dsh {
+        value: String,
+        kind: PermissionConfirmation,
+    },
 }
 
-#[derive(Clone, Copy)]
-enum Confirmation {
-    FullAccess,
-    AutoReview,
+impl Confirmation {
+    fn kind(&self) -> PermissionConfirmation {
+        match self {
+            Self::LocalFullAccess => PermissionConfirmation::FullAccess,
+            Self::Dsh { kind, .. } => *kind,
+        }
+    }
+
+    fn confirm(self) -> PermissionPickerAction {
+        match self {
+            Self::LocalFullAccess => PermissionPickerAction::Apply(PermissionMode::FullAccess),
+            Self::Dsh { value, .. } => PermissionPickerAction::ApplyDsh(value),
+        }
+    }
 }
 
 pub(crate) struct PermissionPicker {
@@ -55,7 +51,6 @@ pub(crate) struct PermissionPicker {
     confirmation: Option<Confirmation>,
     scroll: usize,
     scroll_max: usize,
-    source: PermissionSource,
     dsh: Option<DshPresets>,
 }
 
@@ -77,10 +72,10 @@ pub(crate) enum PermissionPickerAction {
 impl PermissionPicker {
     pub(super) fn shortcut_hints(&self) -> Vec<super::shortcuts_bar::Hint> {
         use super::shortcuts_bar::hints;
-        if let Some(confirmation) = self.confirmation {
-            let label = match confirmation {
-                Confirmation::FullAccess => "tui.shortcuts_confirm_full_access",
-                Confirmation::AutoReview => "tui.shortcuts_confirm_dsh_auto",
+        if let Some(confirmation) = &self.confirmation {
+            let label = match confirmation.kind() {
+                PermissionConfirmation::FullAccess => "tui.shortcuts_confirm_full_access",
+                PermissionConfirmation::AutoReview => "tui.shortcuts_confirm_dsh_auto",
             };
             hints(&[("Enter", label), ("Esc", "tui.shortcuts_back")])
         } else {
@@ -102,38 +97,25 @@ impl PermissionPicker {
             confirmation: None,
             scroll: 0,
             scroll_max: 0,
-            source: PermissionSource::Local,
-            dsh: None,
-        }
-    }
-
-    /// dsh 形态构造（键位与 FA 确认子态同 local，仅词汇与 Apply 通道
-    /// 不同——INV-U9）。
-    pub(crate) fn new_dsh(current: PermissionMode) -> Self {
-        Self {
-            locale: clat_core::client_ports::presentation::LocaleContext::default(),
-            selected: MODES
-                .iter()
-                .position(|mode| *mode == current)
-                .unwrap_or_default(),
-            confirmation: None,
-            scroll: 0,
-            scroll_max: 0,
-            source: PermissionSource::Dsh,
             dsh: None,
         }
     }
 
     pub(super) fn dsh_loading(request: u64) -> Self {
-        let mut picker = Self::new_dsh(PermissionMode::default());
-        picker.dsh = Some(DshPresets {
-            request,
-            current: None,
-            options: Vec::new(),
-            error: None,
-            loading: true,
-        });
-        picker
+        Self {
+            locale: clat_core::client_ports::presentation::LocaleContext::default(),
+            selected: 0,
+            confirmation: None,
+            scroll: 0,
+            scroll_max: 0,
+            dsh: Some(DshPresets {
+                request,
+                current: None,
+                options: Vec::new(),
+                error: None,
+                loading: true,
+            }),
+        }
     }
 
     pub(super) fn dsh_loaded(
@@ -145,6 +127,9 @@ impl PermissionPicker {
         let Some(dsh) = self.dsh.as_mut().filter(|dsh| dsh.request == request) else {
             return;
         };
+        self.confirmation = None;
+        dsh.error = None;
+        dsh.options.clear();
         dsh.current = current.map(str::to_owned);
         dsh.loading = false;
         match result {
@@ -208,40 +193,22 @@ impl PermissionPicker {
             .collect()
     }
 
-    fn label(&self, mode: PermissionMode) -> String {
-        match self.source {
-            // local 的 Display 词汇即产品标签（Read Only / Project Write /
-            // Full Access）。
-            PermissionSource::Local => self
-                .locale
-                .text(match mode {
-                    PermissionMode::ReadOnly => "web.read_only",
-                    PermissionMode::ProjectWrite => "web.project_write",
-                    PermissionMode::FullAccess => "web.full_access",
-                })
-                .into(),
-            PermissionSource::Dsh => self
-                .locale
-                .text(match mode {
-                    PermissionMode::ReadOnly => "web.read_only",
-                    PermissionMode::ProjectWrite => "tui.workspace_write",
-                    PermissionMode::FullAccess => "web.full_access",
-                })
-                .into(),
-        }
+    fn label(&self, mode: PermissionMode) -> &'static str {
+        self.locale.text(match mode {
+            PermissionMode::ReadOnly => "web.read_only",
+            PermissionMode::ProjectWrite => "web.project_write",
+            PermissionMode::FullAccess => "web.full_access",
+        })
     }
 
     fn description(&self, mode: PermissionMode) -> &'static str {
-        match self.source {
-            PermissionSource::Local => self.locale.text(match mode {
-                PermissionMode::ReadOnly => "tui.every_side_effect_asks_before_it_runs",
-                PermissionMode::ProjectWrite => {
-                    "tui.file_edits_reads_and_network_tools_run_commands_and_destructive_tools_ask"
-                }
-                PermissionMode::FullAccess => "tui.no_approval_prompts_at_all",
-            }),
-            PermissionSource::Dsh => dsh_mode_description(mode, self.locale),
-        }
+        self.locale.text(match mode {
+            PermissionMode::ReadOnly => "tui.every_side_effect_asks_before_it_runs",
+            PermissionMode::ProjectWrite => {
+                "tui.file_edits_reads_and_network_tools_run_commands_and_destructive_tools_ask"
+            }
+            PermissionMode::FullAccess => "tui.no_approval_prompts_at_all",
+        })
     }
 
     pub(crate) fn handle_key(
@@ -257,20 +224,9 @@ impl PermissionPicker {
         // 进入 FA 确认）。方向键不受限。
         let plain_enter = key.code == KeyCode::Enter && key.modifiers == KeyModifiers::NONE;
         let plain_esc = key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE;
-        if let Some(confirmation) = self.confirmation {
+        if self.confirmation.is_some() {
             if plain_enter {
-                self.confirmation = None;
-                return match confirmation {
-                    Confirmation::AutoReview => {
-                        PermissionPickerAction::ApplyDsh(DSH_AUTO_REVIEW.into())
-                    }
-                    Confirmation::FullAccess if self.dsh.is_some() => {
-                        PermissionPickerAction::ApplyDsh(DSH_FULL_ACCESS.into())
-                    }
-                    Confirmation::FullAccess => {
-                        PermissionPickerAction::Apply(PermissionMode::FullAccess)
-                    }
-                };
+                return self.confirmation.take().unwrap().confirm();
             }
             // Esc 只退出确认，回列表（用户可能想改选别的档）。
             if plain_esc {
@@ -310,7 +266,7 @@ impl PermissionPicker {
                 let mode = MODES[self.selected];
                 // 从非 FA 切到 FA 需要二次确认（P4）；已在 FA 则无变化。
                 if mode == PermissionMode::FullAccess && current != PermissionMode::FullAccess {
-                    self.confirmation = Some(Confirmation::FullAccess);
+                    self.confirmation = Some(Confirmation::LocalFullAccess);
                     PermissionPickerAction::Continue
                 } else {
                     PermissionPickerAction::Apply(mode)
@@ -327,13 +283,13 @@ impl PermissionPicker {
         let Some(option) = dsh.options.get(self.selected) else {
             return PermissionPickerAction::Continue;
         };
-        let confirmation = match option.value.as_str() {
-            DSH_FULL_ACCESS => Some(Confirmation::FullAccess),
-            DSH_AUTO_REVIEW => Some(Confirmation::AutoReview),
-            _ => None,
-        };
-        if confirmation.is_some() && dsh.current.as_deref() != Some(&option.value) {
-            self.confirmation = confirmation;
+        if let Some(kind) = permission_confirmation(&option.value)
+            && dsh.current.as_deref() != Some(&option.value)
+        {
+            self.confirmation = Some(Confirmation::Dsh {
+                value: option.value.clone(),
+                kind,
+            });
             self.scroll = 0;
             PermissionPickerAction::Continue
         } else {
@@ -369,10 +325,12 @@ impl PermissionPicker {
         let size = DialogSize::Small;
         let width = size.inner_width(area).max(1);
         let confirming = self.confirmation.is_some();
-        let mut lines = if let Some(confirmation) = self.confirmation {
-            let (title, warning) = match confirmation {
-                Confirmation::FullAccess => ("tui.enable_full", "tui.full_warning"),
-                Confirmation::AutoReview => ("tui.dsh_enable_auto", "tui.dsh_auto_warning"),
+        let mut lines = if let Some(confirmation) = &self.confirmation {
+            let (title, warning) = match confirmation.kind() {
+                PermissionConfirmation::FullAccess => ("tui.enable_full", "tui.full_warning"),
+                PermissionConfirmation::AutoReview => {
+                    ("tui.dsh_enable_auto", "tui.dsh_auto_warning")
+                }
             };
             let mut lines = vec![Line::styled(
                 self.locale.text(title),
@@ -389,22 +347,17 @@ impl PermissionPicker {
         } else if self.dsh.is_some() {
             self.dsh_lines(width)
         } else {
-            let label_width = if self.source == PermissionSource::Local {
-                14
-            } else {
-                16
-            };
             MODES
                 .iter()
                 .enumerate()
                 .map(|(index, mode)| {
-                    self.mode_line(*mode, current, width, label_width, index == self.selected)
+                    self.mode_line(*mode, current, width, 14, index == self.selected)
                 })
                 .collect()
         };
-        let key = match self.confirmation {
-            Some(Confirmation::FullAccess) => "tui.full_confirm",
-            Some(Confirmation::AutoReview) => "tui.dsh_auto_confirm",
+        let key = match self.confirmation.as_ref().map(Confirmation::kind) {
+            Some(PermissionConfirmation::FullAccess) => "tui.full_confirm",
+            Some(PermissionConfirmation::AutoReview) => "tui.dsh_auto_confirm",
             None => "tui.mode_footer",
         };
         let footer = super::render::wrap_keeping_phrases(self.locale.text(key), width);

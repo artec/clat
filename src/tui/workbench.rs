@@ -8,9 +8,12 @@ mod shortcuts;
 mod subagents;
 pub(super) use subagents::{SubagentReply, SubagentRequest};
 pub(in crate::tui) mod dsh_account;
+mod dsh_changes;
 mod dsh_subagents;
 mod dsh_usage;
-mod queue_edit;
+mod dsh_workflow;
+pub(super) mod queue_edit;
+mod queue_rows;
 mod tabs;
 mod workflow;
 
@@ -22,20 +25,21 @@ pub(super) struct Workbench {
     rounds: std::sync::Arc<[conversation::RoundSummary]>,
     rounds_pending: bool,
     synced_round_identity: Option<u64>,
-    queue: Vec<crate::application::NextTurnItem>,
+    queue: Vec<queue_rows::Row>,
     queue_remove_selected: bool,
     queue_edit: Option<queue_edit::Edit>,
     allowance_request: String,
     allowance_route: String,
     allowance: Option<serde_json::Value>,
     allowance_failed: bool,
-    dsh_account_visible: bool,
     workflow_request: String,
     workflow_session: Option<SessionId>,
     workflow_loading: bool,
     workflow_failed: bool,
     workflow_entries: Vec<workflow::WorkflowEntry>,
+    dsh_workflow: Vec<dsh_workflow::Row>,
     git: git::GitState,
+    dsh_changes: dsh_changes::State,
     operations: operations::OperationsState,
     rewind: rewind::RewindState,
     subagents: subagents::SubagentState,
@@ -306,14 +310,15 @@ mod tests {
     fn queue_actions_support_arrows_and_require_a_separate_remove_confirmation() {
         let mut harness = Harness::trusted("queue-keyboard", 80, 24);
         let app = &mut harness.app;
-        app.workbench = Some(Workbench {
-            view: View::Queue,
-            queue: vec![crate::application::NextTurnItem {
-                id: "item".into(),
-                text: "draft".into(),
-            }],
-            ..Default::default()
-        });
+        app.workbench =
+            Some(Workbench {
+                view: View::Queue,
+                queue: vec![queue_rows::Row::Pending(serde_json::from_value(serde_json::json!({
+                "id":"item","text":"draft","phase":"queued","placement":"next-turn","version":1,
+                "prioritized":false,"images":[],"draft":{},
+            })).unwrap())],
+                ..Default::default()
+            });
         app.handle_workbench_key(KeyEvent::from(KeyCode::Enter));
         assert!(matches!(
             app.workbench.as_ref().unwrap().view,
@@ -327,7 +332,7 @@ mod tests {
         ));
         app.handle_workbench_key(KeyEvent::from(KeyCode::Esc));
         assert!(matches!(app.workbench.as_ref().unwrap().view, View::Queue));
-        assert_eq!(app.workbench.as_ref().unwrap().queue[0].text, "draft");
+        assert_eq!(app.workbench.as_ref().unwrap().queue[0].id(), "item");
     }
 }
 
@@ -339,6 +344,9 @@ enum View {
     QueueDetail,
     QueueDelete,
     Allowance,
+    DshUsage,
+    DshAccount,
+    DshChanges,
     Workflow,
     WorkflowDetail,
     Git,
@@ -371,6 +379,7 @@ impl App {
         let clicked = usize::from(point.y - body.y);
         match view.view {
             View::Git => view.git.click_row(visible, clicked),
+            View::DshChanges => view.dsh_changes.click_row(visible, clicked),
             View::Operations => view.operations.click_row(visible, clicked),
             _ => {
                 let Some(count) = view.list_count() else {
@@ -388,12 +397,18 @@ impl App {
             return;
         };
         let count = match view.view {
-            View::QueueDetail | View::WorkflowDetail | View::Allowance | View::SubagentDetail => {
+            View::QueueDetail
+            | View::WorkflowDetail
+            | View::Allowance
+            | View::DshUsage
+            | View::DshAccount
+            | View::SubagentDetail => {
                 view.offset
                     .set(view.offset.get().saturating_add_signed(delta));
                 return;
             }
             View::Git => return view.git.scroll(delta),
+            View::DshChanges => return view.dsh_changes.scroll(delta),
             View::Operations => return view.operations.scroll(delta),
             _ => match view.list_count() {
                 Some(count) => count,
@@ -496,38 +511,26 @@ impl App {
         }
     }
 
-    fn workbench_queue(&self) -> Vec<crate::application::NextTurnItem> {
-        if self.dsh.is_some() {
-            return self.dsh_workbench_queue();
-        }
-        if let Some(native) = &self.native {
-            let mut items = native.next_turn.clone();
-            if let Some(retry) = &native.selected_queue_retry
-                && self.session_id.as_ref().map(|id| id.as_str()) == Some(retry.session.as_str())
-                && !items.iter().any(|item| item.id == retry.item_id)
-            {
-                items.push(crate::application::NextTurnItem {
-                    id: retry.item_id.clone(),
-                    text: retry.text.clone(),
-                });
-            }
-            return items;
-        }
-        self.application
-            .as_ref()
-            .map(|app| app.next_turn_queue())
-            .unwrap_or_default()
+    fn workbench_queue_title(&self) -> &'static str {
+        self.locale.text(if self.dsh.is_some() {
+            "tui.dsh_queue_title"
+        } else {
+            "tui.workbench_queue"
+        })
     }
 
-    pub(super) fn dsh_workbench_queue(&self) -> Vec<crate::application::NextTurnItem> {
-        self.dsh_next_turn_items()
+    fn workbench_queue(&self) -> Vec<queue_rows::Row> {
+        if self.dsh.is_some() {
+            return self
+                .dsh_workbench_pending_inputs()
+                .into_iter()
+                .map(queue_rows::Row::Dsh)
+                .collect();
+        }
+        self.local_pending_queue()
+            .items
             .into_iter()
-            .map(|item| {
-                let text = item
-                    .text()
-                    .unwrap_or_else(|| self.locale.text("tui.dsh_queue_attachments").to_owned());
-                crate::application::NextTurnItem { id: item.id, text }
-            })
+            .map(queue_rows::Row::Pending)
             .collect()
     }
 
@@ -535,10 +538,13 @@ impl App {
         let Some(view) = self.workbench.as_ref().filter(|view| view.view.tab() == 1) else {
             return;
         };
-        let selected = view.queue.get(view.selection).map(|item| item.id.clone());
-        let queue = self.dsh_workbench_queue();
+        let selected = view
+            .queue
+            .get(view.selection)
+            .map(|item| item.id().to_owned());
+        let queue = self.workbench_queue();
         let view = self.workbench.as_mut().expect("queue workbench");
-        if let Some(index) = selected.and_then(|id| queue.iter().position(|item| item.id == id)) {
+        if let Some(index) = selected.and_then(|id| queue.iter().position(|item| item.id() == id)) {
             view.selection = index;
         } else {
             view.selection = view.selection.min(queue.len().saturating_sub(1));
@@ -570,6 +576,7 @@ impl App {
         }
         match self.workbench.as_ref().expect("focused workbench").view {
             View::Git => self.handle_workbench_git_key(key),
+            View::DshChanges => self.handle_dsh_changes_key(key),
             View::Operations => self.handle_workbench_operations_key(key),
             View::Rewind => self.handle_rewind_key(key),
             View::QueueDetail | View::QueueDelete => self.workbench_queue_detail_key(key.code),
@@ -594,11 +601,11 @@ impl App {
                 view.offset.set(0);
                 view.queue_remove_selected = false;
             }
-            (View::Workflow, KeyCode::Enter) if !view.workflow_entries.is_empty() => {
+            (View::Workflow, KeyCode::Enter) if view.workflow_count() > 0 => {
                 if docked {
-                    let entry = &view.workflow_entries[view.selection];
-                    let title = entry.title.clone();
-                    let text = entry.text.clone();
+                    let Some((title, text)) = view.workflow_text(self.locale) else {
+                        return;
+                    };
                     self.layout.viewer =
                         Some(block_viewer::Viewer::open_titled(title, text, saved));
                 } else {
@@ -606,6 +613,8 @@ impl App {
                     view.offset.set(0);
                 }
             }
+            (View::DshUsage, KeyCode::Char('a' | 'A')) => self.open_dsh_account(),
+            (View::DshUsage | View::DshAccount, _) => scroll_workbench_detail(&view.offset, key),
             (View::Allowance, KeyCode::Char('r' | 'R')) => {
                 self.refresh_workbench_allowance();
             }
@@ -646,6 +655,9 @@ impl App {
         if matches!(key, KeyCode::Char('e' | 'E')) && self.open_dsh_queue_editor() {
             return;
         }
+        if matches!(key, KeyCode::Char('s' | 'S')) && self.promote_selected_dsh_queue_item() {
+            return;
+        }
         let view = self.workbench.as_mut().expect("workbench");
         match (view.view, key) {
             (_, KeyCode::Esc) => {
@@ -661,8 +673,19 @@ impl App {
             | (View::QueueDelete, KeyCode::Enter | KeyCode::Char('y' | 'Y')) => {
                 let recall = view.view == View::QueueDetail;
                 if let Some(item) = view.queue.get(view.selection).cloned() {
+                    if recall && let queue_rows::Row::Pending(item) = item {
+                        self.recall_local_queue_item(&item);
+                        return;
+                    }
                     self.clear_workbench_on_session_boundary();
-                    self.select_next_turn(&item, recall);
+                    match item {
+                        queue_rows::Row::Pending(item) => {
+                            self.change_pending_queue_item(&item, "delete", None);
+                        }
+                        queue_rows::Row::Dsh(item) => {
+                            self.select_dsh_pending_input(&item.id, recall)
+                        }
+                    }
                 }
             }
             (View::QueueDetail, KeyCode::Char('d' | 'D')) => view.view = View::QueueDelete,
@@ -804,25 +827,23 @@ impl App {
                     .take(visible)
                     .map(|(index, item)| {
                         popup::selectable_row(
-                            &format!(" {}", item.text.replace('\n', " ")),
+                            &format!(" {}", item.preview(self.locale).replace('\n', " ")),
                             "",
                             index == view.selection,
                         )
                     })
                     .collect();
-                (self.locale.text("tui.workbench_queue"), rows)
+                (self.workbench_queue_title(), rows)
             }
             View::QueueDetail | View::QueueDelete => (
-                self.locale.text("tui.workbench_queue"),
+                self.workbench_queue_title(),
                 self.queue_detail_lines(view, width, visible),
             ),
-            View::Allowance => {
-                let (key, lines) = if view.dsh_account_visible {
-                    ("tui.dsh_account_title", self.dsh_account_lines())
-                } else if self.dsh.is_some() {
-                    ("tui.dsh_usage_tab", self.dsh_usage_lines())
-                } else {
-                    ("tui.workbench_allowance", self.allowance_lines(view, width))
+            View::Allowance | View::DshUsage | View::DshAccount => {
+                let (key, lines) = match view.view {
+                    View::DshUsage => ("tui.dsh_usage_tab", self.dsh_usage_lines()),
+                    View::DshAccount => ("tui.dsh_account_title", self.dsh_account_lines()),
+                    _ => ("tui.workbench_allowance", self.allowance_lines(view, width)),
                 };
                 let first = workbench_page_start(&view.offset, lines.len(), visible);
                 (
@@ -830,6 +851,10 @@ impl App {
                     lines.into_iter().skip(first).take(visible).collect(),
                 )
             }
+            View::DshChanges => (
+                self.locale.text("tui.dsh_changes_title"),
+                view.dsh_changes.lines(self.locale, width, visible),
+            ),
             View::Workflow | View::WorkflowDetail => (
                 self.locale.text("tui.workbench_workflow"),
                 self.workflow_lines(view, width, visible),
@@ -907,7 +932,7 @@ impl App {
         let Some(item) = view.queue.get(view.selection) else {
             return Vec::new();
         };
-        let lines = wrap_text(&item.text, width.max(1));
+        let lines = wrap_text(&item.preview(self.locale), width.max(1));
         let room = if matches!(view.view, View::QueueDelete) {
             visible
         } else {
@@ -938,7 +963,16 @@ impl App {
             )));
         }
         if matches!(view.view, View::QueueDetail) {
-            let hint = if self.dsh.is_some() {
+            let hint = if self.running
+                && item.can_steer()
+                && matches!(item, queue_rows::Row::Pending(_))
+            {
+                "tui.host_queue_detail_steer_keys"
+            } else if self.running && item.can_steer() {
+                "tui.dsh_queue_detail_steer_keys"
+            } else if matches!(item, queue_rows::Row::Pending(_)) {
+                "tui.host_queue_detail_keys"
+            } else if self.dsh.is_some() {
                 "tui.dsh_queue_detail_keys"
             } else {
                 "tui.queue_detail_keys"
@@ -976,7 +1010,7 @@ impl Workbench {
         match self.view {
             View::Rounds => Some(self.rounds.len()),
             View::Queue => Some(self.queue.len()),
-            View::Workflow => Some(self.workflow_entries.len()),
+            View::Workflow => Some(self.workflow_count()),
             View::Subagents => Some(self.subagents.len()),
             _ => None,
         }

@@ -13,11 +13,7 @@ impl App {
         let seq = self.p1.file_picker.request_seq;
         let query = self.p1.file_picker.query.clone();
         let quoted = self.p1.file_picker.dsh_quoted;
-        let Some(dsh) = self
-            .dsh
-            .as_mut()
-            .filter(|dsh| dsh.connected && dsh.is_typert())
-        else {
+        let Some(dsh) = self.dsh.as_mut().filter(|dsh| dsh.connected) else {
             self.apply_file_search_results(seq, Err(self.locale.text("tui.host_offline").into()));
             return;
         };
@@ -32,7 +28,7 @@ impl App {
         dsh.file_reference_request = Some(seq);
         let generation = dsh.generation;
         let events = dsh.events.clone();
-        let client = negotiated_client(dsh.port, dsh.era, dsh.cookie.as_deref());
+        let client = negotiated_client(dsh.port, dsh.cookie.as_deref());
         std::thread::spawn(move || {
             let result = crate::dsh::references::matches(&client, &session, &query, quoted);
             let _ = events.send(DshEvent::Reply(TaskReply::FileReferences {

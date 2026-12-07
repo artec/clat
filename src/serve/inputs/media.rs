@@ -28,6 +28,7 @@ pub(super) fn draft(params: &Map<String, Value>) -> Result<InputDraft, RpcError>
         references,
         session_shares,
         frozen_shares: Vec::new(),
+        terminal_sources: Vec::new(),
         session_share_summaries: Vec::new(),
     })
 }

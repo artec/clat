@@ -15,17 +15,15 @@
 //! 迟到帧/断线不得污染新流，App 按代际过滤）；⑤ `ReconnectFailed`
 //! 独立应答（审计 P1-3：重连失败须可识别，UI 才能重新武装重试）。
 
-use crate::dsh::client::{DshApiError, DshClient, DshEra};
+use crate::dsh::client::{DshApiError, DshClient};
 use crate::dsh::connect::{self, ConnectFailure, OwnedDshHost};
 use crate::dsh::files;
-use crate::dsh::frames::{DshFrame, parse_frame};
+use crate::dsh::frames::DshFrame;
 use crate::dsh::mux::MuxController;
-use crate::dsh::ws::{self, WsMessage};
+#[cfg(test)]
+use crate::dsh::ws::WsMessage;
 use crate::session::event::SessionEvent;
 use serde_json::{Value, json};
-use std::net::TcpStream;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 /// 每一级只容纳少量完整协议消息。单条 WS 文本已由 `ws` 层限制为
@@ -39,6 +37,7 @@ pub(crate) fn event_channel() -> (SyncSender<DshEvent>, Receiver<DshEvent>) {
     sync_channel(DSH_QUEUE_CAPACITY)
 }
 
+#[cfg(test)]
 fn ws_message_channel() -> (SyncSender<WsMessage>, Receiver<WsMessage>) {
     sync_channel(DSH_QUEUE_CAPACITY)
 }
@@ -65,9 +64,6 @@ pub(crate) enum DshEvent {
     Reconnected {
         port: u16,
         describe: Value,
-        /// DV-9/S3：世代 + cookie（App 存入 DshState；下行开路与
-        /// worker 重建 client 依赖它）。
-        era: DshEra,
         cookie: Option<String>,
         /// FIX-3/CA-03：进程组句柄（树级清理语义见 connect.rs）。
         child: Option<OwnedDshHost>,
@@ -182,11 +178,6 @@ pub(crate) enum DshTask {
     Restore {
         prefer: Option<String>,
     },
-    Prompt {
-        session: String,
-        steer: bool,
-        text: String,
-    },
     /// `session_id = Some` 只表示新铸或复用一个仍空白的会话。
     /// 0.2.2-rc.5 对已有 `turn/start` 的 id 会另铸空白会话。
     Create {
@@ -203,13 +194,8 @@ pub(crate) enum DshTask {
         after: u64,
     },
     Models(ModelScope),
-    /// 启动期的名字目录 prime（标题栏展示名解析，2026-08-23 负责人
-    /// dogfood 反馈）：同一 `session.models` 调用，但失败走 `Status`
-    /// 不走 `Failed`——装饰性获取不得触发 UI 的 fail-soft/装载中止
-    /// 路径，也不弹 picker。
-    ModelNames {
-        session: String,
-    },
+    /// 宿主全局模型目录，用于解析标题栏展示名。
+    ModelNames,
     Select {
         scope: ModelScope,
         provider: String,
@@ -388,13 +374,13 @@ pub(crate) enum TaskReply {
     },
     Status(String),
     Created(String),
-    /// 宿主 `session.models` 原始应答（groups/failures/current）。
+    /// 宿主 `session/modelCatalog` 原始应答。
     Models {
         scope: ModelScope,
         result: Result<Value, DshApiError>,
     },
     /// 同一应答的 prime 形态（`DshTask::ModelNames`）：UI 只折名字
-    /// 索引与 `current` 校正，不开 picker——与用户 `/model` 的
+    /// 索引，不开 picker——与用户 `/model` 的
     /// `Models` 应答区分开。
     ModelNames(Value),
     /// selectModel 成功（携带所选，供 model_label 刷新——修 D-1 只
@@ -412,7 +398,7 @@ pub(crate) enum TaskReply {
     Reconnected {
         port: u16,
         describe: Value,
-        era: DshEra,
+
         cookie: Option<String>,
         child: Option<OwnedDshHost>,
     },
@@ -429,7 +415,6 @@ pub(crate) fn spawn_connect(preferred_port: u16, events: SyncSender<DshEvent>) {
                     &events,
                     online.port,
                     online.describe,
-                    online.era,
                     online.cookie,
                     online.child,
                 );
@@ -461,7 +446,7 @@ pub(crate) fn spawn_worker(
     std::thread::spawn(move || {
         let mut client = client;
         let mut port = port;
-        // DV-9/S3：Typert mux 控制器（AdoptMux 移交；Legacy 恒 None）。
+        // DV-9/S3：Typert mux 控制器（AdoptMux 移交）。
         let mut mux: Option<MuxController> = None;
         while let Ok(task) = tasks.recv() {
             if matches!(task, DshTask::AdoptMux { .. }) {
@@ -475,10 +460,10 @@ pub(crate) fn spawn_worker(
                 Some(TaskReply::Reconnected {
                     port,
                     describe,
-                    era,
+
                     cookie,
                     child,
-                }) => deliver_reconnected(&events, port, describe, era, cookie, child),
+                }) => deliver_reconnected(&events, port, describe, cookie, child),
                 Some(reply) => events.send(DshEvent::Reply(reply)).is_ok(),
                 None => true,
             };
@@ -496,7 +481,7 @@ fn deliver_reconnected(
     events: &SyncSender<DshEvent>,
     port: u16,
     describe: Value,
-    era: DshEra,
+
     cookie: Option<String>,
     child: Option<OwnedDshHost>,
 ) -> bool {
@@ -504,56 +489,11 @@ fn deliver_reconnected(
         .send(DshEvent::Reconnected {
             port,
             describe,
-            era,
+
             cookie,
             child,
         })
         .is_ok()
-}
-
-/// WS 下行读泵（INV-D3：只收不发）。断开/失败发 `LinkDown` 后线程
-/// 自然终止；重连由 App 线程重开新连接（每路一条线程）。
-///
-/// 代际纪律（审计 P2-2）：`generation` 是本泵所属的连接代际，App 开
-/// 新代际时写 `epoch`；泵发现 `epoch != generation` 即静默退役（弃连
-/// 接、不发 LinkDown）——旧流的死亡不属于新流的断线。
-pub(crate) fn open_downlink(
-    port: u16,
-    path: &'static str,
-    events: &SyncSender<DshEvent>,
-    generation: u64,
-    epoch: &Arc<AtomicU64>,
-) -> Result<(), String> {
-    let stream = TcpStream::connect(("127.0.0.1", port))
-        .map_err(|error| format!("cannot connect {path}: {error}"))?;
-    let host = format!("127.0.0.1:{port}");
-    let (ws_tx, ws_rx) = ws_message_channel();
-    ws::connect_downlink(stream, path, &host, ws_tx)?;
-    let events = events.clone();
-    let epoch = Arc::clone(epoch);
-    std::thread::spawn(move || {
-        while let Ok(message) = ws_rx.recv() {
-            if epoch.load(Ordering::SeqCst) != generation {
-                return;
-            }
-            match message {
-                WsMessage::Text(text) => {
-                    let frame = parse_frame(&text);
-                    if events.send(DshEvent::Frame { generation, frame }).is_err() {
-                        return;
-                    }
-                }
-                // DV-9/S3：旧宿主从不 ping——上行不存在的路径静默丢弃
-                //（Typert 泵在 mux.rs 内应答心跳，不经此分发）。
-                WsMessage::Ping(_) => {}
-                WsMessage::Closed(reason) | WsMessage::Failed(reason) => {
-                    let _ = events.send(DshEvent::LinkDown { generation, reason });
-                    return;
-                }
-            }
-        }
-    });
-    Ok(())
 }
 
 // ---- 应答载荷构造（纯函数，钉靶形状逐字） ----
@@ -574,55 +514,6 @@ pub(crate) fn select_model_payload(
     payload
 }
 
-/// DV-9/S4（真实宿主实证）：Typert 严格模式的 args 字段名 = Remote
-/// 方法的 TS 参数名（descriptor 由此生成）——`session/list(_request,…)`
-/// 用 `_request`，其余单请求对象方法用 `request`；无参方法 `{}`
-///（外层 `{args:…}` 由 client 传输缝统一包裹）。Legacy 载荷原样。
-pub(crate) fn era_request_args(era: DshEra, param: Option<&str>, payload: Value) -> Value {
-    match (era, param) {
-        (DshEra::Typert, Some(param)) => json!({param: payload}),
-        _ => payload,
-    }
-}
-
-/// DV-9/S2：世代方法名（Legacy 点名族 ↔ Typert 斜杠族）。
-pub(crate) fn era_method(era: DshEra, legacy: &str, typert: &str) -> String {
-    match era {
-        DshEra::Legacy => legacy.to_owned(),
-        DshEra::Typert => typert.to_owned(),
-    }
-}
-
-/// DV-9/S2：prompt 载荷。Typert 增 `requestId`（客户端铸造、落在
-/// 被接受的那条 user/message 上，research §4）；Legacy 不带。
-pub(crate) fn prompt_payload(era: DshEra, session: &str, steer: bool, text: &str) -> Value {
-    let mode = if steer { "steer" } else { "queue" };
-    let mut payload = json!({
-        "sessionId": session,
-        "mode": mode,
-        "content": [{"type": "text", "text": text}],
-    });
-    if era == DshEra::Typert {
-        payload["requestId"] = json!(uuid::Uuid::new_v4().to_string());
-    }
-
-    payload
-}
-
-/// DV-9/S2：modelCatalog → 旧 `session.models` 应答形状的折算
-///（TUI 零改动，计划 §0 裁定 2）。Typert catalog 无按会话 current——
-/// `current` 暂取 `default`（部署默认），会话级校正随 S3 的
-/// model-selection projection 落位（计划 §2 开题 1 同族）。
-pub(crate) fn fold_model_catalog(catalog: &Value) -> Value {
-    json!({
-        "groups": catalog.get("groups").cloned().unwrap_or(Value::Array(Vec::new())),
-        "failures": catalog.get("failures").cloned().unwrap_or(Value::Array(Vec::new())),
-        "current": catalog.get("default").cloned().unwrap_or(Value::Null),
-    })
-}
-
-/// selectModel 应答的落定档位：`selected.reasoningEffort`（宿主
-/// resolveCallConfig 之后的权威值；缺席 = 该选择不带档位）。
 fn selected_effort(value: &Value) -> Option<String> {
     value
         .get("selected")
@@ -649,13 +540,12 @@ pub(crate) fn question_answer_response(session_id: &str, answers: Vec<Value>) ->
     })
 }
 
-/// 问答取消：client-response-error 信封（code "cancelled"，web 客户端
-/// 同款——宿主 claimQuestion 走 `result.error.code` 分支）。
 pub(crate) fn question_cancelled_response() -> Value {
-    json!({
-        "type": "client-response-error",
-        "result": {"ok": false, "error": {"code": "cancelled", "message": "cancelled", "details": {}}},
-    })
+    json!({"kind": "rejected", "error": {
+        "name": "UserQuestionError",
+        "code": "ASK_CANCELLED",
+        "message": "the user cancelled ask_user_question",
+    }})
 }
 
 /// 单题答案条目：选中标签 `{id, selected: [labels]}` / 自由输入
@@ -685,20 +575,16 @@ pub(crate) fn run_task(
         return match connect::ensure_native_online(*port, "dsh", home.as_deref()) {
             Ok(online) => {
                 *port = online.port;
-                let era = online.era;
                 let cookie = online.cookie.clone();
                 let mut next = DshClient::new(online.port);
-                if era == DshEra::Typert {
-                    if let Some(cookie) = &cookie {
-                        next = next.with_cookie(cookie);
-                    }
-                    next = next.with_typert_era();
+                if let Some(cookie) = &cookie {
+                    next = next.with_cookie(cookie);
                 }
                 *client = next;
                 Some(TaskReply::Reconnected {
                     port: online.port,
                     describe: online.describe,
-                    era,
+
                     cookie,
                     child: online.child,
                 })
@@ -816,7 +702,7 @@ fn native_session_task(task: &DshTask, client: &DshClient) -> Option<TaskReply> 
             generation: *generation,
             line: line.clone(),
             draft: *draft,
-            result: super::commands::submit(client, session, line, draft.is_some()),
+            result: super::commands::submit(client, session, line),
         }),
         _ => None,
     }
@@ -829,9 +715,7 @@ fn session_task(
 ) -> Option<TaskReply> {
     match task {
         DshTask::Restore { prefer } => {
-            let list_method = era_method(client.era, "session.list", "session/list");
-            let list_payload = era_request_args(client.era, Some("_request"), json!({}));
-            let list = match client.call(&list_method, list_payload) {
+            let list = match client.call("session/list", json!({"_request": {}})) {
                 Ok(value) => value,
                 Err(error) => return Some(TaskReply::Failed(error.to_string())),
             };
@@ -869,19 +753,6 @@ fn session_task(
                 }),
             }
         }
-        DshTask::Prompt {
-            session,
-            steer,
-            text,
-        } => {
-            let method = era_method(client.era, "session.prompt", "session/prompt");
-            let payload = era_request_args(
-                client.era,
-                Some("request"),
-                prompt_payload(client.era, session, *steer, text),
-            );
-            call_status(client, &method, payload, "prompt sent")
-        }
         DshTask::Create { session_id, cwd } => {
             let mut payload = serde_json::Map::new();
             if let Some(session_id) = session_id {
@@ -890,9 +761,7 @@ fn session_task(
             if let Some(cwd) = cwd {
                 payload.insert("cwd".into(), json!(cwd));
             }
-            let create_method = era_method(client.era, "session.create", "session/create");
-            let payload = era_request_args(client.era, Some("request"), Value::Object(payload));
-            let value = match client.call(&create_method, payload) {
+            let value = match client.call("session/create", json!({"request": payload})) {
                 Ok(value) => value,
                 Err(error) => return Some(TaskReply::Failed(error.to_string())),
             };
@@ -902,7 +771,7 @@ fn session_task(
                 .map(str::to_owned)
             else {
                 return Some(TaskReply::Failed(
-                    "session.create reply lacks sessionId".to_owned(),
+                    "session/create reply lacks sessionId".to_owned(),
                 ));
             };
             Some(TaskReply::Created(session))
@@ -911,37 +780,14 @@ fn session_task(
             // page 的 throughSeq 是 follow 的真实持久游标；-1 是空
             // 前缀，不是“最新”。只取尾部 50 条；更早页由 TUI 上翻
             // 显式请求，不能在 worker 内急切循环到会话起点。
-            if client.era == DshEra::Typert {
-                return Some(match read_typert_history_page(client, mux, session, None) {
-                    Ok(page) => TaskReply::History {
-                        session: session.clone(),
-                        events: page.events,
-                        first_seq: page.first_seq,
-                        has_more: page.has_more,
-                    },
-                    Err(error) => TaskReply::Failed(error),
-                });
-            }
-            let value = match client.call("session.history", json!({"sessionId": session})) {
-                Ok(value) => value,
-                Err(error) => return Some(TaskReply::Failed(error.to_string())),
-            };
-            let mut events = Vec::new();
-            if let Some(items) = value.get("events").and_then(Value::as_array) {
-                for item in items {
-                    let mut event_value = item.get("event").cloned().unwrap_or(Value::Null);
-                    crate::dsh::frames::canonicalize_wire_event(&mut event_value);
-                    if let Ok(event) = serde_json::from_value::<SessionEvent>(event_value) {
-                        events.push(event);
-                    }
-                }
-            }
-            events.sort_by_key(|event| event.seq);
-            Some(TaskReply::History {
-                session: session.clone(),
-                first_seq: events.first().map(|event| event.seq),
-                events,
-                has_more: false,
+            Some(match read_typert_history_page(client, mux, session, None) {
+                Ok(page) => TaskReply::History {
+                    session: session.clone(),
+                    events: page.events,
+                    first_seq: page.first_seq,
+                    has_more: page.has_more,
+                },
+                Err(error) => TaskReply::Failed(error),
             })
         }
         DshTask::OlderHistory(request) => Some(TaskReply::OlderHistory {
@@ -953,7 +799,7 @@ fn session_task(
                 Some(request.before_seq),
             ),
         }),
-        DshTask::Models(_) | DshTask::ModelNames { .. } | DshTask::Select { .. } => {
+        DshTask::Models(_) | DshTask::ModelNames | DshTask::Select { .. } => {
             model_task(task, client)
         }
         DshTask::Rename { request, title } => Some(TaskReply::Renamed {
@@ -979,13 +825,13 @@ fn model_task(task: &DshTask, client: &DshClient) -> Option<TaskReply> {
     match task {
         DshTask::Models(scope) => Some(TaskReply::Models {
             scope: scope.clone(),
-            result: request_model_catalog(client, &scope.session),
+            result: request_model_catalog(client),
         }),
-        DshTask::ModelNames { session } => {
+        DshTask::ModelNames => {
             // prime 形态：同一调用；失败降 Status（装饰性获取——名字
             // 缺席只是标签回落裸 id，不配触发 Failed 的 fail-soft/装载
             // 中止路径，也不打扰用户）。
-            Some(match request_model_catalog(client, session) {
+            Some(match request_model_catalog(client) {
                 Ok(value) => TaskReply::ModelNames(value),
                 Err(error) => TaskReply::Status(format!("model names unavailable ({error})")),
             })
@@ -998,11 +844,8 @@ fn model_task(task: &DshTask, client: &DshClient) -> Option<TaskReply> {
         } => {
             let payload = select_model_payload(&scope.session, provider, model, effort.as_deref());
             let (provider, model) = (provider.clone(), model.clone());
-            let select_method =
-                era_method(client.era, "session.selectModel", "session/selectModel");
-            let payload = era_request_args(client.era, Some("request"), payload);
             let result = client
-                .call(&select_method, payload)
+                .call("session/selectModel", json!({"request": payload}))
                 .map(|value| SelectedModel {
                     provider,
                     model,
@@ -1023,35 +866,16 @@ fn respond(
     rpc_id: &str,
     result: &Value,
 ) -> Option<TaskReply> {
-    // DV-9/S3：Typert 应答走 `$events/result`（research §5：
-    // payload 带 {args:…} 包裹）。outcome 词汇两代同源
-    //（allowed-once/rejected…）；问答答案取 `answer` 字段。
-    if client.era == DshEra::Typert {
-        // The gateway also acknowledges a late answer to an already settled
-        // event. The transport receipt does not confirm a user decision.
-        return typert_interaction_outcome(result)
-            .and_then(|outcome| send_event_result(client, mux, rpc_id, outcome))
-            .err()
-            .map(TaskReply::Failed);
-    }
-    match client.respond(rpc_id, result.clone()) {
-        Ok(true) => Some(TaskReply::Status("answer accepted".to_owned())),
-        Ok(false) => Some(TaskReply::Status(
-            "answer not pending (first answer wins)".to_owned(),
-        )),
-        Err(error) => Some(TaskReply::Failed(error.to_string())),
-    }
+    // A late reply can receive the same transport receipt as the winning reply.
+    typert_interaction_outcome(result)
+        .and_then(|outcome| send_event_result(client, mux, rpc_id, outcome))
+        .err()
+        .map(TaskReply::Failed)
 }
 
 fn typert_interaction_outcome(result: &Value) -> Result<Value, String> {
-    if result["type"] == "client-response-error"
-        && result.pointer("/result/error/code").and_then(Value::as_str) == Some("cancelled")
-    {
-        return Ok(json!({"kind": "rejected", "error": {
-            "name": "UserQuestionError",
-            "code": "ASK_CANCELLED",
-            "message": "the user cancelled ask_user_question",
-        }}));
+    if result["kind"] == "rejected" {
+        return Ok(result.clone());
     }
     result
         .get("outcome")
@@ -1082,14 +906,8 @@ fn send_event_result(
         .map_err(|error| error.to_string())
 }
 
-fn request_model_catalog(client: &DshClient, session: &str) -> Result<Value, DshApiError> {
-    match client.era {
-        DshEra::Legacy => client.call("session.models", json!({"sessionId": session})),
-        // Typert's host-level catalog takes no session argument.
-        DshEra::Typert => client
-            .call("session/modelCatalog", json!({}))
-            .map(|catalog| fold_model_catalog(&catalog)),
-    }
+fn request_model_catalog(client: &DshClient) -> Result<Value, DshApiError> {
+    client.call("session/modelCatalog", json!({}))
 }
 
 fn read_typert_history_page(
@@ -1098,9 +916,6 @@ fn read_typert_history_page(
     session: &str,
     before_seq: Option<u64>,
 ) -> Result<HistoryPage, String> {
-    if client.era != DshEra::Typert {
-        return Err("history pages require the DSH session/events protocol".into());
-    }
     let through_seq = mux
         .ok_or("typert history needs the mux controller (AdoptMux missing)")?
         .history_cursor(session)?;
@@ -1179,9 +994,8 @@ fn read_history_at(
     if let Some(before) = before_seq {
         request["beforeSeq"] = json!(before);
     }
-    let payload = era_request_args(client.era, Some("request"), request);
     let value = client
-        .call("session/events", payload)
+        .call("session/events", json!({"request": request}))
         .map_err(|error| error.to_string())?;
     let records = value["records"]
         .as_array()
@@ -1215,11 +1029,8 @@ fn read_history_at(
 }
 
 pub(crate) fn cancel_session(client: &DshClient, session: &str) -> Result<(), DshApiError> {
-    let result = client.call(
-        &era_method(client.era, "session.cancel", "session/cancel"),
-        era_request_args(client.era, Some("request"), json!({"sessionId": session})),
-    )?;
-    if client.era == DshEra::Legacy || result["accepted"] == true {
+    let result = client.call("session/cancel", json!({"request": {"sessionId": session}}))?;
+    if result["accepted"] == true {
         Ok(())
     } else {
         Err(DshApiError {
@@ -1243,18 +1054,6 @@ fn rename_session(client: &DshClient, session: &str, title: &str) -> Result<(), 
             code: "protocol".into(),
             message: "session/rename reply lacks the title or event sequence".into(),
         })
-    }
-}
-
-fn call_status(
-    client: &DshClient,
-    method: &str,
-    payload: Value,
-    ok_message: &str,
-) -> Option<TaskReply> {
-    match client.call(method, payload) {
-        Ok(_) => Some(TaskReply::Status(ok_message.to_owned())),
-        Err(error) => Some(TaskReply::Failed(error.to_string())),
     }
 }
 
@@ -1315,7 +1114,6 @@ mod tests {
             &events,
             3080,
             json!({}),
-            crate::dsh::client::DshEra::Legacy,
             None,
             Some(child),
         ));
@@ -1367,7 +1165,6 @@ mod tests {
             &events,
             3080,
             json!({}),
-            crate::dsh::client::DshEra::Legacy,
             None,
             Some(child),
         ));
@@ -1433,14 +1230,6 @@ mod tests {
         assert_eq!(result, json!({"kind":"result", "value":answer}));
     }
 
-    #[test]
-    fn cancelled_envelope_matches_the_pinned_shape() {
-        let envelope = question_cancelled_response();
-        assert_eq!(envelope["type"], json!("client-response-error"));
-        assert_eq!(envelope["result"]["ok"], json!(false));
-        assert_eq!(envelope["result"]["error"]["code"], json!("cancelled"));
-    }
-
     /// 档位接入判别：selectModel 载荷按需携带 reasoningEffort（缺席
     /// 不造字段——宿主 adapter 默认语义）；应答档位取
     /// selected.reasoningEffort（宿主解析后的权威值）。
@@ -1457,66 +1246,6 @@ mod tests {
         assert_eq!(
             selected_effort(&json!({"selected": {"provider": "deepseek", "model": "m-1"}})),
             None
-        );
-    }
-
-    // ─── DV-9/S2：双世代方法面判别 ──────────────────────────────────
-
-    /// 世代方法表 + prompt 载荷：Typert 斜杠族 + requestId（uuid 形）；
-    /// Legacy 点名族原样、不带 requestId。删任一映射即红。
-    #[test]
-    fn typert_method_table_and_prompt_payload_differ_by_era() {
-        use crate::dsh::client::DshEra;
-        for (legacy, typert) in [
-            ("session.list", "session/list"),
-            ("session.prompt", "session/prompt"),
-            ("session.cancel", "session/cancel"),
-            ("session.create", "session/create"),
-            ("session.selectModel", "session/selectModel"),
-            ("session.rename", "session/rename"),
-        ] {
-            assert_eq!(era_method(DshEra::Legacy, legacy, typert), legacy);
-            assert_eq!(era_method(DshEra::Typert, legacy, typert), typert);
-        }
-        let legacy = prompt_payload(DshEra::Legacy, "s-1", false, "hi");
-        assert!(legacy.get("requestId").is_none(), "legacy has no requestId");
-        assert_eq!(legacy["mode"], json!("queue"));
-        let typert = prompt_payload(DshEra::Typert, "s-1", true, "hi");
-        assert_eq!(typert["mode"], json!("steer"));
-        let request_id = typert
-            .get("requestId")
-            .and_then(Value::as_str)
-            .expect("typert carries requestId");
-        assert!(
-            uuid::Uuid::parse_str(request_id).is_ok(),
-            "requestId is a uuid: {request_id}"
-        );
-    }
-
-    /// modelCatalog 折算：groups/failures 原样透传、current ← default
-    ///（TUI 零改动的形状契约）；default 缺席 → current:null（TUI 回落
-    /// refresh 路径）。
-    #[test]
-    fn model_catalog_folds_default_into_the_legacy_shape() {
-        let catalog = json!({
-            "default": {"provider": "deepseek", "model": "m-1", "reasoningEffort": "high"},
-            "routableProviders": ["deepseek"],
-            "groups": [{"id": "deepseek", "name": "DeepSeek", "models": [
-                {"id": "m-1", "name": "M1", "reasoning": {"efforts": [{"id": "high", "name": "High"}]}}
-            ]}],
-            "failures": [{"id": "kimi", "name": "Kimi", "message": "no key"}]
-        });
-        let folded = fold_model_catalog(&catalog);
-        assert_eq!(folded["groups"], catalog["groups"], "groups passthrough");
-        assert_eq!(folded["failures"], catalog["failures"]);
-        assert_eq!(folded["current"], catalog["default"], "current ← default");
-        assert!(
-            folded.get("routableProviders").is_none(),
-            "extra fields dropped"
-        );
-        assert_eq!(
-            fold_model_catalog(&json!({"groups": []}))["current"],
-            Value::Null
         );
     }
 
@@ -1591,14 +1320,14 @@ mod tests {
                             .push((endpoint.clone(), payload.clone()));
                         let value: Value = match endpoint.as_str() {
                             "session/list" => json!({"items": []}),
+                            "commands/execute" => Value::Null,
+                            "skills/list" => {
+                                json!({"skills": [{"name": "fixture-skill", "description": "Fixture skill"}]})
+                            }
                             "session/modelCatalog" => json!({
                                 "default": {"provider": "p", "model": "m", "reasoningEffort": "high"},
+                                "routableProviders": ["p"],
                                 "groups": [{"id": "p", "name": "P", "models": [{"id": "m", "name": "M"}]}],
-                                "failures": []
-                            }),
-                            "session.models" => json!({
-                                "current": {"provider": "p", "model": "legacy"},
-                                "groups": [],
                                 "failures": []
                             }),
                             "session/create" => json!({"sessionId": "s-new"}),
@@ -1627,7 +1356,7 @@ mod tests {
         }
 
         fn client(&self) -> DshClient {
-            DshClient::new(self.port).with_typert_era()
+            DshClient::new(self.port)
         }
 
         fn methods(&self) -> Vec<String> {
@@ -1651,64 +1380,54 @@ mod tests {
     }
 
     #[test]
-    fn model_picker_and_name_lookup_share_both_protocol_catalogs() {
+    fn unhandled_host_command_is_not_submitted_as_a_prompt() {
         let host = TypertHost::spawn();
-        let session = "fixture-session";
-        let mut port = host.port;
-        for (mut client, method, payload, model) in [
-            (
-                DshClient::new(port),
-                "session.models",
-                json!({"sessionId": session}),
-                "legacy",
-            ),
-            (
-                host.client(),
-                "session/modelCatalog",
-                json!({"args": {}}),
-                "m",
-            ),
-        ] {
-            let models = run_task(
-                &DshTask::Models(ModelScope {
-                    session: session.into(),
-                    generation: 1,
-                }),
-                &mut client,
-                &mut port,
-                None,
-            );
-            let names = run_task(
-                &DshTask::ModelNames {
-                    session: session.into(),
-                },
-                &mut client,
-                &mut port,
-                None,
-            );
-            let (
-                Some(TaskReply::Models {
-                    result: Ok(models), ..
-                }),
-                Some(TaskReply::ModelNames(names)),
-            ) = (models, names)
-            else {
-                panic!("both callers must receive the catalog");
-            };
-            assert_eq!(names, models);
-            assert_eq!(names["current"]["model"], model);
-            assert_eq!(host.payload_of(method), payload);
-            assert_eq!(
-                host.methods().iter().filter(|seen| *seen == method).count(),
-                2
-            );
-        }
+        let outcome =
+            crate::dsh::commands::submit(&host.client(), "fixture-session", "/fixture-skill")
+                .expect("unhandled command has a successful transport receipt");
+        assert!(matches!(outcome, crate::dsh::commands::Submission::Unknown));
+        assert_eq!(host.methods(), ["commands/execute"]);
+        assert_eq!(
+            host.payload_of("commands/execute")["args"]["line"],
+            "/fixture-skill"
+        );
     }
 
-    /// DV-9/S2 端到端腿：Typert 世代走斜杠方法族、prompt 带
-    /// requestId、modelCatalog 无参且折回旧形状、selectModel 落定档位
-    /// 透传；同一宿主上 Legacy 世代仍发点名族（世代判别）。
-    /// 半桥惰性：History/Respond 在 Typert 世代明确拒绝（S3 范围）。
+    #[test]
+    fn model_picker_and_name_lookup_share_the_host_catalog() {
+        let host = TypertHost::spawn();
+        let mut port = host.port;
+        let mut client = host.client();
+        let models = run_task(
+            &DshTask::Models(ModelScope {
+                session: "fixture-session".into(),
+                generation: 1,
+            }),
+            &mut client,
+            &mut port,
+            None,
+        );
+        let names = run_task(&DshTask::ModelNames, &mut client, &mut port, None);
+        let (
+            Some(TaskReply::Models {
+                result: Ok(models), ..
+            }),
+            Some(TaskReply::ModelNames(names)),
+        ) = (models, names)
+        else {
+            panic!("both callers must receive the catalog");
+        };
+        assert_eq!(names, models);
+        assert_eq!(names["default"]["model"], "m");
+        assert_eq!(names["routableProviders"], json!(["p"]));
+        assert!(names.get("current").is_none());
+        assert_eq!(host.payload_of("session/modelCatalog"), json!({"args": {}}));
+        assert_eq!(
+            host.methods(),
+            ["session/modelCatalog", "session/modelCatalog"]
+        );
+    }
+
     #[test]
     fn typert_era_round_trips_the_slash_method_family() {
         let host = TypertHost::spawn();
@@ -1727,16 +1446,27 @@ mod tests {
         );
 
         let reply = run_task(
-            &DshTask::Prompt {
+            &DshTask::Queue {
                 session: "s-1".into(),
-                steer: true,
-                text: "go".into(),
+                generation: 1,
+                request: uuid::Uuid::new_v4(),
+                operation: super::super::queue::Operation::Enqueue {
+                    prompt_id: uuid::Uuid::new_v4(),
+                    retry: false,
+                    text: "go".into(),
+                    draft: 0,
+                    attachments: Vec::new(),
+                    delivery: super::super::queue::Delivery::Steer,
+                },
             },
             &mut client,
             &mut port,
             None,
         );
-        assert!(matches!(reply, Some(TaskReply::Status(_))));
+        assert!(matches!(
+            reply,
+            Some(TaskReply::Queue { result: Ok(()), .. })
+        ));
         let prompt = host.payload_of("session/prompt");
         assert!(
             uuid::Uuid::parse_str(
@@ -1773,7 +1503,7 @@ mod tests {
             Some(TaskReply::Models {
                 result: Ok(value), ..
             }) => {
-                assert_eq!(value["current"]["model"], json!("m"), "catalog folded");
+                assert_eq!(value["default"]["model"], json!("m"), "catalog folded");
                 assert_eq!(value["groups"][0]["models"][0]["id"], json!("m"));
             }
             other => panic!("Models reply: {other:?}"),
@@ -1859,19 +1589,6 @@ mod tests {
                 "{task:?} must defer to S3, got {reply:?}"
             );
         }
-
-        // 世代判别：同一宿主上 Legacy 客户端仍发点名族。
-        let mut legacy = DshClient::new(host.port);
-        let _ = run_task(
-            &DshTask::Restore { prefer: None },
-            &mut legacy,
-            &mut port,
-            None,
-        );
-        assert!(
-            host.methods().iter().any(|m| m == "session.list"),
-            "legacy era keeps the dotted family"
-        );
     }
 
     /// 审计 P2-1 判别：Restore/History/Create/Models 的 HTTP 调用失败

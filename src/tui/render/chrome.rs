@@ -36,6 +36,7 @@ pub(in crate::tui) struct LayoutRects {
     pub paste_click: Option<((u64, usize), Instant)>,
     pub pressed_content: Option<super::super::click::Press>,
     pub link_popover: Option<super::super::link_popover::LinkPopover>,
+    pub smooth_scroll: super::super::scroll_smooth::SmoothScroll,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -363,7 +364,9 @@ impl App {
             || self.native_plan_active();
         if plan {
             p.accent_plan
-        } else if self.current_permission_mode() == PermissionMode::FullAccess {
+        } else if self.dsh_full_access_active()
+            || self.current_permission_mode() == PermissionMode::FullAccess
+        {
             p.accent_warning
         } else if self
             .application

@@ -179,7 +179,7 @@ test('UX-1d pending steering echoes during the run and leaves no transcript ghos
   const text = 'deferred input echo';
   const echo = page.locator('.msg.user', {hasText:text});
   await prompt.fill(text);
-  await prompt.press('Enter');
+  await prompt.press('Control+Enter');
   await expect(echo).toBeVisible(LIVE);
   await expect(prompt).toHaveValue('', LIVE);
   await page.click('#cancel');

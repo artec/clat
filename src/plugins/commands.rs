@@ -415,7 +415,7 @@ mod tests {
             vec!["perm", "permission"],
             vec!["plan"],
             vec!["skill", "skills"],
-            vec!["mem", "memory"],
+            vec!["local-memory", "memory"],
             vec!["goal"],
             vec!["sub", "subagents"],
             vec!["rename"],
@@ -511,7 +511,7 @@ mod tests {
             "/plugin",
             "/capabilities",
             "/web",
-            "/mem, /memory",
+            "/local-memory, /memory",
             "/goal",
             "/sub, /subagents",
             "/help",
@@ -542,7 +542,8 @@ mod tests {
     #[test]
     fn renamed_primary_names_keep_old_inputs_dispatchable() {
         let (mut application, storage_root) = mount("commands-alias-reachability");
-        for input in ["/mem", "/memory"] {
+        assert!(application.dispatch_command("/mem").is_err());
+        for input in ["/local-memory", "/memory"] {
             match application.dispatch_command(input) {
                 Ok(CommandOutcome::ShowMemory(view)) => assert!(view.entries.is_empty()),
                 other => panic!("{input} must be a ShowMemory outcome, got {other:?}"),

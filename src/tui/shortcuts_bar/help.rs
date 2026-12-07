@@ -126,7 +126,9 @@ impl App {
     }
 
     pub(in crate::tui) fn draw_shortcuts_help(&mut self, frame: &mut Frame, area: Rect) {
-        let pending = self.pending_permission.is_some() || self.pending_ask_user.is_some();
+        let pending = self.dsh_approval_open()
+            || self.pending_permission.is_some()
+            || self.pending_ask_user.is_some();
         let reference = self
             .shortcuts_help
             .as_ref()

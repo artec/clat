@@ -132,7 +132,7 @@ fn live_typert_host_round_trip() {
     let cookie = exchange_token(port, &token).expect("live token exchange");
     assert!(cookie.starts_with("dsh-auth-"));
     assert_eq!(cookie.matches('=').count(), 1, "only one cookie name=value");
-    let client = DshClient::new(port).with_cookie(&cookie).with_typert_era();
+    let client = DshClient::new(port).with_cookie(&cookie);
     probe_typert(&client).expect("live capability probe");
     let native_connection =
         super::connect::ensure_native_online(port, "/nonexistent/dsh", Some(&home)).expect(
@@ -667,7 +667,7 @@ fn verify_native_command_and_history(client: &DshClient, session: &str) {
             .any(|option| option["value"] == "read-only")
     );
     assert!(
-        matches!(submit(client, session, "/permission read-only", false).expect("native permission execution"),
+        matches!(submit(client, session, "/permission read-only").expect("native permission execution"),
         Submission::Executed(execution) if matches!(execution.result, CommandOutcome::Success { .. }))
     );
     let projections = client
@@ -882,7 +882,6 @@ fn live_minted_cookie_connects_to_a_real_host() {
 
     match ensure_online(port, "/nonexistent/dsh", Some(&home)) {
         Ok(online) => {
-            assert_eq!(online.era, crate::dsh::client::DshEra::Typert);
             assert_eq!(online.port, port);
             assert!(
                 online

@@ -304,10 +304,10 @@ impl App {
                 }
             }
             MouseEventKind::ScrollUp => {
-                self.scroll_workbench(-(self.appearance.wheel_rows as isize))
+                self.handle_wheel_scroll(super::scroll_smooth::ScrollTarget::Workbench, true);
             }
             MouseEventKind::ScrollDown => {
-                self.scroll_workbench(self.appearance.wheel_rows as isize)
+                self.handle_wheel_scroll(super::scroll_smooth::ScrollTarget::Workbench, false);
             }
             _ => {}
         }

@@ -425,11 +425,6 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "application/javascript",
     ),
     (
-        "/next-turn.js",
-        include_bytes!("../../web/next-turn.js"),
-        "application/javascript",
-    ),
-    (
         "/composer-ux.js",
         include_bytes!("../../web/composer-ux.js"),
         "application/javascript",
@@ -634,7 +629,6 @@ const PROJECT_MODULES: &[&str] = &[
     "/conversation-reader.js",
     "/composer-ux.js",
     "/composer-draft.js",
-    "/next-turn.js",
     "/pending-inputs.js",
     "/pending-input-actions.js",
     "/pending-input-editor.js",

@@ -244,11 +244,6 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "input.interject",
     "input.interrupt",
     "input.image",
-    "queue.list",
-    "queue.enqueue",
-    "queue.recall",
-    "queue.select",
-    "queue.promote",
     "run.cancel",
     "approval.respond",
     "question.respond",
@@ -571,18 +566,6 @@ fn dispatch_guarded_project(
             shared,
         );
     }
-    if matches!(
-        method,
-        "queue.list" | "queue.enqueue" | "queue.recall" | "queue.select" | "queue.promote"
-    ) {
-        return super::next_turn::dispatch(
-            method,
-            params
-                .as_object()
-                .ok_or_else(|| RpcError::bad_request("params must be an object"))?,
-            shared,
-        );
-    }
     dispatch_project(method, params, shared)
 }
 
@@ -614,33 +597,6 @@ fn replay_after_selection_change(
         && let Some(receipt) = super::inputs::replay(method, params, shared)
     {
         return receipt;
-    }
-    if method == "queue.promote"
-        && let Some(receipt) = super::next_turn::replay_promotion(params, shared)
-    {
-        return receipt;
-    }
-    if method == "queue.select"
-        && let Some(operation) = params.get("operationId").and_then(Value::as_str)
-        && let Some(item) = params.get("itemId").and_then(Value::as_str)
-        && let Some(session) = params.get("session").and_then(Value::as_str)
-        && let Some(receipt) = shared
-            .app
-            .lock()
-            .expect("application lock")
-            .selected_next_turn_receipt(operation, item, session)
-    {
-        return Ok(json!({"item": receipt}));
-    }
-    if method == "queue.recall"
-        && let Some(id) = params.get("clientMessageId").and_then(Value::as_str)
-        && let Some(item) = shared
-            .app
-            .lock()
-            .expect("application lock")
-            .recalled_next_turn_receipt(id)
-    {
-        return Ok(json!({"item": item}));
     }
     Err(RpcError::busy(
         "session selection changed; refresh before submitting",
@@ -1703,7 +1659,6 @@ fn workbench_info(shared: &Arc<ServeShared>) -> Result<Value, RpcError> {
         shared.active_compaction_info(),
         RPC_METHODS,
     );
-    value["next_turn_queue"] = super::next_turn::value(shared)["items"].clone();
     value["pending_inputs"] = pending_inputs;
     value["selection_generation"] = json!(shared.selection_generation());
     value["suggestions_enabled"] = json!(suggestions_enabled);
@@ -2090,10 +2045,6 @@ fn project_mutation(method: &str) -> bool {
             | "command.run"
             | "prompt.send"
             | "steer.send"
-            | "queue.enqueue"
-            | "queue.recall"
-            | "queue.select"
-            | "queue.promote"
             | "run.cancel"
             | "model.overrides.set"
             | "turn.restore"

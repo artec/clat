@@ -70,6 +70,7 @@ pub mod input {
     pub use crate::application::{
         InputDraft, PendingInputEdit, PendingInputView, PendingInputsView,
     };
+    pub use crate::input::InputPlacement;
 }
 pub mod model_setup {
     pub use crate::application::{ModelSetupOperation, ModelSetupView};

@@ -220,7 +220,6 @@ impl ServeShared {
                         "kind":"background_run","payload":{"phase":"settled","session_id":session}
                     })));
                         if !shared.is_shutting_down() {
-                            super::next_turn::dispatch_next(&shared);
                             super::inputs::settled(&shared);
                         }
                     }

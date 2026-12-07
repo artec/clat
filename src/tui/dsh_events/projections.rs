@@ -38,14 +38,8 @@ impl App {
             self.session_title = title.as_str().map(str::to_owned);
         }
         dsh.publish_projected_model();
-        if let Some(permission) = dsh.projections.get("permissions") {
-            dsh.preset = permission
-                .get("currentValue")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            if let Some(picker) = &mut self.permission_picker {
-                picker.dsh_current(dsh.preset.as_deref());
-            }
+        if let Some(picker) = &mut self.permission_picker {
+            picker.dsh_current(dsh.permission_preset());
         }
         self.sync_dsh_late_questions();
         self.sync_dsh_pending_steering();

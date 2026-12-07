@@ -3,13 +3,26 @@ use super::*;
 impl InputQueue {
     /// Register priority on the queue, even between model steps or while
     /// paused. The normal claim path owns delivery and the queue stays paused.
+    #[cfg(test)]
     pub(crate) fn interject(&self, id: &str, version: u64) -> Result<&'static str, String> {
+        self.interject_at(id, version, None)
+    }
+
+    pub(crate) fn interject_at(
+        &self,
+        id: &str,
+        version: u64,
+        expected_round: Option<u64>,
+    ) -> Result<&'static str, String> {
         let mut state = self.0.lock().expect("pending input");
         let index = state
             .entries
             .iter()
             .position(|entry| entry.view.id == id)
             .ok_or("input already received")?;
+        if expected_round.is_some_and(|round| !state.accepts_round(round)) {
+            return Err("input turn changed".into());
+        }
         let entry = &state.entries[index];
         if entry.view.version != version {
             return Err("input changed; refresh before editing".into());
@@ -27,6 +40,8 @@ impl InputQueue {
                 .is_some_and(|entry| entry.view.phase == "claiming"),
         );
         let mut entry = state.entries.remove(index).expect("checked input");
+        entry.view.placement = InputPlacement::NextStep;
+        entry.bound_step = expected_round.is_some();
         entry.view.prioritized = true;
         state.entries.insert(next, entry);
         Ok("queued")
@@ -126,7 +141,7 @@ impl InputQueue {
             .find(|e| e.view.id == id)
             .ok_or("input already received")?;
         check(entry, version)?;
-        entry.view.phase = "interrupting";
+        entry.view.phase = "interrupting".into();
         state.handoff = Some(id.to_owned());
         state.paused = false;
         Ok(())

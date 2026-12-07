@@ -32,7 +32,7 @@ function installConversationExperience() {
   const row = shell.querySelector('.composer-row');
   row.before(dom.prompt); // The editor and bottom controls are the whole permanent composer.
   const status = el('div', 'composer-feedback'); status.hidden = true;
-  status.append(dom['run-state']); shell.before(status, dom['next-turn-queue']);
+  status.append(dom['run-state']); shell.before(status);
   shell.querySelector('.composer-context').remove();
   shell.before(dom['suggestion-panel']);
   dom['suggestion-panel'].classList.add('round-suggestions');

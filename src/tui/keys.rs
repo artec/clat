@@ -1,6 +1,5 @@
 mod dialog_keys;
 use super::*;
-use crate::dsh::backend::DshTask;
 
 /// 粘贴的图片附件判定（M6，纯函数可测）：**整条**粘贴（trim 后）恰好
 /// 是一个存在的图片文件**绝对路径**时返回它（`~` 展开；Windows 盘符
@@ -35,6 +34,30 @@ pub(super) fn pasted_image_path(text: &str) -> Option<std::path::PathBuf> {
         return None;
     }
     Some(candidate)
+}
+
+/// 判断终端按键事件是否应进入 TUI 分发：
+/// - `Press` 一律放行，`Release` 一律忽略；
+/// - Kitty 键盘协议（`REPORT_EVENT_TYPES`）下长按发出的 `Repeat` 仅放行
+///   导航、翻页与删除类编辑键，避免 `Enter`/`Space`/`Esc`/确认键长按误触发。
+fn accepts_key_event(key: &KeyEvent) -> bool {
+    match key.kind {
+        KeyEventKind::Press => true,
+        KeyEventKind::Repeat => matches!(
+            key.code,
+            KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::Backspace
+                | KeyCode::Delete
+        ),
+        KeyEventKind::Release => false,
+    }
 }
 
 /// 主输入框与 `ask_user` 共用的编辑按键分发（TUI-OC-04）：行首尾、词级移动/删除、
@@ -272,7 +295,7 @@ impl App {
         }
         if self.shortcuts_help.is_some() {
             match event {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                Event::Key(key) if accepts_key_event(&key) => {
                     self.handle_shortcuts_help_key(key);
                 }
                 Event::Paste(text) => self.paste_shortcuts_help(&text),
@@ -337,7 +360,8 @@ impl App {
 
     fn dispatch_terminal_input(&mut self, event: Event) {
         match event {
-            Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
+            Event::Key(key) if accepts_key_event(&key) => self.handle_key(key),
+            Event::Mouse(_) | Event::Paste(_) if self.dsh_approval_open() => {}
             Event::Mouse(mouse) if self.dsh_jobs_mouse(mouse) => {}
             Event::Mouse(mouse) if self.dsh_schedule_mouse(mouse) => {}
             Event::Mouse(mouse) if self.dsh_plugin_manager_mouse(mouse) => {}
@@ -421,6 +445,7 @@ impl App {
         let mut deadline = [
             self.status_until,
             self.subagent_repaint_deadline(),
+            self.layout.smooth_scroll.next_deadline(now),
             workbench,
             reflow,
         ]
@@ -779,8 +804,14 @@ impl App {
             }
             KeyCode::Up => self.handle_composer_up(),
             KeyCode::Down => self.handle_composer_down(),
-            KeyCode::PageUp => self.scroll_up(PAGE_SCROLL_ROWS),
-            KeyCode::PageDown => self.scroll_down(PAGE_SCROLL_ROWS),
+            KeyCode::PageUp => {
+                self.layout.smooth_scroll.cancel();
+                self.scroll_up(PAGE_SCROLL_ROWS);
+            }
+            KeyCode::PageDown => {
+                self.layout.smooth_scroll.cancel();
+                self.scroll_down(PAGE_SCROLL_ROWS);
+            }
             KeyCode::BackTab => {
                 if self.dsh.is_some() {
                     self.cycle_dsh_effort();
@@ -866,7 +897,19 @@ impl App {
                 }
                 return;
             }
-            if !self.recall_local_steering() {
+            let last = self
+                .local_pending_queue()
+                .items
+                .into_iter()
+                .rev()
+                .find(|item| {
+                    item.phase == "queued"
+                        && item.placement
+                            == clat_core::client_ports::input::InputPlacement::NextStep
+                });
+            if let Some(item) = last {
+                self.recall_local_queue_item(&item);
+            } else if !self.recall_local_steering() {
                 self.cancel_active_turn();
             }
         } else if let Some(handle) = self
@@ -891,24 +934,12 @@ impl App {
         else {
             return false;
         };
-        let promoted = self.application.as_mut().is_some_and(|app| {
-            message
-                .message
-                .client_message_id
-                .as_deref()
-                .is_some_and(|id| app.release_recalled_promotion(id))
-        });
-
         // core 召回成功 ⇒ pending 区必含对应回显
         //（入队与回显同路径）；区侧同步弹出最后一条。
         // 回填按发送顺序排列、换行分隔（多次召回时
         // 先发的想法靠前——见 prepend_recalled_line）。
         self.conversation.recall_pending_steering();
-        let draft = if promoted {
-            None
-        } else {
-            self.pending_native_steering.pop_back()
-        };
+        let draft = self.pending_native_steering.pop_back();
         if let Some(draft) = draft.filter(|draft| !draft.shares.is_empty()) {
             self.input.prepend_recalled_line(&draft.prompt);
             self.share_drafts.restore(draft.share_owner, draft.shares);
@@ -1024,27 +1055,6 @@ impl App {
                 self.permission_picker = None;
                 if self.native.is_some() {
                     self.apply_native_permission(mode);
-                    return;
-                }
-                if let Some(dsh) = self.dsh.as_ref() {
-                    if dsh.is_typert() {
-                        self.send_dsh_command(
-                            format!("/permission {}", mode.journal_value()),
-                            None,
-                        );
-                        return;
-                    }
-                    match dsh.current_session().map(str::to_owned) {
-                        Some(session) => {
-                            dsh.send_task(DshTask::Prompt {
-                                session,
-                                steer: false,
-                                text: format!("/permission {}", mode.journal_value()),
-                            });
-                            self.flash_message(UiMessage::new("tui.switch_permission"));
-                        }
-                        None => self.flash_message(UiMessage::new("tui.no_active")),
-                    }
                     return;
                 }
                 if let Some(application) = &self.application {
@@ -1284,13 +1294,13 @@ impl App {
                 if self.scroll_permission_dock_wheel(mouse.column, mouse.row, -1) {
                     return;
                 }
-                self.scroll_up(self.appearance.wheel_rows);
+                self.handle_wheel_scroll(super::scroll_smooth::ScrollTarget::Conversation, true);
             }
             MouseEventKind::ScrollDown => {
                 if self.scroll_permission_dock_wheel(mouse.column, mouse.row, 1) {
                     return;
                 }
-                self.scroll_down(self.appearance.wheel_rows);
+                self.handle_wheel_scroll(super::scroll_smooth::ScrollTarget::Conversation, false);
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 // 在会话/输入框内按下：开始拖拽选区；点在其他位置清空。
@@ -1332,8 +1342,12 @@ impl App {
         if self.layout.viewer.is_some() {
             self.route_content_click(mouse);
             match mouse.kind {
-                MouseEventKind::ScrollUp => self.scroll_viewer(-3),
-                MouseEventKind::ScrollDown => self.scroll_viewer(3),
+                MouseEventKind::ScrollUp => {
+                    self.handle_wheel_scroll(super::scroll_smooth::ScrollTarget::Viewer, true);
+                }
+                MouseEventKind::ScrollDown => {
+                    self.handle_wheel_scroll(super::scroll_smooth::ScrollTarget::Viewer, false);
+                }
                 _ => {}
             }
             return true;
@@ -1360,6 +1374,83 @@ impl App {
     fn scroll_viewer(&mut self, delta: isize) {
         if let Some(viewer) = self.layout.viewer.as_mut() {
             viewer.scroll_by(delta);
+        }
+    }
+
+    pub(super) fn handle_wheel_scroll(
+        &mut self,
+        target: super::scroll_smooth::ScrollTarget,
+        up: bool,
+    ) {
+        use super::scroll_smooth::{
+            ScrollConfig, ScrollDirection, ScrollTarget, TerminalScrollProfile,
+        };
+
+        #[cfg(test)]
+        if self.test_freeze_tick {
+            let step = match target {
+                ScrollTarget::Viewer => 3,
+                ScrollTarget::Conversation | ScrollTarget::Workbench => {
+                    self.appearance.wheel_rows as i32
+                }
+            };
+            self.apply_smooth_scroll_delta(target, if up { -step } else { step });
+            return;
+        }
+
+        let viewport = match target {
+            ScrollTarget::Conversation => self.conversation_area.height,
+            ScrollTarget::Viewer => self.conversation_area.height.max(24),
+            ScrollTarget::Workbench => self.layout.workbench_rows.height,
+        };
+        let profile = TerminalScrollProfile::detect();
+        let config = ScrollConfig::from_profile(profile, self.appearance.wheel_rows, viewport);
+        let dir = if up {
+            ScrollDirection::Up
+        } else {
+            ScrollDirection::Down
+        };
+        let delta = self.layout.smooth_scroll.on_event(target, dir, config);
+        self.apply_smooth_scroll_delta(target, delta);
+    }
+
+    pub(super) fn tick_smooth_scroll(&mut self) {
+        if let Some((target, delta)) = self.layout.smooth_scroll.tick() {
+            self.apply_smooth_scroll_delta(target, delta);
+        }
+    }
+
+    fn apply_smooth_scroll_delta(
+        &mut self,
+        target: super::scroll_smooth::ScrollTarget,
+        delta: i32,
+    ) {
+        use super::scroll_smooth::ScrollTarget;
+        if delta == 0 {
+            return;
+        }
+        match target {
+            ScrollTarget::Conversation => {
+                if delta < 0 {
+                    self.scroll_up(delta.unsigned_abs() as usize);
+                } else {
+                    self.scroll_down(delta as usize);
+                }
+            }
+            ScrollTarget::Viewer => {
+                if self.layout.viewer.is_some() {
+                    self.scroll_viewer(delta as isize);
+                } else {
+                    self.layout.smooth_scroll.cancel();
+                }
+            }
+            ScrollTarget::Workbench => {
+                if self.workbench_docked() {
+                    self.scroll_workbench(delta as isize);
+                } else {
+                    self.layout.smooth_scroll.cancel();
+                }
+            }
         }
     }
 

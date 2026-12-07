@@ -676,4 +676,40 @@ mod tests {
         assert_eq!(saved["tuiWheelRows"], WHEEL_SCROLL_ROWS);
         assert_eq!(saved["tuiCompletionBell"], false);
     }
+
+    #[test]
+    fn settings_list_accepts_held_arrow_repeats_but_ignores_toggle_repeats() {
+        let mut terminal = Harness::trusted("settings-repeat", 60, 16);
+        assert!(terminal.app.handle_local_presentation_command("/settings"));
+        let start = terminal.app.settings.as_ref().unwrap().selected;
+
+        let repeat = |code: KeyCode| {
+            let mut key = KeyEvent::from(code);
+            key.kind = KeyEventKind::Repeat;
+            UiEvent::Terminal(Event::Key(key))
+        };
+        terminal.event(repeat(KeyCode::Down));
+        terminal.event(repeat(KeyCode::Down));
+        let after_down = terminal.app.settings.as_ref().unwrap().selected;
+        assert_eq!(after_down, start + 2, "held Down repeats must advance list");
+
+        terminal.event(repeat(KeyCode::Up));
+        assert_eq!(
+            terminal.app.settings.as_ref().unwrap().selected,
+            start + 1,
+            "held Up repeat must move back up"
+        );
+
+        // 长按 Space/Enter/Esc 不得误切开关、进入编辑或关闭面板。
+        let before_edit = terminal.app.settings.as_ref().unwrap().edit.is_some();
+        terminal.event(repeat(KeyCode::Char(' ')));
+        terminal.event(repeat(KeyCode::Enter));
+        terminal.event(repeat(KeyCode::Esc));
+        assert!(terminal.app.settings.is_some(), "held Esc must not close");
+        assert_eq!(
+            terminal.app.settings.as_ref().unwrap().edit.is_some(),
+            before_edit,
+            "held Enter must not trigger edit"
+        );
+    }
 }

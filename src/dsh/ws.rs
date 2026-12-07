@@ -11,7 +11,9 @@
 //! 数据帧、TLS（loopback 明文与 DSH 浏览器客户端同款）。帧编解码
 //! 是纯函数层，单测不开真连接。
 
+#[cfg(test)]
 use std::io::{Read, Write};
+#[cfg(test)]
 use std::net::TcpStream;
 
 const WEBSOCKET_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -123,6 +125,7 @@ pub(crate) enum WsMessage {
     /// 服务端 close（含状态码/原因的最佳努力解读）。
     Closed(String),
     /// 读错误/协议错误（连接不可再用）。
+    #[cfg_attr(not(test), allow(dead_code))]
     Failed(String),
 }
 
@@ -353,6 +356,7 @@ fn decode_close_reason(payload: &[u8]) -> String {
 
 /// 完成客户端握手并启动只读泵：返回消息接收端。线程随连接 EOF/
 /// 错误结束；调用方弃接收端即弃连接（INV-D3：永不发送任何帧）。
+#[cfg(test)]
 pub(crate) fn connect_downlink(
     mut stream: TcpStream,
     path: &str,
@@ -402,6 +406,7 @@ fn uuid_key() -> [u8; 16] {
     key
 }
 
+#[cfg(test)]
 fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
 }
@@ -427,6 +432,7 @@ pub(crate) fn verify_handshake(header: &str, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn spawn_reader(
     mut stream: TcpStream,
     leftover: Vec<u8>,

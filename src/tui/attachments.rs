@@ -373,7 +373,7 @@ impl App {
                     .stage_png(bytes)
             }))));
         }
-        if let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.is_typert())
+        if let Some(dsh) = self.dsh.as_ref()
             && let Some(root) = self.dsh_memory_path.parent()
         {
             let store = dsh
@@ -432,7 +432,7 @@ impl App {
                     self.flash_status(error);
                     return true;
                 }
-                let root = match self.dsh.as_ref().filter(|dsh| dsh.is_typert()) {
+                let root = match self.dsh.as_ref() {
                     Some(dsh) => PathBuf::from(dsh.cwd()),
                     None => self.project.root().to_path_buf(),
                 };
@@ -484,7 +484,7 @@ impl App {
     }
 
     fn stage_dsh_files(&mut self, paths: Vec<PathBuf>) {
-        let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.is_typert()) else {
+        let Some(dsh) = self.dsh.as_ref() else {
             self.flash_message(UiMessage::new("tui.dsh_attach_file_requires_dsh"));
             return;
         };

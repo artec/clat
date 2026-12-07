@@ -28,7 +28,7 @@ struct FakeHost {
     mux_script: Vec<String>,
     /// describe 应答（默认 DSH 形状；异形腿注入别的 JSON）。
     describe_value: Value,
-    /// session.list 应答注入（None = 默认两条目；B-5 判别腿用）。
+    /// session/list 应答注入（None = 默认两条目；B-5 判别腿用）。
     sessions: Option<Value>,
     /// 升级完成后是否主动断开（断线腿）。
     close_after_push: bool,
@@ -165,26 +165,21 @@ fn handle(
         .unwrap_or_else(|| "invalid-request".to_owned());
     let value = match (method.as_str(), path.as_str()) {
         ("POST", "/api/host.describe") => describe.clone(),
-        ("POST", "/api/session.list") => sessions.clone().unwrap_or_else(|| {
+        ("POST", "/api/session/list") => sessions.clone().unwrap_or_else(|| {
             json!({"items": [
                 {"sessionId": "session-recent", "updatedAt": 2, "running": false, "blank": false, "cwd": "/w/recent"},
                 {"sessionId": "session-old", "updatedAt": 1, "running": false, "blank": false},
             ]})
         }),
-        ("POST", "/api/session.prompt") | ("POST", "/api/session.cancel") => {
+        ("POST", "/api/session/prompt") | ("POST", "/api/session/cancel") => {
             json!({"accepted": true})
         }
         // D-2：create 收养式——回显请求携带的 sessionId（无则新造）。
-        ("POST", "/api/session.create") => {
+        ("POST", "/api/session/create") => {
             let session = serde_json::from_str::<Value>(&body)
                 .ok()
                 .and_then(|value| {
-                    value.get("payload").and_then(|payload| {
-                        payload
-                            .get("sessionId")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
+                    value.pointer("/payload/args/request/sessionId").and_then(Value::as_str).map(str::to_owned)
                 })
                 .unwrap_or_else(|| "session-created-fresh".to_owned());
             json!({"sessionId": session})
@@ -192,7 +187,7 @@ fn handle(
         ("POST", "/api/session.history") => {
             json!({"events": []})
         }
-        ("POST", "/api/session.models") => {
+        ("POST", "/api/session/modelCatalog") => {
             json!({
                 "groups": [{"id": "deepseek", "name": "DeepSeek", "models": [
                     {"id": "test-model", "name": "Test Model"}
@@ -358,7 +353,9 @@ fn client_round_trips_against_the_fake_host() {
     assert!(looks_like_dsh(&describe));
     assert_eq!(describe["version"], "0.1.1-rc.2");
 
-    let list = client.call("session.list", json!({})).expect("list");
+    let list = client
+        .call("session/list", json!({"_request": {}}))
+        .expect("list");
     assert_eq!(list["items"][0]["sessionId"], "session-recent");
 
     let accepted = client
@@ -633,7 +630,7 @@ fn ws_downlink_reports_disconnect() {
 }
 
 /// 门控真实腿（设计验收 §10-5 的无费用形态）：拉起真 `dsh web`，走
-/// 完整探测/spawn/就绪 + describe + session.list + WS 握手。不发送
+/// 完整探测/spawn/就绪 + describe + session/list + WS 握手。不发送
 /// prompt（避免模型费用）。默认跳过；`CLAT_DSH_LIVE=1` 武装。
 #[test]
 fn live_dsh_web_connects_and_streams() {
@@ -651,8 +648,8 @@ fn live_dsh_web_connects_and_streams() {
     let describe = client.describe().expect("describe");
     assert!(looks_like_dsh(&describe));
     let list = client
-        .call("session.list", json!({}))
-        .expect("session.list");
+        .call("session/list", json!({"_request": {}}))
+        .expect("session/list");
     assert!(list.get("items").is_some(), "{list}");
     // WS 下行握手（真宿主）。
     let stream = TcpStream::connect(("127.0.0.1", online.port)).expect("connect");
@@ -709,12 +706,12 @@ fn create_adoption_sends_session_id_and_target_cwd_over_the_wire() {
     let posts = host.posts.lock().expect("posts");
     let (path, body) = posts
         .iter()
-        .find(|(path, _)| path == "/api/session.create")
+        .find(|(path, _)| path == "/api/session/create")
         .expect("the create call reached the host");
-    assert_eq!(path, "/api/session.create");
+    assert_eq!(path, "/api/session/create");
     let payload = serde_json::from_str::<Value>(body)
         .expect("body json")
-        .get("payload")
+        .pointer("/payload/args/request")
         .cloned()
         .expect("envelope payload");
     assert_eq!(payload["sessionId"], json!("session-target"));

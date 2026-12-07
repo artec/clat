@@ -4,7 +4,9 @@
 //! 未安装」。掉线由前端横幅 + `/reconnect` 手动重试（INV-D2/D4）。
 
 use crate::client_ports::local_process::SupervisedChild;
-use crate::dsh::client::{DshClient, DshEra, exchange_token, looks_like_dsh, probe_typert};
+#[cfg(test)]
+use crate::dsh::client::looks_like_dsh;
+use crate::dsh::client::{DshClient, exchange_token, probe_typert};
 use crate::dsh::credentials;
 use serde_json::Value;
 use std::path::Path;
@@ -68,10 +70,6 @@ impl Drop for OwnedDshHost {
 pub(crate) struct Online {
     pub(crate) port: u16,
     pub(crate) describe: Value,
-    /// DV-9/S3：本连接的方法面世代——探测链判定（Legacy=旧 describe
-    /// 指纹过；Typert=token 交换 + 能力面探测过，半桥解锁点）。
-    pub(crate) era: DshEra,
-    /// Typert 世代的会话 cookie（`dsh-auth-*`；Legacy = None）。
     pub(crate) cookie: Option<String>,
     /// 本进程 spawn 的宿主句柄（None = 探测直连了别人起的宿主——
     /// 归属权不明，永不触碰）。D-2 退出清理：调用方持有至退出。
@@ -92,12 +90,14 @@ pub(crate) enum ConnectFailure {
 /// 端口）/ 连接拒绝或异形 HTTP（无 DSH 宿主——spawn 路径）。401 =
 /// 需鉴权、403 = 信任栅（client.rs 载体纪律）；404 等其他状态码按
 /// 无宿主处理（保持异形占端口的旧语义：spawn 重试档兜底）。
+#[cfg(test)]
 enum ProbeOutcome {
     LegacyDescribe(Value),
     AuthRequired,
     NoHost,
 }
 
+#[cfg(test)]
 fn probe(port: u16) -> ProbeOutcome {
     match DshClient::new(port).probe_describe(port) {
         Ok(describe) => {
@@ -127,7 +127,7 @@ pub(crate) fn ensure_online(
             return Ok(Online {
                 port: preferred_port,
                 describe,
-                era: DshEra::Legacy,
+
                 cookie: None,
                 child: None,
             });
@@ -162,7 +162,7 @@ pub(crate) fn ensure_online(
         return Ok(online);
     }
     // spawn 路径。可执行缺席时按有无 ~/.dsh 区分两种失败形态。
-    let spawned = spawn_web(dsh_binary, preferred_port, true);
+    let spawned = spawn_web(dsh_binary, preferred_port);
     match spawned {
         Ok((port, token, mut child)) => {
             // 就绪轮询（INV：能力面探测是唯一闸门）：旧二进制过
@@ -174,7 +174,7 @@ pub(crate) fn ensure_online(
                     return Ok(Online {
                         port,
                         describe,
-                        era: DshEra::Legacy,
+
                         cookie: None,
                         child: Some(child),
                     });
@@ -188,7 +188,7 @@ pub(crate) fn ensure_online(
                     return Ok(Online {
                         port,
                         describe,
-                        era: DshEra::Typert,
+
                         cookie,
                         child: Some(child),
                     });
@@ -243,15 +243,8 @@ pub(crate) fn ensure_native_online(
         verify_native_gateway(&online)?;
         return Ok(online);
     }
-    if let ProbeOutcome::LegacyDescribe(describe) = probe(port) {
-        let version = describe["version"].as_str().unwrap_or("legacy");
-        return Err(ConnectFailure::Failed(format!(
-            "DSH {version} detected; upgrade to DSH 0.2.2-rc.5 or later"
-        )));
-    }
     verify_binary_version(binary)?;
-    let (port, token, mut child) =
-        spawn_web(binary, port, false).map_err(ConnectFailure::Failed)?;
+    let (port, token, mut child) = spawn_web(binary, port).map_err(ConnectFailure::Failed)?;
     let deadline = Instant::now() + SPAWN_READY_TIMEOUT;
     if let Some(token) = token {
         while Instant::now() < deadline {
@@ -270,7 +263,7 @@ pub(crate) fn ensure_native_online(
 }
 
 fn verify_native_gateway(online: &Online) -> Result<(), ConnectFailure> {
-    let client = DshClient::new(online.port).with_typert_era().with_cookie(
+    let client = DshClient::new(online.port).with_cookie(
         online
             .cookie
             .as_deref()
@@ -351,7 +344,6 @@ fn verify_binary_version(binary: &str) -> Result<(), ConnectFailure> {
 fn spawn_web(
     dsh_binary: &str,
     preferred_port: u16,
-    accept_legacy: bool,
 ) -> Result<(u16, Option<String>, OwnedDshHost), String> {
     let mut last_error = String::new();
     for attempt in [Some(preferred_port), Some(0)] {
@@ -417,16 +409,6 @@ fn spawn_web(
                 );
                 return Err(cleanup_spawn_failure(&mut child, base));
             }
-            // 有明确端口档位时也可以直接探测就绪（就绪行可能尚未刷出）。
-            // `--port 0` 档（DV-10/A）没有可探测的端口——等就绪行。
-            if accept_legacy
-                && let Some(port) = attempt
-                && port != 0
-                && matches!(probe(port), ProbeOutcome::LegacyDescribe(_))
-            {
-                // 就绪行可能尚未刷出——token 暂缺（best-effort，S1 不参与判定）。
-                return Ok((port, None, child));
-            }
             std::thread::sleep(PROBE_INTERVAL);
         }
     }
@@ -455,14 +437,14 @@ fn minted_online(port: u16, home: Option<&Path>) -> Result<Online, credentials::
     let secret = credentials::load_browser_session_secret(home)?;
     let authority = format!("127.0.0.1:{port}");
     let cookie = credentials::mint_session_cookie(&secret, &authority, now_ms());
-    let client = DshClient::new(port).with_cookie(&cookie).with_typert_era();
+    let client = DshClient::new(port).with_cookie(&cookie);
     probe_typert(&client).map_err(|_| {
         credentials::CredentialFailure::Rejected("the minted cookie was not accepted")
     })?;
     Ok(Online {
         port,
         describe: typert_describe_placeholder(),
-        era: DshEra::Typert,
+
         cookie: Some(cookie),
         child: None,
     })
@@ -492,12 +474,12 @@ fn typert_describe_placeholder() -> Value {
 /// 由流面/Restore 补，见 research §5）。
 fn typert_online(port: u16, token: &str) -> Option<Online> {
     let cookie = exchange_token(port, token).ok()?;
-    let client = DshClient::new(port).with_cookie(&cookie).with_typert_era();
+    let client = DshClient::new(port).with_cookie(&cookie);
     probe_typert(&client).ok()?;
     Some(Online {
         port,
         describe: typert_describe_placeholder(),
-        era: DshEra::Typert,
+
         cookie: Some(cookie),
         child: None,
     })
@@ -913,7 +895,7 @@ mod tests {
             Some(Path::new("/h")),
         )
         .expect("the typert host unlocks through the spawn chain");
-        assert_eq!(online.era, crate::dsh::client::DshEra::Typert);
+
         assert_eq!(
             online.cookie.as_deref(),
             Some("dsh-auth-x=v1.y"),
@@ -1044,7 +1026,7 @@ mod tests {
             "the OS-assigned readiness port wins"
         );
         assert_ne!(online.port, preferred);
-        assert_eq!(online.era, crate::dsh::client::DshEra::Typert);
+
         drop(online);
         std::fs::remove_file(&script).ok();
     }
@@ -1194,7 +1176,7 @@ mod tests {
 
         let online = ensure_online(port, "/nonexistent/dsh", Some(&home))
             .expect("the minted cookie unlocks the running host");
-        assert_eq!(online.era, crate::dsh::client::DshEra::Typert);
+
         assert_eq!(online.port, port);
         assert!(
             online

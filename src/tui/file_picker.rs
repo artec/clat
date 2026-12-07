@@ -188,8 +188,7 @@ fn format_dsh_reference(path: &str, preserve_quote: bool, drill: bool) -> String
 
 impl App {
     pub(super) fn update_file_picker(&mut self) {
-        if self.dsh.as_ref().is_some_and(|dsh| !dsh.is_typert())
-            || self.discovery.picker.is_some()
+        if self.discovery.picker.is_some()
             || self.discovery_modal_open()
             || self.workbench_has_key_focus()
             || self.loading.is_some()

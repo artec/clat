@@ -38,12 +38,17 @@ window.addEventListener('clat:workbench-updated',syncOptionalResourceControls);
 window.addEventListener('clat:builtin-availability',syncUtilityAvailability);
 window.addEventListener('clat:builtin-availability',syncOptionalResourceControls);
 function retainedPlan(value){return value?.plan_mode&&!builtinEnabled(value,'builtin.plan_mode');}
-function workflowGoalStatus(value){
-  const goal=value.goal?.goal;if(!goal)return 'not_created';
-  if(goal.blockedReason?.code==='awaiting-user-acceptance')return 'awaiting_acceptance';
-  if(goal.phase==='complete')return 'complete';
-  if(value.goal.armed&&value.busy)return 'running';
-  return goal.phase==='blocked'?'blocked':'paused';
+const goalPhaseLabels = { active: 'tui.dsh_goal_active', paused: 'tui.dsh_goal_paused',
+  blocked: 'tui.dsh_goal_blocked', complete: 'tui.dsh_goal_complete' };
+const planPhaseLabels = { pending: 'tui.dsh_plan_pending', enabled: 'tui.dsh_plan_enabled',
+  disabled: 'tui.dsh_plan_disabled' };
+function workflowGoalStatus(value) {
+  const phase = value?.goal?.goal?.phase;
+  return CLATI18n.msg(goalPhaseLabels[phase] || 'workflow.not_created');
+}
+function workflowPlanStatus(value) {
+  const phase = value?.plan?.phase ?? (value?.plan_mode ? 'enabled' : 'disabled');
+  return CLATI18n.msg(planPhaseLabels[value ? phase : null] || 'tui.workbench_loading');
 }
 async function sendWorkflowIntent(intent,snapshot){
   const owner=[state.sessionId,state.selectionGeneration,state.stream];
@@ -72,7 +77,7 @@ async function loadWorkflowView(view){
     const value=await rpc('workflow.details',{});if(!current())return;
     const signature=JSON.stringify(value);view.value=value;
     if(view.signature!==signature){view.signature=signature;renderWorkflowView(view);refreshViewContext();}
-    CLATI18n.bind(view.status,'textContent',()=>workflowText(view.value.handoff?'handoff':view.value.plan_mode?'planning':workflowGoalStatus(view.value)));
+    CLATI18n.bind(view.status,'textContent',()=>workflowPlanStatus(view.value));
   }catch(error){if(current())CLATI18n.bind(view.status,'textContent',()=>error.message);}
 }
 async function actWorkflowView(view,intent){

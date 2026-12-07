@@ -9,7 +9,7 @@ const SESSION: &str = "session-test";
 fn dsh_long_history_keeps_its_anchor_through_f6_and_live_output() {
     for turns in [400, 4_000] {
         let (mut app, requests) = dsh_app();
-        app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
         let start = Instant::now();
         load_history(&mut app, turns);
         let mut terminal = Terminal::new(TestBackend::new(144, 34)).unwrap();
@@ -263,7 +263,7 @@ fn assistant_message(seq: u64, turn: u64, text: &str) -> SessionEvent {
 #[test]
 fn dsh_reconnect_keeps_loaded_history_when_missing_more_than_a_page() {
     let (mut app, requests) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     load_history(&mut app, 400);
     let mut terminal = Terminal::new(TestBackend::new(144, 34)).unwrap();
     draw(&mut app, &mut terminal);

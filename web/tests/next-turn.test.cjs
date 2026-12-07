@@ -75,30 +75,6 @@ test('QUE-1 restoration respects session draft ownership', async () => {
   assert.equal(vm.runInContext("composerDrafts.get('session').text", ctx), 'pending words');
 });
 
-test('lost recall reply retries the original session receipt and restores its draft', async () => {
-  const ctx = client();
-  ctx.state.selectionGeneration = 7;
-  ctx.dom['queue-recall'] = { hidden: true };
-  ctx.refreshWorkbench = async () => {};
-  vm.runInContext(fs.readFileSync('web/next-turn.js', 'utf8'), ctx);
-  let calls = [];
-  ctx.rpc = async (method, params) => {
-    calls.push({ method, ...params });
-    if (calls.length === 1) throw new Error('lost response');
-    return { item: { text: 'recalled original words' } };
-  };
-  await vm.runInContext('recallNextTurn()', ctx);
-  assert.equal(ctx.dom['queue-recall'].hidden, false, 'receipt retry stays visible even after host queue empties');
-  vm.runInContext("composerScope = 'other';", ctx);
-  ctx.state.selectionGeneration = 8;
-  ctx.dom.prompt.value = 'new session draft';
-  await vm.runInContext('recallNextTurn()', ctx);
-  assert.equal(calls[1].expected_selection_generation, 7);
-  assert.equal(calls[1].clientMessageId, calls[0].clientMessageId);
-  assert.equal(ctx.dom.prompt.value, 'new session draft');
-  assert.equal(vm.runInContext("composerDrafts.get('session').text", ctx), 'recalled original words');
-});
-
 test('GA-3 capability command renders core content as text and never starts a run', async () => {
   const ctx = client();
   const calls = [];

@@ -81,6 +81,7 @@ pub(crate) enum DshFrame {
         rpc_id: String,
         session_id: String,
         questions: Value,
+        wait: Option<super::questions::Wait>,
     },
     QuestionResolved {
         session_id: String,
@@ -166,6 +167,7 @@ pub(crate) struct SessionEventNotice {
 
 /// 解析一条 WS 文本消息。解析失败（非 JSON/形状异变）返回
 /// `StreamError`——按设计，载体异变视作代际错误。
+#[cfg(test)]
 pub(crate) fn parse_frame(text: &str) -> DshFrame {
     let value: Value = match serde_json::from_str(text) {
         Ok(value) => value,
@@ -259,6 +261,7 @@ pub(crate) fn parse_frame(text: &str) -> DshFrame {
             rpc_id,
             session_id: session_id(),
             questions: payload.get("questions").cloned().unwrap_or(Value::Null),
+            wait: None,
         },
         "question/resolved" => DshFrame::QuestionResolved {
             session_id: session_id(),

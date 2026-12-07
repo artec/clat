@@ -702,6 +702,12 @@ impl App {
     }
 
     pub(super) fn submit_input(&mut self) {
+        if self.dsh.is_some() && self.input.text().trim_start().starts_with('/') {
+            let command = self.input.take().trim().to_owned();
+            self.input.remember(command.clone());
+            self.dispatch_dsh_command(&command);
+            return;
+        }
         if self.handle_language_command() {
             return;
         }
@@ -710,17 +716,16 @@ impl App {
             self.input.take();
             return;
         }
-        if preview == "/jobs" && self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()) {
-            self.input.take();
-            self.open_dsh_jobs();
-            return;
-        }
-        if self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()) && !preview.starts_with('/') {
+        if self.dsh.is_some() && !preview.starts_with('/') {
             if preview.starts_with("@ ") && self.handle_attachment_command(&preview) {
                 self.input.take();
             } else {
                 self.submit_dsh_composer(self.running);
             }
+            return;
+        }
+        if self.dsh_connect.is_some() {
+            self.flash_message(UiMessage::new("tui.dsh_connecting"));
             return;
         }
         if self.native.is_some() {
@@ -787,25 +792,6 @@ impl App {
         // 输入历史是进程内的（↑/↓ 召回）；跨重启的回忆来自会话的
         // transcript 投影（recent_inputs），命令输入永不落盘。
         self.input.remember(value.clone());
-
-        // dsh 分流（§2.4 落点：首行判 dsh 态——命令与消息全部走宿主，
-        // 本地 application/run 全家不激活）。附件判空用已取出的局部值
-        //（审计 P2-3：此前的 `self.attachments` 检查永远落在 mem::take
-        // 之后，恒为空——附件被静默吞掉且提示永不出现）。
-        if self.dsh.is_some() || self.dsh_connect.is_some() {
-            if !is_command && !self.attachments.is_empty() {
-                self.input.insert_str(&value);
-                self.flash_message(UiMessage::new(
-                    "tui.attachments_are_not_supported_in_clat_dsh_mode_draft_kept",
-                ));
-                return;
-            }
-            self.submit_dsh(value);
-            // 提交后置位提示：submit_dsh 自己会 flash（sending…），警告
-            // 必须是留在状态栏上的那条——附件没发出去，这比 sending 更
-            // 重要。
-            return;
-        }
 
         // 命令语义全部在 core 注册表（INV-C1）：这里只剩「分发 → 渲染」。
         // 附件剥离/输入历史等输入路由留在前端。
@@ -1045,6 +1031,14 @@ impl App {
     /// （NotRunning，W1-04 封口语义）时回退普通提交；回退提交若撞上
     /// 收尾窗口失败，文本退还编辑框——绝不丢用户输入。
     pub(super) fn steer_input(&mut self) {
+        if self.dsh.is_some() {
+            self.steer_dsh_composer();
+            return;
+        }
+        if self.dsh_connect.is_some() {
+            self.flash_message(UiMessage::new("tui.dsh_connecting"));
+            return;
+        }
         if self.run_start_pending {
             self.flash_message(UiMessage::new(
                 "tui.attachment_admission_is_already_in_progress",
@@ -1077,20 +1071,6 @@ impl App {
             self.flash_message(UiMessage::new(
                 "tui.slash_commands_run_when_idle_steering_sends_plain_text",
             ));
-            return;
-        }
-        // dsh 分流：running 态 Enter = steer（session.prompt mode:"steer"），
-        // 回显与队列校正见 dsh_events（§2.3）。
-        if self.dsh.is_some() || self.dsh_connect.is_some() {
-            if !self.attachments.is_empty() {
-                self.input.insert_str(&value);
-                self.flash_message(UiMessage::new(
-                    "tui.attachments_are_not_supported_in_clat_dsh_mode_draft_kept",
-                ));
-                return;
-            }
-            self.input.remember(value.clone());
-            self.submit_dsh(value);
             return;
         }
         if !self.attachments.is_empty() && !self.config.capabilities.accepts_image_input() {
@@ -1396,13 +1376,14 @@ impl App {
             })
             .and_then(|application| {
                 let result = if queued {
-                    application.start_next_turn(request)
+                    application.start_pending_input(request)
                 } else {
-                    application.start_run(request)
+                    application.start_run(request).map(Some)
                 };
                 result.map_err(|error| error.to_string())
             }) {
-            Ok(handle) => handle,
+            Ok(Some(handle)) => handle,
+            Ok(None) => return false,
             Err(error) => {
                 self.flash_message(
                     UiMessage::new("tui.message_failed_to_start_run_value")

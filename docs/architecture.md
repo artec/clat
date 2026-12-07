@@ -570,19 +570,15 @@ Steering is accepted at model-request boundaries. The queue is sealed
 atomically before a terminal event becomes visible, so a late message either
 joins the active run or becomes a new submission; it is never stranded.
 
-Next-turn followups are a separate Application-owned, process-local FIFO of
-bounded text items. `queue.list`, `queue.enqueue` and idempotent `queue.recall`
-expose it through the RPC method catalog; `workbench.info` includes
-`next_turn_queue`. It is neither steering nor a durable inbox: enqueue writes
-no journal event, and dispatch calls ordinary `start_run`, preserving human
-prompt/goal-disarm semantics and the existing `turn/start` + `user/message`
-admission contract. A successful terminal boundary dispatches one item; success
-continues draining, while cancellation/failure retains the remainder. Items
-leave the queue only after successful admission or an authoritative committed
-receipt. Session switches refuse a non-empty queue, and host takeover/reclaim
-considers it busy. Standalone TUI and serve dispatch through the same core API;
-attached TUI and PWA only own rendering, key/button actions and draft recovery.
-No durable event or `RunEvent` vocabulary is added.
+One process-local queue holds pending input for the terminal, PWA and Desktop.
+`input.pending` and `workbench.info.pending_inputs` expose the same entries.
+Each entry carries its ID, revision, placement, text and attachments. A
+`next-step` item may be claimed within the current turn. A `next-turn` item
+waits for the current turn to settle, then goes through ordinary run
+admission. Cancellation and failure keep uncommitted items in a paused queue.
+Claims remove entries only after durable admission. A session switch is
+blocked while the queue holds items. Queue edits and placement changes do
+not write journal events.
 
 ### Last-turn rewind and resubmission
 

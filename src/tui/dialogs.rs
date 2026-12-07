@@ -120,7 +120,7 @@ impl ContentView {
     pub(super) fn title(&self) -> &'static str {
         match self {
             Self::Remote { title, .. } | Self::Host { title, .. } => title,
-            Self::Memory(_) => "/mem",
+            Self::Memory(_) => "/local-memory",
             Self::Goal(_) => "/goal",
             Self::SubagentStatus(_) => "/sub",
             Self::Notices => "/licenses",

@@ -17,7 +17,21 @@ impl App {
     pub(in crate::tui) fn workbench_shortcut_reference(&self) -> Vec<(&'static str, Vec<Hint>)> {
         let mut rounds = list(true, ("Enter", "tui.shortcuts_jump"));
         if self.dsh.is_some() {
-            return vec![(TABS[0], rounds)];
+            rounds.push(hint("Tab", "tui.shortcuts_tab"));
+            return vec![
+                (TABS[0], rounds),
+                ("tui.dsh_queue_title", detail_reference()),
+                (TABS[3], detail_reference()),
+                ("tui.dsh_changes_title", detail_reference()),
+                (
+                    "tui.dsh_usage_tab",
+                    hints(&[
+                        ("↑/↓", "tui.key_scroll"),
+                        ("a", "tui.dsh_account_title"),
+                        CLOSE,
+                    ]),
+                ),
+            ];
         }
         rounds.push(hint("Tab", "tui.shortcuts_tab"));
         let mut queue = list(true, OPEN);
@@ -89,8 +103,11 @@ impl App {
                 ("Enter", "tui.shortcuts_jump"),
             ),
             View::Queue => list(!workbench.queue.is_empty(), OPEN),
-            View::Allowance => hints(&[("↑/↓", "tui.key_scroll"), CLOSE]),
-            View::Workflow => list(!workbench.workflow_entries.is_empty(), OPEN),
+            View::Allowance | View::DshUsage | View::DshAccount => {
+                hints(&[("↑/↓", "tui.key_scroll"), CLOSE])
+            }
+            View::DshChanges => workbench.dsh_changes.shortcut_hints(),
+            View::Workflow => list(workbench.workflow_count() > 0, OPEN),
             View::WorkflowDetail => hints(&[BACK, PAGE]),
             View::QueueDetail => queue_detail(workbench.queue_remove_selected),
             View::QueueDelete => queue_delete_hints(),
@@ -140,7 +157,7 @@ impl App {
             &self.bindings,
             crate::tui::keymap::Action::DockToggle,
         ));
-        if matches!(workbench.view, View::Git) && self.dsh.is_none() {
+        if matches!(workbench.view, View::Git) {
             items.push(hint("b", "tui.git_branches"));
             items.push(hint("h", "tui.git_history"));
             items.push(hint("r", "tui.shortcuts_retry"));

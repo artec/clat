@@ -228,30 +228,32 @@ impl CommandPalette {
     }
 
     pub(super) fn add_dsh_commands(&mut self, commands: Vec<crate::dsh::commands::Command>) {
-        let mut seen: std::collections::BTreeSet<_> = self
-            .entries
-            .iter()
-            .filter(|entry| entry.group == PaletteGroup::Commands)
-            .map(|entry| entry.label.clone())
-            .collect();
-        self.append_entries(commands.into_iter().filter_map(|command| {
+        let mut replacements = Vec::new();
+        for command in commands {
             let text = format!("/{}", command.name);
-            if !seen.insert(text.clone()) {
-                return None;
-            }
             let (keywords, action) = if let Some(input) = command.input {
                 (input.hint, PaletteAction::FillInput(format!("{text} ")))
             } else {
                 (String::new(), PaletteAction::RunSlash(text.clone()))
             };
-            Some(PaletteEntry {
+            let entry = PaletteEntry {
                 group: PaletteGroup::Commands,
                 label: text,
                 detail: command.description,
                 keywords,
                 action,
-            })
-        }));
+            };
+            if let Some(local) = self
+                .entries
+                .iter_mut()
+                .find(|local| local.group == PaletteGroup::Commands && local.label == entry.label)
+            {
+                *local = entry;
+            } else {
+                replacements.push(entry);
+            }
+        }
+        self.append_entries(replacements);
     }
 
     fn append_entries(&mut self, entries: impl IntoIterator<Item = PaletteEntry>) {
@@ -348,7 +350,7 @@ impl App {
             }
         } else {
             let dsh_commands;
-            let commands = if self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()) {
+            let commands = if self.dsh.is_some() {
                 dsh_commands = super::dsh_events::dsh_help_commands(self.locale);
                 &dsh_commands
             } else {
@@ -574,7 +576,7 @@ impl App {
     }
 
     fn push_palette_sessions(&self, entries: &mut Vec<PaletteEntry>) {
-        if self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()) {
+        if self.dsh.is_some() {
             return;
         }
         if let Some(native) = &self.native {
@@ -806,10 +808,7 @@ impl App {
 
     fn dispatch_palette_slash(&mut self, command: String) {
         if self.dsh.is_some() {
-            if self.handle_local_presentation_command(&command) {
-                return;
-            }
-            self.submit_dsh(command);
+            self.dispatch_dsh_command(&command);
         } else if self.native.is_some() {
             self.submit_native(command);
         } else {

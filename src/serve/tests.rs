@@ -1933,7 +1933,7 @@ fn pu_serve_content_kinds_and_workflow_refusals_preserve_state_and_release_claim
         protocol::dispatch("command.run", &serde_json::json!({"command":text}), &shared)
     };
     // Presentation is an additive display contract; the original payload stays byte-exact.
-    let mut memory = command("/mem list").unwrap();
+    let mut memory = command("/local-memory list").unwrap();
     assert_eq!(
         memory
             .as_object_mut()
@@ -1983,12 +1983,12 @@ fn pu_serve_content_kinds_and_workflow_refusals_preserve_state_and_release_claim
             assert_eq!(value["kind"], "status");
         }
     }
-    command("/mem add project first\nsecond").unwrap();
-    let memory = command("/mem").unwrap();
+    command("/local-memory add project first\nsecond").unwrap();
+    let memory = command("/local-memory").unwrap();
     assert_eq!(memory["memory"]["entries"][0]["content"], "first\nsecond");
     let id = memory["memory"]["entries"][0]["id"].as_str().unwrap();
     assert_eq!(
-        command(&format!("/mem show {id}")).unwrap()["memory"],
+        command(&format!("/local-memory show {id}")).unwrap()["memory"],
         memory["memory"]
     );
     command("/plan").unwrap();
@@ -5152,11 +5152,12 @@ fn next_turn_queue_is_separate_dispatches_after_success_and_survives_cancel() {
     prompt_send(handle.addr, "first task");
     let approval = client.wait_for("approval.requested", WAIT);
     let body =
-        serde_json::json!({"text":"second task", "clientMessageId":"queue-serve-1"}).to_string();
-    let (_, queued) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.enqueue", &body);
+        serde_json::json!({"text":"second task", "clientMessageId":"queue-serve-1","operationId":"op-1","placement":"next-turn"}).to_string();
+    let (_, queued) = post_rpc_json(handle.addr, TEST_TOKEN, "input.submit", &body);
     assert_eq!(queued["ok"], true, "{queued}");
-    let (_, list) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.list", "{}");
+    let (_, list) = post_rpc_json(handle.addr, TEST_TOKEN, "input.pending", "{}");
     assert_eq!(list["value"]["items"][0]["text"], "second task");
+    assert_eq!(list["value"]["items"][0]["placement"], "next-turn");
     let (_, history) = post_rpc_json(handle.addr, TEST_TOKEN, "session.history", "{}");
     assert!(
         !history.to_string().contains("second task"),
@@ -5180,20 +5181,32 @@ fn next_turn_queue_is_separate_dispatches_after_success_and_survives_cancel() {
     let (_, queued) = post_rpc_json(
         handle.addr,
         TEST_TOKEN,
-        "queue.enqueue",
-        &serde_json::json!({"text":"retained after cancel", "clientMessageId":"queue-serve-2"})
+        "input.submit",
+        &serde_json::json!({"text":"retained after cancel", "clientMessageId":"queue-serve-2","operationId":"op-2","placement":"next-turn"})
             .to_string(),
     );
     assert_eq!(queued["ok"], true, "{queued}");
     post_rpc_json(handle.addr, TEST_TOKEN, "run.cancel", "{}");
     assert_eq!(settled_outcome_type(&client.wait_settled()), "cancelled");
-    let (_, list) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.list", "{}");
+    let (_, list) = post_rpc_json(handle.addr, TEST_TOKEN, "input.pending", "{}");
     assert_eq!(list["value"]["items"][0]["text"], "retained after cancel");
+    let (_, info) = post_rpc_json(handle.addr, TEST_TOKEN, "workbench.info", "{}");
+    let selection = info["value"]["selection_generation"].as_u64().unwrap();
+    assert!(info["value"].get("next_turn_queue").is_none());
+    assert_eq!(
+        info["value"]["pending_inputs"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let request = serde_json::json!({"operationId":"recall-serve-1","id":"queue-serve-2",
+        "version":1,"draftScopeId":"terminal-draft","expected_selection_generation":selection});
     let (_, recalled) = post_rpc_json(
         handle.addr,
         TEST_TOKEN,
-        "queue.recall",
-        r#"{"clientMessageId":"recall-serve-1"}"#,
+        "input.recall",
+        &request.to_string(),
     );
     assert_eq!(recalled["value"]["item"]["text"], "retained after cancel");
     let (_, switched) = post_rpc_json(handle.addr, TEST_TOKEN, "session.new", "{}");
@@ -5201,23 +5214,10 @@ fn next_turn_queue_is_separate_dispatches_after_success_and_survives_cancel() {
     let (_, replayed) = post_rpc_json(
         handle.addr,
         TEST_TOKEN,
-        "queue.recall",
-        r#"{"clientMessageId":"recall-serve-1","expected_selection_generation":0}"#,
+        "input.recall",
+        &request.to_string(),
     );
-    assert_eq!(
-        replayed["value"]["item"]["text"], "retained after cancel",
-        "lost reply must replay across selection without recalling the new session"
-    );
-    let (_, refused) = post_rpc_json(
-        handle.addr,
-        TEST_TOKEN,
-        "queue.recall",
-        r#"{"clientMessageId":"unknown-recall","expected_selection_generation":0}"#,
-    );
-    assert_eq!(
-        refused["ok"], false,
-        "stale requests may only replay existing receipts"
-    );
+    assert_eq!(replayed["value"]["item"], recalled["value"]["item"]);
     cleanup(handle, &storage_root, &project_root);
 }
 
@@ -5397,124 +5397,6 @@ fn serve_e2e_host_native_jobs() {
 
 #[path = "model_setup_tests.rs"]
 mod model_setup;
-
-#[test]
-fn selected_next_turn_requires_scope_and_preserves_other_queued_items() {
-    let (handle, storage, project) =
-        spawn_serve("serve-selected-next-turn", TestBehavior::RunCommandPerTurn);
-    post_rpc_json(
-        handle.addr,
-        TEST_TOKEN,
-        "permission.set",
-        r#"{"mode":"read-only"}"#,
-    );
-    let mut client = SseClient::connect(handle.addr);
-    prompt_send(handle.addr, "first task");
-    client.wait_for("approval.requested", WAIT);
-    for (id, text) in [("one", "first queued"), ("two", "second queued")] {
-        let body = serde_json::json!({"clientMessageId":id,"text":text}).to_string();
-        let (_, queued) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.enqueue", &body);
-        assert_eq!(queued["ok"], true, "{queued}");
-    }
-    let (_, info) = post_rpc_json(handle.addr, TEST_TOKEN, "workbench.info", "{}");
-    let session = info["value"]["session"]["id"].as_str().unwrap();
-    let generation = info["value"]["selection_generation"].as_u64().unwrap();
-    let request = serde_json::json!({
-        "session":session,"expected_selection_generation":generation,
-        "operationId":"select-1","itemId":"one"
-    })
-    .to_string();
-    let (_, selected) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.select", &request);
-    assert_eq!(
-        selected["value"]["item"]["text"], "first queued",
-        "{selected}"
-    );
-    let (_, retry) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.select", &request);
-    assert_eq!(retry["value"]["item"]["text"], "first queued");
-    let (_, list) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.list", "{}");
-    assert_eq!(list["value"]["items"].as_array().unwrap().len(), 1);
-    assert_eq!(list["value"]["items"][0]["id"], "two");
-    let stale = serde_json::json!({
-        "session":session,"expected_selection_generation":generation + 1,
-        "operationId":"select-2","itemId":"two"
-    })
-    .to_string();
-    let (_, refused) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.select", &stale);
-    assert_eq!(refused["ok"], false);
-    let (_, list) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.list", "{}");
-    assert_eq!(list["value"]["items"][0]["id"], "two");
-    post_rpc_json(handle.addr, TEST_TOKEN, "run.cancel", "{}");
-    client.wait_settled();
-    let (_, recalled) = post_rpc_json(
-        handle.addr,
-        TEST_TOKEN,
-        "queue.recall",
-        r#"{"clientMessageId":"clear-last"}"#,
-    );
-    assert_eq!(recalled["value"]["item"]["id"], "two");
-    let (_, switched) = post_rpc_json(handle.addr, TEST_TOKEN, "session.new", "{}");
-    assert_eq!(switched["ok"], true, "{switched}");
-    let (_, replay) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.select", &request);
-    assert_eq!(replay["value"]["item"]["text"], "first queued");
-    let forged = serde_json::json!({
-        "session":"other-session","expected_selection_generation":generation,
-        "operationId":"select-1","itemId":"one"
-    })
-    .to_string();
-    let (_, refused) = post_rpc_json(handle.addr, TEST_TOKEN, "queue.select", &forged);
-    assert_eq!(refused["ok"], false, "receipts must remain session-scoped");
-    cleanup(handle, &storage, &project);
-}
-
-#[test]
-fn next_turn_promotion_rpc_replays_without_touching_the_next_head() {
-    let (handle, storage, project) =
-        spawn_serve("queue-promote-rpc", TestBehavior::RunCommandPerTurn);
-    let rpc = |method, params: serde_json::Value| {
-        post_rpc_json(handle.addr, TEST_TOKEN, method, &params.to_string()).1
-    };
-    rpc("permission.set", serde_json::json!({"mode": "read-only"}));
-    let mut client = SseClient::connect(handle.addr);
-    prompt_send(handle.addr, "first task");
-    client.wait_for("approval.requested", WAIT);
-    for id in ["head", "second"] {
-        assert_eq!(
-            rpc(
-                "queue.enqueue",
-                serde_json::json!({"clientMessageId": id, "text": id})
-            )["ok"],
-            true
-        );
-    }
-    let info = rpc("workbench.info", serde_json::json!({}));
-    let run = info["value"]["active_run"]["replay_before_seq"]
-        .as_u64()
-        .unwrap();
-    let request = serde_json::json!({
-        "session": info["value"]["session"]["id"],
-        "expected_selection_generation": info["value"]["selection_generation"],
-        "operationId": "promote-1",
-        "itemId": "head",
-        "expectedRun": run,
-    });
-    let mut stale = request.clone();
-    stale["expectedRun"] = serde_json::json!(run + 1);
-    assert_eq!(rpc("queue.promote", stale)["ok"], false);
-    assert_eq!(
-        rpc("queue.promote", request.clone())["value"]["queued"],
-        true
-    );
-    assert_eq!(rpc("queue.promote", request)["value"]["queued"], true);
-    let list = rpc("queue.list", serde_json::json!({}));
-    assert_eq!(list["value"]["items"].as_array().unwrap().len(), 1);
-    assert_eq!(list["value"]["items"][0]["id"], "second");
-    rpc("run.cancel", serde_json::json!({}));
-    assert_eq!(settled_outcome_type(&client.wait_settled()), "cancelled");
-    let restored = rpc("queue.list", serde_json::json!({}));
-    assert_eq!(restored["value"]["items"][0]["id"], "head");
-    assert_eq!(restored["value"]["items"][1]["id"], "second");
-    cleanup(handle, &storage, &project);
-}
 
 /// 不变量：设置页发起的 `model.preset.tier` 必须能经真实 HTTP 路由到达
 /// 分发器——它曾只在 `models::dispatch` 里实现，却漏登 `RPC_METHODS`，

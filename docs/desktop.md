@@ -219,18 +219,21 @@ Narrow windows show a list, then details with a Back to list action.
 Session changes invalidate the previous tool's ownership. Runs continue while
 the user reads tools; the Conversation tab indicates activity and pending input.
 
-The former Plan lightbulb is a click-only **Work mode** menu: Normal, Plan and
-Goal. It and **Plans and goals** share one Host workflow. Plan submission first
-saves a versioned Markdown document under the session's `plans/` directory.
-**Approve and execute** binds that exact revision, finishes planning, and starts
-same-session goal execution. **Approve only** keeps the old non-executing approval
-contract; **Continue revising** retains the plan identity and creates a new draft.
-**Approve and continue current goal** links the reviewed plan to an eligible
-paused goal and resumes that same goal.
+The pending-input popover shows each message and its attachments. **Next turn**
+waits for the active turn to finish. **Interject** moves the selected message
+to **Next step** in the current turn. Edit, recall and removal target the selected
+message. The PWA uses the same controls.
+
+The composer and **Plans and goals** share one Host workflow. Plan Mode shows
+its own pending, enabled or disabled state. When the agent requests review,
+**Send feedback** keeps Plan Mode enabled and passes your feedback back to the
+agent. **Approve and exit Plan Mode** approves the exact reviewed revision and
+ends Plan Mode without starting a goal. The plan details also offer a separate
+local action to run the plan as a new goal or with the current goal.
 
 The plans/goals tool has a grouped list of plan revisions, the current goal and
 model-maintained to-dos. Create a goal with **+ → Goal** in the composer and
-send the objective. The work mode control shows the selected mode. The strip attached above the input shows the current
+send the objective. Goal details show the active, paused, blocked or complete phase. The strip attached above the input shows the current
 objective and offers pause, continue, delete and details. In goal details, a
 human-acceptance goal stops at
 **Awaiting acceptance** when the agent submits its result; it is completed only

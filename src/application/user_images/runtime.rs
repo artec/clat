@@ -52,6 +52,15 @@ impl DraftImages {
             destination_ids,
         )
     }
+    pub(crate) fn commit_pending_input(&self, draft: &crate::input::InputDraft) {
+        if let Some(scope) = &draft.draft_scope_id {
+            self.commit_uploads(scope, &draft.uploads);
+        }
+        if let Some(store) = &self.0 {
+            store.release_clipboard_paths(draft.terminal_sources.iter().cloned());
+        }
+    }
+
     pub(crate) fn commit_uploads(&self, scope: &str, ids: &[String]) {
         if !ids.is_empty()
             && let Some(store) = &self.0

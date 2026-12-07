@@ -1236,21 +1236,25 @@ fn profile_delete_requires_double_confirmation() {
 /// 他行不带档位；无档位模型不可循环。删掉循环/pending 即红。
 #[test]
 fn dsh_picker_cycles_efforts_and_carries_them_on_enter() {
-    let data = dsh_model_data_from(&serde_json::json!({
-        "groups": [{"id": "deepseek", "name": "DeepSeek", "models": [
-            {"id": "deepseek-chat", "name": "DeepSeek Chat",
-             "reasoning": {"efforts": [
-                 {"id": "off", "name": "Off"},
-                 {"id": "low", "name": "Low"},
-                 {"id": "high", "name": "High"},
-                 {"id": "max", "name": "Max"}
-             ]}},
-            {"id": "deepseek-coder", "name": "DeepSeek Coder"}
-        ]}],
-        "failures": [],
-        "current": {"provider": "deepseek", "model": "deepseek-chat",
-                    "reasoningEffort": "low"}
-    }))
+    let data = dsh_model_data_from(
+        &serde_json::json!({
+            "groups": [{"id": "deepseek", "name": "DeepSeek", "models": [
+                {"id": "deepseek-chat", "name": "DeepSeek Chat",
+                 "reasoning": {"efforts": [
+                     {"id": "off", "name": "Off"},
+                     {"id": "low", "name": "Low"},
+                     {"id": "high", "name": "High"},
+                     {"id": "max", "name": "Max"}
+                 ]}},
+                {"id": "deepseek-coder", "name": "DeepSeek Coder"}
+            ]}],
+            "failures": [],
+            "default": {"provider": "deepseek", "model": "deepseek-coder"}
+        }),
+        Some(&serde_json::json!({
+            "provider": "deepseek", "model": "deepseek-chat", "reasoningEffort": "low"
+        })),
+    )
     .expect("catalog parses");
     assert_eq!(data.current_effort.as_deref(), Some("low"));
     let mut picker = ModelPicker::new_dsh(data);
@@ -1269,17 +1273,23 @@ fn dsh_picker_cycles_efforts_and_carries_them_on_enter() {
         picker.handle_key(picker_key(KeyCode::BackTab));
     }
     // 数字快选他行（deepseek-coder，无档位）：不带档位。
-    let mut picker = ModelPicker::new_dsh(
-        dsh_model_data_from(&serde_json::json!({
+    let data = dsh_model_data_from(
+        &serde_json::json!({
             "groups": [{"id": "deepseek", "name": "DeepSeek", "models": [
                 {"id": "deepseek-chat", "name": "DeepSeek Chat",
                  "reasoning": {"efforts": [{"id": "low", "name": "Low"}]}},
                 {"id": "deepseek-coder", "name": "DeepSeek Coder"}
             ]}],
-            "current": {"provider": "deepseek", "model": "deepseek-chat"}
-        }))
-        .expect("catalog parses"),
+            "default": {"provider": "deepseek", "model": "deepseek-chat"}
+        }),
+        None,
+    )
+    .expect("catalog parses");
+    assert!(
+        data.current.is_none(),
+        "the deployment default is not the session selection"
     );
+    let mut picker = ModelPicker::new_dsh(data);
     picker.handle_key(picker_key(KeyCode::Enter));
     picker.handle_key(picker_key(KeyCode::BackTab));
     match picker.handle_key(picker_key(KeyCode::Char('2'))) {

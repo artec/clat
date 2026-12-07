@@ -129,6 +129,7 @@ impl TrustedProjectApplication {
                 let prepared = self.admit_run(&request_message, goal_round.as_ref())?;
                 self.commit_initial_input(&request_message);
                 let start = pending_context.admitted(self, prepared)?;
+                self.resume_pending_after_admission(goal_round.is_none());
                 emitted_header_value = start.header_reason.is_some().then(|| {
                     crate::session::recorder::persisted_request_header(&start.request_header.header)
                 });

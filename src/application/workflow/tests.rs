@@ -55,7 +55,9 @@ fn seed(app: &mut TrustedProjectApplication) {
 fn typed_workflow_approval_is_idempotent_and_does_not_start_without_execution_intent() {
     let (mut app, root) = mount(TestBehavior::Success);
     seed(&mut app);
+    assert_eq!(app.workflow_details().unwrap()["plan"]["phase"], "disabled");
     app.set_plan_mode(true).unwrap();
+    assert_eq!(app.workflow_details().unwrap()["plan"]["phase"], "enabled");
     let doc = app
         .plan_service()
         .unwrap()
@@ -76,6 +78,7 @@ fn typed_workflow_approval_is_idempotent_and_does_not_start_without_execution_in
     assert_eq!(app.workflow_action(req.clone()).unwrap(), first);
     assert!(!app.workflow_ready());
     assert!(app.goal().unwrap().is_none());
+    assert_eq!(app.workflow_details().unwrap()["plan"]["phase"], "disabled");
     assert!(!app.plan_mode_active());
     let mut conflict = req;
     conflict.intent = WorkflowIntent::Mode {
@@ -187,6 +190,7 @@ fn exercise_plan_review_handoff(continue_existing: bool) {
     let handle = app.start_run(r).unwrap();
     waiting.recv_timeout(crate::test_support::HANG).unwrap();
     let snapshot = app.workflow_details().unwrap();
+    assert_eq!(snapshot["plan"]["phase"], "enabled");
     let doc = &snapshot["documents"][0];
     let plan = doc["id"].as_str().unwrap().to_owned();
     let intent = if let Some(goal) = &prior {

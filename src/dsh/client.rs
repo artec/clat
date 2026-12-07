@@ -22,18 +22,6 @@ impl std::fmt::Display for DshApiError {
     }
 }
 
-/// 宿主世代（DV-9/S2，research §7）：决定 run_task 的方法面。
-/// `Legacy` = 0.1.1-rc.2 的 49 方法面（`session.list` 点名族）；
-/// `Typert` = 0.1.2+ 的 Gateway 面（`session/list` 斜杠族）。
-/// 半桥惰性法则（计划 §0 裁定 3）：S3 流面合入前，生产 connect 链
-/// 只产 Legacy——Typert 仅供测试直构，S3 接线时由探测链赋值。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum DshEra {
-    #[default]
-    Legacy,
-    Typert,
-}
-
 #[derive(Clone)]
 pub(crate) struct DshClient {
     agent: ureq::Agent,
@@ -41,8 +29,6 @@ pub(crate) struct DshClient {
     /// DV-9/S1（research §2）：Typert 宿主的浏览器会话 cookie
     /// （`dsh-auth-*`，launch token 换发）。None = 旧世代宿主/未鉴权。
     cookie: Option<String>,
-    /// DV-9/S2：方法面世代（默认 Legacy，`as_typert` 测试/S3 接线）。
-    pub(crate) era: DshEra,
 }
 
 impl DshClient {
@@ -104,7 +90,6 @@ impl DshClient {
             agent: Self::agent(Duration::from_secs(30), Duration::from_secs(3)),
             base: format!("http://127.0.0.1:{port}"),
             cookie: None,
-            era: DshEra::Legacy,
         }
     }
 
@@ -115,33 +100,29 @@ impl DshClient {
         }
     }
 
-    /// DV-9/S3：Typert 方法面形态（探测链/重连生产使用）。
-    pub(crate) fn with_typert_era(mut self) -> Self {
-        self.era = DshEra::Typert;
-        self
-    }
-
     /// 附带会话 cookie 的形态（`exchange_token` 的产物）。
     pub(crate) fn with_cookie(mut self, cookie: &str) -> Self {
         self.cookie = Some(cookie.to_owned());
         self
     }
 
+    #[cfg(test)]
     /// `host.describe`（普通超时面；探测/就绪走 [`Self::probe_describe`]）。
     #[allow(dead_code)]
     pub(crate) fn describe(&self) -> Result<Value, DshApiError> {
-        self.call("host.describe", json!({}))
+        self.call_wire("host.describe", json!({}))
     }
 
     /// 探测变体：连接/全局超时压到 1s——指纹探测高频重试的形态。
+    #[cfg(test)]
     pub(crate) fn probe_describe(&self, port: u16) -> Result<Value, DshApiError> {
-        Self::new(port).short_probe("host.describe")
+        let mut client = Self::new(port);
+        client.agent = Self::agent(Duration::from_secs(1), Duration::from_secs(1));
+        client.call_wire("host.describe", json!({}))
     }
 
     pub(crate) fn probe_gateway(&self) -> Result<Value, DshApiError> {
-        self.clone()
-            .with_typert_era()
-            .short_probe("session/canOpenWorkspacePath")
+        self.clone().short_probe("session/canOpenWorkspacePath")
     }
 
     fn short_probe(mut self, endpoint: &str) -> Result<Value, DshApiError> {
@@ -151,17 +132,11 @@ impl DshClient {
 
     /// 一次一元调用：信封包装 → POST → 信封解包。
     pub(crate) fn call(&self, method: &str, payload: Value) -> Result<Value, DshApiError> {
+        self.call_wire(method, json!({"args": payload}))
+    }
+
+    fn call_wire(&self, method: &str, payload: Value) -> Result<Value, DshApiError> {
         let rpc_id = uuid::Uuid::new_v4().to_string();
-        // DV-9/S4（真实宿主实证）：Typert 严格模式要求载荷为单个
-        // plain-object `args` 字段（gateway "Remote payload must contain
-        // exactly one plain-object args field"）。在传输缝按世代统一
-        // 包裹——上层各端点保持朴素载荷（backend/$events 构造点已改为
-        // 传裸对象）。
-        let payload = if self.era == DshEra::Typert {
-            json!({"args": payload})
-        } else {
-            payload
-        };
         let body = json!({
             "type": "client-request",
             "rpcId": rpc_id,
@@ -209,6 +184,7 @@ impl DshClient {
     }
 
     /// 第四象限回填：应答一条可应答帧（审批/问答）。返回 `accepted`。
+    #[cfg(test)]
     pub(crate) fn respond(&self, rpc_id: &str, result: Value) -> Result<bool, DshApiError> {
         let body = json!({
             "type": "client-response",
@@ -367,6 +343,7 @@ pub(crate) fn decode_server_response(
 
 /// describe 应答的 DSH 指纹判定（INV-D2/INV-D7）：形状 + version。
 /// 非 DSH 服务答不出这个形状。
+#[cfg(test)]
 pub(crate) fn looks_like_dsh(describe: &Value) -> bool {
     describe
         .get("version")

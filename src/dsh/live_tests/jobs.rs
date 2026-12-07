@@ -9,9 +9,8 @@ use std::sync::mpsc::Receiver;
 pub(super) fn exercise(client: &DshClient, port: u16, cookie: &str, home: &std::path::Path) {
     let owner = new_session(client, home);
     let other = new_session(client, home);
-    let outcome =
-        crate::dsh::commands::submit(client, &owner, "/permission danger-full-access", false)
-            .expect("fixture session permission");
+    let outcome = crate::dsh::commands::submit(client, &owner, "/permission danger-full-access")
+        .expect("fixture session permission");
     assert!(
         matches!(outcome, crate::dsh::commands::Submission::Executed(execution)
         if matches!(execution.result, crate::dsh::commands::CommandOutcome::Success { .. }))
@@ -24,16 +23,16 @@ pub(super) fn exercise(client: &DshClient, port: u16, cookie: &str, home: &std::
     assert!(matches!(next(&rx, &roster.id), Item::Rows { jobs } if jobs.is_empty()));
     assert!(matches!(next(&rx, &secondary.id), Item::Rows { jobs } if jobs.is_empty()));
 
-    let request = super::super::backend::prompt_payload(
-        client.era,
-        &owner,
-        false,
-        "clat background job fixture",
-    );
-    let accepted = client
-        .call("session/prompt", json!({"request": request}))
-        .unwrap();
-    assert_eq!(accepted["accepted"], true);
+    crate::dsh::queue::Operation::Enqueue {
+        prompt_id: uuid::Uuid::new_v4(),
+        retry: false,
+        text: "clat background job fixture".into(),
+        draft: 0,
+        attachments: Vec::new(),
+        delivery: crate::dsh::queue::Delivery::Immediate,
+    }
+    .execute(client, &owner)
+    .expect("native prompt is accepted");
     let job = loop_until_job(&rx, &roster.id);
     assert_eq!(job.owner.as_deref(), Some(owner.as_str()));
     let secondary_after_start = mux.open_job(Stream::Rows { session: &other }).unwrap();

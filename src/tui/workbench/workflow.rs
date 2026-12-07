@@ -56,83 +56,6 @@ impl App {
         }
     }
 
-    pub(in crate::tui) fn refresh_dsh_workbench_workflow(&mut self) {
-        if self
-            .workbench
-            .as_ref()
-            .is_none_or(|view| view.view.tab() != 3)
-        {
-            return;
-        }
-        let entries = self.dsh_workflow_entries();
-        let view = self.workbench.as_mut().expect("workflow workbench");
-        view.workflow_entries = entries;
-        view.workflow_loading = false;
-        view.selection = view
-            .selection
-            .min(view.workflow_entries.len().saturating_sub(1));
-        if view.workflow_entries.is_empty() {
-            view.view = View::Workflow;
-        }
-    }
-
-    fn dsh_workflow_entries(&self) -> Vec<WorkflowEntry> {
-        let mut entries = Vec::new();
-        if let Some(plan) = self.dsh_projection("plan")
-            && let Some(active) = plan["active"].as_bool()
-        {
-            let state = self.locale.text(if plan["pending"] == true {
-                "tui.dsh_plan_pending"
-            } else if active {
-                "workflow.planning"
-            } else {
-                "workflow.normal"
-            });
-            entries.push(WorkflowEntry {
-                title: self.locale.text("workflow.work_mode").into(),
-                text: state.into(),
-            });
-        }
-        if let Some(projection) = self.dsh_projection("goal")
-            && let Some(objective) = projection["goal"]["objective"].as_str()
-        {
-            let goal = &projection["goal"];
-            let key = match goal["phase"].as_str() {
-                Some("active") => "tui.dsh_goal_active",
-                Some("paused") => "workflow.paused",
-                Some("blocked") => "workflow.blocked",
-                Some("complete") => "workflow.complete",
-                _ => "tui.workbench_unavailable",
-            };
-            let mut detail = format!("{}\n\n{}", self.locale.text(key), objective);
-            if let Some(reason) = goal["blockedReason"]["message"].as_str() {
-                detail.push_str("\n\n");
-                detail.push_str(reason);
-            }
-            entries.push(WorkflowEntry {
-                title: self.locale.text("workflow.current_goal").into(),
-                text: detail,
-            });
-        }
-        if let Some(todos) = self.dsh_projection("todos").and_then(Value::as_array) {
-            entries.extend(todos.iter().filter_map(|item| {
-                let content = item["content"].as_str()?;
-                let key = match item["status"].as_str()? {
-                    "pending" => "workflow.todo_pending",
-                    "in_progress" => "workflow.todo_in_progress",
-                    "completed" => "workflow.todo_completed",
-                    _ => return None,
-                };
-                let status = self.locale.text(key);
-                Some(WorkflowEntry {
-                    title: format!("{content} · {status}"),
-                    text: format!("{status}\n\n{content}"),
-                })
-            }));
-        }
-        entries
-    }
-
     pub(in crate::tui) fn workbench_workflow_reply(
         &mut self,
         epoch: u64,
@@ -169,6 +92,9 @@ impl App {
         width: usize,
         visible: usize,
     ) -> Vec<Line<'static>> {
+        if self.dsh.is_some() {
+            return self.dsh_workflow_lines(view, width, visible);
+        }
         if view.workflow_loading {
             return vec![Line::from(self.locale.text("tui.workbench_loading"))];
         }
@@ -216,6 +142,18 @@ impl App {
 
 fn workflow_entries(value: &Value, locale: LocaleContext) -> Vec<WorkflowEntry> {
     let mut entries = Vec::new();
+    if let Some(status) = plan_phase_key(&value["plan"]["phase"]) {
+        let name = locale.text("tui.dsh_plan_mode");
+        let status = locale.text(status);
+        entries.push(WorkflowEntry {
+            title: format!("{name} · {status}"),
+            text: format!(
+                "{name}
+
+{status}"
+            ),
+        });
+    }
     for doc in value["documents"].as_array().into_iter().flatten().rev() {
         let (Some(title), Some(text), Some(revision)) = (
             doc["title"].as_str(),
@@ -291,35 +229,41 @@ fn goal_entry(value: &Value, locale: LocaleContext) -> Option<WorkflowEntry> {
             locale.text("workflow.latest_result")
         ));
     }
-    if let Some(reason) = state["blockedReason"]["message"]
+    if state["blockedReason"]["code"] == "awaiting-user-acceptance" {
+        text.push_str(&format!(
+            "\n\n{}",
+            locale.text("workflow.awaiting_acceptance")
+        ));
+    } else if let Some(reason) = state["blockedReason"]["message"]
         .as_str()
         .filter(|s| !s.is_empty())
     {
         text.push_str(&format!("\n\n{reason}"));
     }
     Some(WorkflowEntry {
-        title: format!("{} · {goal}", locale.text("workflow.goals")),
+        title: format!(
+            "{goal} · {}",
+            goal_status(value).map_or("", |key| locale.text(key))
+        ),
         text,
     })
 }
 
+fn plan_phase_key(phase: &Value) -> Option<&'static str> {
+    match phase.as_str()? {
+        "pending" => Some("tui.dsh_plan_pending"),
+        "enabled" => Some("tui.dsh_plan_enabled"),
+        "disabled" => Some("tui.dsh_plan_disabled"),
+        _ => None,
+    }
+}
+
 fn goal_status(value: &Value) -> Option<&'static str> {
-    let goal = &value["goal"]["goal"];
-    if goal["blockedReason"]["code"] == "awaiting-user-acceptance" {
-        return Some("workflow.awaiting_acceptance");
-    }
-    let phase = goal["phase"].as_str()?;
-    if phase != "complete"
-        && matches!(phase, "active" | "blocked" | "paused")
-        && value["goal"]["armed"] == true
-        && value["busy"] == true
-    {
-        return Some("workflow.running");
-    }
-    match phase {
-        "complete" => Some("workflow.complete"),
-        "blocked" => Some("workflow.blocked"),
-        "active" | "paused" => Some("workflow.paused"),
+    match value["goal"]["goal"]["phase"].as_str()? {
+        "active" => Some("tui.dsh_goal_active"),
+        "paused" => Some("tui.dsh_goal_paused"),
+        "blocked" => Some("tui.dsh_goal_blocked"),
+        "complete" => Some("tui.dsh_goal_complete"),
         _ => None,
     }
 }
@@ -357,7 +301,11 @@ mod tests {
         let locale = LocaleContext::default();
         let entries = workflow_entries(&value, locale);
         assert_eq!(entries.len(), 1);
-        assert!(entries[0].text.contains(locale.text("workflow.blocked")));
+        assert!(
+            entries[0]
+                .text
+                .contains(locale.text("tui.dsh_goal_blocked"))
+        );
         // 上限移除后进度行不再带分母（d9c8b65b/82d7b3df）：按实际值渲染。
         let progress = locale.render(
             &UiMessage::new("workflow.goal_progress")

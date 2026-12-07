@@ -2,7 +2,7 @@ use super::*;
 
 impl DshState {
     fn select_session(&mut self, session: String) {
-        if self.is_typert() && self.current_session() != Some(session.as_str()) {
+        if self.current_session() != Some(session.as_str()) {
             self.set_model_ids("?", "?");
         }
         self.current_session = Some(session);
@@ -89,10 +89,6 @@ impl App {
         else {
             return;
         };
-        if !dsh.is_typert() {
-            dsh.transcript.baseline(cursor);
-            return;
-        }
         if let Ok(seq) = u64::try_from(cursor)
             && dsh.transcript.last_applied().is_none_or(|last| seq > last)
         {
@@ -260,11 +256,6 @@ impl App {
                         self.session_title = Some(title.to_owned());
                     }
                 }
-                "sandbox/mode" => {
-                    if let Some(mode) = event.data.get("mode").and_then(Value::as_str) {
-                        dsh.preset = Some(mode.to_owned());
-                    }
-                }
                 "request/context" => {
                     dsh.apply_request_context(event);
                 }
@@ -276,8 +267,8 @@ impl App {
                         dsh.usage.observe(usage);
                     }
                 }
-                "turn/start" if dsh.is_typert() => self.running = true,
-                "turn/end" if dsh.is_typert() => self.running = false,
+                "turn/start" => self.running = true,
+                "turn/end" => self.running = false,
                 "workspace/changes" => dsh.change_seq = Some(event.seq),
                 _ => {}
             }
@@ -296,11 +287,7 @@ impl App {
             dsh.select_session(session.clone());
         }
         // 历史读取依赖 follow 游标。worker 按顺序接收 AdoptMux 和 History。
-        if self
-            .dsh
-            .as_ref()
-            .is_some_and(|dsh| dsh.era == crate::dsh::client::DshEra::Typert)
-        {
+        if self.dsh.as_ref().is_some_and(|dsh| dsh.cookie.is_some()) {
             self.dsh_open_downlinks();
         }
         let Some(dsh) = self.dsh.as_mut() else {
@@ -320,7 +307,6 @@ impl App {
         dsh.history_before_seq = None;
         dsh.older_history_request = None;
         dsh.unknown_events = 0;
-        dsh.preset = None;
         dsh.context_window = None;
         // 档位随目标会话重投影（历史 request/header fold 恢复）。
         dsh.current_effort = None;
@@ -344,7 +330,6 @@ impl App {
         dsh.history_loading = true;
         dsh.resyncing_history = false;
         dsh.staged_events.clear();
-        let session_for_names = session.clone();
         dsh.send_task(DshTask::History { session });
         // 名字目录 prime（每连接一次）：标签从裸 id 升级为展示名
         //（2026-08-23 负责人 dogfood：`deepseek-official ·
@@ -352,9 +337,7 @@ impl App {
         // 同源）。目录是宿主全局的，切换会话不重复拉。
         if !dsh.names_primed {
             dsh.names_primed = true;
-            dsh.send_task(DshTask::ModelNames {
-                session: session_for_names,
-            });
+            dsh.send_task(DshTask::ModelNames);
         }
         self.reset_dsh_changes();
         self.flash_message(UiMessage::new("tui.dsh_history"));
@@ -362,7 +345,7 @@ impl App {
 
     fn dsh_reset_session_interactions(&mut self) {
         if let Some(dsh) = self.dsh.as_mut() {
-            dsh.pending_approval = None;
+            dsh.approvals.clear();
             dsh.pending_question = None;
             dsh.rename_pending = None;
             dsh.late_answers.clear();

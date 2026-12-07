@@ -1,19 +1,37 @@
 use super::*;
-use crate::dsh::queue::Operation;
+use crate::dsh::queue::{Item, Operation};
 use crossterm::event::KeyModifiers;
 
+#[derive(Clone)]
+pub(in crate::tui) struct HostQueueRequest {
+    pub(in crate::tui) owner: Option<SessionId>,
+    pub(in crate::tui) id: String,
+    pub(in crate::tui) action: &'static str,
+    pub(in crate::tui) params: serde_json::Value,
+}
+
 pub(super) struct Edit {
-    id: String,
-    original: String,
+    original: Original,
     buffer: InputBuffer,
     submitting: bool,
 }
 
+enum Original {
+    Dsh(Item),
+    Host(clat_core::client_ports::input::PendingInputView),
+}
+
+impl Original {
+    fn id(&self) -> &str {
+        match self {
+            Self::Dsh(item) => &item.id,
+            Self::Host(item) => &item.id,
+        }
+    }
+}
+
 impl App {
     pub(super) fn open_dsh_queue_editor(&mut self) -> bool {
-        if self.dsh.is_none() {
-            return false;
-        }
         let Some(view) = self
             .workbench
             .as_ref()
@@ -21,27 +39,200 @@ impl App {
         else {
             return false;
         };
-        let Some(selected) = view.queue.get(view.selection) else {
+        let Some(row) = view.queue.get(view.selection) else {
             return false;
         };
-        let Some(text) = self
-            .dsh_next_turn_items()
-            .into_iter()
-            .find(|item| item.id == selected.id)
-            .and_then(|item| item.text())
-        else {
+        let item = match row {
+            queue_rows::Row::Dsh(item) => item,
+            queue_rows::Row::Pending(item) => return self.open_host_queue_editor(item.clone()),
+        };
+        let Some(text) = item.text() else {
             self.flash_message(UiMessage::new("tui.dsh_queue_attachment_recall"));
             return true;
         };
         let mut buffer = InputBuffer::new(Vec::new());
         buffer.insert_str(&text);
         let edit = Edit {
-            id: selected.id.clone(),
-            original: text,
+            original: Original::Dsh(item.clone()),
             buffer,
             submitting: false,
         };
         self.workbench.as_mut().expect("queue workbench").queue_edit = Some(edit);
+        true
+    }
+
+    pub(in crate::tui) fn open_host_queue_editor(
+        &mut self,
+        item: clat_core::client_ports::input::PendingInputView,
+    ) -> bool {
+        let Some(view) = self.workbench.as_mut().filter(|_| item.phase == "queued") else {
+            return false;
+        };
+        let mut buffer = InputBuffer::new(Vec::new());
+        buffer.insert_str(&item.text);
+        view.queue_edit = Some(Edit {
+            original: Original::Host(item),
+            buffer,
+            submitting: false,
+        });
+        true
+    }
+
+    pub(in crate::tui) fn recall_local_queue_item(
+        &mut self,
+        item: &clat_core::client_ports::input::PendingInputView,
+    ) {
+        if self.native.is_none() {
+            let Some(app) = &self.application else { return };
+            let result = app.recall_terminal_input(&item.id, item.version, |paths| {
+                if paths.is_empty() {
+                    return Ok(());
+                }
+                self.attachments
+                    .add_paths(self.project.root(), paths.to_vec())
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            });
+            match result {
+                Ok(view) => self.input.prepend_recalled_line(&view.text),
+                Err(error) => self.flash_message(error.presentation()),
+            }
+            self.refresh_dsh_workbench_queue();
+            return;
+        }
+        if item.draft.draft_scope_id.is_some()
+            || !item.draft.session_shares.is_empty()
+            || !item.draft.references.is_empty()
+        {
+            self.flash_message(UiMessage::new("tui.host_queue_recall_attachments"));
+        } else {
+            self.change_pending_queue_item(item, "recall", None);
+        }
+    }
+
+    pub(in crate::tui) fn change_pending_queue_item(
+        &mut self,
+        item: &clat_core::client_ports::input::PendingInputView,
+        action: &'static str,
+        text: Option<String>,
+    ) -> bool {
+        if self.native.is_none() {
+            return self.apply_terminal_queue_action(item, action, text);
+        }
+        if action == "recall"
+            && let Some(request) = self.pending_recall_retry()
+        {
+            if request.id != item.id {
+                self.flash_message(UiMessage::new("tui.queue_retry_pending"));
+                return false;
+            }
+            return self.send_pending_queue_request(request);
+        }
+        let Some(native) = &self.native else {
+            return false;
+        };
+        if !native.online || native.queue_pending || item.phase != "queued" {
+            return false;
+        }
+        let selection = native.selection;
+        let id = item.id.clone();
+        let mut params = serde_json::json!({
+            "id": id, "version": item.version,
+            "operationId": uuid::Uuid::new_v4().to_string(),
+            "expected_selection_generation": selection,
+        });
+        if action == "recall" {
+            params["draftScopeId"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
+        }
+        if action == "interject" {
+            params["expectedTurn"] = serde_json::json!(
+                native
+                    .pending_turn_target
+                    .as_deref()
+                    .unwrap_or("unavailable")
+            );
+        }
+        if let Some(text) = text {
+            params["text"] = serde_json::json!(text);
+        }
+        self.send_pending_queue_request(HostQueueRequest {
+            owner: self.session_id.clone(),
+            id,
+            action,
+            params,
+        })
+    }
+
+    pub(in crate::tui) fn pending_recall_retry(&self) -> Option<HostQueueRequest> {
+        self.native
+            .as_ref()?
+            .pending_recall
+            .get(&self.session_id)
+            .cloned()
+    }
+
+    pub(in crate::tui) fn retry_pending_recall(&mut self) -> bool {
+        self.pending_recall_retry()
+            .is_some_and(|request| self.send_pending_queue_request(request))
+    }
+
+    fn send_pending_queue_request(&mut self, request: HostQueueRequest) -> bool {
+        let (Some(native), Some(ui)) = (&mut self.native, self.event_sender.clone()) else {
+            return false;
+        };
+        if !native.online || native.queue_pending {
+            return false;
+        }
+        let (client, epoch, selection) = (native.client.clone(), native.epoch, native.selection);
+        native.queue_pending = true;
+        if request.action == "recall" {
+            native
+                .pending_recall
+                .insert(request.owner.clone(), request.clone());
+        }
+        thread::spawn(move || {
+            let method = format!("input.{}", request.action);
+            let result = client.call_with_receipt(&method, &request.params);
+            let _ = ui.send(UiEvent::Native(native::NativeEvent::HostQueueAction(
+                epoch, selection, request, result,
+            )));
+        });
+        true
+    }
+
+    fn apply_terminal_queue_action(
+        &mut self,
+        item: &clat_core::client_ports::input::PendingInputView,
+        action: &str,
+        text: Option<String>,
+    ) -> bool {
+        use clat_core::client_ports::input::PendingInputEdit;
+        let Some(app) = &self.application else {
+            return false;
+        };
+        let result = match action {
+            "interject" => app.promote_terminal_input(&item.id, item.version),
+            "delete" => app.delete_pending_input(&item.id, item.version).map(|_| ()),
+            "update" => app.update_pending_input(
+                &item.id,
+                item.version,
+                PendingInputEdit {
+                    text: text.unwrap_or_default(),
+                    keep_uploads: None,
+                    attachments: Vec::new(),
+                    draft_scope_id: None,
+                },
+                0,
+                0,
+            ),
+            _ => return false,
+        };
+        if let Err(error) = result {
+            self.flash_message(error.presentation());
+        } else {
+            self.dsh_queue_edit_finished(&item.id, true);
+        }
+        self.refresh_dsh_workbench_queue();
         true
     }
 
@@ -82,16 +273,31 @@ impl App {
         else {
             return;
         };
+        let Original::Dsh(original) = &edit.original else {
+            if let Original::Host(item) = &edit.original {
+                let (item, text) = (item.clone(), edit.buffer.expanded_text());
+                if self.change_pending_queue_item(&item, "update", Some(text))
+                    && self.native.is_some()
+                    && let Some(edit) = self
+                        .workbench
+                        .as_mut()
+                        .and_then(|view| view.queue_edit.as_mut())
+                {
+                    edit.submitting = true;
+                }
+            }
+            return;
+        };
         let unchanged = self
-            .dsh_next_turn_items()
-            .into_iter()
-            .any(|item| item.id == edit.id && item.text().as_deref() == Some(&edit.original));
+            .dsh_workbench_pending_inputs()
+            .iter()
+            .any(|item| item == original);
         if !unchanged {
             self.flash_message(UiMessage::new("tui.dsh_queue_edit_conflict"));
             return;
         }
         let operation = Operation::Edit {
-            id: edit.id.clone(),
+            id: original.id.clone(),
             text: edit.buffer.expanded_text(),
         };
         if self.send_dsh_queue(operation)
@@ -106,7 +312,10 @@ impl App {
 
     pub(in crate::tui) fn dsh_queue_edit_finished(&mut self, id: &str, success: bool) {
         if let Some(view) = self.workbench.as_mut()
-            && let Some(edit) = view.queue_edit.as_mut().filter(|edit| edit.id == id)
+            && let Some(edit) = view
+                .queue_edit
+                .as_mut()
+                .filter(|edit| edit.original.id() == id)
         {
             if success {
                 view.queue_edit = None;

@@ -230,7 +230,7 @@ fn finish(
         "presentation":settlement.as_ref().err().map(crate::ApplicationError::presentation)}
     })));
     if !shared.is_shutting_down() {
-        super::next_turn::dispatch_next(shared);
+        super::inputs::settled(shared);
     }
     settlement
 }

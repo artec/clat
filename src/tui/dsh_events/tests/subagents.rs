@@ -10,8 +10,8 @@ fn dsh_palette_opens_subagent_history_and_stop_requires_confirmation() {
     server.set_nonblocking(true).unwrap();
     let (events_tx, events_rx) = backend::event_channel();
     let dsh = app.dsh.as_mut().unwrap();
-    dsh.era = crate::dsh::client::DshEra::Typert;
-    dsh.client = DshClient::new(server.local_addr().unwrap().port()).with_typert_era();
+
+    dsh.client = DshClient::new(server.local_addr().unwrap().port());
     dsh.events = events_tx;
     app.dsh_projection_baseline(
         "session-test",

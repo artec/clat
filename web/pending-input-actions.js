@@ -28,24 +28,25 @@ async function refreshPendingInputs() {
   try { const value = await rpc('input.pending', {}); if (composerOwns(owner)) renderPendingInputs(value); }
   catch (_) {}
 }
-async function submitPendingInput({ text, images, owner, draftEpoch, composerGeneration, turnTarget, interjecting }) {
+async function submitPendingInput({ text, images, owner, draftEpoch, composerGeneration, turnTarget, interjecting, placement }) {
   const params = { ...composerSubmissionParams(text, images, images.length ? state.draft.clientMessageId : newOpaqueClientId('input')) };
   const shares = [...sessionSharesFor(owner)];
   if (shares.some(share => share.needsRefresh)) throw CLATI18n.error(inputText('share_refresh_required'));
   if (shares.length) params.sessionShares = shares.map(({reference, recent_turns, version}) => ({reference, recent_turns, version}));
   params.clientMessageId ||= newOpaqueClientId('input');
-  const signature = JSON.stringify([text, images.map(i => i.uploadId), params.sessionShares]);
+  const signature = JSON.stringify([text, images.map(i => i.uploadId), params.sessionShares, placement]);
   const canonical = composerOwnerAliases.get(owner) || owner;
   let submission = inputSubmissions.get(canonical);
   if (!submission || submission.signature !== signature) {
-    submission = { signature, operationId: newOpaqueClientId('input-op'), clientMessageId: params.clientMessageId, selection: state.selectionGeneration, turnTarget, interjecting };
+    submission = { signature, operationId: newOpaqueClientId('input-op'), clientMessageId: params.clientMessageId, selection: state.selectionGeneration, turnTarget, interjecting, placement };
     inputSubmissions.set(canonical, submission);
   }
   Object.assign(params, { operationId: submission.operationId, clientMessageId: submission.clientMessageId });
   bindFileReferenceSubmission(owner, text, params);
   params.references = (pendingFileReferences.get(owner) || []).filter(ref => text.includes(ref.quote)).map(({path,version,quote}) => ({path,version,quote}));
   params.expected_selection_generation = submission.selection;
-  if (submission.interjecting) params.expectedTurn = submission.turnTarget || 'unavailable';
+  params.placement = submission.placement;
+  if (submission.placement === 'next-step' && submission.interjecting) params.expectedTurn = submission.turnTarget || 'unavailable';
   const resumeFollow = submission.interjecting ? null : followAcceptedPrompt(owner);
   try {
     const saved = persistComposerSubmission(submission.clientMessageId, images);
@@ -65,7 +66,7 @@ async function submitPendingInput({ text, images, owner, draftEpoch, composerGen
   const retained = sessionSharesFor(owner);
   for (const share of shares) { const index = retained.indexOf(share); if (index >= 0) retained.splice(index, 1); }
   if (composerOwns(owner)) renderSessionShareDraft();
-  if (submission.interjecting && composerOwns(owner) && state.runActive
+  if (submission.placement === 'next-step' && submission.interjecting && composerOwns(owner) && state.runActive
     && (!submission.turnTarget || submission.turnTarget === state.turnTarget)
     && !composerReceiptIds.has(params.clientMessageId)) echoOptimisticSteering(params.clientMessageId, text);
   resumeFollow?.();
@@ -132,7 +133,7 @@ async function performInputAction(action, item, extra = {}) {
     if (action === 'update' && editor) pendingInputEditors.delete(editor.key);
     if (action === 'interject' && result?.outcome === 'queued' && composerOwns(owner)) {
       const current = pendingInputStore.items.find(entry => entry.id === item.id);
-      if (current) current.prioritized = true;
+      if (current) { current.prioritized = true; current.placement = 'next-step'; }
     }
     return result;
   } catch (error) {

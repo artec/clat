@@ -33,6 +33,11 @@ impl App {
                 ("messageTokens", "tui.dsh_usage_messages"),
             ],
         );
+        if let Some(account) = self.dsh_usage_account_summary() {
+            rows.push(Line::default());
+            rows.push(Line::from(account));
+        }
+        rows.push(Line::from(self.locale.text("tui.dsh_usage_account_hint")));
         rows
     }
 

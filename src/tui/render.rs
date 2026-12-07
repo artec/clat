@@ -617,7 +617,10 @@ impl App {
             return 1;
         };
         let (body, _) = build_ask_body_lines(pending, inner, self.locale);
-        let footer = wrap_keeping_phrases(ask_controls(pending, self.locale), inner);
+        let footer = wrap_keeping_phrases(
+            ask_controls(pending, self.locale, self.dsh_question_can_hide()),
+            inner,
+        );
         (body.len() + footer.len() + 3 + usize::from(modal_v_pad())).min(max_budget.min(12))
     }
 
@@ -776,7 +779,9 @@ impl App {
         if self.pending_ask_user.is_some() {
             self.draw_ask_dialog(frame);
         }
-        if self.pending_permission.is_some() {
+        if self.dsh_approval_open() {
+            self.draw_dsh_approval(frame, area);
+        } else if self.pending_permission.is_some() {
             self.draw_permission_dialog(frame);
         }
         if !self.discovery_modal_open() {
@@ -789,7 +794,9 @@ impl App {
     }
 
     fn pending_approval_or_question(&self) -> bool {
-        self.pending_permission.is_some() || self.pending_ask_user.is_some()
+        self.dsh_approval_open()
+            || self.pending_permission.is_some()
+            || self.pending_ask_user.is_some()
     }
 
     pub(super) fn discovery_centered_modal_open(&self) -> bool {
@@ -979,13 +986,14 @@ impl App {
         if self
             .pending_ask_user
             .as_ref()
-            .is_some_and(|pending| pending.plan_review.is_some())
+            .is_some_and(|pending| pending.plan_review.is_some() && pending.custom.is_none())
         {
             self.draw_plan_review(frame);
             return;
         }
         let dock_area = self.p1.dock_area;
         let locale = self.locale;
+        let can_hide = self.dsh_question_can_hide();
         let Some(pending) = self.pending_ask_user.as_mut() else {
             return;
         };
@@ -1003,7 +1011,8 @@ impl App {
         };
         let (body_lines, focus_range) = build_ask_body_lines(pending, inner_width, locale);
         pending.selected_line = focus_range.map(|(start, _)| start);
-        let footer = wrap_keeping_phrases(ask_controls(pending, locale), inner_width.max(1));
+        let footer =
+            wrap_keeping_phrases(ask_controls(pending, locale, can_hide), inner_width.max(1));
         let layout = if docked {
             dialog_sections(dock_area, 0, body_lines.len(), footer.len())
         } else {
@@ -1717,12 +1726,23 @@ impl App {
         }
         Line::from(badges)
     }
+    fn dsh_full_access_active(&self) -> bool {
+        use crate::dsh::commands::{PermissionConfirmation, permission_confirmation};
+        matches!(
+            self.dsh
+                .as_ref()
+                .and_then(|dsh| dsh.permission_preset())
+                .and_then(permission_confirmation),
+            Some(PermissionConfirmation::FullAccess)
+        )
+    }
+
     fn input_permission_badge(&self) -> Option<Line<'static>> {
         if let Some(badge) = self.native_permission_badge() {
             Some(badge)
         } else if let Some(dsh) = &self.dsh {
-            dsh.preset.as_ref().map(|preset| {
-                let style = if preset == "danger-full-access" {
+            dsh.permission_preset().map(|preset| {
+                let style = if self.dsh_full_access_active() {
                     theme::style(theme::Role::Warning)
                 } else {
                     theme::style(theme::Role::Faint)
@@ -2167,14 +2187,22 @@ fn permission_headers(request: &PermissionRequest, locale: LocaleContext) -> Vec
     lines
 }
 
-fn ask_controls(pending: &PendingAskUser, locale: LocaleContext) -> &'static str {
-    locale.text(if pending.custom.is_some() {
-        "tui.enter_send_esc_back_decline"
-    } else if pending.checked.is_some() {
-        "tui.ask_multi_select_controls"
-    } else {
-        "tui.select_enter_confirm_c_custom_esc_decline"
-    })
+fn ask_controls(pending: &PendingAskUser, locale: LocaleContext, can_hide: bool) -> &'static str {
+    locale.text(
+        if can_hide && (pending.custom.is_none() || pending.question.options.is_empty()) {
+            if pending.checked.is_some() {
+                "tui.dsh_question_hide_multi_controls"
+            } else {
+                "tui.dsh_question_hide_controls"
+            }
+        } else if pending.custom.is_some() {
+            "tui.enter_send_esc_back_decline"
+        } else if pending.checked.is_some() {
+            "tui.ask_multi_select_controls"
+        } else {
+            "tui.select_enter_confirm_c_custom_esc_decline"
+        },
+    )
 }
 
 fn custom_question_option(selected: bool, locale: LocaleContext, width: usize) -> Line<'static> {

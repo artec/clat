@@ -47,13 +47,6 @@ impl App {
         if let Some(native) = &self.native {
             return native.permissions.mode.unwrap_or_default();
         }
-        if let Some(dsh) = &self.dsh {
-            return dsh
-                .preset
-                .as_deref()
-                .and_then(PermissionMode::from_journal_value)
-                .unwrap_or_default();
-        }
         self.application
             .as_ref()
             .map(|app| app.permission_mode())

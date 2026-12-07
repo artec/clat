@@ -773,6 +773,12 @@ fn translate_events_item(
                         rpc_id: event_id,
                         session_id: session,
                         questions: request.get("questions").cloned().unwrap_or(Value::Null),
+                        wait: request
+                            .get("wait")
+                            .and_then(|wait| {
+                                serde_json::from_value::<super::questions::Wait>(wait.clone()).ok()
+                            })
+                            .filter(|wait| !wait.call_id.is_empty()),
                     }]
                 }
                 other => vec![DshFrame::Unknown {
@@ -1092,12 +1098,13 @@ mod tests {
         let item = json!({"type":"item", "streamId":"events", "value":{
             "type":"waterfall", "event":"user-questions/request",
             "eventId":"ev-questions", "agentId":"session-9",
-            "request":{"questions":questions, "wait":{"callId":"call-9"}}
+            "request":{"questions":questions, "wait":{"callId":"call-9", "timed":true}}
         }});
         assert!(matches!(
             frames(&item.to_string()).as_slice(),
-            [DshFrame::QuestionRequested { rpc_id, session_id, questions: received }]
+            [DshFrame::QuestionRequested { rpc_id, session_id, questions: received, wait: Some(wait) }]
                 if rpc_id == "ev-questions" && session_id == "session-9" && received == &questions
+                    && wait.call_id == "call-9" && wait.timed
         ));
     }
 
@@ -1678,9 +1685,7 @@ mod tests {
             matches!(next, DshEvent::Frame { frame: DshFrame::Subscribed { session_id, last_seq:20 }, .. } if session_id == "session-2"),
             "must survive asynchronous cancel and ignore its late error"
         );
-        let client = DshClient::new(host.port)
-            .with_cookie(&cookie)
-            .with_typert_era();
+        let client = DshClient::new(host.port).with_cookie(&cookie);
         let mut port = host.port;
         let reply = backend::run_task(
             &DshTask::Respond {
@@ -1692,8 +1697,8 @@ mod tests {
             Some(&controller),
         );
         assert!(
-            matches!(reply, Some(crate::dsh::backend::TaskReply::Status(_))),
-            "{reply:?}"
+            reply.is_none(),
+            "a gateway receipt must not announce that an approval was settled: {reply:?}"
         );
         let results = host.results();
         assert_eq!(
@@ -1705,9 +1710,7 @@ mod tests {
             })),
             "$events/result carries the args-wrapped answer"
         );
-        let mut client = DshClient::new(host.port)
-            .with_cookie(&cookie)
-            .with_typert_era();
+        let mut client = DshClient::new(host.port).with_cookie(&cookie);
         assert!(
             backend::run_task(
                 &DshTask::DelegateInteraction {
@@ -1734,11 +1737,7 @@ mod tests {
             &DshTask::History {
                 session: "session-3".into(),
             },
-            &mut {
-                DshClient::new(host.port)
-                    .with_cookie(&cookie)
-                    .with_typert_era()
-            },
+            &mut { DshClient::new(host.port).with_cookie(&cookie) },
             &mut port,
             Some(&controller),
         );
@@ -1766,11 +1765,7 @@ mod tests {
                 generation: 1,
                 before_seq: 3,
             }),
-            &mut {
-                DshClient::new(host.port)
-                    .with_cookie(&cookie)
-                    .with_typert_era()
-            },
+            &mut { DshClient::new(host.port).with_cookie(&cookie) },
             &mut port,
             Some(&controller),
         );
@@ -1846,9 +1841,8 @@ mod tests {
             &epoch,
         )
         .unwrap();
-        let mut client = crate::dsh::client::DshClient::new(host.port)
-            .with_cookie("dsh-auth-t=v1.s")
-            .with_typert_era();
+        let mut client =
+            crate::dsh::client::DshClient::new(host.port).with_cookie("dsh-auth-t=v1.s");
         let mut port = host.port;
         for (task, expected) in [
             (
@@ -1911,9 +1905,8 @@ mod tests {
             &epoch,
         )
         .unwrap();
-        let mut client = crate::dsh::client::DshClient::new(host.port)
-            .with_cookie("dsh-auth-t=v1.s")
-            .with_typert_era();
+        let mut client =
+            crate::dsh::client::DshClient::new(host.port).with_cookie("dsh-auth-t=v1.s");
         let mut port = host.port;
         let reply = crate::dsh::backend::run_task(
             &crate::dsh::backend::DshTask::History {

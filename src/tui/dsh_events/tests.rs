@@ -34,10 +34,11 @@ fn bare_dsh_skills_survives_composer_refresh_and_enter_only_inserts() {
     use crate::dsh::commands::{Catalog, Skill};
 
     let (mut app, requests) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     app.input.insert_str("/skills");
     let enter = || UiEvent::Terminal(Event::Key(KeyCode::Enter.into()));
     app.handle_ui_event(enter());
+    finish_unmatched_command(&mut app, &requests, "/skills");
 
     let DshTask::Commands {
         session,
@@ -120,9 +121,9 @@ fn surface(kind: &str, seq: u64, data: Value) -> SessionEvent {
 #[test]
 fn dsh_fork_submits_once_until_the_current_host_replies() {
     let (mut app, tasks) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
-    app.submit_dsh("/fork".into());
-    app.submit_dsh("/fork".into());
+
+    assert!(app.dispatch_dsh_client_command("/fork"));
+    assert!(app.dispatch_dsh_client_command("/fork"));
     let DshTask::Fork {
         session,
         generation,
@@ -141,23 +142,24 @@ fn dsh_fork_submits_once_until_the_current_host_replies() {
         }),
     };
     app.handle_dsh_reply(reply(generation + 1));
-    app.submit_dsh("/fork".into());
+    assert!(app.dispatch_dsh_client_command("/fork"));
     assert!(tasks.try_recv().is_err());
 
     app.handle_dsh_reply(reply(generation));
-    app.submit_dsh("/fork".into());
+    assert!(app.dispatch_dsh_client_command("/fork"));
     assert!(matches!(tasks.try_recv(), Ok(DshTask::Fork { .. })));
 }
 
 #[test]
 fn dsh_question_submits_checked_labels_with_custom_text() {
     let (mut app, tasks) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     frame(
         &mut app,
         DshFrame::QuestionRequested {
             rpc_id: "multi-question".into(),
             session_id: "session-test".into(),
+            wait: None,
             questions: json!([{
                 "id": "q",
                 "question": "Choose several",
@@ -197,15 +199,62 @@ fn dsh_question_submits_checked_labels_with_custom_text() {
 }
 
 #[test]
+fn dsh_timed_question_hides_then_reopens_through_the_current_host_state() {
+    let (mut app, requests) = dsh_app();
+    let questions = json!([{"id": "q", "question": "What next?"}]);
+    frame(
+        &mut app,
+        DshFrame::QuestionRequested {
+            rpc_id: "live".into(),
+            session_id: "session-test".into(),
+            questions: questions.clone(),
+            wait: Some(crate::dsh::questions::Wait {
+                call_id: "tool-call".into(),
+                timed: true,
+            }),
+        },
+    );
+    assert!(app.pending_ask_user.is_some());
+    app.handle_ui_event(UiEvent::Terminal(Event::Key(KeyCode::Esc.into())));
+    app.poll_dsh();
+    assert!(app.pending_ask_user.is_none());
+    assert!(
+        requests.try_recv().is_err(),
+        "hiding does not answer the host"
+    );
+    app.open_dsh_continued_questions("");
+    assert!(
+        app.pending_ask_user.is_some(),
+        "the live question can be reopened"
+    );
+
+    app.dsh_projection_changes("session-test", 10, vec![crate::dsh::projections::Change {
+        key: "userQuestions".into(),
+        val: json!({"active": [{"state": "continued", "callId": "tool-call", "questions": questions}]}),
+    }]);
+    assert!(
+        app.pending_ask_user.is_none(),
+        "the timed waterfall retires when the host continues"
+    );
+    app.open_dsh_continued_questions("");
+    assert!(app.pending_ask_user.is_some());
+    assert!(matches!(
+        app.dsh.as_ref().unwrap().pending_question.as_ref().unwrap().channel,
+        questions::Channel::Continued(ref call) if call == "tool-call"
+    ));
+}
+
+#[test]
 fn dsh_question_escape_only_declines_the_question() {
     let (mut app, tasks) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     app.running = true;
     frame(
         &mut app,
         DshFrame::QuestionRequested {
             rpc_id: "question-response".into(),
             session_id: "session-test".into(),
+            wait: None,
             questions: json!([{"id":"q", "question":"Choose one", "options":[{"label":"A"}]}]),
         },
     );
@@ -224,7 +273,7 @@ fn dsh_question_escape_only_declines_the_question() {
 #[test]
 fn dsh_cancel_unconfirmed_allows_retry_and_acceptance_waits_for_turn_end() {
     let (mut app, tasks) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     let generation = app.dsh.as_ref().unwrap().generation;
     let first = uuid::Uuid::new_v4();
     let retry = uuid::Uuid::new_v4();
@@ -273,7 +322,7 @@ fn dsh_cancel_unconfirmed_allows_retry_and_acceptance_waits_for_turn_end() {
 #[test]
 fn native_follow_backfills_before_applying_live_events_and_drops_duplicates() {
     let (mut app, tasks) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     let make_message = |seq, text| {
         surface(
             "user/message",
@@ -527,7 +576,11 @@ fn created_reply_switches_and_resets_session_state() {
     let dsh = app.dsh.as_ref().expect("state");
     assert_eq!(dsh.current_session(), Some("session-new"));
     assert_eq!(dsh.session_tail, "session-new");
-    assert_eq!(dsh.preset, None, "preset re-projects from the new session");
+    assert_eq!(
+        dsh.permission_preset(),
+        None,
+        "preset re-projects from the new session"
+    );
     assert_eq!(app.session_title, None);
     assert!(app.conversation.is_empty());
     assert!(matches!(
@@ -550,10 +603,7 @@ fn dsh_history_pages_load_on_scroll_with_single_flight_and_stable_anchor() {
         task_rx.try_recv(),
         Ok(DshTask::History { session }) if session == "session-window"
     ));
-    assert!(matches!(
-        task_rx.try_recv(),
-        Ok(DshTask::ModelNames { session }) if session == "session-window"
-    ));
+    assert!(matches!(task_rx.try_recv(), Ok(DshTask::ModelNames)));
     event(
         &mut app,
         DshEvent::Reply(TaskReply::History {
@@ -678,29 +728,29 @@ fn ctrl_o_cycles_card_visibility_in_dsh_mode() {
     );
 }
 
-/// §3（steering 计数校正）：session/queue 帧按 placement=="steering"
-/// 的条目数修剪本地回显（判别：删掉修剪即红）。
 #[test]
-fn queue_frame_trims_the_local_steering_echo() {
+fn queue_frame_cannot_replace_the_projected_steering_items() {
     let (mut app, _task_rx) = dsh_app();
-    app.conversation.push_pending_steering("first".into());
-    app.conversation.push_pending_steering("second".into());
+    app.dsh_projection_changes(
+        "session-test",
+        10,
+        vec![crate::dsh::projections::Change {
+            key: "inbox".into(),
+            val: json!({"next-step": [
+                {"id": "first", "source": {"kind": "user"}, "content": [{"type": "text", "text": "first"}]},
+                {"id": "second", "source": {"kind": "user"}, "content": [{"type": "text", "text": "second"}]},
+            ]}),
+        }],
+    );
     assert_eq!(app.conversation.pending_steering_count(), 2);
     frame(
         &mut app,
         DshFrame::Queue {
             session_id: "session-test".into(),
-            items: json!([
-                {"id": "m1", "placement": "steering", "message": {}},
-                {"id": "m2", "placement": "queued", "message": {}}
-            ]),
+            items: json!([]),
         },
     );
-    assert_eq!(
-        app.conversation.pending_steering_count(),
-        1,
-        "the host queue says one steering item remains"
-    );
+    assert_eq!(app.conversation.pending_steering_count(), 2);
 }
 
 /// 退出清理（2026-08-23 拍板）：Drop 带走自己 spawn 的宿主；重连
@@ -1004,7 +1054,7 @@ fn switching_sessions_replaces_the_view_and_replays_staged_frames() {
             session_id: "session-target".into(),
             event: surface(
                 "user/message",
-                8,
+                6,
                 json!({"content": [{"type": "text", "text": "live while loading"}]}),
             ),
         },
@@ -1043,9 +1093,44 @@ fn switching_sessions_replaces_the_view_and_replays_staged_frames() {
 /// 审计 P1-2 判别：后台会话的审批/问答不得弹进当前视图，别处
 /// 的落定不得关掉我们的弹框（删掉任一 session 关联即红）。
 #[test]
+fn dsh_approval_replies_to_each_host_request_without_upgrading_permissions() {
+    let (mut app, requests) = dsh_app();
+    for id in ["first", "second"] {
+        frame(
+            &mut app,
+            DshFrame::ApprovalRequested {
+                rpc_id: format!("delivery-{id}"),
+                session_id: "session-test".into(),
+                approval_id: id.into(),
+                tool_name: "bash".into(),
+                reason: Some(format!("reason-{id}")),
+                call_id: None,
+            },
+        );
+    }
+    assert!(app.pending_permission.is_none());
+    app.handle_ui_event(UiEvent::Terminal(Event::Key(KeyCode::Char('f').into())));
+    assert!(requests.try_recv().is_err());
+    for (key, id, choice) in [
+        (KeyCode::Enter, "first", "allowed-once"),
+        (KeyCode::Esc, "second", "rejected"),
+    ] {
+        assert!(app.dsh_approval_open());
+        app.handle_ui_event(UiEvent::Terminal(Event::Key(key.into())));
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(DshTask::Respond { rpc_id, result })
+                if rpc_id == format!("delivery-{id}")
+                && result["approvalId"] == id && result["outcome"] == choice
+        ));
+    }
+    assert!(!app.dsh_approval_open());
+}
+
+#[test]
 fn approvals_and_questions_from_other_sessions_stay_out_of_the_view() {
     let (mut app, task_rx) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     // 后台会话的审批：不弹框（用户绝不能代答一个自己没在看的会话）。
     frame(
         &mut app,
@@ -1059,7 +1144,7 @@ fn approvals_and_questions_from_other_sessions_stay_out_of_the_view() {
         },
     );
     assert!(
-        app.pending_permission.is_none(),
+        !app.dsh_approval_open(),
         "a background session's approval must not open the dialog"
     );
     assert!(matches!(task_rx.try_recv(),
@@ -1076,7 +1161,7 @@ fn approvals_and_questions_from_other_sessions_stay_out_of_the_view() {
             reason: None,
         },
     );
-    assert!(app.pending_permission.is_some());
+    assert!(app.dsh_approval_open());
     // 后台会话的落定：不动当前弹框。
     frame(
         &mut app,
@@ -1087,7 +1172,7 @@ fn approvals_and_questions_from_other_sessions_stay_out_of_the_view() {
         },
     );
     assert!(
-        app.pending_permission.is_some(),
+        app.dsh_approval_open(),
         "another session's resolution must not close our dialog"
     );
     // 同会话但别的审批的落定：也不动（按 approvalId 精确关联）。
@@ -1099,7 +1184,7 @@ fn approvals_and_questions_from_other_sessions_stay_out_of_the_view() {
             outcome: "rejected".into(),
         },
     );
-    assert!(app.pending_permission.is_some());
+    assert!(app.dsh_approval_open());
     // 我们的落定：关框。
     frame(
         &mut app,
@@ -1109,7 +1194,7 @@ fn approvals_and_questions_from_other_sessions_stay_out_of_the_view() {
             outcome: "allowed-once".into(),
         },
     );
-    assert!(app.pending_permission.is_none());
+    assert!(!app.dsh_approval_open());
 
     // 问答同规则：Requested 按 session 过滤、Resolved 按 session+rpc。
     frame(
@@ -1117,6 +1202,7 @@ fn approvals_and_questions_from_other_sessions_stay_out_of_the_view() {
         DshFrame::QuestionRequested {
             rpc_id: "q-bg".into(),
             session_id: "session-other".into(),
+            wait: None,
             questions: json!([{"id": "q1", "question": "background"}]),
         },
     );
@@ -1128,6 +1214,7 @@ fn approvals_and_questions_from_other_sessions_stay_out_of_the_view() {
         DshFrame::QuestionRequested {
             rpc_id: "q-mine".into(),
             session_id: "session-test".into(),
+            wait: None,
             questions: json!([{"id": "q1", "question": "mine"}]),
         },
     );
@@ -1177,7 +1264,6 @@ fn a_probe_hit_reconnect_never_kills_the_host_we_own() {
         DshEvent::Reconnected {
             port: scratch_port(),
             describe: describe_fixture(),
-            era: crate::dsh::client::DshEra::Legacy,
             cookie: None,
             child: None,
         },
@@ -1308,7 +1394,6 @@ fn a_partial_stream_open_failure_arms_a_retry() {
         DshEvent::Reconnected {
             port,
             describe: describe_fixture(),
-            era: crate::dsh::client::DshEra::Legacy,
             cookie: None,
             child: None,
         },
@@ -1376,7 +1461,7 @@ fn typert_restore_adopts_the_mux_before_requesting_history() {
     {
         let state = app.dsh.as_mut().expect("dsh state");
         state.port = port;
-        state.era = crate::dsh::client::DshEra::Typert;
+
         state.cookie = Some("dsh-auth-test=v1.x".into());
         state.current_session = None;
         state.ws_open = false; // 初始启动形态：下行未开
@@ -1548,10 +1633,7 @@ fn the_name_catalog_primes_once_per_connection() {
         task_rx.try_recv(),
         Ok(DshTask::History { session }) if session == "session-target"
     ));
-    assert!(matches!(
-        task_rx.try_recv(),
-        Ok(DshTask::ModelNames { session }) if session == "session-target"
-    ));
+    assert!(matches!(task_rx.try_recv(), Ok(DshTask::ModelNames)));
     event(
         &mut app,
         DshEvent::Reply(TaskReply::Created("session-target-2".into())),
@@ -1566,11 +1648,11 @@ fn the_name_catalog_primes_once_per_connection() {
     );
 }
 
-/// /model 应答同步解析名字并按 `current` 校正（会话权威选择——
-/// 兼收无 request/context 的新会话），picker 照开。
+/// 目录只提供模型展示名，当前选择来自会话投影。
 #[test]
-fn models_reply_resolves_names_and_corrects_via_current() {
+fn models_reply_resolves_current_model_from_the_session_projection() {
     let (mut app, _task_rx) = dsh_app();
+    set_projected_model(&mut app, "custom-ollama", "llama-local", None);
     event(
         &mut app,
         DshEvent::Reply(TaskReply::Models {
@@ -1588,7 +1670,7 @@ fn models_reply_resolves_names_and_corrects_via_current() {
                 ]}
             ],
             "failures": [],
-            "current": {"provider": "custom-ollama", "model": "llama-local"}
+            "default": {"provider": "deepseek", "model": "test-model"}
             })),
         }),
     );
@@ -1599,7 +1681,18 @@ fn models_reply_resolves_names_and_corrects_via_current() {
     assert_eq!(
         app.dsh.as_ref().unwrap().model_label,
         "Ollama (custom) · Llama Local",
-        "current corrects the label with display names"
+        "the session model uses the display names from the catalog"
+    );
+}
+
+fn set_projected_model(app: &mut App, provider: &str, model: &str, effort: Option<&str>) {
+    app.dsh_projection_changes(
+        "session-test",
+        1,
+        vec![crate::dsh::projections::Change {
+            key: "modelSelection".into(),
+            val: json!({"next": {"provider": provider, "model": model, "reasoningEffort": effort}}),
+        }],
     );
 }
 
@@ -1611,6 +1704,7 @@ fn models_reply_resolves_names_and_corrects_via_current() {
 fn request_header_reprojects_selection_and_effort() {
     let (mut app, _task_rx) = dsh_app();
     // efforts 目录 prime（名字 + 档位表 + 当前档位 low）。
+    set_projected_model(&mut app, "deepseek", "test-model", Some("low"));
     event(
         &mut app,
         DshEvent::Reply(TaskReply::ModelNames(json!({
@@ -1629,7 +1723,7 @@ fn request_header_reprojects_selection_and_effort() {
     assert_eq!(
         app.dsh.as_ref().unwrap().effort_display().as_deref(),
         Some("Low"),
-        "current.reasoningEffort seeds the header effort segment"
+        "modelSelection.next seeds the header effort segment"
     );
     // 切换：档位先清零。
     event(
@@ -1690,6 +1784,7 @@ fn request_header_reprojects_selection_and_effort() {
 #[test]
 fn main_view_shift_tab_cycles_the_current_effort() {
     let (mut app, task_rx) = dsh_app();
+    set_projected_model(&mut app, "deepseek", "test-model", Some("low"));
     event(
         &mut app,
         DshEvent::Reply(TaskReply::ModelNames(json!({
@@ -1745,20 +1840,16 @@ fn main_view_shift_tab_cycles_the_current_effort() {
     );
 }
 
-/// MM-3 失败恢复判别：dsh 不支持附件时，文本与结构化草稿都保留，
+/// 宿主断开时，文本与结构化草稿都保留，
 /// 且不得只把文本发给宿主造成一次不可逆的半提交。
 #[test]
 fn dsh_submit_with_attachments_preserves_the_complete_draft() {
     let (mut app, task_rx) = dsh_app();
+    app.dsh.as_mut().unwrap().connected = false;
     app.attachments
         .add_unchecked_for_test(std::path::PathBuf::from("/tmp/evidence.png"));
     app.input.insert_str("look at this");
     app.submit_input();
-    assert!(
-        app.status.contains("attachments are not supported"),
-        "the warning must actually fire, status: {}",
-        app.status
-    );
     assert_eq!(app.input.text(), "look at this");
     assert_eq!(app.attachments.len(), 1);
     assert!(task_rx.try_recv().is_err(), "no partial prompt is sent");
@@ -1809,7 +1900,7 @@ fn restored_session_carries_its_workspace_display() {
         "absent cwd must clear the stale workspace and fall back to describe.cwd"
     );
     while task_rx.try_recv().is_ok() {}
-    app.submit_dsh("/new".into());
+    assert!(app.dispatch_dsh_client_command("/new"));
     match task_rx.try_recv() {
         Ok(DshTask::Create { session_id, cwd }) => {
             assert_eq!(session_id, None);
@@ -1860,7 +1951,7 @@ fn new_session_inherits_the_current_workspace() {
         }),
     );
     while task_rx.try_recv().is_ok() {}
-    app.submit_dsh("/new".into());
+    assert!(app.dispatch_dsh_client_command("/new"));
     match task_rx.try_recv() {
         Ok(DshTask::Create { session_id, cwd }) => {
             assert_eq!(session_id, None);
@@ -1961,12 +2052,45 @@ fn switching_sessions_remembers_the_last_open_session() {
 }
 
 #[test]
+fn dsh_permission_picker_submits_only_loaded_preset_ids() {
+    let (mut app, requests) = dsh_app();
+    assert!(app.dispatch_dsh_client_command("/perm"));
+    let DshTask::PermissionCatalog {
+        session,
+        generation,
+        request,
+    } = requests.try_recv().unwrap()
+    else {
+        panic!("expected the permission catalog request");
+    };
+    let enter = || UiEvent::Terminal(Event::Key(KeyCode::Enter.into()));
+    app.handle_ui_event(enter());
+    assert!(requests.try_recv().is_err());
+    assert!(app.permission_picker.is_some());
+
+    app.handle_dsh_reply(TaskReply::PermissionCatalog {
+        session,
+        generation,
+        request,
+        result: Ok(serde_json::from_value(json!({
+            "options": [{"value": "team-restricted", "name": "Team review"}]
+        }))
+        .unwrap()),
+    });
+    app.handle_ui_event(enter());
+    assert!(matches!(
+        requests.try_recv().unwrap(),
+        DshTask::Command { line, .. } if line == "/permission team-restricted"
+    ));
+}
+
+#[test]
 fn dsh_permission_picker_requires_confirmation_before_enabling_auto_review() {
     use crate::dsh::commands::PermissionCatalog;
 
     let (mut app, requests) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
-    app.dispatch_dsh_command("/perm");
+
+    assert!(app.dispatch_dsh_client_command("/perm"));
     let DshTask::PermissionCatalog {
         session,
         generation,
@@ -2020,7 +2144,7 @@ fn dsh_file_reference_lookup_cannot_publish_candidates_after_disconnect() {
 
     let (mut app, _) = dsh_app();
     let dsh = app.dsh.as_mut().unwrap();
-    dsh.era = crate::dsh::client::DshEra::Typert;
+
     dsh.file_reference_request = Some(7);
     let generation = dsh.generation;
     app.input.insert_str("read @docs/");
@@ -2051,7 +2175,7 @@ fn dsh_file_reference_lookup_cannot_publish_candidates_after_disconnect() {
 #[test]
 fn dsh_resume_escape_dismisses_loading_and_ignores_its_late_reply() {
     let (mut app, requests) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     app.dsh_open_resume_picker(Some("session-test".into()));
     let DshTask::ListSessions { generation, target } = requests.try_recv().unwrap() else {
         panic!("resume must request the Host session list");
@@ -2068,7 +2192,7 @@ fn dsh_resume_escape_dismisses_loading_and_ignores_its_late_reply() {
         "closed resume must stay closed"
     );
 
-    app.dispatch_dsh_command("/resume");
+    assert!(app.dispatch_dsh_client_command("/resume"));
     let DshTask::ListSessions {
         target: current, ..
     } = requests.try_recv().unwrap()
@@ -2101,7 +2225,7 @@ fn dsh_palette_uses_host_recent_sessions_and_rejects_replies_for_a_closed_palett
 
     let (mut app, requests) = dsh_app();
     let dsh = app.dsh.as_mut().unwrap();
-    dsh.era = crate::dsh::client::DshEra::Typert;
+
     dsh.workspace_state = Some(crate::dsh::workspace::State {
         archived_session_ids: vec!["archived".into()],
         ..Default::default()
@@ -2172,7 +2296,7 @@ fn dsh_palette_keeps_host_commands_scoped_and_inserts_parameterized_commands() {
     use crate::tui::command_palette::PaletteAction;
 
     let (mut app, requests) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     app.open_command_palette();
     let DshTask::Commands {
         session,
@@ -2190,7 +2314,7 @@ fn dsh_palette_keeps_host_commands_scoped_and_inserts_parameterized_commands() {
             commands: vec![
                 Command {
                     name: "new".into(),
-                    description: "duplicate".into(),
+                    description: "Native new session".into(),
                     input: None,
                 },
                 Command {
@@ -2210,6 +2334,14 @@ fn dsh_palette_keeps_host_commands_scoped_and_inserts_parameterized_commands() {
     app.handle_dsh_reply(reply(session));
     let entries = &app.p1.command_palette.as_ref().unwrap().entries;
     assert_eq!(entries.iter().filter(|row| row.label == "/new").count(), 1);
+    assert_eq!(
+        entries
+            .iter()
+            .find(|row| row.label == "/new")
+            .unwrap()
+            .detail,
+        "Native new session"
+    );
     let native = entries
         .iter()
         .find(|row| row.label == "/native-task")
@@ -2238,7 +2370,7 @@ fn dsh_palette_keeps_host_commands_scoped_and_inserts_parameterized_commands() {
 #[test]
 fn dsh_palette_opens_local_settings_and_preserves_the_composer() {
     let (mut app, requests) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     app.input.insert_str("keep this draft");
     app.open_command_palette();
     assert!(matches!(
@@ -2255,6 +2387,8 @@ fn dsh_palette_opens_local_settings_and_preserves_the_composer() {
         .unwrap()
         .paste_filter("/settings");
     assert!(app.handle_command_palette_key(KeyCode::Enter.into()));
+    assert!(!app.settings.is_some());
+    finish_unmatched_command(&mut app, &requests, "/settings");
     assert!(app.settings.is_some());
     assert_eq!(app.input.text(), "keep this draft");
     assert!(
@@ -2263,11 +2397,49 @@ fn dsh_palette_opens_local_settings_and_preserves_the_composer() {
     );
 }
 
+fn finish_unmatched_command(app: &mut App, requests: &Receiver<DshTask>, expected: &str) {
+    let DshTask::Command {
+        session,
+        generation,
+        line,
+        draft,
+    } = requests.try_recv().unwrap()
+    else {
+        panic!("expected a command sent to the host");
+    };
+    assert_eq!(line, expected);
+    app.handle_dsh_reply(TaskReply::Command {
+        session,
+        generation,
+        line,
+        draft,
+        result: Ok(crate::dsh::commands::Submission::Unknown),
+    });
+}
+
+#[test]
+fn dsh_priority_uses_host_dispatch_before_a_client_action() {
+    let (mut app, requests) = dsh_app();
+    app.input.insert_str("/new");
+    app.submit_input();
+    assert!(app.input.text().is_empty());
+    finish_unmatched_command(&mut app, &requests, "/new");
+    assert!(matches!(requests.try_recv(), Ok(DshTask::Create { .. })));
+
+    app.conversation.push_user("visible history".into());
+    app.input.insert_str("/clear");
+    app.submit_input();
+    finish_unmatched_command(&mut app, &requests, "/clear");
+    assert!(!app.conversation.is_empty());
+    assert_eq!(app.input.text(), "/clear");
+    assert!(requests.try_recv().is_err());
+}
+
 #[test]
 fn dsh_find_older_page_failure_preserves_view_and_can_retry() {
     let (mut app, requests) = dsh_app();
     let dsh = app.dsh.as_mut().unwrap();
-    dsh.era = crate::dsh::client::DshEra::Typert;
+
     dsh.history_before_seq = Some(78);
     app.conversation_has_more = true;
     app.conversation_rows = 500;
@@ -2330,7 +2502,7 @@ fn dsh_steering_escape_recalls_latest_user_input_only_after_native_ack() {
     use crate::dsh::{projections::Change, queue::Operation};
 
     let (mut app, requests) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     app.running = true;
     let item = |id: &str, kind: &str, text: &str| {
         json!({
@@ -2404,8 +2576,8 @@ fn dsh_steering_escape_stops_during_unrelated_queue_submission() {
     let (mut app, requests) = dsh_app();
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let dsh = app.dsh.as_mut().unwrap();
-    dsh.era = crate::dsh::client::DshEra::Typert;
-    dsh.client = DshClient::new(server.local_addr().unwrap().port()).with_typert_era();
+
+    dsh.client = DshClient::new(server.local_addr().unwrap().port());
     app.running = true;
     app.dsh_projection_baseline(
         "session-test",
@@ -2443,7 +2615,7 @@ fn dsh_steering_keeps_draft_until_direct_prompt_accepted() {
     };
 
     let (mut app, requests) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     app.running = true;
     app.dsh_projection_changes(
         "session-test",
@@ -2490,7 +2662,7 @@ fn dsh_steering_committed_identity_suppresses_lagging_inbox_echo() {
     use crate::dsh::projections::Change;
 
     let (mut app, _) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     app.dsh_observe_admitted_input(&surface(
         "user/message",
         20,
@@ -2522,7 +2694,7 @@ fn dsh_attachment_alias_stages_image_and_ack_keeps_same_path_replacement() {
 
     let (mut app, requests) = dsh_app();
     let dsh = app.dsh.as_mut().unwrap();
-    dsh.era = crate::dsh::client::DshEra::Typert;
+
     let root = AttachmentScratch::new();
     let store = Arc::new(crate::draft::DraftImageStore::new(&root.0));
     dsh.clipboard_drafts.set(store.clone()).ok().unwrap();
@@ -2579,7 +2751,7 @@ fn dsh_attachment_alias_stages_image_and_ack_keeps_same_path_replacement() {
 fn dsh_attachment_ack_retires_only_sent_entries_and_failure_preserves_them() {
     let (mut app, requests) = dsh_app();
     let dsh = app.dsh.as_mut().unwrap();
-    dsh.era = crate::dsh::client::DshEra::Typert;
+
     let root = AttachmentScratch::new();
     let store = Arc::new(crate::draft::DraftImageStore::new(&root.0));
     dsh.clipboard_drafts.set(store.clone()).ok().unwrap();
@@ -2667,7 +2839,7 @@ fn attachment_png() -> Vec<u8> {
 fn dsh_prompt_retry_reuses_native_identity_after_reconnect_and_rotates_on_edit() {
     use crate::dsh::queue::Operation;
     let (mut app, requests) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     app.input.insert_str("keep the draft");
     let send = |app: &mut App| {
         app.handle_ui_event(UiEvent::Terminal(Event::Key(KeyCode::Enter.into())));
@@ -2733,7 +2905,7 @@ fn dsh_prompt_retry_reuses_native_identity_after_reconnect_and_rotates_on_edit()
 #[test]
 fn dsh_continued_questions_reopen_from_the_current_projection() {
     let (mut app, tasks) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     let baseline = serde_json::from_value(json!({
         "asOfSeq": 10,
         "values": {
@@ -2747,7 +2919,7 @@ fn dsh_continued_questions_reopen_from_the_current_projection() {
     }))
     .unwrap();
     app.dsh_projection_baseline("session-test", baseline);
-    app.dispatch_dsh_command("/questions");
+    assert!(app.dispatch_dsh_client_command("/questions"));
     assert_eq!(
         app.pending_ask_user
             .as_ref()
@@ -2766,7 +2938,7 @@ fn dsh_continued_questions_reopen_from_the_current_projection() {
         target,
         result: Ok(true),
     });
-    app.dispatch_dsh_command("/questions");
+    assert!(app.dispatch_dsh_client_command("/questions"));
     assert!(
         app.pending_ask_user.is_none(),
         "an accepted reply cannot be submitted twice"
@@ -2776,9 +2948,9 @@ fn dsh_continued_questions_reopen_from_the_current_projection() {
 #[test]
 fn dsh_rename_dialog_waits_for_the_host_before_closing() {
     let (mut app, tasks) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     app.session_title = Some("before".into());
-    app.submit_dsh("/rename".into());
+    assert!(app.dispatch_dsh_client_command("/rename"));
     let dialog = app.rename_dialog.as_mut().unwrap();
     dialog.buffer = InputBuffer::new(Vec::new());
     dialog.buffer.insert_str("replacement");
@@ -2839,7 +3011,7 @@ fn dsh_rename_dialog_waits_for_the_host_before_closing() {
 fn dsh_delayed_model_selection_never_updates_a_different_session() {
     let (mut app, _tasks) = dsh_app();
     let dsh = app.dsh.as_mut().unwrap();
-    dsh.era = crate::dsh::client::DshEra::Typert;
+
     dsh.current_session = Some("session-new".into());
     dsh.set_model_ids("current", "keep");
     event(
@@ -2906,12 +3078,13 @@ fn dsh_delayed_model_selection_never_updates_a_different_session() {
 #[test]
 fn dsh_plan_review_sends_custom_feedback_to_the_host() {
     let (mut app, tasks) = dsh_app();
-    app.dsh.as_mut().unwrap().era = crate::dsh::client::DshEra::Typert;
+
     frame(
         &mut app,
         DshFrame::QuestionRequested {
             rpc_id: "plan-delivery".into(),
             session_id: "session-test".into(),
+            wait: None,
             questions: json!([{
                 "id": "plan-review", "question": "Approve?",
                 "detail": "# Fixture plan",

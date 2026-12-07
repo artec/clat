@@ -6661,19 +6661,6 @@ fn followups_are_ephemeral_deduplicated_and_invalidated_by_new_input() {
     wait_for_autotitle(&storage);
     let before = app.committed_seq();
     app.transient_inputs
-        .next_turn
-        .push_back(super::next_turn::NextTurnItem {
-            id: "queued".into(),
-            text: "continue work".into(),
-        });
-    assert!(
-        app.prepare_followups("completed-1", false)
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(count.load(Ordering::SeqCst), 0);
-    app.transient_inputs.next_turn.clear();
-    app.transient_inputs
         .queue
         .enqueue(
             "pending".into(),

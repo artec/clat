@@ -3,7 +3,7 @@ function renderWorkflowView(view) {
   const {value,list,detail}=view;if(!value||view.editing)return;
   if(!view.selection)view.selection=value.documents.length?'plan:'+value.documents.at(-1).id+':'+value.documents.at(-1).revision:'goal';
   const top=list.scrollTop,read=detail.scrollTop;list.replaceChildren();detail.replaceChildren();
-  list.append(el('h3','',()=>workflowText('plans')));
+  list.append(el('h3','',()=>workflowText('plans')), el('p','picker-hint',()=>workflowPlanStatus(value)));
   for(const doc of [...value.documents].reverse()){
     const key='plan:'+doc.id+':'+doc.revision;list.append(navigationRow({title:doc.title,meta:()=>CLATI18n.msg('workflow.plan_revision',{revision:doc.revision,status:workflowText(doc.approved?'approved':'draft')}),icon:'plan',selected:view.selection===key,action:()=>view.select(key)}));
   }
@@ -31,10 +31,10 @@ function workflowViewButton(view,key,run,disabled=false){
 function planExecution(doc) {
   const target = doc.continue_goal;
   return target ? {
-    key:'approve_continue_goal',
+    key:'run_existing_goal_from_plan',
     intent:{action:'approve_for_goal',plan:doc.id,revision:doc.revision,goal:target.id,goal_revision:target.revision},
   } : {
-    key:doc.approved?'execute_plan':'approve_execute',
+    key:'run_new_goal_from_plan',
     intent:{action:'approve',plan:doc.id,revision:doc.revision,execute:true},
   };
 }
@@ -49,7 +49,7 @@ function renderWorkflowPlan(view,doc){
   execute.dataset.action=execution.intent.action;
   if(doc.continue_goal) execute.title=doc.continue_goal.objective;
   actions.append(execute,
-    workflowViewButton(view,'approve_only',()=>view.act({action:'approve',plan:doc.id,revision:doc.revision,execute:false}),!ready||doc.approved||!latest||value.busy&&!reviewing),
+    workflowViewButton(view,'approve_exit_plan',()=>view.act({action:'approve',plan:doc.id,revision:doc.revision,execute:false}),!ready||doc.approved||!latest||value.busy&&!reviewing),
     workflowViewButton(view,'revise',async()=>{if(await view.act({action:'revise',plan:doc.id,revision:doc.revision})){workbenchShell.chat();dom.prompt.focus();}},value.busy&&!reviewing));
   if(!builtinEnabled(value,'builtin.plan_mode')){
     for(const button of actions.querySelectorAll('button'))disableBuiltin(button,value,'builtin.plan_mode');
@@ -69,7 +69,7 @@ function renderWorkflowGoal(view,goal){
     overview.append(el('p','picker-hint',help));
     detail.append(overview);return;
   }
-  detail.append(el('h2','workflow-objective',()=>goal.objective),el('p','workflow-goal-state',()=>workflowText(workflowGoalStatus(value))));
+  detail.append(el('h2','workflow-objective',()=>goal.objective),el('p','workflow-goal-state',()=>workflowGoalStatus(value)));
   const action=verb=>view.act({action:'goal',verb,id:goal.id,revision:goal.revision,summary:null}),actions=el('div','file-range');
   if(goal.phase!=='complete')actions.append(
     workflowViewButton(view,'continue_goal',()=>action('start'),value.plan_mode||value.busy||Boolean(value.handoff)),
@@ -499,7 +499,7 @@ function workflowGoalRow(view, value) {
   row.dataset.selected = String(view.selection === 'goal');
   row.append(navigationRow({
     title:() => goal?.objective || workflowText('no_goal'),
-    meta:() => workflowText(workflowGoalStatus(value)), icon:'check',
+    meta:() => workflowGoalStatus(value), icon:'check',
     selected:view.selection === 'goal', action:() => view.select('goal'),
   }));
   if (goal && goal.phase !== 'complete' && builtinEnabled(value, 'builtin.goal')) {

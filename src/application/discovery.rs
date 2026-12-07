@@ -58,7 +58,7 @@ fn command_usage(name: &str) -> String {
         "goal" => {
             " [show | create <objective> | run | pause | resume | complete [summary] | cancel]"
         }
-        "mem" => {
+        "local-memory" => {
             " [list [all|project|user] | show <id> | add <project|user> <content> | edit <id> <revision> <content> | delete <id> <revision>]"
         }
         "sub" => " [status | on | off]",

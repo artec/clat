@@ -2,6 +2,14 @@ use super::client::{DshApiError, DshClient};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Wait {
+    pub(crate) call_id: String,
+    #[serde(default)]
+    pub(crate) timed: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Continued {

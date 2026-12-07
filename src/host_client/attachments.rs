@@ -89,6 +89,24 @@ impl HostClient {
         })
     }
 
+    pub fn submit_prepared_queued_message(
+        &self,
+        prepared: &PreparedSharedMessage,
+        turn: Option<&str>,
+    ) -> Result<Value, HostCallError> {
+        let mut params = prepared.params.clone();
+        params["operationId"] = json!(prepared.client_message_id);
+        params["placement"] = json!(if turn.is_some() {
+            "next-step"
+        } else {
+            "next-turn"
+        });
+        if let Some(turn) = turn {
+            params["expectedTurn"] = json!(turn);
+        }
+        self.call_with_receipt("input.submit", &params)
+    }
+
     pub fn submit_prepared_shared_message(
         &self,
         prepared: &PreparedSharedMessage,

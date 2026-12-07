@@ -51,9 +51,15 @@ fn queued_fixture(
         })
         .unwrap();
     wait.recv_timeout(crate::test_support::HANG).unwrap();
-    app.enqueue_next_turn("queued-1".into(), "next task".into())
-        .unwrap();
+    enqueue(&app, "queued-1", "next task").unwrap();
     (app, storage, handle, result, release)
+}
+
+fn enqueue(app: &TrustedProjectApplication, id: &str, text: &str) -> Result<(), ApplicationError> {
+    app.enqueue_terminal_input(
+        crate::message::PendingMessage::from_front_end(text, Some(id.into()), vec![]),
+        crate::input::InputPlacement::NextTurn,
+    )
 }
 
 fn queued_request() -> (
@@ -74,253 +80,81 @@ fn queued_request() -> (
 }
 
 #[test]
-fn next_turn_promotion_keeps_fifo_when_cancelled_before_claim() {
-    let (mut app, storage, handle, result, _release) = queued_fixture("next-turn-promote");
-    app.enqueue_next_turn("queued-2".into(), "later task".into())
-        .unwrap();
-    let session = handle.session_id().unwrap().as_str();
-    let run = handle.replay_before_seq().unwrap();
-    assert!(
-        app.promote_next_turn("stale", "queued-2", session, run)
-            .is_err()
-    );
-    assert!(
-        app.promote_next_turn("wrong-run", "queued-1", session, run + 1)
-            .is_err()
-    );
-    app.promote_next_turn("gesture", "queued-1", session, run)
-        .unwrap();
-    app.promote_next_turn("gesture", "queued-1", session, run)
-        .unwrap();
-    assert_eq!(app.next_turn_queue()[0].id, "queued-2");
-    app.enqueue_next_turn("queued-1".into(), "next task".into())
-        .unwrap();
-    assert_eq!(app.next_turn_queue().len(), 1);
-    handle.cancel();
-    handle.join().unwrap();
-    result
-        .recv_timeout(crate::test_support::HANG)
-        .unwrap()
-        .unwrap();
-    assert!(app.settle_promoted_next_turn());
-    assert!(!app.settle_promoted_next_turn());
-    let queue = app.next_turn_queue();
+fn unified_next_turn_admits_once_as_an_ordinary_turn() {
+    let (mut app, storage, handle, result, release) = queued_fixture("pending-next-turn");
+    enqueue(&app, "queued-1", "next task").unwrap();
+    assert!(enqueue(&app, "queued-1", "different").is_err());
+    assert_eq!(app.pending_inputs().items.len(), 1);
     assert_eq!(
-        queue
-            .iter()
-            .map(|item| item.id.as_str())
-            .collect::<Vec<_>>(),
-        ["queued-1", "queued-2"]
+        app.pending_inputs().items[0].placement,
+        crate::input::InputPlacement::NextTurn
     );
     assert!(app.committed_admission("queued-1").is_none());
-    app.close().unwrap();
-    std::fs::remove_dir_all(storage.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn next_turn_is_not_steering_and_dispatches_as_an_ordinary_turn() {
-    let (mut app, storage, handle, result, release) = queued_fixture("next-turn-normal");
-    assert_eq!(app.next_turn_queue().len(), 1);
-    app.enqueue_next_turn("queued-1".into(), "next task".into())
-        .unwrap();
-    assert_eq!(app.next_turn_queue().len(), 1, "retry is idempotent");
-    assert!(
-        app.enqueue_next_turn("queued-1".into(), "different".into())
-            .is_err()
-    );
-    app.enqueue_next_turn("queued-2".into(), "third task".into())
-        .unwrap();
-    let before = load_events(&storage);
-    assert_eq!(
-        before
-            .iter()
-            .filter(|e| e.event_type == "user/message")
-            .count(),
-        1
-    );
-    assert!(
-        app.recall_pending_steering().is_none(),
-        "queue is not steering"
-    );
     release.send(()).unwrap();
     handle.join().unwrap();
     result
         .recv_timeout(crate::test_support::HANG)
         .unwrap()
         .unwrap();
+
     let (request, done) = queued_request();
-    app.start_next_turn(request).unwrap().join().unwrap();
+    app.start_pending_input(request)
+        .unwrap()
+        .unwrap()
+        .join()
+        .unwrap();
     done.recv_timeout(crate::test_support::HANG)
         .unwrap()
         .unwrap();
+    assert!(app.pending_inputs().items.is_empty());
+    assert!(app.committed_admission("queued-1").is_some());
     assert_eq!(
-        app.next_turn_queue()[0].text,
-        "third task",
-        "FIFO dispatch removes only the head"
-    );
-    let (request, done) = queued_request();
-    app.start_next_turn(request).unwrap().join().unwrap();
-    done.recv_timeout(crate::test_support::HANG)
-        .unwrap()
-        .unwrap();
-    assert!(app.next_turn_queue().is_empty());
-    let events = load_events(&storage);
-    assert_eq!(
-        events
+        load_events(&storage)
             .iter()
             .filter(|e| e.event_type == "turn/start")
             .count(),
-        3
+        2
     );
-    let users: Vec<_> = events
-        .iter()
-        .filter(|e| e.event_type == "user/message")
-        .collect();
-    assert_eq!(users.len(), 3);
-    assert_eq!(users[1].data["content"][0]["text"], "next task");
-    assert_eq!(users[2].data["content"][0]["text"], "third task");
-    assert!(app.committed_admission("queued-1").is_some());
     app.close().unwrap();
-    std::fs::remove_dir_all(storage.parent().unwrap()).unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
 }
 
 #[test]
-fn next_turn_cancel_and_startup_failure_retain_input_and_block_session_switch() {
-    let (mut app, storage, handle, result, _release) = queued_fixture("next-turn-cancel");
+fn unified_next_turn_pause_and_recall_preserve_the_selected_input() {
+    let (mut app, storage, handle, result, _) = queued_fixture("pending-next-turn-pause");
+    enqueue(&app, "other", "keep queued").unwrap();
+    app.promote_terminal_input("queued-1", 1).unwrap();
+    assert_eq!(
+        app.pending_inputs().items[0].placement,
+        crate::input::InputPlacement::NextStep
+    );
     handle.cancel();
     handle.join().unwrap();
     result
         .recv_timeout(crate::test_support::HANG)
         .unwrap()
         .unwrap();
-    assert_eq!(app.next_turn_queue()[0].text, "next task");
-    assert!(
-        app.new_session()
-            .unwrap_err()
-            .to_string()
-            .contains("recall queued")
+    assert!(app.pending_inputs().paused);
+    assert!(app.new_session().is_err());
+    assert_eq!(
+        app.pending_inputs().items[0].placement,
+        crate::input::InputPlacement::NextTurn
     );
-    app.fail_next_run_spawn = true;
     let (request, _) = queued_request();
-    assert!(app.start_next_turn(request).is_err());
-    assert_eq!(app.next_turn_queue()[0].text, "next task");
-    assert!(app.committed_admission("queued-1").is_none());
-    assert_eq!(app.recall_next_turn().unwrap().text, "next task");
-    app.new_session().unwrap();
-    app.close().unwrap();
-    std::fs::remove_dir_all(storage.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn next_turn_post_commit_failure_never_resends_and_recall_retry_never_eats_another_item() {
-    let (mut app, storage, handle, result, release) = queued_fixture("next-turn-commit");
-    app.enqueue_next_turn("queued-2".into(), "latest task".into())
-        .unwrap();
-    let recalled = app
-        .recall_next_turn_once("recall-id".into())
-        .unwrap()
-        .unwrap();
-    assert_eq!(recalled.text, "latest task");
-    assert_eq!(
-        app.recall_next_turn_once("recall-id".into()).unwrap(),
-        Some(recalled.clone())
-    );
-    assert_eq!(
-        app.next_turn_queue().len(),
-        1,
-        "lost HTTP acknowledgement must not consume another item"
-    );
-    release.send(()).unwrap();
-    handle.join().unwrap();
-    result
-        .recv_timeout(crate::test_support::HANG)
-        .unwrap()
-        .unwrap();
-    app.fail_next_run_start_receive = true;
-    let (request, _) = queued_request();
-    let error = app
-        .start_next_turn(request)
-        .err()
-        .expect("injected startup failure");
-    assert_eq!(
-        error.admission_receipt().unwrap().state,
-        crate::message::AdmissionState::Committed
-    );
+    assert!(app.start_pending_input(request).unwrap().is_none());
     assert!(
-        app.next_turn_queue().is_empty(),
-        "committed queue item must never be resent"
+        app.recall_terminal_input("queued-1", 2, |_| Ok(()))
+            .is_err()
     );
-    assert!(app.committed_admission("queued-1").is_some());
+    assert_eq!(
+        app.recall_terminal_input("queued-1", 1, |_| Ok(()))
+            .unwrap()
+            .text,
+        "next task"
+    );
+    assert_eq!(app.pending_inputs().items[0].id, "other");
+    app.delete_pending_input("other", 1).unwrap();
     app.new_session().unwrap();
-    assert!(
-        app.recall_next_turn_once("recall-id".into()).unwrap() == Some(recalled),
-        "lost replies must survive selection changes without consuming new input"
-    );
     app.close().unwrap();
-    std::fs::remove_dir_all(storage.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn lost_recall_reply_remains_recoverable_after_session_switch() {
-    let (mut app, storage, handle, result, release) = queued_fixture("next-turn-lost-recall");
-    let recalled = app
-        .recall_next_turn_once("lost-reply".into())
-        .unwrap()
-        .unwrap();
-    release.send(()).unwrap();
-    handle.join().unwrap();
-    result
-        .recv_timeout(crate::test_support::HANG)
-        .unwrap()
-        .unwrap();
-    app.new_session().unwrap();
-    assert_eq!(
-        app.recall_next_turn_once("lost-reply".into()).unwrap(),
-        Some(recalled),
-        "a lost HTTP reply must remain recoverable without consuming the selected session queue"
-    );
-    app.close().unwrap();
-    std::fs::remove_dir_all(storage.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn selected_queue_recall_preserves_order_and_replays_receipts() {
-    let (mut app, storage, handle, result, release) = queued_fixture("selected-next-turn");
-    app.enqueue_next_turn("second".into(), "second task".into())
-        .unwrap();
-    app.enqueue_next_turn("third".into(), "third task".into())
-        .unwrap();
-    let selected = app
-        .recall_selected_next_turn("op-1", "second")
-        .unwrap()
-        .unwrap();
-    assert_eq!(selected.text, "second task");
-    assert_eq!(
-        app.recall_selected_next_turn("op-1", "second").unwrap(),
-        Some(selected)
-    );
-    assert!(app.recall_selected_next_turn("op-1", "third").is_err());
-    assert_eq!(
-        app.next_turn_queue()
-            .iter()
-            .map(|item| item.id.as_str())
-            .collect::<Vec<_>>(),
-        ["queued-1", "third"]
-    );
-    assert_eq!(
-        app.recall_selected_next_turn("op-2", "second").unwrap(),
-        None
-    );
-    release.send(()).unwrap();
-    handle.join().unwrap();
-    result
-        .recv_timeout(crate::test_support::HANG)
-        .unwrap()
-        .unwrap();
-    assert!(app.recall_next_turn().is_some());
-    assert!(app.recall_next_turn().is_some());
-    app.new_session().unwrap();
-    assert!(app.recall_selected_next_turn("op-1", "second").is_err());
-    app.close().unwrap();
-    std::fs::remove_dir_all(storage.parent().unwrap()).unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
 }

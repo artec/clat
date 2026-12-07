@@ -106,7 +106,6 @@ impl CommandPicker {
         catalog: Result<crate::dsh::commands::Catalog, crate::dsh::client::DshApiError>,
         local: &[CommandInfo],
     ) {
-        use super::dsh_events::commands::dsh_client_command;
         self.choices = local
             .iter()
             .map(|entry| Choice {
@@ -138,13 +137,19 @@ impl CommandPicker {
             .iter()
             .map(|command| command.name.as_str())
             .collect();
-        self.choices.extend(
-            catalog
-                .commands
-                .iter()
-                .filter(|entry| !dsh_client_command(&entry.name))
-                .take(256)
-                .map(|entry| Choice {
+        self.choices
+            .retain(|choice| !command_names.contains(choice.text.trim().trim_start_matches('/')));
+        for choice in &mut self.choices {
+            choice.aliases = choice
+                .aliases
+                .split_whitespace()
+                .filter(|alias| !command_names.contains(alias))
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        self.choices
+            .extend(catalog.commands.iter().take(256).map(|entry| {
+                Choice {
                     text: format!("/{} ", entry.name),
                     label: format!("/{}", entry.name).into(),
                     description: entry.description.clone().into(),
@@ -156,8 +161,8 @@ impl CommandPicker {
                     aliases: String::new(),
                     unavailable: false,
                     skill: false,
-                }),
-        );
+                }
+            }));
         match catalog.skills {
             Ok(skills) => self.push_dsh_skills(skills, &command_names),
             Err(error) => self.status = error.to_string().into(),
@@ -169,13 +174,20 @@ impl CommandPicker {
         skills: Vec<crate::dsh::commands::Skill>,
         command_names: &std::collections::HashSet<&str>,
     ) {
-        use super::dsh_events::commands::dsh_client_command;
+        let claimed = self
+            .choices
+            .iter()
+            .flat_map(|choice| {
+                std::iter::once(choice.text.trim().trim_start_matches('/'))
+                    .chain(choice.aliases.split_whitespace())
+            })
+            .chain(command_names.iter().copied())
+            .map(str::to_owned)
+            .collect::<std::collections::HashSet<_>>();
         self.choices.extend(
             skills
                 .into_iter()
-                .filter(|entry| {
-                    !dsh_client_command(&entry.name) && !command_names.contains(entry.name.as_str())
-                })
+                .filter(|entry| !claimed.contains(&entry.name))
                 .take(256)
                 .map(|entry| {
                     let text = format!("/{} ", entry.name);

@@ -951,6 +951,7 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
 .input-popup-heading { display: flex; justify-content: space-between; color: var(--accent); margin-bottom: 8px; }
 .pending-input-row { padding: 14px 0; border-top: 1px solid var(--line); margin-top: 12px; }
 .pending-input-preview { display: flex; gap: 10px; align-items: flex-start; }
+.pending-input-placement { flex: none; color: var(--text-muted); }
 .pending-input-number { flex: none; min-width: 16px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .pending-input-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6em; overflow-y: auto; }
 .pending-input-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 9px; }

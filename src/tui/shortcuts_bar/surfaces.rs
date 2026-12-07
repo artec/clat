@@ -224,7 +224,10 @@ impl App {
 
     pub(in crate::tui) fn modal_shortcut_surface(&self) -> Option<Surface> {
         [
-            (self.pending_permission.is_some(), Surface::Approval),
+            (
+                self.dsh_approval_open() || self.pending_permission.is_some(),
+                Surface::Approval,
+            ),
             (self.pending_ask_user.is_some(), Surface::Question),
             (self.worktree_panel.is_some(), Surface::Worktree),
             (self.settings.is_some(), Surface::Settings),
@@ -249,6 +252,7 @@ impl App {
 
     pub(in crate::tui) fn current_help_hints(&self) -> Vec<Hint> {
         match self.shortcut_surface() {
+            Surface::Approval if self.dsh_approval_open() => self.dsh_approval_shortcut_hints(),
             Surface::Approval => self.approval_shortcut_hints(),
             Surface::Question => self.question_shortcut_hints(),
             Surface::Workbench => self.workbench_shortcuts(),
@@ -325,6 +329,8 @@ impl App {
         };
         let escape = if question.custom.is_some() && !question.question.options.is_empty() {
             "tui.shortcuts_back"
+        } else if self.dsh_question_can_hide() {
+            "tui.shortcuts_close"
         } else {
             "tui.shortcuts_reject"
         };

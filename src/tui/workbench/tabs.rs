@@ -1,5 +1,8 @@
 use super::*;
-pub(super) const TABS: [&str; 8] = [
+pub(super) const DSH_USAGE: usize = 8;
+const DSH_CHANGES: usize = 9;
+
+pub(super) const TABS: [&str; 10] = [
     "tui.workbench_rounds",
     "tui.workbench_queue",
     "tui.workbench_allowance",
@@ -8,6 +11,8 @@ pub(super) const TABS: [&str; 8] = [
     "tui.workbench_operations",
     "tui.rewind_title",
     "tui.workbench_subagents",
+    "tui.dsh_usage_tab",
+    "tui.dsh_changes_title",
 ];
 /// 右侧伴读工作区常驻四视图（短标签键 → 全局 Workbench 索引）。
 pub(super) const INSPECTOR_TABS: [(&str, usize); 4] = [
@@ -19,8 +24,8 @@ pub(super) const INSPECTOR_TABS: [(&str, usize); 4] = [
 const DSH_INSPECTOR_TABS: [(&str, usize); 4] = [
     ("tui.inspector_tab_turns", 0),
     ("tui.inspector_tab_plan", 3),
-    ("tui.inspector_tab_git", 4),
-    ("tui.dsh_usage_tab", 2),
+    ("tui.dsh_changes_title", DSH_CHANGES),
+    ("tui.dsh_usage_tab", DSH_USAGE),
 ];
 
 impl View {
@@ -29,6 +34,8 @@ impl View {
             Self::Rounds => 0,
             Self::Queue | Self::QueueDetail | Self::QueueDelete => 1,
             Self::Allowance => 2,
+            Self::DshUsage | Self::DshAccount => DSH_USAGE,
+            Self::DshChanges => DSH_CHANGES,
             Self::Workflow | Self::WorkflowDetail => 3,
             Self::Git => 4,
             Self::Operations => 5,
@@ -41,7 +48,14 @@ impl View {
     pub(in crate::tui) fn is_inspector_tab(self) -> bool {
         matches!(
             self,
-            Self::Rounds | Self::Workflow | Self::WorkflowDetail | Self::Git | Self::Allowance
+            Self::Rounds
+                | Self::Workflow
+                | Self::WorkflowDetail
+                | Self::Git
+                | Self::Allowance
+                | Self::DshChanges
+                | Self::DshUsage
+                | Self::DshAccount
         )
     }
 }
@@ -62,14 +76,13 @@ impl Workbench {
 impl App {
     pub(in crate::tui) fn workbench_tab_available(&self, index: usize) -> bool {
         if self.dsh.is_none() {
-            return index < TABS.len();
+            return index < DSH_USAGE;
         }
         match index {
             0 => true,
             1 => self.dsh_queue_available(),
-            2 => self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()),
             3 => self.dsh_workflow_available(),
-            4 => self.dsh.as_ref().is_some_and(|dsh| dsh.is_typert()),
+            DSH_USAGE | DSH_CHANGES => true,
             7 => self.dsh_projection("subagentCatalog").is_some(),
             _ => false,
         }
@@ -203,9 +216,8 @@ impl App {
                 w.queue = queue;
                 w.view = View::Queue;
             }
-            2 if self.dsh.is_some() => {
-                self.workbench.as_mut().expect("workbench").view = View::Allowance
-            }
+            DSH_USAGE => self.open_dsh_usage(),
+            DSH_CHANGES => self.open_dsh_changes(),
             2 => self.open_workbench_allowance(),
             3 => self.open_workbench_workflow(),
             4 => self.open_workbench_git(),
@@ -232,6 +244,7 @@ impl App {
         let list = match view.view {
             View::WorkflowDetail => false,
             View::Git => !view.git.detail(),
+            View::DshChanges => !view.dsh_changes.detail_open(),
             _ => true,
         };
         let next_slot = match key.code {

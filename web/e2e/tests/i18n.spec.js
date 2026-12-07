@@ -102,7 +102,7 @@ test('interface languages stay local and preserve the current draft, composition
     await expect(page.locator('#prompt')).toHaveValue('未发送草稿 {path} <script>');
     expect(await page.evaluate(()=>({generation:state.composerGeneration,session:state.sessionId}))).toEqual(before);
   }
-  expect(requests.some(u=>/prompt.send|steer.send|approval.respond|queue.enqueue|session.new/.test(u))).toBe(false);
+  expect(requests.some(u=>/prompt.send|steer.send|approval.respond|input.submit|session.new/.test(u))).toBe(false);
   const other=await browser.newContext({locale:'zh-TW'});
   const tab=await other.newPage();await openWorkbench(tab,hostInfo('success'));
   await expect(tab.locator('html')).toHaveAttribute('lang','zh-Hant',LIVE);
@@ -116,25 +116,27 @@ test('switching during an active stream preserves IME, images, questions, approv
   await expect(page.locator('#cancel')).toBeVisible(LIVE);
   await expect(page.locator('.msg.assistant').last()).not.toBeEmpty(LIVE);
   const result=await page.evaluate(async()=>{
+    await rpc('input.submit', {operationId:'locale-queue-op', clientMessageId:'locale-test',
+      text:'已经排队的原文', placement:'next-turn', expected_selection_generation:state.selectionGeneration});
     dom.prompt.value='正在输入的中文草稿';dom.prompt.focus();dom.prompt.setSelectionRange(2,6);
     dom.prompt.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
     state.draft.images.push({id:'language-image',url:'',name:'中文.png',type:'image/png',bytes:5,status:'failed',error:'raw diagnostic'});renderDraft();
-    renderNextTurnQueue([{text:'已经排队的原文'}]);
     onApprovalRequested({rpc_id:'language-approval',request:{tool:'write_file',arguments:{path:'中文.txt',content:'original <script>'}}});
     onQuestionNotice({kind:'question_requested',payload:{rpc_id:'language-question',question:{question:'原始问题',options:[],allow_custom:true}}});
-    const refs={prompt:dom.prompt,image:document.querySelector('[data-image-id="language-image"]'),approval:document.querySelector('.approval-card[data-rpc-id="language-approval"]'),question:document.querySelector('.question-card'),queue:dom['next-turn-queue'].firstChild};
+    dom.prompt.focus();
+    const refs={prompt:dom.prompt,image:document.querySelector('[data-image-id="language-image"]'),approval:document.querySelector('.approval-card[data-rpc-id="language-approval"]'),question:document.querySelector('.question-card')};
     const original=rpc,calls=[];rpc=(method,params)=>{calls.push(method);return original(method,params);};
     const generation=state.composerGeneration,stream=state.stream;
     try{
       for(const language of ['zh-Hans','zh-Hant','en'])await CLATI18n.setLanguage(language);
       return {calls,draft:dom.prompt.value,selection:[dom.prompt.selectionStart,dom.prompt.selectionEnd],focused:document.activeElement===dom.prompt,
         sameGeneration:state.composerGeneration===generation,sameStream:state.stream===stream,
-        sameNodes:!!refs.approval&&refs.approval===document.querySelector('.approval-card[data-rpc-id="language-approval"]')&&refs.prompt===dom.prompt&&refs.image===document.querySelector('[data-image-id="language-image"]')&&refs.question===document.querySelector('.question-card')&&refs.queue===dom['next-turn-queue'].firstChild,
-        approvalButtons:refs.approval?.querySelectorAll(".actions button").length,images:state.draft.images.map(i=>i.id),question:document.querySelector('.question-card').textContent,queue:dom['next-turn-queue'].textContent};
+        sameNodes:!!refs.approval&&refs.approval===document.querySelector('.approval-card[data-rpc-id="language-approval"]')&&refs.prompt===dom.prompt&&refs.image===document.querySelector('[data-image-id="language-image"]')&&refs.question===document.querySelector('.question-card'),
+        approvalButtons:refs.approval?.querySelectorAll(".actions button").length,images:state.draft.images.map(i=>i.id),question:document.querySelector('.question-card').textContent,queue:(await rpc('input.pending', {})).items.find(item=>item.id==='locale-test')?.text};
     }finally{rpc=original;dom.prompt.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));}
   });
-  expect(result.calls.filter(method=>/^(prompt.send|steer.send|queue.enqueue|approval.respond|session.(new|switch)|command.run|permission.set|model.profile.(save|delete)|schedule.(create|update|confirm|pause|resume|delete|run_now)|plugin.(commit|remove))$/.test(method))).toEqual([]);expect(result.draft).toBe('正在输入的中文草稿');expect(result.selection).toEqual([2,6]);
-  expect(result.focused&&result.sameGeneration&&result.sameStream&&result.sameNodes).toBe(true);
+  expect(result.calls.filter(method=>/^(prompt.send|steer.send|input.submit|approval.respond|session.(new|switch)|command.run|permission.set|model.profile.(save|delete)|schedule.(create|update|confirm|pause|resume|delete|run_now)|plugin.(commit|remove))$/.test(method))).toEqual([]);expect(result.draft).toBe('正在输入的中文草稿');expect(result.selection).toEqual([2,6]);
+  expect(result).toMatchObject({focused:true,sameGeneration:true,sameStream:true,sameNodes:true});
 expect(result.images).toEqual(['language-image']);expect(result.question).toContain('原始问题');expect(result.queue).toContain('已经排队的原文');
   await page.click('#cancel');await expect(page.locator('#cancel')).toBeHidden(LIVE);
 });

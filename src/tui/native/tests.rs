@@ -155,7 +155,13 @@ fn native_history_pages_decode_and_reject_old_connection_or_selection() {
     crate::test_support::cleanup_tree(&storage);
 }
 
+type QueueProbe = std::sync::mpsc::Sender<(String, serde_json::Value)>;
+
 fn shell() -> (App, PathBuf) {
+    shell_with_queue(None)
+}
+
+fn shell_with_queue(queue: Option<QueueProbe>) -> (App, PathBuf) {
     let (storage, project) = crate::test_support::roots("native-shell");
     std::fs::create_dir_all(&storage).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -226,7 +232,7 @@ fn shell() -> (App, PathBuf) {
                 eprintln!("native test host socket mode failed: {error}");
                 continue;
             }
-            if let Err(error) = reject_request(&mut stream) {
+            if let Err(error) = reject_request(&mut stream, queue.as_ref()) {
                 eprintln!("native test host rejection failed: {error}");
             }
         }
@@ -237,7 +243,7 @@ fn shell() -> (App, PathBuf) {
     (app, storage)
 }
 
-fn reject_request(stream: &mut TcpStream) -> std::io::Result<()> {
+fn reject_request(stream: &mut TcpStream, queue: Option<&QueueProbe>) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request = String::new();
     reader.read_line(&mut request)?;
@@ -254,6 +260,22 @@ fn reject_request(stream: &mut TcpStream) -> std::io::Result<()> {
     }
     let mut body = vec![0; size];
     reader.read_exact(&mut body)?;
+    if let Some(probe) = queue
+        && let Some(method) = request
+            .split_whitespace()
+            .nth(1)
+            .and_then(|url| url.strip_prefix("/api/input."))
+    {
+        let params = serde_json::from_slice(&body).expect("input request is JSON");
+        probe.send((method.to_owned(), params)).unwrap();
+        let reply = json!({"ok":true,"value":{"item":{"id":"q","text":"recalled draft","placement":"next-step"}}}).to_string();
+        return write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            reply.len(),
+            reply
+        );
+    }
     if request.contains("/api/workbench.info ") {
         let reply=json!({"ok":true,"value":{"builtin_availability":{"builtin.draft_images":{"enabled":true}}}}).to_string();
         write!(
@@ -578,7 +600,13 @@ fn native_permission_target_and_replies_are_fenced_without_optimistic_state() {
 fn native_readonly_commands_open_a_local_dialog() {
     let (mut app, storage) = shell();
     for command in [
-        "/help", "/skill", "/mem", "/goal", "/sub", "/mcp", "/context",
+        "/help",
+        "/skill",
+        "/local-memory",
+        "/goal",
+        "/sub",
+        "/mcp",
+        "/context",
     ] {
         app.submit_native(command.into());
         assert!(
@@ -1705,53 +1733,6 @@ fn native_resolved_approval_dismisses_only_the_matching_dialog() {
     crate::test_support::cleanup_tree(&storage);
 }
 
-#[test]
-fn next_turn_native_replies_preserve_session_draft_authority_and_render_host_queue() {
-    let (mut app, storage) = shell();
-    app.session_id = Some(SessionId::new("new-session"));
-    app.native.as_mut().unwrap().epoch = 2;
-    app.native.as_mut().unwrap().selection = 3;
-    app.input.insert_str("new draft");
-    app.handle_native_event(NativeEvent::NextTurn(
-        1,
-        2,
-        Some("old-session".into()),
-        String::new(),
-        true,
-        Ok(json!({"item":{"id":"old-item","text":"old recovered words"}})),
-    ));
-    assert_eq!(app.input.text(), "new draft");
-    assert_eq!(app.native.as_ref().unwrap().queue_recovered.len(), 1);
-    app.native_snapshot(json!({"session":{"id":"old-session"},"next_turn_queue":[{"id":"q","text":"host next task"}]}));
-    assert_eq!(app.input.text(), "old recovered words\nnew draft");
-    assert!(app.next_turn_summary().unwrap().contains("host next task"));
-    app.handle_native_event(NativeEvent::NextTurn(
-        2,
-        3,
-        Some("old-session".into()),
-        String::new(),
-        true,
-        Ok(json!({"item":{"id":"old-item","text":"old recovered words"}})),
-    ));
-    assert_eq!(
-        app.input.text(),
-        "old recovered words\nnew draft",
-        "lost-reply replay after reconnect must not restore the same item twice"
-    );
-    app.input.clear();
-    app.handle_native_event(NativeEvent::NextTurn(
-        2,
-        3,
-        Some("old-session".into()),
-        "failed words".into(),
-        false,
-        Err("transport failed".into()),
-    ));
-    assert_eq!(app.input.text(), "failed words");
-    drop(app);
-    crate::test_support::cleanup_tree(&storage);
-}
-
 /// AG-DOGFOOD-8 / B8-R1 同类（TUI 腿）：迟到接纳回执只有在其提交时的选择
 /// 世代仍等于当前世代（会话未被切换）时才入史——旧会话的提示词不得写进
 /// 新会话的输入历史（J2 跨会话负控）。
@@ -1814,39 +1795,6 @@ fn phase5_native_absent_or_unknown_utility_never_launches_suggestion_or_changes_
         assert!(received.try_recv().is_err());
         assert_eq!(app.input.text(), "keep original draft");
     }
-    drop(app);
-    crate::test_support::cleanup_tree(&storage);
-}
-
-#[test]
-fn selected_queue_reply_retains_session_ownership_and_retry_identity() {
-    let (mut app, storage) = shell();
-    app.session_id = Some(SessionId::new("new-session"));
-    let native = app.native.as_mut().unwrap();
-    native.epoch = 2;
-    native.selection = 3;
-    native.selected_queue_retry = Some(crate::tui::next_turn::SelectedQueueRetry {
-        operation: "selected-op".into(),
-        item_id: "queued-id".into(),
-        session: "old-session".into(),
-        selection: 2,
-        recall: true,
-        text: "old queued text".into(),
-    });
-    app.input.insert_str("new draft");
-    app.handle_native_event(NativeEvent::SelectedNextTurn {
-        epoch: 1,
-        operation: "selected-op".into(),
-        selection: 2,
-        session: "old-session".into(),
-        recall: true,
-        result: Ok(json!({"item":{"id":"queued-id","text":"old queued text"}})),
-    });
-    assert_eq!(app.input.text(), "new draft");
-    assert_eq!(app.native.as_ref().unwrap().queue_recovered.len(), 1);
-    assert!(app.native.as_ref().unwrap().selected_queue_retry.is_none());
-    app.native_snapshot(json!({"session":{"id":"old-session"},"next_turn_queue":[]}));
-    assert_eq!(app.input.text(), "old queued text\nnew draft");
     drop(app);
     crate::test_support::cleanup_tree(&storage);
 }
@@ -1915,6 +1863,103 @@ fn native_offline_typing_exit_and_reconnect_executes_without_closing_picker() {
         app.native.as_ref().unwrap().epoch > epoch_before,
         "/reconnect must trigger start_native reconnect even when running was true before disconnect"
     );
+    drop(app);
+    crate::test_support::cleanup_tree(&storage);
+}
+
+#[test]
+fn attached_tui_uses_only_pending_input_snapshot_with_placement() {
+    use clat_core::client_ports::input::InputPlacement;
+    let (mut app, storage) = shell();
+    app.native_snapshot(json!({
+        "session":{"id":"session"},
+        "next_turn_queue":[{"id":"old","text":"ignore obsolete queue"}],
+        "pending_inputs":{"items":[{
+            "id":"q","text":"host next task","version":1,"phase":"queued","placement":"next-turn",
+            "prioritized":false,"images":[],"draft":{}
+        }],"paused":false,"interrupting":false}
+    }));
+    let queue = app.local_pending_queue();
+    assert_eq!(queue.items.len(), 1);
+    assert_eq!(queue.items[0].id, "q");
+    assert_eq!(queue.items[0].placement, InputPlacement::NextTurn);
+    assert!(app.next_turn_summary().unwrap().contains("host next task"));
+    drop(app);
+    crate::test_support::cleanup_tree(&storage);
+}
+
+#[test]
+fn attached_tui_input_operations_share_identity_and_version() {
+    let (probe, requests) = std::sync::mpsc::channel();
+    let (mut app, storage) = shell_with_queue(Some(probe));
+    let (ui, replies) = crate::tui::ui_event_channel();
+    app.event_sender = Some(ui);
+    app.session_id = Some(SessionId::new("session"));
+    app.running = true;
+    let native = app.native.as_mut().unwrap();
+    native.online = true;
+    native.selection = 4;
+    native.pending_turn_target = Some("turn-target".into());
+    app.submit_native("original draft".into());
+    let (method, body) = requests.recv_timeout(crate::test_support::HANG).unwrap();
+    assert_eq!(method, "submit");
+    assert_eq!(body["placement"], "next-turn");
+    let id = body["clientMessageId"].as_str().unwrap();
+    app.handle_ui_event(replies.recv_timeout(crate::test_support::HANG).unwrap());
+    let item = serde_json::from_value(json!({"id":id,"version":2,"phase":"queued",
+        "placement":"next-turn","prioritized":false,"text":"original draft","images":[],"draft":{}})).unwrap();
+    for action in ["update", "interject", "recall", "delete"] {
+        let text = (action == "update").then(|| "edited".to_owned());
+        assert!(app.change_pending_queue_item(&item, action, text));
+        let (method, body) = requests.recv_timeout(crate::test_support::HANG).unwrap();
+        assert_eq!(method, action);
+        assert_eq!(body["id"], id);
+        assert_eq!(body["version"], 2);
+        assert_eq!(body["expected_selection_generation"], 4);
+        if action == "interject" {
+            assert_eq!(body["expectedTurn"], "turn-target");
+        }
+        loop {
+            let event = replies.recv_timeout(crate::test_support::HANG).unwrap();
+            if matches!(event, UiEvent::Native(NativeEvent::HostQueueAction(..))) {
+                app.handle_ui_event(event);
+                break;
+            }
+        }
+    }
+    assert_eq!(app.input.text(), "recalled draft");
+    drop(app);
+    crate::test_support::cleanup_tree(&storage);
+}
+
+#[test]
+fn attached_tui_replayed_recall_restores_only_its_original_draft() {
+    let (mut app, storage) = shell();
+    let owner = SessionId::new("source");
+    let request = crate::tui::workbench::queue_edit::HostQueueRequest {
+        owner: Some(owner.clone()),
+        id: "q".into(),
+        action: "recall",
+        params: json!({"operationId":"stable-recall","id":"q","version":3}),
+    };
+    let native = app.native.as_mut().unwrap();
+    native.pending_recall.insert(Some(owner), request.clone());
+    native.epoch = 2;
+    native.selection = 3;
+    app.session_id = Some(SessionId::new("other"));
+    app.input.insert_str("other text");
+    for _ in 0..2 {
+        app.handle_native_event(NativeEvent::HostQueueAction(
+            1,
+            2,
+            request.clone(),
+            Ok(json!({"item":{"id":"q","text":"recalled text"}})),
+        ));
+    }
+    assert_eq!(app.input.text(), "other text");
+    app.input.clear();
+    app.native_snapshot(json!({"session":{"id":"source"}}));
+    assert_eq!(app.input.text(), "recalled text");
     drop(app);
     crate::test_support::cleanup_tree(&storage);
 }

@@ -107,6 +107,7 @@ mod paste_preview;
 mod popup;
 mod render;
 mod run_events;
+mod scroll_smooth;
 mod scrollback;
 mod selection;
 mod session_status;
@@ -1325,6 +1326,7 @@ impl App {
                 self.prepare_workbench_rounds();
             }
             self.run_pending_external_editor(terminal, &mut reader_guard, &event_sender);
+            self.tick_smooth_scroll();
             draw_synchronized(terminal, self)?;
         }
         drop(events); // Pending plugin replies now drop their RAII tickets.

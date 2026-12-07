@@ -58,30 +58,15 @@ pub(super) enum NativeEvent {
         text: String,
         images: Vec<PathBuf>,
         selection: u64,
+        next_step: bool,
         prepared: Option<crate::host::PreparedSharedMessage>,
         result: Result<Value, HostCallError>,
     },
-    SelectedNextTurn {
-        epoch: u64,
-        operation: String,
-        selection: u64,
-        session: String,
-        recall: bool,
-        result: Result<Value, String>,
-    },
-    NextTurn(
+    HostQueueAction(
         u64,
         u64,
-        Option<String>,
-        String,
-        bool,
-        Result<Value, String>,
-    ),
-    PromotedNextTurn(
-        u64,
-        u64,
-        super::next_turn::PromotionRequest,
-        Result<Value, String>,
+        super::workbench::queue_edit::HostQueueRequest,
+        Result<Value, HostCallError>,
     ),
     ApprovalReply(Result<Value, String>),
     Sessions(u64, u64, Result<Vec<crate::SessionSummary>, String>),
@@ -133,15 +118,15 @@ pub(super) struct NativeState {
     pending_history: Option<(u64, String)>,
     pending_early_abort_token: Option<u64>,
     pub(super) cached_sessions: Vec<crate::SessionSummary>,
-    pub(super) next_turn: Vec<crate::application::NextTurnItem>,
-    pub(super) queue_run: Option<u64>,
-    pub(super) queue_promotion: Option<super::next_turn::PromotionRequest>,
-    pub(super) selected_queue_retry: Option<super::next_turn::SelectedQueueRetry>,
+    pub(super) pending_turn_target: Option<String>,
+    pub(super) host_pending_inputs: Option<clat_core::client_ports::input::PendingInputsView>,
     pub(super) queue_pending: bool,
-    pub(super) queue_retry: Option<(String, String)>,
-    pub(super) recall_retry: Option<(String, u64, Option<String>)>,
-    pub(super) recalled_queue_items: std::collections::VecDeque<String>,
-    pub(super) queue_recovered: Vec<(Option<String>, String)>,
+    pub(super) pending_recall: std::collections::HashMap<
+        Option<SessionId>,
+        super::workbench::queue_edit::HostQueueRequest,
+    >,
+    queue_recovered: Vec<(Option<SessionId>, String)>,
+
     pending_images: crate::tui::attachments::AttachmentComposer,
     share_retry: std::collections::HashMap<Option<SessionId>, ShareRetry>,
     pub(super) approval_id: Option<String>,
@@ -170,7 +155,7 @@ pub(super) struct NativeState {
 
 impl NativeState {
     pub(super) fn has_worktree_handoff_inflight(&self) -> bool {
-        self.pending.is_some() || self.queue_pending || self.queue_promotion.is_some()
+        self.pending.is_some() || self.queue_pending
     }
 }
 
@@ -180,12 +165,95 @@ impl NativeState {
     }
 }
 
+struct DraftSubmission {
+    owner: Option<SessionId>,
+    text: String,
+    running: bool,
+    ids: Vec<String>,
+    shares: Vec<clat_core::client_ports::history::SessionShareSelection>,
+    next_step: bool,
+}
+
+impl NativeState {
+    fn spawn_input_submission(
+        &mut self,
+        ui: std::sync::mpsc::SyncSender<UiEvent>,
+        draft: DraftSubmission,
+    ) {
+        let DraftSubmission {
+            owner,
+            text,
+            running,
+            ids,
+            shares,
+            next_step,
+        } = draft;
+        let selection = self.selection;
+        let images = self.pending_images.paths();
+        let client = self.client.clone();
+        let queue = running && !text.starts_with('/');
+        let target = next_step.then(|| {
+            self.pending_turn_target
+                .clone()
+                .unwrap_or_else(|| "unavailable".to_owned())
+        });
+        if queue || !shares.is_empty() {
+            let retry = self
+                .share_retry
+                .remove(&owner)
+                .filter(|retry| {
+                    retry.ids == ids
+                        && retry.text == text
+                        && retry.images == images
+                        && retry.next_step == next_step
+                })
+                .and_then(|retry| retry.prepared)
+                .filter(|prepared| prepared.matches_session_shares(&shares));
+            thread::spawn(move || {
+                let prepared = match retry {
+                    Some(prepared) => Ok(prepared),
+                    None => {
+                        client.prepare_shared_message(&text, &images, running, selection, &shares)
+                    }
+                };
+                let (prepared, result) = match prepared {
+                    Ok(prepared) => {
+                        let result = if queue {
+                            client.submit_prepared_queued_message(&prepared, target.as_deref())
+                        } else {
+                            client.submit_prepared_shared_message(&prepared)
+                        };
+                        (Some(prepared), result)
+                    }
+                    Err(error) => (None, Err(error)),
+                };
+                let _ = ui.send(UiEvent::Native(NativeEvent::SharedSubmitted {
+                    owner,
+                    ids,
+                    text,
+                    images,
+                    selection,
+                    next_step,
+                    prepared,
+                    result,
+                }));
+            });
+            return;
+        }
+        thread::spawn(move || {
+            let result = client.submit_message(&text, &images, running, selection);
+            let _ = ui.send(UiEvent::Native(NativeEvent::Submitted(result)));
+        });
+    }
+}
+
 struct ShareRetry {
     ids: Vec<String>,
     text: String,
     images: Vec<PathBuf>,
     prepared: Option<crate::host::PreparedSharedMessage>,
     restored: bool,
+    next_step: bool,
 }
 
 impl App {
@@ -233,14 +301,10 @@ impl App {
             pending_history: None,
             pending_early_abort_token: None,
             cached_sessions: Vec::new(),
-            next_turn: Vec::new(),
-            queue_run: None,
-            queue_promotion: None,
-            selected_queue_retry: None,
+            host_pending_inputs: None,
+            pending_turn_target: None,
             queue_pending: false,
-            queue_retry: None,
-            recall_retry: None,
-            recalled_queue_items: Default::default(),
+            pending_recall: Default::default(),
             queue_recovered: Vec::new(),
             pending_images: Default::default(),
             share_retry: Default::default(),
@@ -291,7 +355,6 @@ impl App {
         });
         native.epoch += 1;
         native.queue_pending = false;
-        native.queue_retry = None;
         native.questions = questions::NativeQuestions::default();
         self.pending_ask_user = None;
         native.models_pending = false;
@@ -441,6 +504,14 @@ impl App {
     }
 
     pub(super) fn submit_native(&mut self, text: String) {
+        self.submit_native_input(text, false);
+    }
+
+    pub(super) fn submit_native_next_step(&mut self, text: String) {
+        self.submit_native_input(text, true);
+    }
+
+    fn submit_native_input(&mut self, text: String, next_step: bool) {
         if self.handle_local_presentation_command(&text) {
             return;
         }
@@ -496,45 +567,17 @@ impl App {
         if !text.starts_with('/') {
             native.pending_images = std::mem::take(&mut self.attachments);
         }
-        let images = native.pending_images.paths();
-        let client = native.client.clone();
-        if !shares.is_empty() {
-            let retry = native
-                .share_retry
-                .remove(&owner)
-                .filter(|retry| retry.ids == ids && retry.text == text && retry.images == images)
-                .and_then(|retry| retry.prepared)
-                .filter(|prepared| prepared.matches_session_shares(&shares));
-            thread::spawn(move || {
-                let prepared = match retry {
-                    Some(prepared) => Ok(prepared),
-                    None => {
-                        client.prepare_shared_message(&text, &images, running, selection, &shares)
-                    }
-                };
-                let (prepared, result) = match prepared {
-                    Ok(prepared) => {
-                        let result = client.submit_prepared_shared_message(&prepared);
-                        (Some(prepared), result)
-                    }
-                    Err(error) => (None, Err(error)),
-                };
-                let _ = ui.send(UiEvent::Native(NativeEvent::SharedSubmitted {
-                    owner,
-                    ids,
-                    text,
-                    images,
-                    selection,
-                    prepared,
-                    result,
-                }));
-            });
-            return;
-        }
-        thread::spawn(move || {
-            let result = client.submit_message(&text, &images, running, selection);
-            let _ = ui.send(UiEvent::Native(NativeEvent::Submitted(result)));
-        });
+        native.spawn_input_submission(
+            ui,
+            DraftSubmission {
+                owner,
+                text,
+                running,
+                ids,
+                shares,
+                next_step,
+            },
+        );
     }
 
     pub(super) fn open_native_sessions(&mut self) {
@@ -599,12 +642,16 @@ impl App {
 
     fn native_dialog_event(&mut self, event: NativeEvent) -> Option<NativeEvent> {
         match event {
+            NativeEvent::HostQueueAction(epoch, selection, request, result) => {
+                self.receive_pending_queue_action(epoch, selection, request, result);
+            }
             NativeEvent::SharedSubmitted {
                 owner,
                 ids,
                 text,
                 images,
                 selection,
+                next_step,
                 prepared,
                 result,
             } => {
@@ -638,6 +685,7 @@ impl App {
                             images,
                             prepared: if retryable { prepared } else { None },
                             restored: !changed,
+                            next_step,
                         },
                     );
                     if changed {
@@ -803,22 +851,6 @@ impl App {
                 }
             }
             NativeEvent::Submitted(result) => self.native_submitted(result),
-            NativeEvent::SelectedNextTurn {
-                epoch,
-                operation,
-                selection,
-                session,
-                recall,
-                result,
-            } => {
-                self.selected_next_turn_reply(epoch, operation, selection, session, recall, result)
-            }
-            NativeEvent::NextTurn(epoch, selection, session, text, recall, result) => {
-                self.native_next_turn_reply((epoch, selection, session), text, recall, result);
-            }
-            NativeEvent::PromotedNextTurn(epoch, selection, request, result) => {
-                self.native_queue_promoted(epoch, selection, request, result);
-            }
             NativeEvent::ApprovalReply(Err(error)) => self.flash_status(error),
             NativeEvent::CancelReply(issued_for, result) => {
                 // CF7-B/r4：成功回执**不解除**在途门——宿主 run.cancel
@@ -843,6 +875,63 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn receive_pending_queue_action(
+        &mut self,
+        epoch: u64,
+        selection: u64,
+        request: super::workbench::queue_edit::HostQueueRequest,
+        result: Result<Value, HostCallError>,
+    ) {
+        let current = self.native_selection_identity() == Some((epoch, selection))
+            && request.owner == self.session_id;
+        let Some(native) = &mut self.native else {
+            return;
+        };
+        if current {
+            native.queue_pending = false;
+        }
+        let terminal_reply =
+            result.is_ok() || result.as_ref().is_err_and(|error| error.code.is_some());
+        if request.action == "recall"
+            && terminal_reply
+            && native
+                .pending_recall
+                .get(&request.owner)
+                .is_some_and(|old| old.params == request.params)
+        {
+            native.pending_recall.remove(&request.owner);
+            if let Ok(value) = &result
+                && let Some(text) = value["item"]["text"].as_str()
+            {
+                native
+                    .queue_recovered
+                    .push((request.owner, text.to_owned()));
+                self.restore_recalled_queue_text();
+            }
+        }
+        if current {
+            self.dsh_queue_edit_finished(&request.id, result.is_ok());
+            if let Err(error) = result {
+                self.flash_message(error.presentation_or_fallback());
+            }
+            self.refresh_native();
+        }
+    }
+
+    fn restore_recalled_queue_text(&mut self) {
+        let Some(native) = &mut self.native else {
+            return;
+        };
+        native.queue_recovered.retain(|(owner, text)| {
+            if owner == &self.session_id {
+                self.input.prepend_recalled_line(text);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn native_offline(&mut self, error: String) {
@@ -1003,8 +1092,11 @@ impl App {
         self.update_native_availability(&value);
         if let Some(native) = &mut self.native {
             native.suggestions_enabled = value["suggestions_enabled"] == true;
-            native.next_turn =
-                serde_json::from_value(value["next_turn_queue"].clone()).unwrap_or_default();
+            native.pending_turn_target = value["active_run"]["turn_target"]
+                .as_str()
+                .map(str::to_owned);
+            native.host_pending_inputs =
+                serde_json::from_value(value["pending_inputs"].clone()).ok();
             native.permissions.plan = value["plan_mode_active"] == true;
             native.permissions.plan_available =
                 value["builtin_availability"]["builtin.plan_mode"]["enabled"] != false;
@@ -1018,6 +1110,7 @@ impl App {
         self.session_id = value["session"]["id"]
             .as_str()
             .map(|id| SessionId::new(id.to_owned()));
+        self.refresh_dsh_workbench_queue();
         let materialized = previous_session_id.is_none()
             && self.session_id.is_some()
             && self
@@ -1036,9 +1129,9 @@ impl App {
                 }
             }
             native.snapshot_selection = Some(native.selection);
-            native.queue_run = value["active_run"]["replay_before_seq"].as_u64();
         }
         self.restore_share_retry_draft();
+        self.restore_recalled_queue_text();
         if self.running
             && previous_session_id == self.session_id
             && value["active_run"]["session_id"].as_str().is_none_or(|id| {
@@ -1068,7 +1161,6 @@ impl App {
                 self.input.replace_history(history);
             }
         }
-        self.restore_native_queue_drafts();
         self.restore_worktree_draft();
         self.session_title = value["session"]["title"].as_str().map(str::to_owned);
         self.config.model = value["model"]["model"].as_str().unwrap_or_default().into();
@@ -1172,6 +1264,14 @@ impl App {
                     self.start_native();
                 }
             }
+            "notice" if payload["kind"] == "pending_inputs_changed" => self.refresh_native(),
+            "notice" if payload["kind"] == "run_turn_target" => {
+                if let Some(native) = &mut self.native {
+                    native.pending_turn_target = payload["payload"]["turn_target"]
+                        .as_str()
+                        .map(str::to_owned);
+                }
+            }
             "notice" if payload["kind"] == "monitor" => {
                 self.refresh_native();
                 self.refresh_workbench_allowance();
@@ -1230,18 +1330,6 @@ impl App {
                 ) =>
             {
                 self.native_question_notice(&payload)
-            }
-            "notice" if payload["kind"] == "next_turn_error" => {
-                self.flash_message(
-                    UiMessage::new("tui.message_next_turn_paused_value").arg(
-                        "value1",
-                        (payload["payload"]["message"]
-                            .as_str()
-                            .unwrap_or("startup failed"))
-                        .to_string(),
-                    ),
-                );
-                self.refresh_native();
             }
             "notice" => self.refresh_native(),
             "approval.requested" => self.native_approval(payload),

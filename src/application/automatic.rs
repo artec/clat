@@ -13,8 +13,7 @@ pub(crate) struct AutomaticRequest {
 }
 impl TrustedProjectApplication {
     pub(super) fn manual_work_blocks_automatic(&self) -> bool {
-        !self.next_turn_queue().is_empty()
-            || !self.transient_inputs.queue.is_empty()
+        !self.transient_inputs.queue.is_empty()
             || self.active_run.as_ref().is_some_and(|r| !r.is_finished())
             || self
                 .active_compaction

@@ -849,7 +849,6 @@ for (const id of [
   'header-model', 'header-permission', 'sessions-open', 'session-search', 'session-count',
   'session-list', 'session-empty', 'transcript-scroll', 'empty-state', 'transcript',
   'history-status', 'message-map', 'message-map-track', 'message-map-preview',
-  'queue-enqueue', 'queue-recall', 'next-turn-queue',
   'prompt', 'send', 'suggest', 'cancel', 'run-state', 'composer-permission', 'composer-shell',
   'model-picker-trigger', 'model-picker-label', 'model-picker',
   'model-picker-current', 'model-picker-list', 'model-picker-key', 'model-picker-error',
@@ -1734,12 +1733,8 @@ function onNotice(ctl) {
       if (payload?.phase === 'settled' && payload.session_id === state.sessionId) resubscribe();
       if (payload?.phase !== 'event') refreshWorkbench();
       break;
-    case 'next_turn_queue':
-      refreshWorkbench();
-      break;
-    case 'next_turn_error':
-      updateRunState(CLATI18n.msg("web.line_next_turn_paused_value",{value1:((payload?.message || CLATI18n.msg("web.startup_failed", {}, "startup failed")))},"next turn paused: {value1}"));
-      refreshWorkbench();
+    case 'pending_inputs_changed':
+      void refreshPendingInputs();
       break;
     case 'workflow_error':
       updateRunState(CLATI18n.present(payload?.presentation, payload?.message));
@@ -3176,7 +3171,6 @@ async function refreshWorkbench() {
     scheduleMarkdownFileCheck();
     decorateConversationBookmarks();
     void reconcileFileReferences();
-    renderNextTurnQueue(info.next_turn_queue || []);
     const project = info.project || {};
     const session = info.session || {};
     const model = info.model || {};
@@ -4836,16 +4830,16 @@ for (const id of ['suggestion-ignore', 'suggestion-dismiss']) {
   dom[id].addEventListener('click', () => { state.suggestion = null; hide(dom['suggestion-panel']); });
 }
 
-async function submitPrompt() {
+async function submitPrompt(placement = 'next-turn') {
   if (composerGoalDraft) return submitComposerGoal();
   const generation = state.composerGeneration, owner = composerScope;
   const interjecting = state.runActive, turnTarget = state.turnTarget;
   if (!dom.prompt.value.trim().startsWith('/') && !await modelSetup.ensure()) return;
   if (generation !== state.composerGeneration || !composerOwns(owner)) return;
-  return submitConfiguredPrompt(interjecting, turnTarget);
+  return submitConfiguredPrompt(interjecting, turnTarget, placement === 'next-step' ? placement : 'next-turn');
 }
 
-async function submitConfiguredPrompt(interjecting, turnTarget) {
+async function submitConfiguredPrompt(interjecting, turnTarget, placement = 'next-turn') {
   if (state.draft.sending) { updateRunState(inputText('draft_busy')); return; }
   if(borrowedConversation && borrowedConversation.session !== state.sessionId) {updateRunState(pageText('conversation_unavailable'));return;}
   if(state.desktopUpdateLocked || state.composerDraftLoading)return;
@@ -4882,7 +4876,7 @@ async function submitConfiguredPrompt(interjecting, turnTarget) {
   }
   state.draft.sending = images.length > 0 || sessionSharesFor(owner).length > 0;
   renderDraft();
-  const submission = { text, composerGeneration, images, draftEpoch, owner, interjecting, turnTarget };
+  const submission = { text, composerGeneration, images, draftEpoch, owner, interjecting, turnTarget, placement };
   try {
     if (supportsPendingInputs() && (interjecting || !text.startsWith('/'))) {
       try { await submitPendingInput(submission); }
@@ -5024,10 +5018,10 @@ dom.prompt.addEventListener('keydown', (event) => {
   }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
-    submitPrompt();
+    submitPrompt(event.ctrlKey && state.runActive ? 'next-step' : 'next-turn');
   }
 });
-installNextTurn();
+installPendingInputs();
 installWebSettings();
 installHistoryQuery();
 installBackgroundJobs();

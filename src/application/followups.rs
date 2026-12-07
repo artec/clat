@@ -113,7 +113,6 @@ impl TrustedProjectApplication {
     ) -> Result<Option<PreparedFollowups>, ApplicationError> {
         self.utility_service()?;
         if self.workflow_ready()
-            || !self.next_turn_queue().is_empty()
             || !self.pending_inputs().items.is_empty()
             || self.pending_inputs().interrupting
         {

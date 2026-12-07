@@ -112,8 +112,8 @@ fn pu_content_commands_return_views_and_operations_return_status() {
     std::fs::create_dir_all(&root).unwrap();
     let mut app = mount(&Project::new(&root), &storage, TestBehavior::Success, true);
     for (command, variant) in [
-        ("/mem", "ShowMemory"),
-        ("/mem list", "ShowMemory"),
+        ("/local-memory", "ShowMemory"),
+        ("/local-memory list", "ShowMemory"),
         ("/goal", "ShowGoal"),
         ("/goal show", "ShowGoal"),
         ("/sub", "ShowSubagentStatus"),
@@ -126,7 +126,7 @@ fn pu_content_commands_return_views_and_operations_return_status() {
         );
     }
     for command in [
-        "/mem add project first line",
+        "/local-memory add project first line",
         "/sub on",
         "/sub off",
         "/goal create work",
@@ -139,7 +139,7 @@ fn pu_content_commands_return_views_and_operations_return_status() {
     }
     let record = app.memory_list(None).unwrap().remove(0).record;
     let outcome = app
-        .dispatch_command(&format!("/mem show {}", record.id))
+        .dispatch_command(&format!("/local-memory show {}", record.id))
         .unwrap();
     assert!(format!("{outcome:?}").starts_with("ShowMemory"));
     app.close().unwrap();
@@ -754,6 +754,18 @@ fn assert_failed_review_keeps_plan_active(
     std::fs::remove_dir_all(storage_root.parent().unwrap()).ok();
 }
 
+struct PlanFeedback;
+impl crate::interaction::UserAsker for PlanFeedback {
+    fn ask(
+        &self,
+        question: crate::interaction::AskQuestion,
+        _: &crate::CancelToken,
+    ) -> crate::interaction::AskAnswer {
+        assert!(question.allow_custom);
+        crate::interaction::AskAnswer::Custom("Check the offline path too".into())
+    }
+}
+
 #[test]
 fn rejected_and_headless_plan_reviews_keep_the_run_in_plan_mode() {
     let reject = Arc::new(crate::test_support::ScriptedAsker {
@@ -761,6 +773,7 @@ fn rejected_and_headless_plan_reviews_keep_the_run_in_plan_mode() {
         asked: Mutex::new(Vec::new()),
     });
     assert_failed_review_keeps_plan_active("plan-review-reject", Some(reject));
+    assert_failed_review_keeps_plan_active("plan-review-feedback", Some(Arc::new(PlanFeedback)));
     assert_failed_review_keeps_plan_active("plan-review-no-asker", None);
 }
 

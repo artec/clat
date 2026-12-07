@@ -57,9 +57,9 @@ impl DshState {
 
 impl App {
     pub(in crate::tui) fn dsh_queue_available(&self) -> bool {
-        self.dsh.as_ref().is_some_and(|dsh| {
-            dsh.is_typert() && dsh.projections.get("inbox").is_some_and(Value::is_object)
-        })
+        self.dsh
+            .as_ref()
+            .is_some_and(|dsh| dsh.projections.get("inbox").is_some_and(Value::is_object))
     }
 
     pub(in crate::tui) fn dsh_queue_busy(&self) -> bool {
@@ -76,12 +76,15 @@ impl App {
         )
     }
 
+    pub(in crate::tui) fn dsh_workbench_pending_inputs(&self) -> Vec<queue::Item> {
+        self.dsh_next_turn_items()
+            .into_iter()
+            .chain(self.dsh_pending_steering())
+            .collect()
+    }
+
     fn dsh_pending_steering(&self) -> Vec<queue::Item> {
-        let Some(dsh) = self
-            .dsh
-            .as_ref()
-            .filter(|dsh| dsh.is_typert() && dsh.connected)
-        else {
+        let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.connected) else {
             return Vec::new();
         };
         queue::pending_steering(dsh.projections.get("inbox"))
@@ -95,7 +98,7 @@ impl App {
     }
 
     pub(in crate::tui) fn sync_dsh_pending_steering(&mut self) {
-        let Some(dsh) = self.dsh.as_mut().filter(|dsh| dsh.is_typert()) else {
+        let Some(dsh) = self.dsh.as_mut() else {
             return;
         };
         if let Some(inbox_seq) = dsh.projections.seq_of("inbox") {
@@ -117,7 +120,7 @@ impl App {
         if event.event_type != "user/message" || event.data["source"]["kind"] != "user" {
             return;
         }
-        let Some(dsh) = self.dsh.as_mut().filter(|dsh| dsh.is_typert()) else {
+        let Some(dsh) = self.dsh.as_mut() else {
             return;
         };
         let (Some(id), Ok(seq)) = (event.data["id"].as_str(), i64::try_from(event.seq)) else {
@@ -137,7 +140,7 @@ impl App {
     }
 
     pub(in crate::tui) fn recall_dsh_steering(&mut self) -> bool {
-        let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.is_typert()) else {
+        let Some(dsh) = self.dsh.as_ref() else {
             return false;
         };
         let item = self.dsh_pending_steering().pop();
@@ -244,9 +247,9 @@ impl App {
         }
     }
 
-    pub(in crate::tui) fn select_dsh_next_turn(&mut self, id: &str, recall: bool) {
+    pub(in crate::tui) fn select_dsh_pending_input(&mut self, id: &str, recall: bool) {
         let Some(item) = self
-            .dsh_next_turn_items()
+            .dsh_workbench_pending_inputs()
             .into_iter()
             .find(|item| item.id == id)
         else {

@@ -158,7 +158,7 @@ impl MemoryOverviewDto {
                 entry.content,
                 if entry.content_truncated {
                     format!(
-                        "\n[preview truncated; /mem show {} for full content]",
+                        "\n[preview truncated; /local-memory show {} for full content]",
                         entry.id
                     )
                 } else {
@@ -168,7 +168,7 @@ impl MemoryOverviewDto {
         }
         if self.omitted > 0 {
             blocks.push(format!(
-                "{} more memories omitted; use /mem list project|user or /mem show <id>.",
+                "{} more memories omitted; use /local-memory list project|user or /local-memory show <id>.",
                 self.omitted
             ));
         }

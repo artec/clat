@@ -374,7 +374,10 @@ readable error text surfaced ahead of raw recovery payloads); permission
 denials, interactive prompts, and failed or cancelled turns stay visible.
 
 Terminal appearance, wheel scroll lines, reduced motion, and completion
-sounds are local to the TUI. Reduced motion uses static indicators and retains
+sounds are local to the TUI. Trackpad and wheel input normalize per-terminal
+event density, accumulate sub-line trackpad movement, and pace updates at a
+60fps cadence with tapered coasting scaled by the configured wheel scroll
+lines. Reduced motion uses static indicators and retains
 elapsed time. The completion sound switch applies to finished turns and
 background commands. Approval and question alerts keep their existing
 behavior. When Desktop and attached TUI share a Host, having either client in
@@ -678,7 +681,7 @@ model → safety → extensions → experiments → meta):
 | `/plugin` | inspect built-in plugins, manage installed packages and browse the signed market in the host TUI; open Extensions in the PWA |
 | `/capabilities [JSON]` | query registered capabilities with optional JSON filters or a detail id; nothing executes |
 | `/web` | show or configure native web search/fetch settings (see [Native Web tools](web.md)) |
-| `/mem`, `/memory ...` | open a read-only memory dialog; add/edit/delete confirms in the status bar |
+| `/local-memory`, `/memory ...` | open a read-only memory dialog; add/edit/delete confirms in the status bar |
 | `/goal ...` | open the current goal dialog, or explicitly control a goal |
 | `/sub`, `/subagents on|off` | inspect or change read-only delegation for the current session |
 | `/vision-probe` | run the one-shot vision probe against the current custom model |
@@ -1136,17 +1139,17 @@ for the approval rules and `/ui-consents` syntax.
 
 Memory is explicit local knowledge, not an automatic transcript extractor.
 Only the user-facing command/Application control plane can write it
-(`/mem` is the primary name; `/memory` still dispatches):
+(`/local-memory` is the primary name; `/memory` still dispatches):
 
 ```text
-/mem list [all|project|user]
-/mem show <id>
-/mem add <project|user> <content> [--source file:path]
-/mem edit <id> <revision> <content>
-/mem delete <id> <revision>
+/local-memory list [all|project|user]
+/local-memory show <id>
+/local-memory add <project|user> <content> [--source file:path]
+/local-memory edit <id> <revision> <content>
+/local-memory delete <id> <revision>
 ```
 
-`/mem` (or `list`) and `show <id>` open a read-only, scrollable TUI dialog.
+`/local-memory` (or `list`) and `show <id>` open a read-only, scrollable TUI dialog.
 Lists show up to 64 entries with 1 KiB UTF-8 content previews and explicit
 omission markers; `show <id>` displays the full record. `/goal` (or `show`) and
 `/sub` (or `status`) use the same dialog family. Use arrow keys or PgUp/PgDn to
@@ -1485,7 +1488,7 @@ or a measured latency improvement.
 
 ### Attached terminal information dialogs
 
-In the native host-attached TUI, bare `/help`, `/skill` (`/skills`), `/mem`
+In the native host-attached TUI, bare `/help`, `/skill` (`/skills`), `/local-memory`
 (`/memory`), `/goal`, and `/sub` (`/subagents`) open read-only, scrollable
 dialogs populated by the host. Use Up/Down or PageUp/PageDown to scroll;
 Esc or Enter closes the dialog. The composer draft is preserved. Commands
@@ -3173,7 +3176,7 @@ authority; the families below summarize it and are not exhaustive:
   switch, history, rename, organize, delete, compact, rewind),
   `conversation.stats`, `command.run`, `interaction.catalog`
 - runs and input: `prompt.send`, `prompt.suggest`, `prompt.followups`,
-  `steer.send`, `run.cancel`, `queue.*`, `input.*`, `draft.open`,
+  `steer.send`, `run.cancel`, `input.*`, `draft.open`,
   `approval.respond`, `question.respond`
 - models, quota and permission: `model.*` (settings, setup, profile, utility,
   preset select/entry/tier, thinking, overrides), `quota.*`, `permission.set`
@@ -3286,10 +3289,10 @@ turn is left untouched and the reply is a newly minted blank session. `/new`
 is the create path.
 
 - `/resume` opens immediately and loads the sessions visible to the host. Press Esc to close it while it loads. If an archive update removes the highlighted session, the picker first tries another visible session in the current workspace. Use P to pin or unpin, A to archive after confirmation, and F2 to view and restore archived sessions. `/fork` opens a new session at the last completed turn. `/perm` reads DSH's permission presets and the current session's selection. Switching to Full Access or Auto review from the picker requires confirmation. Auto review runs without a sandbox and asks the current model to review tool use. `/permission` also takes a preset argument.
-- Type `/` to browse the current session's host commands and skills. Command availability follows the selected DSH session and installed packages. For example, `/compact` is available when the host lists it.
+- Type `/` to browse the current session's host commands and skills. Command availability follows the selected DSH session and installed packages. Host commands and their descriptions take precedence over CLAT controls with the same name. `/clear` follows the host command result. For example, `/compact` is available when the host lists it.
 - Press Ctrl+P to open the CLAT command palette. It loads commands for the current DSH session and recent sessions from the host. Selecting a host command with arguments fills the composer for editing. Open CLAT's local TUI preferences with `/settings` in the palette or composer.
 - Type `@` to browse files and other sessions. Tab enters a directory, and Enter inserts the selected reference. If the connection drops, the picker closes and keeps the draft. Continue typing after reconnecting to refresh suggestions. Use `/attach-file <path>` to upload a file with the next message. Use `/attach <path>`, `@ <path>` with a space, or clipboard paste to include an image. A refused submission keeps its draft. If delivery cannot be confirmed, sending the unchanged draft again in the same session first checks for the original request and reuses its identity if another submission is needed. Once the host accepts it, the composer removes the attachments from that submission and preserves anything added meanwhile.
-- While a turn is running, Enter adds the current draft to the host's next-turn queue. Enter with an empty draft moves the first pending item to the active turn when the host allows it. Ctrl+Enter sends a draft directly as steering. Pending steering shown in the conversation comes from the host. Esc recalls the latest pending text steering into the composer after the host confirms removal, or cancels the turn when no steering is pending, even while a next-turn submission awaits acknowledgement. If steering is being sent, promoted, or recalled, Esc waits for that operation. Use the Stop button to cancel while steering is pending. From the queue details, use E to edit a pending text-only message or R to recall it. The F6 workbench also shows plan, goal, task list and token usage when the host provides them.
+- While a turn is running, Enter adds the current draft to the host's next-turn queue. Enter with an empty draft moves the first pending item to the active turn when the host allows it. Ctrl+Enter sends a draft directly as steering. Pending steering shown in the conversation comes from the host. Esc recalls the latest pending text steering into the composer after the host confirms removal, or cancels the turn when no steering is pending, even while a next-turn submission awaits acknowledgement. If steering is being sent, promoted, or recalled, Esc waits for that operation. Use the Stop button to cancel while steering is pending. The workbench queue shows next-turn and next-step inputs. From the queue details, use E to edit a pending text-only message, R to recall it, or S to steer a next-turn item into the active turn. The F6 workbench also shows the host plan, goal, task list, session usage, account status, and recorded changes. In usage, press A to open the account controls. In changes, open a recorded file to see its host diff.
 - Stopping the current turn leaves pending messages in the host's queue. The host reports when the turn ends. If CLAT cannot confirm the stop request, you can retry while the turn is still running.
 - The workbench's Changes tab shows the last reported turn's file changes while the DSH host still serves them. The file list refreshes when the host reports new changes. An open diff stays on screen until you return to the list. Open Subagents from `Ctrl+P` to browse the active session's child catalog, read a child session, or request a stop.
 - `/rename` opens the title editor for the current DSH session. If the host rejects the title, the editor keeps the entered text for another try.
@@ -3299,14 +3302,14 @@ is the create path.
 - `/host-models` opens the model provider settings published by DSH. For a credential reference provided by the host, press Enter to replace its stored value or D to confirm removal. The reference appears in the dialog and the entered value is masked. Changes apply to every client or provider on the host that uses the same reference. To edit a configured provider’s declared model list, select its `models` field, press Enter, edit the JSON array, and confirm. Each model needs a unique `id`. If another client changed the list, reload with Ctrl+R, then reopen the field to edit the latest version.
 - `/mcp` shows live MCP status on the DSH host. Use A to add a disabled stdio or HTTP server, E to edit its endpoint, and Space to enable or disable it. P tests the connection, R restarts the server, and D removes entries created in the host's user configuration. Confirm each action in the panel. Use Ctrl+R to reload settings after another client changes them.
 - `/web` opens the DSH host's search and fetch settings. Use Enter to review a provider or billing choice, then confirm to save. Esc returns to the settings sections, including DeepSeek billing and Messages search. Provider names come from the host's registry. A registered provider can still require credentials before it serves requests.
-- `/skills` opens the active DSH session's skill list. Type to filter. Enter or Tab inserts the skill's slash name, and F2 previews its instruction file when the host publishes one.
+- `/skills` opens the active DSH session's skill list. Type to filter. Enter or Tab inserts the skill's slash name, and F2 previews its instruction file when the host publishes one. If the host does not handle a command, CLAT may open the corresponding terminal control. An unhandled command with no terminal control stays in the composer.
 - `/jobs` lists background jobs visible to the current DSH session. Press Enter to follow the retained output or S to confirm a stop. A stop request and the eventual stopped status are reported separately. The panel also opens while a turn is running.
 - `/schedule` manages scheduled prompts on the host. Press A to add, E to edit, P to pause or resume, R to deliver immediately, H for delivery history, or D to remove. Enter opens details or confirms a reviewed change. Ctrl+R refreshes the host catalog. Timings include `after 600`, `at 2030-05-01T09:00:00Z`, `every 3600`, `daily 09:00:00 Asia/Shanghai`, `weekly 09:00:00 Asia/Shanghai 1,3,5`, `cron Asia/Shanghai 0 9 * * 1-5`, and `rrule` followed by the DTSTART and RRULE lines. Use `session <id>` for an existing conversation, `new_once` for a new conversation reused on later deliveries, or `new` for a fresh conversation each time. An immediate delivery confirms that the target accepted the prompt.
 - `/plugin` manages plugins on the DSH host. Press Tab to switch between bundles and profile entries, Enter for details, or Space to review an enable or disable action. In the bundle list, use I to inspect a package source, U to browse available registry versions, or D to review removal. Newly installed bundles stay disabled until explicitly enabled. While an installation is pending, press C to ask DSH to cancel it. The panel waits for the original installation result. Press Ctrl+R to reload the host catalog.
 
 CLAT reconnects after a transport or temporary host-service failure. If a prompt receipt is lost, CLAT checks the pending queue and recent history for that request. If the host still cannot confirm it, CLAT keeps the draft and leaves any resend to the user.
 
-Approval and question dialogs belong to the session you are viewing. If another client answers a pending approval first, the DSH host closes that request in CLAT. An answer sent after the host settles the request has no effect. CLAT returns requests for other sessions to the DSH host so another eligible client can answer or the host can finish without an answer. In a multiple-choice question that allows several selections, use Space to toggle an option, Enter to submit, or c to add a custom answer alongside the checked options. Press Esc in a blocking question dialog to dismiss the questions and let the turn continue.
+Approval and question dialogs belong to the session you are viewing. DSH approval shows the requested tool and host reason. Press Enter or y to allow that call once, or Esc or n to reject it. If another client answers a pending approval first, the DSH host closes that request in CLAT. An answer sent after the host settles the request has no effect. CLAT returns requests for other sessions to the DSH host so another eligible client can answer or the host can finish without an answer. In a multiple-choice question that allows several selections, use Space to toggle an option, Enter to submit, or c to add a custom answer alongside the checked options. Press Esc to close an identified question and open it again with `/questions`. Closing an unnamed blocking request sends the host a cancellation. DSH controls when a timed question expires and becomes answerable as a late reply.
 
 When a DSH plan review opens, choose **Approve** to leave plan mode, **Keep planning** to request another revision, or the custom-answer row to send specific feedback.
 
@@ -3538,15 +3541,13 @@ resend does not add the sent text to the draft.
 
 ### Next-turn queue
 
-On CLAT standalone and attached terminals, `Ctrl+Q` queues the composer text;
-`Alt+Q` recalls the newest queued item. The status bar shows the count and first
-item. The F6 workbench also lists queued items. Enter opens the full text; use
-Left/Right and Enter to recall it into the current draft or choose removal.
-Removal requires a second Enter to confirm. R and D followed by Y remain available
-as shortcuts. When a Host reply is uncertain, reopen the same item and repeat the action
-to recover its receipt. These terminal and legacy `queue.*` operations retain
-their after-run, text-only contract. Terminal Enter still sends steering to the next model-request
-boundary. Web/Desktop uses the separate pending-input interface below.
+In the Host-backed terminal, press Enter while a turn is running to queue the
+draft, including attachments, for the next turn. Ctrl+Enter submits it as a next-step
+interjection. With an empty draft, Enter promotes the first eligible next-turn
+item. F6 shows pending messages with their placement and attachments. Open a row
+and use E to edit its text while keeping the attachments, S to move a next-turn
+item to the next step, or D followed by Y to remove the selected item. Queue
+entries are held in memory until the Host admits them to a run.
 
 The F6 plan-allowance panel reads the current model's existing monitor cache;
 opening it does not request the provider. Available quota windows show the
@@ -3560,10 +3561,10 @@ keys or Page Up/Down to scroll and Esc to return to the list. The goal detail
 also shows its known status, progress, latest result and any blocking reason.
 
 When a planning run requests review, the terminal shows the exact plan revision.
-Use Page Up/Down to read it, the arrow keys to choose Continue revising, Approve
-only, or Approve and execute, and Enter to confirm. An outdated revision must be
-refreshed and reviewed again. Approve and execute starts the goal only after the
-planning run settles; Approve only does not start a goal. Esc declines the review.
+Use Page Up/Down to read it. C sends feedback and keeps Plan Mode active.
+**Approve and exit Plan Mode** approves the reviewed revision and exits planning.
+The separate goal action also launches execution after the planning run settles.
+An outdated revision must be refreshed and reviewed again. Esc declines the review.
 
 The F6 Git panel selects a repository and shows staged changes, unstaged changes,
 or recent commits. Select a changed file to read its comparison; Git queries run
@@ -3599,13 +3600,12 @@ reclamation. DSH terminals and the WeChat channel have no new queue entry point.
 
 ### Web/Desktop interjections and pending messages
 
-Send or Enter starts a run while idle. While the run is active, press Enter to
-submit a supplement. After the current model response
-and its tool calls settle, the next model request receives one pending message
-in the same turn. If that turn ends before the Host accepts the message, the
-draft stays in the composer. You can send it manually. Text, staged images and fixed file
-references travel together. A message leaves the pending list only after
-durable admission.
+Send or Enter starts a run while idle. While the run is active, Enter queues the
+draft for the next turn. Ctrl+Enter sends it as an interjection for the next
+model request in the current turn. If the Host can no longer accept it in that
+turn, the draft stays in the composer. Text, staged images and fixed file
+references travel together. A message leaves the pending list on durable
+admission or an explicit recall or removal.
 
 An interjection accepted while a run is active is visible immediately: the web
 transcript shows it as a dimmed user message at the tail, and the same node
@@ -3622,10 +3622,9 @@ with pending messages, click or explicit keyboard activation opens the same
 popup surface as context usage. Pointer departure does not dismiss it; click
 the trigger again, click outside or press Esc to close. The popup aligns to the
 composer's right edge. Choose **Interject** once to prioritize the message.
-The queue shows that it is scheduled, and the worker picks it up at the next
-available model step. If the queue is manually paused, the priority is retained
-until the user resumes it. Work already in progress finishes normally, and the other pending messages keep their
-relative order. The popup also supports editing, returning a message to the
+The item changes from **Next turn** to **Next step**. If that turn settles
+before receiving it, it returns to **Next turn**. Other pending messages keep
+their relative order. The popup also supports editing, returning a message to the
 composer and deleting it. Editing stays inside the popup and supports
 adding/removing images. Returning a message preserves the current draft; a merge
 that exceeds the existing image limits leaves the queued message untouched.
@@ -3641,7 +3640,7 @@ locally for recovery instead of overwriting history. Reconnection reads the Host
 authoritative snapshot and reconciles already-authorized idle inputs. Retrying an
 acknowledged input also rechecks dispatch without admitting it twice. Explicitly
 paused queues stay paused until the user resumes them. Pending inputs suppress
-cached next-step suggestions as well as new suggestion generation.
+cached follow-up suggestions as well as new suggestion generation.
 Pending state and operation receipts are process-local;
 they are not a persistent queue across Host restarts.
 
@@ -3670,11 +3669,10 @@ The additive `input.submit`, `input.pending`, `input.update`, `input.recall`,
 `input.delete`, `input.interject`, `input.interrupt` and `input.image` methods are advertised in
 `workbench.info.methods`. The compatibility method `input.interrupt` serves
 older clients. A new composer interjection sets `expectedTurn` using the
-Host's turn target. The queue action schedules an existing message by ID
-and version. Mutations use an operation ID and pending items have stable
+Host's turn target. The queue action uses that same target and schedules an
+existing message by ID and version. Mutations use an operation ID and pending items have stable
 IDs and versions. Selection generations fence stale mutations, and known receipt
-replays never mutate a newly selected conversation. Legacy `steer.send` and
-`queue.*` retain their previous meanings.
+replays never mutate a newly selected conversation. Both terminal modes, Web and Desktop use the same pending-input queue.
 
 ## Durable task progress and explicit recovery (`/task`)
 
@@ -4176,7 +4174,7 @@ The compact composer retains its editor and bottom
 controls. Plan uses the bottom button's active state; pending questions,
 approvals, queued messages and recoverable status appear outside the editor.
 
-Automatic next-step suggestions are enabled by default independently of manual
+Automatic follow-up suggestions are enabled by default independently of manual
 suggestions. A completed foreground run can request up to three suggestions
 from the utility model; failures/cancellation and historical replay do not
 initiate this request. This can incur provider charges. Disable it in intelligent

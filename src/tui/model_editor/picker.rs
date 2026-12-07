@@ -29,7 +29,7 @@ pub(crate) enum PickerAction {
     Cancel,
 }
 
-/// dsh 模型目录的 UI 适配（宿主 `session.models` 应答 → 两级 picker
+/// dsh 模型目录的 UI 适配（宿主 `session/modelCatalog` → 两级 picker
 /// 数据；D-2 §2.5：内置与自定义组一视同仁，数据全宿主动态，不硬编码
 /// 任何厂商）。
 pub(crate) struct DshModelData {
@@ -38,7 +38,7 @@ pub(crate) struct DshModelData {
     pub(crate) failures: Vec<DshModelFailure>,
     /// 当前所选 (provider, model id)——当前行行首前置列标 `✓`。
     pub(crate) current: Option<(String, String)>,
-    /// 当前选择的档位 id（`current.reasoningEffort`；缺席 = 不带档位）。
+    /// 当前选择的档位 id（`modelSelection.next.reasoningEffort`；缺席 = 不带档位）。
     pub(crate) current_effort: Option<String>,
 }
 
@@ -68,10 +68,60 @@ pub(crate) struct DshModelFailure {
     pub(crate) message: String,
 }
 
-/// 宿主 models 应答（groups/failures/current）→ picker 数据；groups
-/// 与 failures 皆空 → None（上层 flash "no models available"）。
-pub(crate) fn dsh_model_data_from(value: &serde_json::Value) -> Option<DshModelData> {
-    let group = |entry: &serde_json::Value| DshModelGroup {
+pub(crate) fn dsh_model_data_from(
+    catalog: &serde_json::Value,
+    next: Option<&serde_json::Value>,
+) -> Option<DshModelData> {
+    let groups: Vec<DshModelGroup> = catalog
+        .get("groups")
+        .and_then(serde_json::Value::as_array)
+        .map(|entries| entries.iter().map(dsh_model_group).collect())
+        .unwrap_or_default();
+    let failures: Vec<DshModelFailure> = catalog
+        .get("failures")
+        .and_then(serde_json::Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| DshModelFailure {
+                    name: entry
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("?")
+                        .to_owned(),
+                    message: entry
+                        .get("message")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if groups.is_empty() && failures.is_empty() {
+        return None;
+    }
+    let current = next.and_then(|current| {
+        let provider = current
+            .get("provider")
+            .and_then(serde_json::Value::as_str)?;
+        let model = current.get("model").and_then(serde_json::Value::as_str)?;
+        Some((provider.to_owned(), model.to_owned()))
+    });
+    let current_effort = next
+        .and_then(|current| current.get("reasoningEffort"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Some(DshModelData {
+        groups,
+        failures,
+        current,
+        current_effort,
+    })
+}
+
+fn dsh_model_group(entry: &serde_json::Value) -> DshModelGroup {
+    DshModelGroup {
         id: entry
             .get("id")
             .and_then(serde_json::Value::as_str)
@@ -130,54 +180,7 @@ pub(crate) fn dsh_model_data_from(value: &serde_json::Value) -> Option<DshModelD
                     .collect()
             })
             .unwrap_or_default(),
-    };
-    let groups: Vec<DshModelGroup> = value
-        .get("groups")
-        .and_then(serde_json::Value::as_array)
-        .map(|entries| entries.iter().map(group).collect())
-        .unwrap_or_default();
-    let failures: Vec<DshModelFailure> = value
-        .get("failures")
-        .and_then(serde_json::Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .map(|entry| DshModelFailure {
-                    name: entry
-                        .get("name")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("?")
-                        .to_owned(),
-                    message: entry
-                        .get("message")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if groups.is_empty() && failures.is_empty() {
-        return None;
     }
-    let current = value.get("current").and_then(|current| {
-        let provider = current
-            .get("provider")
-            .and_then(serde_json::Value::as_str)?;
-        let model = current.get("model").and_then(serde_json::Value::as_str)?;
-        Some((provider.to_owned(), model.to_owned()))
-    });
-    let current_effort = value
-        .get("current")
-        .and_then(|current| current.get("reasoningEffort"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    Some(DshModelData {
-        groups,
-        failures,
-        current,
-        current_effort,
-    })
 }
 
 /// B9：档案列表条目（picker 注入的只读摘要）。
@@ -564,7 +567,7 @@ impl ModelPicker {
     /// dsh 二级高亮模型行的档位循环（Shift+Tab）：pending 已属于本
     /// 模型 → 前进一档（回绕）；否则从当前档位的下一档起步（当前
     /// 模型无当前档 / 非当前模型 → 首档，宿主展示序）。无档位模型
-    /// 无操作。当前档位来自目录 `current.reasoningEffort`。
+    /// 无操作。当前档位来自目录 `modelSelection.next.reasoningEffort`。
     fn cycle_dsh_effort(&mut self) {
         let Some(data) = self.dsh.as_ref() else {
             return;

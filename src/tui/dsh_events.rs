@@ -5,13 +5,14 @@
 //! conversation 与 DshState 只在 App 线程被碰）。
 //!
 //! 帧拦截次序（§3 表）：`session/title` → App.session_title（不进
-//! 转录）；`turn/start|end` → running/phase；`sandbox/mode` → preset
+//! 转录）；`turn/start|end` → running/phase；权限选择来自宿主投影
 //! 投影（latest-wins，不做落定文本匹配——宿主现行文本与设计档案引用
 //! 不一致，事件类型才是稳定源）；`request/context` → contextWindow
 //! 投影（models 应答无此字段）；`assistant/message` usage → DshUsageAcc
 //! （DSH 三计数不相交，显式换算）；词汇违规 → 计数 + flash；其余进
 //! `DshTranscript`。
 
+mod approvals;
 mod cancel;
 pub(super) mod commands;
 mod history;
@@ -110,15 +111,6 @@ pub(crate) fn dsh_preset_label_localized(preset: &str, locale: LocaleContext) ->
     locale.text(key).into()
 }
 
-/// 在途审批：rpc 关联 + 决定通道（弹框键位路径零改动——决定经通道
-/// 由 App 线程排水，组装 Respond 载荷）。
-pub(crate) struct DshPendingApproval {
-    rpc_id: String,
-    session_id: String,
-    approval_id: String,
-    decision_rx: Receiver<PermissionDecision>,
-}
-
 /// 在途问答：多题推进状态机（D-1 逐题推进迁此）+ 当前题应答通道。
 pub(crate) struct DshPendingQuestion {
     channel: questions::Channel,
@@ -127,6 +119,7 @@ pub(crate) struct DshPendingQuestion {
     index: usize,
     answers: Vec<Value>,
     answer_rx: Receiver<AskDialogAnswer>,
+    hidden: Option<PendingAskUser>,
 }
 
 /// 模型展示名索引（标题栏标签，2026-08-23 负责人 dogfood 反馈：标签
@@ -220,23 +213,19 @@ pub(crate) struct DshState {
     pub(crate) connected: bool,
     client: DshClient,
     port: u16,
-    /// DV-9/S3：世代 + cookie（下行开路与 client 重建依赖；连接事件
-    // 写入）。
-    era: crate::dsh::client::DshEra,
+    /// Browser-session cookie shared by unary requests and the event stream.
     cookie: Option<String>,
     describe: Value,
     pub(crate) model_label: String,
     /// 当前选择的原始 id 对（provider, model）——标签经名字索引解析成
-    /// 展示名（describe / request/context / selectModel / models.current
-    /// 四路来源统一走 `set_model_ids`）。
+    /// 展示名。会话投影、选择回执和历史请求可以更新这对标识。
     model_ids: (String, String),
     /// 模型目录名字索引（启动 prime 一次 + /model 刷新）。
     model_names: ModelNameIndex,
     /// 名字目录 prime 只发一次（每连接；目录是宿主全局的）。
     names_primed: bool,
     /// 当前生效档位的原始 id（档位接入 2026-08-23）：latest-wins，
-    /// 来源 request/header.config.reasoningEffort（历史 fold + 实时）、
-    /// models.current.reasoningEffort、selectModel 落定回执；缺席 =
+    /// 来源会话模型投影、历史请求或 selectModel 落定回执；缺席 =
     /// 该选择不带档位（标题栏档位段隐藏）。展示名经 efforts 表解析。
     current_effort: Option<String>,
     transcript: DshTranscript,
@@ -273,12 +262,10 @@ pub(crate) struct DshState {
     reconnect_at: Option<Instant>,
     reconnecting: bool,
     ws_open: bool,
-    /// preset journal 值（latest-wins fold `sandbox/mode`）。
-    pub(crate) preset: Option<String>,
     /// contextWindow（latest-wins fold `request/context`；缺席隐藏段）。
     pub(crate) context_window: Option<u64>,
     usage: DshUsageAcc,
-    pending_approval: Option<DshPendingApproval>,
+    approvals: std::collections::VecDeque<approvals::Pending>,
     rename_pending: Option<backend::RenameRequest>,
     pending_question: Option<DshPendingQuestion>,
     late_answers: std::collections::HashMap<String, questions::Submission>,
@@ -334,6 +321,13 @@ impl Drop for DshState {
 }
 
 impl DshState {
+    pub(super) fn permission_preset(&self) -> Option<&str> {
+        self.projections
+            .get("permissions")?
+            .get("currentValue")?
+            .as_str()
+    }
+
     pub(super) fn has_selected_model(&self) -> bool {
         let model = self.model_ids.1.trim();
         !model.is_empty() && model != "?"
@@ -358,7 +352,7 @@ impl DshState {
             connected: true,
             client: DshClient::new(port),
             port,
-            era: crate::dsh::client::DshEra::Legacy,
+
             cookie: None,
             describe,
             model_label,
@@ -398,10 +392,9 @@ impl DshState {
             reconnect_at: None,
             reconnecting: false,
             ws_open: false,
-            preset: None,
             context_window: None,
             usage: DshUsageAcc::new(),
-            pending_approval: None,
+            approvals: Default::default(),
             rename_pending: None,
             pending_question: None,
             late_answers: Default::default(),
@@ -455,33 +448,9 @@ impl DshState {
         self.model_label = format!("{provider} · {model}");
     }
 
-    /// 折入 models 目录应答：名字索引 + `current` 校正（会话权威选择，
-    /// 兼收无 request/context 的新会话）+ 标签重解析。current 自带
-    /// reasoningEffort——档位一并落位（缺席 = 该选择不带档位）。
     fn fold_model_catalog(&mut self, value: &Value) {
         self.model_names.fold(value);
-        if self.is_typert() {
-            self.refresh_model_label();
-            self.publish_projected_model();
-            return;
-        }
-        let current = value.get("current");
-        let effort = current
-            .and_then(|c| c.get("reasoningEffort"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        match (
-            current
-                .and_then(|c| c.get("provider"))
-                .and_then(Value::as_str),
-            current.and_then(|c| c.get("model")).and_then(Value::as_str),
-        ) {
-            (Some(provider), Some(model)) => {
-                self.set_model_ids(provider, model);
-                self.current_effort = effort;
-            }
-            _ => self.refresh_model_label(),
-        }
+        self.refresh_model_label();
         self.publish_projected_model();
     }
 
@@ -715,17 +684,16 @@ impl App {
             DshEvent::Reconnected {
                 port,
                 describe,
-                era,
+
                 cookie,
                 child,
             } => {
-                self.handle_dsh_reconnected(port, describe, era, cookie, child);
+                self.handle_dsh_reconnected(port, describe, cookie, child);
             }
         }
     }
 
-    /// 每帧轮询（与 expire_status/poll_loading 同排）：自动重连排程 +
-    /// 审批/问答应答排水（App 线程消费通道，弹框键位路径零改动）。
+    /// Schedule reconnection and collect the current question editor's answer.
     pub(super) fn poll_dsh(&mut self) {
         let Some(dsh) = self.dsh.as_mut() else {
             return;
@@ -739,43 +707,7 @@ impl App {
             dsh.reconnect_at = None;
             dsh.send_task(DshTask::Reconnect);
         }
-        let approval = dsh.pending_approval.take();
         let question = dsh.pending_question.take();
-        // 审批决定排水。
-        if let Some(pending) = approval {
-            match pending.decision_rx.try_recv() {
-                Ok(decision) => {
-                    let outcome = if matches!(decision, PermissionDecision::Allow) {
-                        "allowed-once"
-                    } else {
-                        "rejected"
-                    };
-                    if let Some(dsh) = self.dsh.as_ref() {
-                        dsh.send_task(DshTask::Respond {
-                            rpc_id: pending.rpc_id,
-                            result: backend::approval_response(
-                                &pending.session_id,
-                                &pending.approval_id,
-                                outcome,
-                            ),
-                        });
-                        if dsh.era == crate::dsh::client::DshEra::Legacy {
-                            self.flash_message(
-                                UiMessage::new("tui.message_approval_value")
-                                    .arg("outcome", outcome),
-                            );
-                        }
-                    }
-                    self.pending_permission = None;
-                }
-                Err(TryRecvError::Empty) => {
-                    if let Some(dsh) = self.dsh.as_mut() {
-                        dsh.pending_approval = Some(pending);
-                    }
-                }
-                Err(TryRecvError::Disconnected) => self.pending_permission = None,
-            }
-        }
         // 问答应答排水（多题推进）。
         if let Some(pending) = question {
             match pending.answer_rx.try_recv() {
@@ -801,7 +733,7 @@ impl App {
         let id = question.get("id").cloned().unwrap_or(Value::Null);
         if matches!(answer, AskDialogAnswer::Single(AskAnswer::Declined)) {
             self.pending_ask_user = None;
-            if let questions::Channel::Waterfall(rpc_id) = pending.channel {
+            if let questions::Channel::Waterfall { rpc_id, .. } = pending.channel {
                 if let Some(dsh) = self.dsh.as_ref() {
                     dsh.send_task(DshTask::Respond {
                         rpc_id,
@@ -845,7 +777,7 @@ impl App {
         }
         self.pending_ask_user = None;
         match pending.channel {
-            questions::Channel::Waterfall(rpc_id) => {
+            questions::Channel::Waterfall { rpc_id, .. } => {
                 if let Some(dsh) = self.dsh.as_ref() {
                     dsh.send_task(DshTask::Respond {
                         rpc_id,
@@ -887,6 +819,9 @@ impl App {
             && dsh.connected
         {
             dsh.connected = false;
+            dsh.approvals.clear();
+            dsh.pending_question = None;
+            self.pending_ask_user = None;
             dsh.stop_request = None;
             self.cancel_requested = false;
             if dsh.older_history_request.take().is_some() {
@@ -922,7 +857,7 @@ impl App {
         &mut self,
         port: u16,
         describe: Value,
-        era: crate::dsh::client::DshEra,
+
         cookie: Option<String>,
         child: Option<crate::dsh::connect::OwnedDshHost>,
     ) {
@@ -932,11 +867,11 @@ impl App {
             // 安装），恢复最近活跃会话（§1.0 启动序列）。
             let (_, events_tx) = self.dsh_connect.take().expect("checked above");
             let (task_tx, task_rx) = mpsc::channel::<DshTask>();
-            let era_client = negotiated_client(port, era, cookie.as_deref());
-            backend::spawn_worker(era_client.clone(), port, task_rx, events_tx.clone());
+            let client = negotiated_client(port, cookie.as_deref());
+            backend::spawn_worker(client.clone(), port, task_rx, events_tx.clone());
             let mut dsh = DshState::new(port, describe, task_tx, events_tx);
-            dsh.client = era_client;
-            dsh.era = era;
+            dsh.client = client;
+
             dsh.cookie = cookie;
             dsh.adopt_spawned_host(child);
             self.default_status = abbreviate_home(std::path::Path::new(&dsh.cwd()));
@@ -956,9 +891,9 @@ impl App {
         // 自然恢复）。
         if let Some(dsh) = self.dsh.as_mut() {
             dsh.port = port;
-            let era_client = negotiated_client(port, era, cookie.as_deref());
-            dsh.client = era_client;
-            dsh.era = era;
+            let client = negotiated_client(port, cookie.as_deref());
+            dsh.client = client;
+
             dsh.cookie = cookie;
             dsh.describe = describe;
             // 宿主句柄的归属甄别（审计 P1-4）：只有本次重连真的 respawn
@@ -1064,6 +999,8 @@ impl App {
             dsh.resyncing_history = false;
             dsh.staged_events.clear();
         }
+        self.permission_picker = None;
+        dsh.approvals.clear();
         dsh.generation += 1;
         dsh.epoch.store(dsh.generation, Ordering::SeqCst);
         dsh.projections = Default::default();
@@ -1080,37 +1017,22 @@ impl App {
         self.conversation.discard_pending_steering();
         let generation = dsh.generation;
         let port = dsh.port;
-        if dsh.era == crate::dsh::client::DshEra::Typert {
-            // DV-9/S3：一条 mux 连接承载 follow/$events/control 三逻辑
-            // 流；控制器移交 worker（History 的 follow 切换在 worker 侧）。
-            let cookie = dsh
-                .cookie
-                .clone()
-                .ok_or_else(|| "typert host without a session cookie".to_owned())?;
-            let session = dsh.current_session.clone();
-            let controller = crate::dsh::mux::open(
-                port,
-                &cookie,
-                session.as_deref(),
-                dsh.events.clone(),
-                generation,
-                &dsh.epoch,
-            )
-            .map_err(|error| format!("cannot open the typert mux: {error}"))?;
-            dsh.mux = Some(controller.clone());
-            dsh.send_task(DshTask::AdoptMux { controller });
-            return Ok(());
-        }
-        backend::open_downlink(port, "/api/events.mux", &dsh.events, generation, &dsh.epoch)
-            .and_then(|()| {
-                backend::open_downlink(
-                    port,
-                    "/api/events.host",
-                    &dsh.events,
-                    generation,
-                    &dsh.epoch,
-                )
-            })
+        let cookie = dsh
+            .cookie
+            .as_deref()
+            .ok_or_else(|| "DSH host without a session cookie".to_owned())?;
+        let controller = crate::dsh::mux::open(
+            port,
+            cookie,
+            dsh.current_session.as_deref(),
+            dsh.events.clone(),
+            generation,
+            &dsh.epoch,
+        )
+        .map_err(|error| format!("cannot open the DSH mux: {error}"))?;
+        dsh.mux = Some(controller.clone());
+        dsh.send_task(DshTask::AdoptMux { controller });
+        Ok(())
     }
 
     // ---- HTTP 应答归约 ----
@@ -1404,18 +1326,17 @@ impl App {
                 session_id,
                 approval_id,
                 tool_name,
-                call_id,
+                call_id: _,
                 reason,
             } => {
                 if self.dsh_interaction_is_current(&session_id, &rpc_id) {
-                    self.dsh_open_approval(
+                    self.dsh_open_approval(approvals::Pending::new(
                         rpc_id,
                         session_id,
                         approval_id,
                         tool_name,
-                        call_id,
                         reason,
-                    )
+                    ));
                 }
             }
             DshFrame::ApprovalResolved {
@@ -1423,25 +1344,19 @@ impl App {
                 approval_id,
                 ..
             } => {
-                let mine = self.dsh.as_ref().is_some_and(|dsh| {
-                    dsh.pending_approval.as_ref().is_some_and(|pending| {
-                        pending.session_id == session_id && pending.approval_id == approval_id
-                    })
-                });
-                if mine {
-                    if let Some(dsh) = self.dsh.as_mut() {
-                        dsh.pending_approval = None;
-                    }
-                    self.pending_permission = None;
+                if let Some(dsh) = self.dsh.as_mut() {
+                    dsh.approvals
+                        .retain(|approval| !approval.matches(&session_id, &approval_id));
                 }
             }
             DshFrame::QuestionRequested {
                 rpc_id,
                 session_id,
                 questions,
+                wait,
             } => {
                 if self.dsh_interaction_is_current(&session_id, &rpc_id) {
-                    self.dsh_open_question(rpc_id, session_id, questions)
+                    self.dsh_open_question(rpc_id, session_id, questions, wait)
                 }
             }
             DshFrame::QuestionResolved {
@@ -1450,7 +1365,7 @@ impl App {
                 // 精确关联（审计 P1-2）：会话 + rpcId 双匹配才清问答态。
                 let mine = self.dsh.as_ref().is_some_and(|dsh| {
                     dsh.pending_question.as_ref().is_some_and(|pending| {
-                        pending.session_id == session_id && matches!(&pending.channel, questions::Channel::Waterfall(id) if *id == rpc_id)
+                        pending.session_id == session_id && matches!(&pending.channel, questions::Channel::Waterfall { rpc_id: id, .. } if *id == rpc_id)
                     })
                 });
                 if mine {
@@ -1473,7 +1388,7 @@ impl App {
         }
         // Release this peer's delivery so the host can fall through if no
         // other client answers the background session's interaction.
-        if dsh.is_typert() && dsh.connected && !rpc_id.is_empty() {
+        if dsh.connected && !rpc_id.is_empty() {
             dsh.send_task(DshTask::DelegateInteraction {
                 rpc_id: rpc_id.into(),
             });
@@ -1483,32 +1398,7 @@ impl App {
 
     fn handle_dsh_session_status(&mut self, frame: DshFrame) {
         match frame {
-            DshFrame::Queue { session_id, items } => {
-                // §3：steering 计数校正——宿主队列里 placement ==
-                // "steering" 的条目数是权威值，本地回显只多不少时修剪。
-                let steering_count = items
-                    .as_array()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter(|item| {
-                                item.get("placement").and_then(Value::as_str) == Some("steering")
-                            })
-                            .count()
-                    })
-                    .unwrap_or(0);
-                let mine = self
-                    .dsh
-                    .as_ref()
-                    .is_some_and(|dsh| dsh.current_session.as_deref() == Some(session_id.as_str()));
-                if mine && self.dsh.as_ref().is_some_and(|dsh| !dsh.is_typert()) {
-                    // 逐条弹出（discard 是全清语义——run 终态专用）；
-                    // 文本弃置：宿主已权威收编/丢弃该队列项。
-                    while self.conversation.pending_steering_count() > steering_count {
-                        self.conversation.recall_pending_steering();
-                    }
-                }
-            }
+            DshFrame::Queue { .. } => {}
             DshFrame::SessionStatus {
                 session_id,
                 running,
@@ -1571,8 +1461,7 @@ impl App {
         if dsh.current_session.as_deref() != Some(session_id) {
             return;
         }
-        if dsh.is_typert()
-            && let StagedEvent::Journal(event) = &event
+        if let StagedEvent::Journal(event) = &event
             && dsh.transcript.gap_before(event).is_some()
         {
             dsh.resync_history(session_id);
@@ -1615,7 +1504,6 @@ impl App {
         {
             self.handle_dsh_stream_error("missing DSH assistant stream chunk".into(), true);
         } else if let Some(phase) = phase {
-            self.p1.early_abort.mark_output();
             self.phases.advance(phase);
         }
     }
@@ -1623,47 +1511,30 @@ impl App {
     /// 单条会话事件的完整归约（session 归属与暂存Redirect由调用方完成）。
     fn dsh_reduce_session_event(&mut self, session_id: &str, event: SessionEvent) {
         let Some(dsh) = self.dsh.as_ref() else { return };
-        if dsh.is_typert()
-            && dsh
-                .transcript
-                .last_applied()
-                .is_some_and(|seq| event.seq <= seq)
+        if dsh
+            .transcript
+            .last_applied()
+            .is_some_and(|seq| event.seq <= seq)
         {
             return;
         }
-        if dsh_event_produced_output(&event) {
-            self.p1.early_abort.mark_output();
-        }
-        let (ring_bell, early_abort_restore) = self.dsh_reduce_event_metadata(session_id, &event);
+        let ring_bell = self.dsh_reduce_event_metadata(session_id, &event);
         if event.event_type == "workspace/changes" {
             self.refresh_dsh_changes();
         }
         self.dsh_reduce_event_phase_and_transcript(&event);
-        if let Some(was_cancel) = early_abort_restore {
-            self.restore_early_aborted_prompt(was_cancel);
-        }
         if ring_bell {
             self.notify_completion();
         }
     }
 
-    fn dsh_reduce_event_metadata(
-        &mut self,
-        session_id: &str,
-        event: &SessionEvent,
-    ) -> (bool, Option<bool>) {
+    fn dsh_reduce_event_metadata(&mut self, session_id: &str, event: &SessionEvent) -> bool {
         let Some(dsh) = self.dsh.as_mut() else {
-            return (false, None);
+            return false;
         };
         let mut ring_bell = false;
-        let mut early_abort_restore = None;
         if event_vocabulary_violation(session_id, event).is_some() {
             dsh.unknown_events += 1;
-        }
-        if !dsh.is_typert() && dsh.transcript.gap_before(event).is_some() {
-            dsh.send_task(DshTask::History {
-                session: session_id.to_owned(),
-            });
         }
         match event.event_type.as_str() {
             "session/title" if dsh.projections.get("title").is_none() => {
@@ -1688,30 +1559,16 @@ impl App {
                 self.running = false;
                 self.phases.finish();
                 dsh.pending_round_start = None;
-                let was_user_cancel = std::mem::take(&mut self.cancel_requested);
-                let kind = event
-                    .data
-                    .get("reason")
-                    .and_then(|reason| reason.get("kind"))
-                    .and_then(Value::as_str);
-                if kind == Some("aborted") {
-                    early_abort_restore = Some(was_user_cancel);
-                } else {
-                    self.p1.early_abort.clear();
-                    ring_bell = true;
-                }
-            }
-            "sandbox/mode" if dsh.projections.get("permissions").is_none() => {
-                if let Some(mode) = event.data.get("mode").and_then(Value::as_str) {
-                    dsh.preset = Some(mode.to_owned());
-                }
+                self.cancel_requested = false;
+                ring_bell =
+                    event.data.pointer("/reason/kind").and_then(Value::as_str) != Some("aborted");
             }
             "request/context" => dsh.apply_request_context(event),
             "request/header" => dsh.apply_request_header(event),
             "workspace/changes" => dsh.change_seq = Some(event.seq),
             _ => {}
         }
-        (ring_bell, early_abort_restore)
+        ring_bell
     }
 
     fn dsh_reduce_event_phase_and_transcript(&mut self, event: &SessionEvent) {
@@ -1768,64 +1625,22 @@ impl App {
 
     // ---- 审批/问答弹框（既有类型 + 通道桥接，INV-U9） ----
 
-    #[allow(clippy::too_many_arguments)]
-    fn dsh_open_approval(
+    fn dsh_open_question(
         &mut self,
         rpc_id: String,
         session_id: String,
-        approval_id: String,
-        tool_name: String,
-        call_id: Option<String>,
-        reason: Option<String>,
+        questions: Value,
+        wait: Option<crate::dsh::questions::Wait>,
     ) {
-        let Some(dsh) = self.dsh.as_mut() else {
-            return;
-        };
-        if dsh.pending_approval.is_some() || self.pending_permission.is_some() {
-            return;
-        }
-        // §2.5 字段映射（core 拥有契约：from_host_approval——effect 归
-        // Write、arguments 空）；escalations 空 = w/f 升级键不可达。
-        let (decision_tx, decision_rx) = mpsc::channel();
-        let request = PermissionRequest::from_host_approval(
-            tool_name,
-            reason.unwrap_or_default(),
-            call_id.unwrap_or_default(),
-        );
-        self.p1.early_abort.mark_output();
-        self.pending_permission = Some(PendingPermission {
-            request,
-            decision_tx,
-            argument_scroll: 0,
-            argument_page_size: 0,
-            argument_line_count: 0,
-            reviewed_through: 0,
-            reviewed_to_end: true,
-            escalations: Vec::new(),
-            rpc_id: None,
-            fullscreen: false,
-            allow_reject_reason: false,
-            reject_input: None,
-            review_width: None,
-        });
-        dsh.pending_approval = Some(DshPendingApproval {
-            rpc_id,
-            session_id,
-            approval_id,
-            decision_rx,
-        });
-        self.phases.finish();
-        self.notify();
-        self.flash_message(UiMessage::new("tui.dsh_approval"));
-    }
-
-    fn dsh_open_question(&mut self, rpc_id: String, session_id: String, questions: Value) {
         let questions = questions.as_array().cloned().unwrap_or_default();
         if self
-            .dsh_start_question(questions::Channel::Waterfall(rpc_id), session_id, questions)
+            .dsh_start_question(
+                questions::Channel::Waterfall { rpc_id, wait },
+                session_id,
+                questions,
+            )
             .is_some()
         {
-            self.p1.early_abort.mark_output();
             self.phases.finish();
             self.notify();
             self.flash_message(UiMessage::new("tui.dsh_question"));
@@ -1852,48 +1667,27 @@ impl App {
             index: 0,
             answers: Vec::new(),
             answer_rx,
+            hidden: None,
         }))
     }
 
-    /// /resume 的 dsh 数据源（§2.5 返工终版）：数据面（INV-D6
-    /// fail-soft）缺席 → API 兜底（D-1 行为：Restore 切最近活跃）。
-    /// 分组与打开定位（当前工作区组；无活跃会话→最近活跃组）由
-    /// picker 构造器内部完成。
     fn dsh_open_resume_picker(&mut self, current: Option<String>) {
-        if let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.is_typert()) {
-            let request = uuid::Uuid::new_v4();
-            if dsh.connected
-                && dsh
-                    .tasks
-                    .send(DshTask::ListSessions {
-                        generation: dsh.generation,
-                        target: SessionListTarget::Resume {
-                            current: current.clone(),
-                            request,
-                        },
-                    })
-                    .is_ok()
-            {
-                self.session_picker = Some(SessionPicker::loading_dsh(current, request));
-            } else {
-                self.flash_message(UiMessage::new("tui.dsh_connecting"));
-            }
-            return;
-        }
-        let home = crate::dsh::files::dsh_home().unwrap_or_default();
-        let rows = crate::dsh::files::read_sessions(&home);
-        let Some(dsh) = self.dsh.as_ref() else {
+        let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.connected) else {
+            self.flash_message(UiMessage::new("tui.dsh_connecting"));
             return;
         };
-        match rows {
-            Some(rows) if !rows.is_empty() => {
-                self.session_picker = Some(SessionPicker::new_dsh(rows, current));
-            }
-            _ => {
-                let prefer = crate::dsh::last_session::read_last_session_at(&self.dsh_memory_path);
-                dsh.send_task(DshTask::Restore { prefer });
-                self.flash_message(UiMessage::new("tui.dsh_listing"));
-            }
+        let request = uuid::Uuid::new_v4();
+        let task = DshTask::ListSessions {
+            generation: dsh.generation,
+            target: SessionListTarget::Resume {
+                current: current.clone(),
+                request,
+            },
+        };
+        if dsh.tasks.send(task).is_ok() {
+            self.session_picker = Some(SessionPicker::loading_dsh(current, request));
+        } else {
+            self.flash_message(UiMessage::new("tui.dsh_connecting"));
         }
     }
 
@@ -1909,11 +1703,7 @@ impl App {
     }
 
     pub(super) fn request_dsh_palette_entries(&mut self) {
-        let Some(dsh) = self
-            .dsh
-            .as_ref()
-            .filter(|dsh| dsh.connected && dsh.is_typert())
-        else {
+        let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.connected) else {
             return;
         };
         let Some(palette) = &mut self.p1.command_palette else {
@@ -2041,62 +1831,45 @@ impl App {
         }
     }
 
-    // ---- 输入提交（§2.3 分流落点：actions.rs 首行判 dsh 后转此） ----
-
-    pub(super) fn submit_dsh(&mut self, text: String) {
-        if text.starts_with('/') {
-            self.dispatch_dsh_command(&text);
+    pub(super) fn dispatch_dsh_command(&mut self, input: &str) {
+        let name = input.split_whitespace().next().unwrap_or_default();
+        let ready = self
+            .dsh
+            .as_ref()
+            .is_some_and(|dsh| dsh.connected && dsh.current_session().is_some());
+        if !ready
+            && (matches!(name, "/quit" | "/exit" | "/help")
+                || name == "/new" && self.dsh.as_ref().is_some_and(|dsh| dsh.connected))
+            && self.dispatch_dsh_client_command(input)
+        {
             return;
         }
-        let Some(dsh) = self.dsh.as_ref() else {
-            self.flash_message(UiMessage::new("tui.dsh_connecting"));
-            return;
-        };
-        let Some(session) = dsh.current_session.clone() else {
-            self.flash_message(UiMessage::new("tui.dsh_no_session"));
-            return;
-        };
-        let steer = self.running;
-        dsh.send_task(DshTask::Prompt {
-            session,
-            steer,
-            text: text.clone(),
-        });
-        if steer {
-            // §2.3：running 态 Enter = steer，本地回显（session/queue 帧
-            // 到达时按 steering 数修剪——advisory 语义同 local）。
-            self.conversation.push_pending_steering(text);
-            self.flash_message(UiMessage::new("tui.steering_progress"));
-        } else {
-            self.p1.early_abort.arm(text);
-            self.flash_message(UiMessage::new("tui.sending_progress"));
-        }
+        self.send_dsh_command(input.to_owned(), Some(self.input.generation()));
     }
 
-    /// dsh 命令面（§2.5 终表；strip_prefix 匹配形状——命令分发不经
-    /// TrustedProjectApplication，属 dsh 自有映射，架构门禁另有作用域）。
-    fn dispatch_dsh_command(&mut self, input: &str) {
-        let (head, args) = match input.split_once(' ') {
-            Some((head, args)) => (head, args.trim()),
-            None => (input, ""),
-        };
-        let name = head.strip_prefix('/').unwrap_or(head);
-        let Some(dsh) = self.dsh.as_mut() else {
-            self.flash_message(UiMessage::new("tui.dsh_connecting"));
-            return;
-        };
-        if dsh.is_typert() && self.dispatch_dsh_management(name, args) {
-            return;
+    fn dispatch_dsh_client_command(&mut self, input: &str) -> bool {
+        let input = input.trim();
+        if self.handle_local_presentation_command(input)
+            || self.handle_language_command_text(input)
+            || self.handle_attachment_command(input)
+        {
+            return true;
         }
-        let Some(dsh) = self.dsh.as_mut() else { return };
+        let head = input.split_whitespace().next().unwrap_or_default();
+        let args = input[head.len()..].trim();
+        let name = head.trim_start_matches('/');
+        if self.dispatch_dsh_management(name, args) {
+            return true;
+        }
+        let Some(dsh) = self.dsh.as_mut() else {
+            return false;
+        };
         match name {
-            "quit" | "exit" => self.should_quit = true,
-            "presets" if args.is_empty() && dsh.is_typert() => dsh.send_task(DshTask::Presets {
+            "quit" | "exit" if args.is_empty() => self.should_quit = true,
+            "presets" if args.is_empty() => dsh.send_task(DshTask::Presets {
                 generation: dsh.generation,
             }),
-            "new" if !args.is_empty() && dsh.is_typert() => {
-                self.dsh_new_with_preset(args);
-            }
+            "new" if !args.is_empty() => self.dsh_new_with_preset(args),
             "new" => {
                 let cwd = dsh.cwd();
                 dsh.send_task(DshTask::Create {
@@ -2106,45 +1879,24 @@ impl App {
                 self.flash_message(UiMessage::new("tui.dsh_creating"));
             }
             "rename" => self.rename_dsh_session(args),
-            "resume" => {
+            "resume" if args.is_empty() => {
                 let current = dsh.current_session().map(str::to_owned);
                 self.dsh_open_resume_picker(current);
             }
-            "fork" if args.is_empty() && dsh.is_typert() => self.dsh_fork_session(),
-            "model" => self.open_dsh_models(),
-            "perm" | "permission" if args.is_empty() => {
-                if dsh.is_typert() {
-                    self.open_dsh_permission_picker();
-                    return;
-                }
-                let current = dsh
-                    .preset
-                    .as_deref()
-                    .and_then(PermissionMode::from_journal_value)
-                    .unwrap_or_default();
-                self.permission_picker = Some(
-                    crate::tui::permission_picker::PermissionPicker::new_dsh(current),
-                );
-            }
-            "clear" => self.clear_dsh_view(),
-            "help" => {
+            "fork" if args.is_empty() => self.dsh_fork_session(),
+            "model" if args.is_empty() => self.open_dsh_models(),
+            "perm" | "permission" if args.is_empty() => self.open_dsh_permission_picker(),
+            "help" if args.is_empty() => {
                 self.discovery.help_commands = dsh_help_commands(self.locale);
                 self.info_dialog = Some(InfoDialog::new(InfoDialogKind::Help));
                 self.request_dsh_commands(None);
             }
-            "perm" => {
+            "perm" if !args.is_empty() => {
                 self.send_dsh_command(format!("/permission {args}"), Some(self.input.generation()))
             }
-            _ if dsh.is_typert() => {
-                self.send_dsh_command(input.to_owned(), Some(self.input.generation()));
-            }
-            other => {
-                self.flash_message(
-                    UiMessage::new("tui.message_value_is_not_available_in_clat_dsh_mode")
-                        .arg("other", (other).to_string()),
-                );
-            }
+            _ => return false,
         }
+        true
     }
 
     fn dispatch_dsh_management(&mut self, name: &str, args: &str) -> bool {
@@ -2165,20 +1917,6 @@ impl App {
             _ => return false,
         }
         true
-    }
-
-    fn clear_dsh_view(&mut self) {
-        if let Some(dsh) = &mut self.dsh {
-            dsh.older_history_request = None;
-        }
-        // 纯本地：清空会话视图（与 local /clear 语义一致，零 API）。
-        self.conversation = self.discovery.reset_conversation(&[]);
-        self.conversation_scroll_from_bottom = 0;
-        self.pinned_question = None;
-        self.conversation_has_more = false;
-        self.conversation_history_loading = false;
-        self.conversation_history_windowed = false;
-        self.flash_message(UiMessage::new("tui.cleared_progress"));
     }
 
     /// 主视图 Shift+Tab（档位接入 2026-08-23，与 local 的
@@ -2236,20 +1974,6 @@ impl App {
     }
 }
 
-/// 判定 DSH 会话事件是否已产出可见回复/推理/工具调用（供提前打断取回使用）。
-fn dsh_event_produced_output(event: &SessionEvent) -> bool {
-    match event.event_type.as_str() {
-        "assistant/chunk" => event
-            .data
-            .get("chunk")
-            .and_then(|c| c.get("text").or_else(|| c.get("delta")))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty()),
-        "assistant/message" | "tool/call" => true,
-        _ => false,
-    }
-}
-
 /// DSH 单题 → CLAT ask 弹框（多题时题面前缀 `(i/N)`；选项题
 /// allow_custom=false、自由题 true——D-1 同款取舍）。
 fn dsh_ask_dialog(
@@ -2292,14 +2016,19 @@ fn dsh_ask_dialog(
             .is_some_and(|approve| options.iter().any(|option| option.label == approve)))
     .then(|| question["detail"].as_str())
     .flatten();
-    let allow_custom = options.is_empty() || multiple || plan.is_some();
-    let question_text = if let Some(plan) = plan {
-        format!("{text}\n\n{plan}")
-    } else if total > 1 {
+    let allow_custom = question["intent"]["kind"] != "approval";
+    let mut question_text = if total > 1 {
         format!("({}/{total}) {text}", index + 1)
     } else {
         text.to_owned()
     };
+    if let Some(detail) = question["detail"]
+        .as_str()
+        .filter(|detail| !detail.is_empty())
+    {
+        question_text.push_str("\n\n");
+        question_text.push_str(detail);
+    }
     PendingAskUser {
         question: crate::interaction::AskQuestion {
             presentation: None,
@@ -2321,20 +2050,14 @@ fn dsh_ask_dialog(
     }
 }
 
-fn negotiated_client(
-    port: u16,
-    era: crate::dsh::client::DshEra,
-    cookie: Option<&str>,
-) -> DshClient {
-    let mut client = DshClient::new(port);
-    if era == crate::dsh::client::DshEra::Typert {
-        if let Some(cookie) = cookie {
-            client = client.with_cookie(cookie);
-        }
-        client = client.with_typert_era();
+fn negotiated_client(port: u16, cookie: Option<&str>) -> DshClient {
+    let client = DshClient::new(port);
+    match cookie {
+        Some(cookie) => client.with_cookie(cookie),
+        None => client,
     }
-    client
 }
+
 impl App {
     fn dsh_reconnect_failed(&mut self, message: String) {
         // 重连尝试失败（审计 P1-3）：复位单飞守卫并重新排程——
@@ -2402,7 +2125,6 @@ pub(super) fn dsh_help_commands(locale: LocaleContext) -> Vec<CommandInfo> {
             Meta,
         ),
         ("rename", None, "command.rename.description", Conversation),
-        ("clear", None, "tui.dsh_clear_description", Conversation),
         ("model", None, "command.model.description", Model),
         (
             "perm",

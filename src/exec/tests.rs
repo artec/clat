@@ -322,7 +322,7 @@ fn pu_headless_content_views_print_to_stdout_and_plan_conflicts_are_read_only() 
     let (storage, root, project) = setup("pu-exec-views");
     prepare_storage(&project, &storage, TestBehavior::Success);
     for (command, expected) in [
-        ("/mem", "No explicit memories."),
+        ("/local-memory", "No explicit memories."),
         ("/goal", "No current goal."),
         ("/sub", "Read-only subagents"),
     ] {

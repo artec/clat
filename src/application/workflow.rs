@@ -52,6 +52,16 @@ impl TrustedProjectApplication {
             .plan_mode
             .as_ref()
             .and_then(|plan| plan.review_document());
+        let handoff = self.workflow.handoff.lock().expect("handoff");
+        let phase = if matches!(*handoff, Some(Handoff::Plan { .. })) {
+            "pending"
+        } else if plan.active {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        let handoff_pending = handoff.is_some();
+        drop(handoff);
         let todos = self.todo.as_ref().map(|s| s.snapshot()).unwrap_or_default();
         let busy = self.active_run.as_ref().is_some_and(|r| !r.is_finished())
             || self
@@ -59,8 +69,8 @@ impl TrustedProjectApplication {
                 .as_ref()
                 .is_some_and(|r| !r.is_finished());
         Ok(
-            json!({"builtin_availability":self.builtin_availability(),"session":self.current_session_id(),"plan_mode":plan.active,"documents":documents,"version":document_state.version,"generation":self.workflow.generation(),"review":review,
-            "handoff":self.workflow.handoff.lock().expect("handoff").is_some(),
+            json!({"builtin_availability":self.builtin_availability(),"session":self.current_session_id(),"plan_mode":plan.active,"plan":{"phase":phase},"documents":documents,"version":document_state.version,"generation":self.workflow.generation(),"review":review,
+            "handoff":handoff_pending,
             "approved_plan":plan.approved.map(|p|json!({"text":p.text,"digest":p.digest,"event_seq":p.event_seq})),
             "goal":goal,"task":task,"todos":todos.iter().take(100).map(|t|json!({"content":t.content,"status":t.status.as_str()})).collect::<Vec<_>>(),
             "todos_truncated":todos.len()>100,"busy":busy,

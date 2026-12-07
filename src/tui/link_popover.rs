@@ -9,10 +9,10 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use super::{App, UiMessage, block_viewer, osc8, popup, theme};
+use super::{App, UiMessage, block_viewer, glyphs, osc8, popup, theme};
 
 const POPOVER_HEIGHT: u16 = 5;
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
@@ -92,7 +92,7 @@ impl LinkPopover {
     }
 
     pub(in crate::tui) fn rect_for(&self, bounds: Rect) -> Rect {
-        if bounds.width < 12 || bounds.height < 3 {
+        if bounds.width < 14 || bounds.height < 3 {
             return Rect::default();
         }
         let height = POPOVER_HEIGHT.min(bounds.height);
@@ -104,7 +104,13 @@ impl LinkPopover {
         } else {
             bounds.bottom().saturating_sub(height).max(bounds.y)
         };
-        Rect::new(bounds.x, y, bounds.width, height)
+        // 左右各留 1 列呼吸边距，与会话正文缩进自然对齐。
+        Rect::new(
+            bounds.x.saturating_add(1),
+            y,
+            bounds.width.saturating_sub(2),
+            height,
+        )
     }
 }
 
@@ -374,15 +380,17 @@ impl App {
         osc8::occlude_rect(rect);
 
         let palette = theme::current();
-        let bg = if palette.is_bandless() {
-            palette.bg_base
+        let canvas_style = if palette.is_bandless() {
+            Style::default()
         } else {
-            palette.bg_dark
+            Style::default().bg(palette.bg_base)
         };
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(palette.modal_border).bg(bg))
-            .style(Style::default().fg(palette.text_primary).bg(bg));
+            .border_type(glyphs::border_type())
+            .padding(Padding::horizontal(1))
+            .border_style(canvas_style.fg(palette.modal_border))
+            .style(canvas_style.fg(palette.text_primary));
         frame.render_widget(Clear, rect);
         frame.render_widget(block.clone(), rect);
 
@@ -390,9 +398,9 @@ impl App {
         if inner.width == 0 || inner.height == 0 {
             return;
         }
-        let lines = build_popover_lines(popover, inner, locale, palette, bg);
+        let lines = build_popover_lines(popover, inner, locale, palette, canvas_style);
         frame.render_widget(
-            Paragraph::new(lines).style(Style::default().fg(palette.text_primary).bg(bg)),
+            Paragraph::new(lines).style(canvas_style.fg(palette.text_primary)),
             inner,
         );
     }
@@ -416,7 +424,7 @@ fn build_popover_lines(
     inner: Rect,
     locale: clat_core::client_ports::presentation::LocaleContext,
     palette: theme::Palette,
-    bg: ratatui::style::Color,
+    canvas_style: Style,
 ) -> Vec<Line<'static>> {
     let prompt_key = if popover.file_path.is_some() {
         "tui.link_open_file_prompt"
@@ -429,16 +437,22 @@ fn build_popover_lines(
     let mut lines = Vec::with_capacity(3);
     lines.push(Line::from(Span::styled(
         prompt,
-        Style::default().fg(palette.text_primary).bg(bg),
+        canvas_style.fg(palette.text_primary),
     )));
     if inner.height >= 2 {
         lines.push(Line::from(Span::styled(
             target,
-            Style::default().fg(palette.text_secondary).bg(bg),
+            canvas_style.fg(palette.text_secondary),
         )));
     }
     if inner.height >= 3 {
-        lines.push(build_popover_buttons(popover, inner, locale, palette, bg));
+        lines.push(build_popover_buttons(
+            popover,
+            inner,
+            locale,
+            palette,
+            canvas_style,
+        ));
     }
     lines
 }
@@ -448,14 +462,14 @@ fn build_popover_buttons(
     inner: Rect,
     locale: clat_core::client_ports::presentation::LocaleContext,
     palette: theme::Palette,
-    bg: ratatui::style::Color,
+    canvas_style: Style,
 ) -> Line<'static> {
     let button_y = inner.y.saturating_add(2);
     let mut spans = Vec::new();
     let mut cursor_x = inner.x;
     for (index, &action) in popover.actions().iter().enumerate() {
         if index > 0 {
-            spans.push(Span::styled(" ", Style::default().bg(bg)));
+            spans.push(Span::styled(" ", canvas_style));
             cursor_x = cursor_x.saturating_add(1);
         }
         let label = action_label(action, locale);
@@ -464,18 +478,11 @@ fn build_popover_buttons(
             break;
         }
         let style = if index == popover.selected {
-            if palette.is_bandless() {
-                Style::default()
-                    .fg(palette.accent_user)
-                    .add_modifier(Modifier::BOLD | Modifier::REVERSED)
-            } else {
-                Style::default()
-                    .fg(palette.text_primary)
-                    .bg(palette.bg_hover)
-                    .add_modifier(Modifier::BOLD)
-            }
+            canvas_style
+                .fg(palette.text_primary)
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(palette.text_secondary).bg(bg)
+            canvas_style.fg(palette.gray_bright)
         };
         spans.push(Span::styled(label, style));
         popover
@@ -553,6 +560,22 @@ mod tests {
             ]
         );
         assert_eq!(popover.buttons.len(), 4);
+        assert!(
+            popover.area.x > harness.app.conversation_area.x,
+            "popover keeps a left margin inside conversation area"
+        );
+        assert_eq!(
+            popover.buttons[0].0.x,
+            popover.area.x + 2,
+            "border + 1-cell horizontal padding before first button"
+        );
+        let buf = harness.terminal.backend().buffer();
+        assert_eq!(buf[(popover.area.x, popover.area.y)].symbol(), "╭");
+        assert_eq!(
+            buf[(popover.area.x + 1, popover.area.y + 1)].bg,
+            theme::current().bg_base,
+            "popover uses transparent canvas background instead of dark panel fill"
+        );
 
         // 右移一次选中 [预览] 并回车 → 打开 BlockViewer 预览该文档。
         harness.event(UiEvent::Terminal(Event::Key(KeyEvent::new(

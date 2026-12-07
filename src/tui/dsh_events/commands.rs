@@ -1,12 +1,6 @@
 use super::*;
-use crate::dsh::client::{DshApiError, DshEra};
+use crate::dsh::client::DshApiError;
 use crate::dsh::commands::{Catalog, CommandOutcome, PermissionCatalog, Submission};
-
-impl DshState {
-    pub(in crate::tui) fn is_typert(&self) -> bool {
-        self.era == DshEra::Typert
-    }
-}
 
 impl App {
     pub(super) fn open_dsh_permission_picker(&mut self) {
@@ -42,12 +36,12 @@ impl App {
         let Some(picker) = &mut self.permission_picker else {
             return;
         };
-        let current = self.dsh.as_ref().and_then(|dsh| dsh.preset.as_deref());
+        let current = self.dsh.as_ref().and_then(DshState::permission_preset);
         picker.dsh_loaded(request, current, result);
     }
 
     pub(in crate::tui) fn request_dsh_commands(&mut self, picker: Option<u64>) -> bool {
-        let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.is_typert()) else {
+        let Some(dsh) = self.dsh.as_ref() else {
             return false;
         };
         let Some(session) = dsh.current_session() else {
@@ -62,11 +56,7 @@ impl App {
     }
 
     pub(in crate::tui) fn send_dsh_command(&mut self, line: String, draft: Option<u64>) {
-        let Some(dsh) = self
-            .dsh
-            .as_ref()
-            .filter(|dsh| dsh.connected && dsh.is_typert())
-        else {
+        let Some(dsh) = self.dsh.as_ref().filter(|dsh| dsh.connected) else {
             self.keep_dsh_command_draft(&line, draft);
             self.flash_message(UiMessage::new("tui.dsh_connecting"));
             return;
@@ -76,12 +66,18 @@ impl App {
             self.flash_message(UiMessage::new("tui.dsh_no_session"));
             return;
         };
-        dsh.send_task(DshTask::Command {
+        let task = DshTask::Command {
             session: session.to_owned(),
             generation: dsh.generation,
             line,
             draft,
-        });
+        };
+        if let Err(std::sync::mpsc::SendError(DshTask::Command { line, draft, .. })) =
+            dsh.tasks.send(task)
+        {
+            self.keep_dsh_command_draft(&line, draft);
+            self.flash_message(UiMessage::new("tui.dsh_connecting"));
+        }
     }
 
     pub(super) fn dsh_commands_loaded(
@@ -110,18 +106,18 @@ impl App {
         }
         let mut help = dsh_help_commands(self.locale);
         if let Ok(catalog) = &result {
-            help.extend(
-                catalog
-                    .commands
-                    .iter()
-                    .filter(|command| !dsh_client_command(&command.name))
-                    .map(|command| CommandInfo {
-                        name: command.name.clone(),
-                        aliases: Vec::new(),
-                        description: command.description.clone(),
-                        group: crate::command::CommandGroup::Conversation,
-                    }),
-            );
+            help.retain(|local| !catalog.commands.iter().any(|host| host.name == local.name));
+            for local in &mut help {
+                local
+                    .aliases
+                    .retain(|alias| !catalog.commands.iter().any(|host| &host.name == alias));
+            }
+            help.extend(catalog.commands.iter().map(|command| CommandInfo {
+                name: command.name.clone(),
+                aliases: Vec::new(),
+                description: command.description.clone(),
+                group: crate::command::CommandGroup::Conversation,
+            }));
         }
         if let CommandCatalogTarget::Picker(request) = target {
             self.dsh_picker_loaded(request, result, &dsh_help_commands(self.locale));
@@ -154,11 +150,12 @@ impl App {
                 CommandOutcome::Error { text } => self.flash_status(text),
                 CommandOutcome::Success { text: None } => {}
             },
-            Ok(Submission::SkillAccepted) => {
-                self.p1.early_abort.arm(line);
-                self.flash_message(UiMessage::new("tui.sending_progress"));
-            }
             Ok(Submission::Unknown) => {
+                if draft.is_none_or(|draft| draft == self.input.generation())
+                    && self.dispatch_dsh_client_command(&line)
+                {
+                    return;
+                }
                 self.keep_dsh_command_draft(&line, draft);
                 self.flash_message(
                     UiMessage::new("tui.message_value_is_not_available_in_clat_dsh_mode").arg(
@@ -188,33 +185,4 @@ impl App {
             self.input.insert_str(line);
         }
     }
-}
-
-pub(in crate::tui) fn dsh_client_command(name: &str) -> bool {
-    matches!(
-        name,
-        "quit"
-            | "exit"
-            | "new"
-            | "resume"
-            | "fork"
-            | "attach-file"
-            | "questions"
-            | "account"
-            | "presets"
-            | "host-settings"
-            | "host-models"
-            | "mcp"
-            | "jobs"
-            | "schedule"
-            | "plugin"
-            | "web"
-            | "skill"
-            | "skills"
-            | "rename"
-            | "model"
-            | "perm"
-            | "clear"
-            | "help"
-    )
 }

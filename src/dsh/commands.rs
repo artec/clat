@@ -64,6 +64,22 @@ pub(crate) struct PermissionChoice {
     pub(crate) description: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PermissionConfirmation {
+    FullAccess,
+    AutoReview,
+}
+
+pub(crate) fn permission_confirmation(value: &str) -> Option<PermissionConfirmation> {
+    // rc.5 reserves these two identities in its official UI. Its catalog
+    // does not publish effect or risk metadata for custom presets.
+    match value {
+        "danger-full-access" => Some(PermissionConfirmation::FullAccess),
+        "auto" => Some(PermissionConfirmation::AutoReview),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct PermissionCatalog {
     pub(crate) options: Vec<PermissionChoice>,
@@ -108,7 +124,6 @@ pub(crate) enum CommandOutcome {
 #[derive(Debug)]
 pub(crate) enum Submission {
     Executed(CommandExecution),
-    SkillAccepted,
     Unknown,
 }
 
@@ -116,7 +131,6 @@ pub(crate) fn submit(
     client: &DshClient,
     session: &str,
     line: &str,
-    allow_skill: bool,
 ) -> Result<Submission, DshApiError> {
     let reply = client.call(
         "commands/execute",
@@ -136,29 +150,7 @@ pub(crate) fn submit(
         }
         return Ok(Submission::Executed(execution));
     }
-    let Some(name) = allow_skill
-        .then(|| line.split_whitespace().next())
-        .flatten()
-        .and_then(|head| head.strip_prefix('/'))
-    else {
-        return Ok(Submission::Unknown);
-    };
-    if !read_skills(client, session)?
-        .iter()
-        .any(|skill| skill.name == name)
-    {
-        return Ok(Submission::Unknown);
-    }
-    let request = super::backend::prompt_payload(client.era, session, false, line);
-    let reply = client.call("session/prompt", json!({"request": request}))?;
-    if reply["accepted"] == true {
-        Ok(Submission::SkillAccepted)
-    } else {
-        Err(DshApiError {
-            code: "protocol".into(),
-            message: "DSH did not acknowledge the skill prompt".into(),
-        })
-    }
+    Ok(Submission::Unknown)
 }
 
 fn read_skills(client: &DshClient, session: &str) -> Result<Vec<Skill>, DshApiError> {

@@ -6,13 +6,23 @@ impl App {
         use crate::tui::shortcuts_bar::Surface;
 
         match self.modal_shortcut_surface() {
+            Some(Surface::Approval) if self.dsh_approval_open() => {
+                self.handle_dsh_approval_key(key)
+            }
             Some(Surface::Approval) => return self.handle_permission_dialog_key(key),
             Some(Surface::Question) => {
-                if self
-                    .pending_ask_user
-                    .as_ref()
-                    .is_some_and(|pending| pending.plan_review.is_some())
+                if key.code == KeyCode::Esc
+                    && key.modifiers.is_empty()
+                    && (self.pending_ask_user.as_ref().is_none_or(|pending| {
+                        pending.custom.is_none() || pending.question.options.is_empty()
+                    }))
+                    && self.hide_dsh_question()
                 {
+                    return true;
+                }
+                if self.pending_ask_user.as_ref().is_some_and(|pending| {
+                    pending.plan_review.is_some() && pending.custom.is_none()
+                }) {
                     self.handle_plan_review_key(key);
                 } else {
                     self.handle_ask_dialog_key(key);
@@ -56,8 +66,6 @@ impl App {
     }
 
     fn handle_permission_picker_key(&mut self, key: KeyEvent) {
-        // 档位数据源（D-2 §2.6）：dsh = preset 投影（sandbox/mode
-        // latest-wins fold 的 journal 值）；local = application 直读。
         // Another client may have downgraded since our snapshot. Always
         // require full-access confirmation on a host-attached client.
         let current = if self.native.is_some() {

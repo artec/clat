@@ -24,7 +24,7 @@ function installPendingInputs() {
   const badge = el('span', 'pending-input-count'); badge.hidden = true; trigger.append(svgIcon('pending'), badge);
   const popup = pendingInputPopup = el('section', 'usage-popover input-popover hidden'); popup.setAttribute('role', 'dialog');
   CLATI18n.attribute(popup, 'aria-label', () => inputText('title')); seat.append(trigger, popup);
-  dom['queue-enqueue'].before(seat);
+  dom.send.before(seat);
   pendingInputPopover = attachComposerPopup(seat, trigger, popup, renderPendingInputPopup, 'right');
   trigger.onclick = pendingInputPopover.toggle;
   document.addEventListener('keydown', event => {
@@ -34,6 +34,17 @@ function installPendingInputs() {
     if ((dom.app.dataset.page && !borrowedConversation) || commandPanelOpen() || pageIsOpen(dom['settings-dialog']) || pageIsOpen(dom['market-dialog'])) return;
     if (!popup.classList.contains('hidden')) { event.preventDefault(); pendingInputPopover.close(); return; }
   });
+  dom.prompt.addEventListener('keydown', event => {
+    if (!supportsPendingInputs() || event.key.toLowerCase() !== 'q' || event.isComposing) return;
+    if (event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      void submitPrompt();
+    } else if (event.altKey && !event.ctrlKey) {
+      event.preventDefault();
+      const item = pendingInputStore.items.findLast(item => item.phase === 'queued');
+      if (item) void recallPendingInput(item);
+    }
+  });
   CLATI18n.onChange(() => { renderPendingInputs(pendingInputStore); });
 }
 function renderPendingInputs(value) {
@@ -42,7 +53,6 @@ function renderPendingInputs(value) {
   pendingInputTrigger.disabled = !pendingInputStore.items.length;
   pendingInputTrigger.parentElement.hidden = !supportsPendingInputs();
   if (!supportsPendingInputs()) return;
-  dom['queue-enqueue'].hidden = true; dom['queue-recall'].hidden = true;
   const badge = pendingInputTrigger.querySelector('.pending-input-count');
   badge.hidden = !pendingInputStore.items.length; badge.textContent = String(pendingInputStore.items.length);
   pendingInputTrigger.setAttribute('aria-busy', String(pendingInputStore.interrupting));
@@ -72,7 +82,7 @@ function renderPendingInputPopup() {
   const active = document.activeElement, editing = active?.dataset.inputEditor;
   const selection = editing ? [active.selectionStart, active.selectionEnd] : null;
   const header = el('div', 'usage-row input-popup-heading'); header.append(el('span', '', () => inputText('title')), el('span', '', String(pendingInputStore.items.length)));
-  pendingInputPopup.replaceChildren(header, el('small', '', () => inputText(pendingInputStore.paused ? 'paused' : 'step_hint')));
+  pendingInputPopup.replaceChildren(header, el('small', '', () => inputText(pendingInputStore.paused ? 'paused' : 'placement_hint')));
   if (!pendingInputStore.items.length) pendingInputPopup.append(el('p', 'input-empty', () => inputText('empty')));
   pendingInputStore.items.forEach((item, index) => pendingInputPopup.append(renderPendingInputRow(item, index)));
   for (const editor of pendingInputEditors.values()) {
@@ -92,6 +102,9 @@ function renderPendingInputRow(item, index) {
   const row = el('div', 'pending-input-row'); row.dataset.inputId = item.id;
   const preview = el('div', 'pending-input-preview');
   preview.append(el('span', 'pending-input-number', String(index + 1)), el('span', 'pending-input-text', item.text || (() => inputText('images_only')))); row.append(preview);
+  row.dataset.placement = item.placement || (item.prioritized ? 'next-step' : 'next-turn');
+  const placementKey = row.dataset.placement === 'next-step' ? 'tui.dsh_queue_next_step' : 'tui.dsh_queue_next_turn';
+  preview.prepend(el('small', 'pending-input-placement', () => CLATI18n.msg(placementKey)));
   const attachments = el('div', 'pending-input-attachments');
   item.draft.uploads.forEach((_, i) => { const image = el('img', 'pending-input-image'); image.alt = String(inputText('image')); inputPreview(item, i).then(value => { image.src = value.url; }).catch(() => image.remove()); attachments.append(image); });
   for (const reference of item.draft.references) attachments.append(el('span', 'pending-input-reference', reference.path || reference.quote || ''));
@@ -117,9 +130,9 @@ function renderPendingInputRow(item, index) {
 function renderPendingInterjection(item) {
   const sending = pendingInterjections.has(item.id);
   const key = sending ? 'interject_submitting' : item.prioritized ? 'interject_queued' : 'interject';
-  const button = pendingButton(key, () => void performInputAction('interject', item));
+  const button = pendingButton(key, () => void performInputAction('interject', item, { expectedTurn: state.turnTarget || 'unavailable' }));
   button.dataset.action = 'interject';
-  button.disabled = item.phase !== 'queued' || item.prioritized || inputOperations.has(item.id);
+  button.disabled = !state.runActive || item.phase !== 'queued' || item.placement === 'next-step' || item.prioritized || inputOperations.has(item.id);
   button.append(el('span', '', () => inputText(key)));
   return button;
 }

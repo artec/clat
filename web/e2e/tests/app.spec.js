@@ -1800,8 +1800,8 @@ test('PU content notices and Goal strip follow core workflow state', async ({ pa
   };
   await command('/help');
   await expect(page.locator('.notice-line', { hasText: '/help' }).last()).toBeVisible(LIVE);
-  await command('/mem add project PU first line\nPU second line');
-  await command('/mem list');
+  await command('/local-memory add project PU first line\nPU second line');
+  await command('/local-memory list');
   const memory = page.locator('.content-notice[aria-label="memory"]').last();
   await expect(memory).toContainText('PU first line\nPU second line');
   await command('/sub on');

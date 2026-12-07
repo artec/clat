@@ -433,6 +433,9 @@ impl App {
                 //（apply_run_event 已处理）；徽标计数派生自 pending 区，
                 // 无独立状态可回收。事件若抢在 admission ack 前到达，
                 // 先记 credit，由稍后注册的本地草稿消费。
+                if self.dsh.is_none() {
+                    self.refresh_dsh_workbench_queue();
+                }
                 let prompt = message.plain_text();
                 if let Some(position) =
                     self.pending_native_steering.iter().position(|draft| {
@@ -466,19 +469,13 @@ impl App {
             return;
         }
         self.settle_finished_run(epoch, result);
-        let restored_queue = self
-            .application
-            .as_mut()
-            .is_some_and(|app| app.settle_promoted_next_turn());
         self.conversation.finish_live_round();
         if self.dispatch_review_handoff() {
             return;
         }
         if dispatch_next {
             self.apply_model_workflow_boundary();
-            if !restored_queue {
-                self.dispatch_next_turn();
-            }
+            self.dispatch_next_turn();
             self.start_local_followups();
         }
     }

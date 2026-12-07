@@ -64,9 +64,8 @@ impl EventSink for RecorderHandle {
             } = &event
                 && receipt.state == crate::message::AdmissionState::Committed
                 && let Some(draft) = self.inputs.committed(id, digest)
-                && let Some(scope) = draft.draft_scope_id
             {
-                self.drafts.commit_uploads(&scope, &draft.uploads);
+                self.drafts.commit_pending_input(&draft);
             }
             sink.emit(event);
         }

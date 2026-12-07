@@ -269,9 +269,7 @@ impl ServeShared {
 
     fn project_work_idle(&self) -> bool {
         let app = self.app.lock().expect("application lock");
-        app.next_turn_queue().is_empty()
-            && app.pending_inputs().items.is_empty()
-            && !services_running(&app)
+        app.pending_inputs().items.is_empty() && !services_running(&app)
     }
 
     pub(crate) fn has_running_work(&self) -> bool {
@@ -596,7 +594,7 @@ impl ServeShared {
     pub(crate) fn notify_queue_changed(&self) {
         self.broadcast(SseFrame {
             event: "notice",
-            data: super::shapes::ctl_data(&json!({"kind":"next_turn_queue","payload":{}})),
+            data: super::shapes::ctl_data(&json!({"kind":"pending_inputs_changed","payload":{}})),
         });
     }
 
@@ -981,15 +979,12 @@ impl ServeShared {
                     Err(_) => settled,
                 };
                 let completed = settled["outcome"]["type"] == "completed";
-                let recovered_queue_head = {
-                    let mut app = shared.app.lock().expect("application");
-                    app.register_followup_run(&rpc_id, completed);
-                    app.settle_promoted_next_turn()
-                };
+                shared
+                    .app
+                    .lock()
+                    .expect("application")
+                    .register_followup_run(&rpc_id, completed);
                 shared.finish_run(settled);
-                if recovered_queue_head {
-                    shared.notify_queue_changed();
-                }
                 let _ = handle.join();
                 shared
                     .app
@@ -998,9 +993,6 @@ impl ServeShared {
                     .workflow_input_settled(completed);
                 super::workflow::dispatch_ready(&shared);
                 super::inputs::settled(&shared);
-                if completed && !recovered_queue_head && !shared.is_shutting_down() {
-                    super::next_turn::dispatch_next(&shared);
-                }
             })
             .expect("spawn settler");
         self.register_worker(worker);

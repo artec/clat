@@ -46,9 +46,6 @@ impl TrustedProjectApplication {
         if self.has_active_acp() {
             items.push(HostActivity::running("agent", ""));
         }
-        if !self.next_turn_queue().is_empty() {
-            items.push(HostActivity::held("queue"));
-        }
         if !self.pending_inputs().items.is_empty() {
             items.push(HostActivity::held("input"));
         }

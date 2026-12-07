@@ -81,6 +81,13 @@ fn submit(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result<Valu
     }
     let id = string(params, "clientMessageId")?;
     let target = optional_str(params, "expectedTurn")?;
+    let placement = params
+        .get("placement")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| failed("invalid input placement"))?
+        .unwrap_or_default();
     let text = params.get("text").and_then(Value::as_str).unwrap_or("");
     let draft = media::draft(params)?;
     let mut message = crate::message::PendingMessage::from_front_end(
@@ -94,8 +101,11 @@ fn submit(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result<Valu
         return Err(failed("empty input"));
     }
     let app = shared.app.lock().expect("application");
-    if let Some(existing) = app.input_queue().existing(id) {
-        if existing.request_digest() != message.request_digest() {
+    if app.input_queue().existing(id).is_some() {
+        if !app
+            .input_queue()
+            .matches_submission(id, &message, placement, &draft)
+        {
             return Err(failed("input id conflict"));
         }
         return Ok(json!({"outcome":"queued"}));
@@ -110,7 +120,14 @@ fn submit(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result<Valu
         .as_deref()
         .map(|target| shared.matching_input_round(target).ok_or_else(turn_changed))
         .transpose()?;
-    enqueue(shared, &app, id, message, draft, expected_round)?;
+    enqueue(
+        shared,
+        &app,
+        id,
+        message,
+        draft,
+        (expected_round, placement),
+    )?;
     Ok(json!({"outcome":"queued"}))
 }
 
@@ -120,7 +137,7 @@ fn enqueue(
     id: &str,
     mut message: crate::message::PendingMessage,
     mut draft: InputDraft,
-    expected_round: Option<u64>,
+    scheduling: (Option<u64>, crate::input::InputPlacement),
 ) -> Result<(), RpcError> {
     let shares = app.freeze_session_shares(&draft.session_shares, &crate::CancelToken::new())?;
     for share in shares {
@@ -146,9 +163,13 @@ fn enqueue(
             .map_err(|e| failed(&e))?;
         message.resolve_staged_attachments(paths);
     }
-    if let Err(error) =
-        app.enqueue_input_for_round(id.to_owned(), message, draft.clone(), expected_round)
-    {
+    if let Err(error) = app.enqueue_input_for_round(
+        id.to_owned(),
+        message,
+        draft.clone(),
+        scheduling.0,
+        scheduling.1,
+    ) {
         app.release_input_draft(&draft, false);
         return Err(match error.presentation().key.as_str() {
             "input.turn_changed" => turn_changed(),
@@ -168,8 +189,10 @@ fn interject(
     app: &crate::TrustedProjectApplication,
     id: &str,
     version: u64,
+    round: Option<u64>,
 ) -> Result<Value, RpcError> {
-    let outcome = match app.input_queue().interject(id, version) {
+    let outcome = match app.input_queue().interject_at(id, version, round) {
+        Err(error) if error == "input turn changed" => return Err(turn_changed()),
         Ok(outcome) => outcome,
         Err(error)
             if error == "input already received" && app.committed_admission(id).is_some() =>
@@ -198,7 +221,16 @@ fn mutate(
         .map_err(|_| failed("invalid draft image selection"))?;
     let app = shared.app.lock().expect("application");
     let result = match method {
-        "input.interject" => return interject(&app, id, version),
+        "input.interject" => {
+            let round = optional_str(params, "expectedTurn")?
+                .map(|target| {
+                    shared
+                        .matching_input_round(&target)
+                        .ok_or_else(turn_changed)
+                })
+                .transpose()?;
+            return interject(&app, id, version, round);
+        }
         "input.update" => app
             .update_pending_input(
                 id,

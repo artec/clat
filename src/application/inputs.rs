@@ -8,17 +8,6 @@ mod references;
 pub(super) struct TransientInputs {
     pub(super) queue: crate::input::InputQueue,
     pub(super) goal_after_interrupt: Mutex<Option<String>>,
-    pub(super) next_turn: std::collections::VecDeque<super::next_turn::NextTurnItem>,
-    pub(super) promoted_next_turn: Vec<super::next_turn::NextTurnItem>,
-    pub(super) promotion_receipts: std::collections::VecDeque<super::next_turn::PromotionReceipt>,
-    pub(super) recalled_next_turn:
-        std::collections::VecDeque<(String, Option<super::next_turn::NextTurnItem>)>,
-    pub(super) selected_next_turn_receipts: std::collections::VecDeque<(
-        String,
-        String,
-        Option<String>,
-        Option<super::next_turn::NextTurnItem>,
-    )>,
 }
 
 pub(super) struct InputPreparationError {
@@ -74,8 +63,88 @@ pub(super) fn validate_share_size<'a>(
 }
 
 impl TrustedProjectApplication {
+    pub(super) fn clear_session_transient_inputs(&mut self) {
+        self.cancel_workflow_continuation();
+        self.invoked_skill = None;
+        self.tools.clear_capabilities();
+    }
+
+    pub(super) fn reject_pending_input_session_switch(&self) -> Result<(), ApplicationError> {
+        self.flush_input_references()?;
+        if !self.transient_inputs.queue.is_empty() {
+            return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
+                "input.switch_blocked",
+            )));
+        }
+        self.reject_session_switch_while_busy()
+    }
+
+    pub fn enqueue_terminal_input(
+        &self,
+        message: PendingMessage,
+        placement: crate::input::InputPlacement,
+    ) -> Result<(), ApplicationError> {
+        let id = message
+            .client_message_id
+            .clone()
+            .ok_or_else(|| ApplicationError::new("input id required"))?;
+        let turn = if placement == crate::input::InputPlacement::NextStep {
+            Some(
+                self.input_queue()
+                    .active_round()
+                    .ok_or_else(terminal_turn_changed)?,
+            )
+        } else {
+            None
+        };
+        let draft = InputDraft {
+            terminal_sources: message.staged_attachments.clone(),
+            ..Default::default()
+        };
+        self.enqueue_input_for_round(id, message, draft, turn, placement)
+    }
+
+    pub fn promote_terminal_input(&self, id: &str, version: u64) -> Result<(), ApplicationError> {
+        self.check_input_run()?;
+        let round = self
+            .input_queue()
+            .active_round()
+            .ok_or_else(terminal_turn_changed)?;
+        self.input_queue()
+            .interject_at(id, version, Some(round))
+            .map_err(ApplicationError::new)?;
+        Ok(())
+    }
+
+    pub fn recall_terminal_input(
+        &self,
+        id: &str,
+        version: u64,
+        restore: impl FnOnce(&[std::path::PathBuf]) -> Result<(), String>,
+    ) -> Result<PendingInputView, ApplicationError> {
+        self.input_queue()
+            .recall(id, version, |entry| {
+                if entry.view.draft.draft_scope_id.is_some()
+                    || !entry.view.draft.session_shares.is_empty()
+                    || !entry.view.draft.references.is_empty()
+                {
+                    return Err("use the input owner to recall this draft".into());
+                }
+                restore(&entry.message.staged_attachments)
+            })
+            .map_err(ApplicationError::new)
+    }
+
     pub(crate) fn input_queue(&self) -> &crate::input::InputQueue {
         &self.transient_inputs.queue
+    }
+
+    pub fn has_pending_input(&self, placement: Option<crate::input::InputPlacement>) -> bool {
+        self.input_queue().has_queued(placement)
+    }
+
+    pub fn pending_input_summary(&self) -> Option<(usize, String)> {
+        self.input_queue().summary()
     }
 
     pub fn pending_inputs(&self) -> PendingInputsView {
@@ -90,7 +159,13 @@ impl TrustedProjectApplication {
         message: PendingMessage,
         draft: InputDraft,
     ) -> Result<(), ApplicationError> {
-        self.enqueue_input_for_round(id, message, draft, None)
+        self.enqueue_input_for_round(
+            id,
+            message,
+            draft,
+            None,
+            crate::input::InputPlacement::NextStep,
+        )
     }
 
     pub(crate) fn enqueue_input_for_round(
@@ -99,6 +174,7 @@ impl TrustedProjectApplication {
         mut message: PendingMessage,
         draft: InputDraft,
         expected_round: Option<u64>,
+        placement: crate::input::InputPlacement,
     ) -> Result<(), ApplicationError> {
         if draft.session_shares.len() != draft.frozen_shares.len() {
             return Err(ApplicationError::presented(
@@ -130,10 +206,10 @@ impl TrustedProjectApplication {
                 .map_err(|error| ApplicationError::new(error.reason))?;
         }
         self.validate_frozen_input(&message, &draft)?;
-        let result = self
-            .transient_inputs
-            .queue
-            .enqueue(id, message, draft, expected_round);
+        let result =
+            self.transient_inputs
+                .queue
+                .enqueue_at(id, message, draft, expected_round, placement);
         if result.is_ok() {
             if idle {
                 self.input_queue().prefer_initial(initial_id);
@@ -240,12 +316,16 @@ impl TrustedProjectApplication {
     }
 
     pub(crate) fn release_input_draft(&self, draft: &InputDraft, discard: bool) {
-        if let Some(scope) = &draft.draft_scope_id {
-            if discard {
-                self.draft_images.commit_uploads(scope, &draft.uploads);
-            } else {
-                self.draft_images.rollback_uploads(scope, &draft.uploads);
-            }
+        if discard {
+            self.draft_images.commit_pending_input(draft);
+        } else if let Some(scope) = &draft.draft_scope_id {
+            self.draft_images.rollback_uploads(scope, &draft.uploads);
+        }
+    }
+
+    pub(super) fn resume_pending_after_admission(&self, human_prompt: bool) {
+        if human_prompt {
+            self.input_queue().resume_after_prompt();
         }
     }
 
@@ -381,4 +461,8 @@ mod share_size_tests {
         let error = validate_share_size("", oversized.iter().map(String::as_str)).unwrap_err();
         assert_eq!(error.presentation().key, "input.share_too_large");
     }
+}
+
+fn terminal_turn_changed() -> ApplicationError {
+    ApplicationError::presented(crate::i18n::UiMessage::new("input.turn_changed"))
 }

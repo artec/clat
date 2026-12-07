@@ -10,7 +10,7 @@ impl HostClient {
             "/mcp" => Some("/mcp"),
             "/context" => Some("/context"),
             "/skill" | "/skills" => Some("/skill"),
-            "/mem" | "/memory" => Some("/mem"),
+            "/local-memory" | "/memory" => Some("/local-memory"),
             "/goal" => Some("/goal"),
             "/task" | "/task show" => Some("/task"),
             "/task check" => Some("/task check"),
@@ -157,7 +157,7 @@ mod tests {
     fn native_info_hints_never_intercept_argument_commands() {
         for command in [
             "/goal run",
-            "/mem add text",
+            "/local-memory add text",
             "/skill invoke",
             "/sub on",
             "/unknown",
@@ -167,7 +167,7 @@ mod tests {
         for (command, canonical) in [
             (" /help ", "/help"),
             ("/skills", "/skill"),
-            ("/memory", "/mem"),
+            ("/memory", "/local-memory"),
             ("/subagents", "/sub"),
             ("/goal", "/goal"),
             ("/mcp", "/mcp"),

@@ -14,7 +14,7 @@ function composerWorkflow() {
 function composerWorkMode(value) {
   if (composerGoalDraft) return 'goal';
   if (value?.plan_mode) return 'plan';
-  return value?.goal?.armed ? 'goal' : 'normal';
+  return 'normal';
 }
 
 function goalComposerLocked() {
@@ -127,7 +127,7 @@ function installComposerGoalBar() {
     bar.dataset.goalId = goal.id;
     handoffStatus.hidden = !goal.handoff;
     handoffStatus.disabled = blocked;
-    CLATI18n.bind(status,'textContent',()=>workflowText(workflowGoalStatus(value)));
+    CLATI18n.bind(status,'textContent',()=>workflowGoalStatus(value));
     objective.textContent = goal.objective;
     details.title = goal.objective;
     pause.hidden = !pausing; pause.disabled = blocked;
@@ -184,9 +184,9 @@ function syncComposerGoal() {
       trigger.dataset.mode = mode;
       trigger.querySelector('svg').replaceWith(svgIcon(mode === 'goal' ? 'goal' : 'plan'));
     }
-    const label = () => workflowText(mode === 'goal' ? 'goal_mode' : mode === 'plan' ? 'planning' : 'work_mode');
-    CLATI18n.attribute(trigger,'aria-label',label);
-    CLATI18n.bind(trigger.querySelector('.shell-label'),'textContent', () => mode === 'goal' ? CLATI18n.msg('web.goal') : label());
+    const label = () => composerGoalDraft ? workflowText('goal_objective') : workflowPlanStatus(value);
+    CLATI18n.attribute(trigger,'aria-label',()=>composerGoalDraft ? label() : CLATI18n.t('tui.dsh_plan_mode') + ' · ' + CLATI18n.present(label()));
+    CLATI18n.bind(trigger.querySelector('.shell-label'),'textContent', label);
     trigger.setAttribute('aria-pressed', String(mode !== 'normal'));
   }
   const addPlan = document.getElementById('add-plan');
@@ -227,7 +227,7 @@ function syncWorkModeRows(popup, value) {
 function installWorkModeMenu(trigger) {
   const popup=el('section','usage-popover work-mode-menu');popup.hidden=true;popup.id='work-mode-menu';
   popup.setAttribute('role','dialog');trigger.setAttribute('aria-haspopup','dialog');trigger.setAttribute('aria-controls',popup.id);
-  CLATI18n.attribute(trigger,'aria-label',()=>workflowText(composerGoalDraft?'goal_mode':'work_mode'));
+  CLATI18n.attribute(trigger,'aria-label',()=>CLATI18n.msg('tui.dsh_plan_mode'));
   let controller;
   async function setMode(mode){
     controller.close();
@@ -241,12 +241,12 @@ function installWorkModeMenu(trigger) {
     }catch(error){if(composerOwns(owner) && stream===state.stream)updateRunState(error.message);}
   }
   function render(){
-    popup.replaceChildren(el('h3','',()=>workflowText('work_mode')));
+    popup.replaceChildren(el('h3','',()=>CLATI18n.msg('tui.dsh_plan_mode')));
     const value=composerWorkflow();
     for(const [mode,icon,label]of [
-      ['normal','chat',()=>workflowText('normal')],
-      ['plan','plan',()=>workflowText(state.runActive?'stop_and_plan':'planning')],
-      ['goal','goal',()=>CLATI18n.msg('web.goal')],
+      ['normal','chat',()=>CLATI18n.msg('tui.dsh_plan_disabled')],
+      ['plan','plan',()=>CLATI18n.msg('tui.dsh_plan_enabled')],
+      ['goal','goal',()=>workflowText('create_goal')],
     ]){
       const row=shellButton('',icon,label,()=>void setMode(mode),false);
       const check = svgIcon('check');

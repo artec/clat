@@ -64,28 +64,16 @@ impl App {
         let Some(dsh) = self.dsh.as_mut().filter(|dsh| dsh.owns_model_scope(&scope)) else {
             return;
         };
-        let mut value = match result {
+        let catalog = match result {
             Ok(value) => value,
             Err(error) => return self.flash_status(error.to_string()),
         };
-        if let Some(next) = dsh
+        dsh.fold_model_catalog(&catalog);
+        let next = dsh
             .projections
             .get("modelSelection")
-            .and_then(|value| value.get("next"))
-        {
-            value["current"] = next.clone();
-        } else if dsh.is_typert() {
-            let (provider, model) = &dsh.model_ids;
-            value["current"] = if dsh.has_selected_model() {
-                serde_json::json!({
-                    "provider": provider, "model": model, "reasoningEffort": dsh.current_effort,
-                })
-            } else {
-                Value::Null
-            };
-        }
-        dsh.fold_model_catalog(&value);
-        if let Some(data) = crate::tui::model_editor::dsh_model_data_from(&value) {
+            .and_then(|v| v.get("next"));
+        if let Some(data) = crate::tui::model_editor::dsh_model_data_from(&catalog, next) {
             self.picker = Some(ModelPicker::new_dsh(data));
             self.flash_message(UiMessage::new("tui.dsh_select_model"));
         } else {

@@ -368,6 +368,11 @@ impl App {
             return;
         }
         match key.code {
+            KeyCode::Char('c' | 'C') if plan.can_submit() => {
+                if let Some(pending) = self.pending_ask_user.as_mut() {
+                    pending.custom = Some(InputBuffer::default());
+                }
+            }
             KeyCode::Up => plan.selected = plan.selected.saturating_sub(1),
             KeyCode::Down => plan.selected = (plan.selected + 1).min(2),
             KeyCode::PageUp => plan.offset = plan.offset.saturating_sub(plan.page),
@@ -589,11 +594,11 @@ fn plan_review_footer(
     let available = height.saturating_sub(1);
     let keys = [
         "workflow.revise",
-        "workflow.approve_only",
+        "workflow.approve_exit_plan",
         if plan.continue_goal.is_some() {
-            "workflow.approve_continue_goal"
+            "workflow.run_existing_goal_from_plan"
         } else {
-            "workflow.approve_execute"
+            "workflow.run_new_goal_from_plan"
         },
     ];
     let first = selected_window_start(plan.selected, keys.len(), available);
@@ -613,7 +618,7 @@ fn plan_review_footer(
     } else if plan.failed {
         "tui.plan_review_retry"
     } else {
-        "tui.plan_review_controls"
+        "tui.host_plan_review_controls"
     };
     if height == 1 {
         let selected = locale.text(keys[plan.selected.min(keys.len() - 1)]);

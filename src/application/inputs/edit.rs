@@ -20,7 +20,11 @@ impl TrustedProjectApplication {
         if !keep.is_empty() || !edit.attachments.is_empty() {
             self.ensure_image_input_available()?;
         }
-        let mut paths = retained_paths(&old, &keep).map_err(ApplicationError::new)?;
+        let mut paths = if old.view.draft.draft_scope_id.is_none() {
+            old.message.staged_attachments.clone()
+        } else {
+            retained_paths(&old, &keep).map_err(ApplicationError::new)?
+        };
         if edit.text.len() > 64 * 1024
             || keep.len() + edit.attachments.len()
                 > crate::session::attachments::MAX_IMAGES_PER_MESSAGE
@@ -28,7 +32,7 @@ impl TrustedProjectApplication {
             return Err(ApplicationError::new("pending input limit reached"));
         }
         if edit.text.trim().is_empty()
-            && keep.is_empty()
+            && paths.is_empty()
             && edit.attachments.is_empty()
             && old.view.draft.session_shares.is_empty()
         {
@@ -75,7 +79,11 @@ impl TrustedProjectApplication {
         let mut message = PendingMessage::from_front_end(
             &edit.text,
             Some(id.to_owned()),
-            draft.uploads.iter().map(std::path::PathBuf::from).collect(),
+            if draft.draft_scope_id.is_none() {
+                paths.clone()
+            } else {
+                draft.uploads.iter().map(std::path::PathBuf::from).collect()
+            },
         );
         message.summary_locale = old.message.summary_locale;
         message.bind_session_share_identity(&draft.session_shares);
