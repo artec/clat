@@ -738,7 +738,14 @@ fn split_quoted_paths(input: &str) -> Result<Vec<String>, PresentedText> {
     let mut escaped = false;
     for ch in input.trim().chars() {
         if escaped {
-            current.push(ch);
+            // A backslash escapes a quote or whitespace. Other characters,
+            // including Windows `\\?\` separators, stay literal.
+            if ch == '"' || ch == '\'' || ch.is_whitespace() {
+                current.push(ch);
+            } else {
+                current.push('\\');
+                current.push(ch);
+            }
             escaped = false;
             continue;
         }
@@ -765,7 +772,7 @@ fn split_quoted_paths(input: &str) -> Result<Vec<String>, PresentedText> {
         }
     }
     if escaped {
-        return Err(UiMessage::new("tui.attachment_incomplete_escape").into());
+        current.push('\\');
     }
     if quote.is_some() {
         return Err(UiMessage::new("tui.attachment_unclosed_quote").into());
@@ -844,6 +851,10 @@ mod tests {
         );
         assert!(split_quoted_paths("\"unfinished").is_err());
         assert_eq!(split_quoted_paths(r#"a\ b.png"#).unwrap(), ["a b.png"]);
+        assert_eq!(
+            split_quoted_paths(r#""\\?\C:\Users\file.png""#).unwrap(),
+            [r"\\?\C:\Users\file.png"]
+        );
         assert!(matches!(
             parse_attachment_command("/paste-image"),
             Some(Ok(AttachmentCommand::PasteClipboard))

@@ -570,7 +570,12 @@ mod tests {
             "border + 1-cell horizontal padding before first button"
         );
         let buf = harness.terminal.backend().buffer();
-        assert_eq!(buf[(popover.area.x, popover.area.y)].symbol(), "╭");
+        let corner = if super::glyphs::legacy() {
+            "┌"
+        } else {
+            "╭"
+        };
+        assert_eq!(buf[(popover.area.x, popover.area.y)].symbol(), corner);
         assert_eq!(
             buf[(popover.area.x + 1, popover.area.y + 1)].bg,
             theme::current().bg_base,

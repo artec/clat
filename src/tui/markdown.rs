@@ -1042,8 +1042,17 @@ mod tests {
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.clone()).collect())
             .collect();
-        assert_eq!(
-            plain,
+        let expected = if crate::tui::glyphs::legacy() {
+            vec![
+                "+------+-------+",
+                "| file | lines |",
+                "+------+-------+",
+                "| a.rs | 12    |",
+                "+------+-------+",
+                "| b.rs | 345   |",
+                "+------+-------+",
+            ]
+        } else {
             vec![
                 "┌──────┬───────┐",
                 "│ file │ lines │",
@@ -1053,19 +1062,22 @@ mod tests {
                 "│ b.rs │ 345   │",
                 "└──────┴───────┘",
             ]
-        );
+        };
+        assert_eq!(plain, expected);
         assert!(
             lines[1]
                 .spans
                 .iter()
                 .any(|s| s.content == "file" && s.style.add_modifier.contains(Modifier::BOLD))
         );
-        assert!(
-            lines[2]
-                .spans
-                .iter()
-                .any(|s| s.content == "├──────┼───────┤")
-        );
+        assert!(lines[2].spans.iter().any(|span| {
+            span.content
+                == if crate::tui::glyphs::legacy() {
+                    "+------+-------+"
+                } else {
+                    "├──────┼───────┤"
+                }
+        }));
     }
 
     #[test]
@@ -1078,10 +1090,11 @@ mod tests {
             .map(|l| l.spans.iter().map(|s| s.content.clone()).collect())
             .collect();
         // 列宽 = max(name=4/alpha=5, status=6/retrying=8) = {5, 8}。
-        assert_eq!(plain[1], "│ name  │  status  │");
+        let bar = if crate::tui::glyphs::legacy() { '|' } else { '│' };
+        assert_eq!(plain[1], format!("{bar} name  {bar}  status  {bar}"));
         // 居中：ok 两侧留白。
-        assert_eq!(plain[3], "│ alpha │    ok    │");
-        assert_eq!(plain[5], "│ beta  │ retrying │");
+        assert_eq!(plain[3], format!("{bar} alpha {bar}    ok    {bar}"));
+        assert_eq!(plain[5], format!("{bar} beta  {bar} retrying {bar}"));
         // bold 分段仍在。
         assert!(
             lines[5]
@@ -1157,17 +1170,23 @@ mod tests {
         let input = "| 名称 | model |\n| --- | --- |\n| 超长中文列 | 模型 |";
         for width in [16, 26, 80] {
             let rows = render_markdown(input, width);
+            let (junction, rule_mark, cell_edge) = if crate::tui::glyphs::legacy() {
+                ('+', '-', '|')
+            } else {
+                ('┼', '─', '│')
+            };
             let sep_idx = rows
                 .iter()
-                .position(|row| row.to_string().contains('┼'))
+                .position(|row| row.to_string().contains(junction))
                 .expect("separator row");
             let rule = rows[sep_idx].to_string();
-            assert!(rule.contains('─'), "{rule}");
-            let rule_col = UnicodeWidthStr::width(rule.split_once('┼').unwrap().0);
+            assert!(rule.contains(rule_mark), "{rule}");
+            let rule_col = UnicodeWidthStr::width(rule.split_once(junction).unwrap().0);
             let body_row = rows[sep_idx + 1].to_string();
-            let after_left = &body_row['│'.len_utf8()..];
+            let edge_len = cell_edge.len_utf8();
+            let after_left = &body_row[edge_len..];
             let body_col =
-                UnicodeWidthStr::width(&body_row[..'│'.len_utf8() + after_left.find('│').unwrap()]);
+                UnicodeWidthStr::width(&body_row[..edge_len + after_left.find(cell_edge).unwrap()]);
             assert_eq!(rule_col, body_col);
             let expected_width = rows[0].width();
             assert!(expected_width <= width);

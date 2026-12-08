@@ -1575,7 +1575,7 @@ fn typert_restore_adopts_the_mux_before_requesting_history() {
             // 的腿（本测试正例分支）强制执行。
             assert_eq!(session, "session-target");
             assert!(
-                banner.contains("cannot open the typert mux"),
+                banner.contains("cannot open the DSH mux"),
                 "without AdoptMux the open failure must be honestly reported: \
                  banner={banner:?}"
             );
