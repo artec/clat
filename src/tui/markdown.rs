@@ -234,29 +234,44 @@ fn flush_table(
     }
 }
 
-/// Renders a fenced code block as a solid, softly highlighted rectangle:
-/// each line is padded to the full width so the background reads as one
-/// block. When a language label is present, a compact header row is shown
-/// above the code lines.
+/// Fit the code surface to its contents and keep the same background under
+/// the language label, highlighted tokens, links, and padding.
 fn flush_code_block(lines: &mut Vec<Line<'static>>, code: &[String], lang: &str, width: usize) {
+    let content_width = code
+        .iter()
+        .map(|line| UnicodeWidthStr::width(line.as_str()))
+        .fold(UnicodeWidthStr::width(lang), usize::max);
+    let inset = if content_width.saturating_add(4) <= width {
+        2
+    } else {
+        0
+    };
+    let panel_width = (content_width.saturating_add(2 * inset)).max(24).min(width);
     if !lang.is_empty() {
-        let header = format!(" {lang}");
-        let used = UnicodeWidthStr::width(header.as_str());
-        let padding = " ".repeat(width.saturating_sub(used));
+        let left = " ".repeat(inset);
+        let right = " ".repeat(panel_width.saturating_sub(inset + UnicodeWidthStr::width(lang)));
         lines.push(Line::from(Span::styled(
-            format!("{header}{padding}"),
+            format!("{left}{lang}{right}"),
             theme::style(theme::Role::CodeHeader),
         )));
     }
     let style = theme::style(theme::Role::Code);
     let painted = super::syntax::paint_cached_fence(lang, code);
     for (line, mut spans) in code.iter().zip(painted) {
-        let used = UnicodeWidthStr::width(line.as_str());
-        let padding = " ".repeat(width.saturating_sub(used));
+        let used = inset + UnicodeWidthStr::width(line.as_str());
         if spans.is_empty() {
             spans.push(Span::styled(line.clone(), style));
         }
-        spans.push(Span::styled(padding, style));
+        for span in &mut spans {
+            span.style.bg = style.bg;
+        }
+        if inset > 0 {
+            spans.insert(0, Span::styled(" ".repeat(inset), style));
+        }
+        spans.push(Span::styled(
+            " ".repeat(panel_width.saturating_sub(used)),
+            style,
+        ));
         lines.push(Line::from(spans));
     }
 }
@@ -914,15 +929,18 @@ mod tests {
     }
 
     #[test]
-    fn renders_fenced_code_block_with_full_width_background() {
-        let lines = render_markdown("```\nfn main() {}\n```", 20);
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].to_string(), "fn main() {}        ");
+    fn highlighted_fence_keeps_a_single_surface_and_clickable_url() {
+        let url = "https://example.test/install.sh";
+        let command = format!("curl -fsSL {url} | sh");
+        let source = format!("```bash\n{command}\n```");
+        let (lines, links) = super::super::osc8::capture(|| render_markdown(&source, 100));
+        assert_eq!(lines[1].to_string().trim(), command);
+        assert!(!links.is_empty());
         assert!(
-            lines[0]
-                .spans
+            lines
                 .iter()
-                .all(|s| s.style.bg == theme::style(theme::Role::Code).bg)
+                .flat_map(|line| &line.spans)
+                .all(|span| span.style.bg == Some(code_bg()))
         );
     }
 
@@ -1367,14 +1385,14 @@ mod tests {
     fn renders_fenced_code_language_header_and_tilde_fence() {
         let text = "```rust\nlet x = 1;\n```\n~~~sh\necho ok\n~~~";
         let lines = render_markdown(text, 20);
-        assert_eq!(plain_text(&lines[0]), " rust               ");
+        assert_eq!(plain_text(&lines[0]).trim(), "rust");
         assert_eq!(
             styles_of(&lines[0])[0],
             theme::style(theme::Role::CodeHeader)
         );
-        assert_eq!(plain_text(&lines[1]), "let x = 1;          ");
-        assert_eq!(plain_text(&lines[2]), " sh                 ");
-        assert_eq!(plain_text(&lines[3]), "echo ok             ");
+        assert_eq!(plain_text(&lines[1]).trim(), "let x = 1;");
+        assert_eq!(plain_text(&lines[2]).trim(), "sh");
+        assert_eq!(plain_text(&lines[3]).trim(), "echo ok");
     }
 
     #[test]

@@ -29,7 +29,9 @@ pub(super) fn label(time_ms: i64, now: &jiff::Zoned, locale: LocaleContext) -> O
 }
 
 pub(in crate::tui) fn style() -> ratatui::style::Style {
-    theme::style(theme::Role::Faint).bg(theme::current().bg_light)
+    // Inherit the row surface. Keep the time unbolded and distinguishable
+    // from the equally dim steering text when selecting transcript spans.
+    theme::style(theme::Role::Faint).remove_modifier(ratatui::style::Modifier::BOLD)
 }
 
 pub(super) fn append(

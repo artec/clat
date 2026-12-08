@@ -267,13 +267,32 @@ pub(crate) fn is_tool_result_replacement(event: &SessionEvent) -> bool {
         )
 }
 
-pub(crate) fn is_context_checkpoint(event: &crate::session::event::SessionEvent) -> bool {
-    matches!(replay_kind(&event.event_type), ReplayKind::UserMessage)
-        && event
-            .data
-            .pointer("/source/kind")
-            .and_then(serde_json::Value::as_str)
-            == Some("compact-checkpoint")
+/// Internal model context carried on the user channel in DSH.
+pub(crate) fn is_model_context_message(event: &SessionEvent) -> bool {
+    replay_kind(&event.event_type) == ReplayKind::UserMessage
+        && matches!(
+            user_source_kind(event),
+            Some(
+                "compact-checkpoint"
+                    | "time-context"
+                    | "agent-instructions"
+                    | "runtime-context"
+                    | "skill-catalog"
+                    | "model-selection"
+            )
+        )
+}
+
+pub(crate) fn is_context_checkpoint(event: &SessionEvent) -> bool {
+    replay_kind(&event.event_type) == ReplayKind::UserMessage
+        && user_source_kind(event) == Some("compact-checkpoint")
+}
+
+fn user_source_kind(event: &SessionEvent) -> Option<&str> {
+    event
+        .data
+        .pointer("/source/kind")
+        .and_then(serde_json::Value::as_str)
 }
 
 #[cfg(test)]

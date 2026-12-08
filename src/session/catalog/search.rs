@@ -7,7 +7,7 @@ pub(crate) struct SearchDocument {
     pub text: String,
 }
 pub(crate) fn document(event: &SessionEvent) -> Option<SearchDocument> {
-    if is_context_checkpoint(event) {
+    if is_model_context_message(event) {
         return None;
     }
     let replay = replay_kind(&event.event_type);

@@ -20,7 +20,7 @@
 //!
 //! | journal event | ReplayEvent |
 //! |---|---|
-//! | `user/message` | `UserMessage` (excluding the internal compaction replace carrier) |
+//! | `user/message` | `UserMessage` (excluding internal model context) |
 //! | `assistant/message` | `AssistantMessage` (settled; chunks are redundant) |
 //! | `approval/asked` + `approval/decided` | `PermissionChecked` (paired by approval id); a rejected/unavailable decision additionally synthesizes the denied call's `ToolRequested` header (id+name from the asked event, arguments `Null` — not journaled for denied calls) |
 //! | `tool/call` | `ToolRequested` |
@@ -456,7 +456,7 @@ impl ReplayAdapter {
 }
 
 fn replay_user_message(event: &SessionEvent, turn: u64) -> Option<ReplayEvent> {
-    if crate::session::catalog::is_context_checkpoint(event) {
+    if crate::session::catalog::is_model_context_message(event) {
         return None;
     }
     let (text, content_blocks) = match crate::goal::goal_round_display(&event.data) {
@@ -591,8 +591,9 @@ fn turn_end_reason(reason: Option<&Value>) -> ReplayTurnEnd {
         Some("completed") => ReplayTurnEnd::Completed,
         Some("aborted") => ReplayTurnEnd::Aborted {
             cause: reason
-                .get("reason")
+                .pointer("/reason/kind")
                 .and_then(Value::as_str)
+                .or_else(|| reason.get("reason").and_then(Value::as_str))
                 .unwrap_or("unknown")
                 .to_owned(),
         },
@@ -675,6 +676,52 @@ mod tests {
         let mut out = Vec::new();
         adapter.push(event, &mut out);
         out
+    }
+
+    #[test]
+    fn dsh_model_context_stays_out_of_chat_but_literal_user_text_remains() {
+        for (kind, form, text) in [
+            (
+                "time-context",
+                "snapshot",
+                "Time sampled while preparing turn 51, step 1:",
+            ),
+            (
+                "agent-instructions",
+                "instructions",
+                "<system-reminder>Workspace instructions</system-reminder>",
+            ),
+            (
+                "runtime-context",
+                "snapshot",
+                "<system-reminder>Current session information</system-reminder>",
+            ),
+            (
+                "skill-catalog",
+                "catalog",
+                "<system-reminder>The available skill catalog changed.</system-reminder>",
+            ),
+            (
+                "model-selection",
+                "notice",
+                "[model changed: previous → next]",
+            ),
+        ] {
+            let user = event("user/message", 1, payloads::user_message(text)).append(Vec::new());
+            let mut context = user.clone();
+            context.data["source"] = json!({"kind": kind, "form": form});
+
+            assert!(fold_one(&context).is_empty(), "{kind}");
+            assert!(
+                crate::session::catalog::search::document(&context).is_none(),
+                "{kind}"
+            );
+            assert!(matches!(
+                fold_one(&user).as_slice(),
+                [ReplayEvent::UserMessage { text: actual, .. }] if actual == text
+            ));
+            assert!(crate::session::catalog::search::document(&user).is_some());
+        }
     }
 
     #[test]
@@ -1040,6 +1087,18 @@ mod tests {
                 ),
                 ReplayTurnEnd::Aborted {
                     cause: "user".into(),
+                },
+            ),
+            (
+                json!({"turn": 1, "reason": {"kind": "aborted", "reason": {"kind": "user"}}}),
+                ReplayTurnEnd::Aborted {
+                    cause: "user".into(),
+                },
+            ),
+            (
+                json!({"turn": 1, "reason": {"kind": "aborted", "reason": {"kind": "hook", "reason": "stop requested"}}}),
+                ReplayTurnEnd::Aborted {
+                    cause: "hook".into(),
                 },
             ),
             (
