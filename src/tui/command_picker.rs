@@ -152,7 +152,12 @@ impl CommandPicker {
                 Choice {
                     text: format!("/{} ", entry.name),
                     label: format!("/{}", entry.name).into(),
-                    description: entry.description.clone().into(),
+                    description: host_command_description(
+                        &entry.name,
+                        entry.definition_id.as_deref(),
+                        &entry.description,
+                        &Value::Null,
+                    ),
                     hint: entry
                         .input
                         .as_ref()
@@ -236,13 +241,12 @@ impl CommandPicker {
                     skill: false,
                     text: format!("/{name} "),
                     label: format!("/{name}").into(),
-                    description: PresentedText {
-                        raw: entry["description"].as_str().unwrap_or("").into(),
-                        presentation: serde_json::from_value(
-                            entry["description_presentation"].clone(),
-                        )
-                        .ok(),
-                    },
+                    description: host_command_description(
+                        name,
+                        entry["definitionId"].as_str(),
+                        entry["description"].as_str().unwrap_or(""),
+                        &entry["description_presentation"],
+                    ),
                     hint: entry["unavailable_reason"]
                         .as_str()
                         .or_else(|| entry["usage"].as_str())
@@ -882,10 +886,97 @@ fn picker_body(
     (body, selected_section_head, anchor)
 }
 
+/// Official Web replaces these host descriptions locally. The host catalog
+/// itself stays English. A different `definitionId` keeps the host text.
+pub(super) fn host_command_description(
+    name: &str,
+    definition_id: Option<&str>,
+    raw: &str,
+    presentation: &Value,
+) -> PresentedText {
+    const FACES: &[(&str, &str, &str)] = &[
+        (
+            "compact",
+            "@deepseek-ai/dsh-command-compact",
+            "tui.dsh_builtin_compact",
+        ),
+        (
+            "export",
+            "@deepseek-ai/dsh-session-log-export",
+            "tui.dsh_builtin_export",
+        ),
+        (
+            "feedback",
+            "@deepseek-ai/dsh-command-feedback",
+            "tui.dsh_builtin_feedback",
+        ),
+        (
+            "goal",
+            "@deepseek-ai/dsh-command-goal",
+            "tui.dsh_builtin_goal",
+        ),
+        (
+            "permission",
+            "@deepseek-ai/dsh-permission-presets",
+            "tui.dsh_builtin_permission",
+        ),
+        ("plan", "@deepseek-ai/dsh-plan-mode", "tui.dsh_builtin_plan"),
+    ];
+    let known = FACES.iter().find(|(command, id, _)| match definition_id {
+        Some(got) => got == *id,
+        None => name == *command,
+    });
+    if let Some((_, _, key)) = known {
+        return UiMessage::new(key).into();
+    }
+    PresentedText {
+        raw: raw.to_owned(),
+        presentation: serde_json::from_value(presentation.clone()).ok(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn host_builtin_descriptions_follow_the_interface_language() {
+        use clat_core::client_ports::presentation::{Locale, LocaleContext};
+        let face = host_command_description(
+            "plan",
+            Some("@deepseek-ai/dsh-plan-mode"),
+            "Enter or leave plan mode",
+            &Value::Null,
+        );
+        assert_eq!(
+            face.render(LocaleContext::new(Locale::English)),
+            "Enter or leave plan mode"
+        );
+        assert_eq!(
+            face.render(LocaleContext::new(Locale::Simplified)),
+            "进入或退出计划模式"
+        );
+        assert_eq!(
+            face.render(LocaleContext::new(Locale::Traditional)),
+            "進入或退出計劃模式"
+        );
+        assert!(
+            host_command_description(
+                "plan",
+                Some("@example/other-plan"),
+                "Custom plan",
+                &Value::Null
+            )
+            .render(LocaleContext::new(Locale::Simplified))
+            .contains("Custom")
+        );
+        assert!(
+            host_command_description("alma-send-file", None, "Send a file", &Value::Null)
+                .render(LocaleContext::new(Locale::Simplified))
+                .contains("Send a file")
+        );
+    }
+
     #[test]
     fn command_picker_local_commands_use_their_own_descriptions() {
         let locale = LocaleContext::default();

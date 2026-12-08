@@ -99,7 +99,8 @@ impl App {
             {
                 palette.dsh_catalog_request = None;
                 if let Ok(catalog) = result {
-                    palette.add_dsh_commands(catalog.commands);
+                    let locale = self.locale;
+                    palette.add_dsh_commands(catalog.commands, locale);
                 }
             }
             return;
@@ -112,11 +113,19 @@ impl App {
                     .aliases
                     .retain(|alias| !catalog.commands.iter().any(|host| &host.name == alias));
             }
-            help.extend(catalog.commands.iter().map(|command| CommandInfo {
-                name: command.name.clone(),
-                aliases: Vec::new(),
-                description: command.description.clone(),
-                group: crate::command::CommandGroup::Conversation,
+            help.extend(catalog.commands.iter().map(|command| {
+                CommandInfo {
+                    name: command.name.clone(),
+                    aliases: Vec::new(),
+                    description: super::command_picker::host_command_description(
+                        &command.name,
+                        command.definition_id.as_deref(),
+                        &command.description,
+                        &serde_json::Value::Null,
+                    )
+                    .render(self.locale),
+                    group: crate::command::CommandGroup::Conversation,
+                }
             }));
         }
         if let CommandCatalogTarget::Picker(request) = target {

@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 pub(crate) struct Command {
     pub(crate) name: String,
     pub(crate) description: String,
+    #[serde(default, rename = "definitionId")]
+    pub(crate) definition_id: Option<String>,
     pub(crate) input: Option<CommandInput>,
 }
 

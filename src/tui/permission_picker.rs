@@ -177,8 +177,17 @@ impl PermissionPicker {
             .iter()
             .enumerate()
             .map(|(index, option)| {
-                let description = option.description.as_deref().unwrap_or("");
-                let row = format!("{}  {description}", option.name);
+                let name = crate::tui::dsh_events::dsh_permission_option_label(
+                    &option.value,
+                    &option.name,
+                    self.locale,
+                );
+                let description = crate::tui::dsh_events::dsh_permission_option_detail(
+                    &option.value,
+                    option.description.as_deref(),
+                    self.locale,
+                );
+                let row = format!("{name}  {description}");
                 let row = crate::tui::picker_row(
                     &row,
                     dsh.current.as_deref() == Some(&option.value),

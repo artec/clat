@@ -3629,7 +3629,7 @@ with pending messages, click or explicit keyboard activation opens the same
 popup surface as context usage. Pointer departure does not dismiss it; click
 the trigger again, click outside or press Esc to close. The popup aligns to the
 composer's right edge. Choose **Interject** once to prioritize the message.
-The item changes from **Next turn** to **Next step**. If that turn settles
+The item changes from **Next turn** to **Interject**. If that turn settles
 before receiving it, it returns to **Next turn**. Other pending messages keep
 their relative order. The popup also supports editing, returning a message to the
 composer and deleting it. Editing stays inside the popup and supports

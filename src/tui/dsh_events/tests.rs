@@ -1061,15 +1061,19 @@ fn preset_projection_maps_journal_values_to_web_labels() {
     // 期望值走 catalog（2026-10-26 文案不入 CI）：改措辞不红，
     // 映射错键/漏翻译照样红；未知自定义值原样透传。
     let locale = LocaleContext::default();
-    assert_eq!(dsh_preset_label("read-only"), locale.text("web.read_only"));
+    assert_eq!(
+        dsh_preset_label("read-only"),
+        locale.text("tui.dsh_preset_read_only")
+    );
     assert_eq!(
         dsh_preset_label("workspace-write"),
-        locale.text("tui.workspace_write")
+        locale.text("tui.dsh_preset_workspace_write")
     );
     assert_eq!(
         dsh_preset_label("danger-full-access"),
-        locale.text("web.full_access")
+        locale.text("tui.dsh_preset_full_access")
     );
+    assert_eq!(dsh_preset_label("auto"), locale.text("tui.dsh_preset_auto"));
     assert_eq!(dsh_preset_label("custom-audit-mode"), "custom-audit-mode");
     // PermissionMode 与 journal 值互转（dsh /perm 的 Apply 通道）。
     assert_eq!(
@@ -2441,11 +2445,13 @@ fn dsh_palette_keeps_host_commands_scoped_and_inserts_parameterized_commands() {
                 Command {
                     name: "new".into(),
                     description: "Native new session".into(),
+                    definition_id: None,
                     input: None,
                 },
                 Command {
                     name: "native-task".into(),
                     description: "native task".into(),
+                    definition_id: None,
                     input: Some(CommandInput {
                         hint: "<task>".into(),
                     }),

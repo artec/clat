@@ -103,13 +103,43 @@ pub(crate) fn dsh_preset_label(preset: &str) -> String {
     dsh_preset_label_localized(preset, LocaleContext::default())
 }
 pub(crate) fn dsh_preset_label_localized(preset: &str, locale: LocaleContext) -> String {
-    let key = match preset {
-        "read-only" => "web.read_only",
-        "workspace-write" => "tui.workspace_write",
-        "danger-full-access" => "web.full_access",
-        other => return other.to_owned(),
+    dsh_permission_option_label(preset, preset, locale)
+}
+
+/// 官方 Web 只替换它认得的预设名。宿主若已经给了别的显示名，原样保留。
+pub(crate) fn dsh_permission_option_label(
+    value: &str,
+    name: &str,
+    locale: LocaleContext,
+) -> String {
+    if value == "auto" {
+        return locale.text("tui.dsh_preset_auto").into();
+    }
+    let Some((key, english)) = (match value {
+        "read-only" => Some(("tui.dsh_preset_read_only", "Read Only")),
+        "workspace-write" => Some(("tui.dsh_preset_workspace_write", "Workspace Write")),
+        "danger-full-access" => Some(("tui.dsh_preset_full_access", "Full access")),
+        _ => None,
+    }) else {
+        return name.to_owned();
     };
-    locale.text(key).into()
+    if name == value || name == english {
+        locale.text(key).into()
+    } else {
+        name.to_owned()
+    }
+}
+
+pub(crate) fn dsh_permission_option_detail(
+    value: &str,
+    description: Option<&str>,
+    locale: LocaleContext,
+) -> String {
+    if value == "auto" {
+        locale.text("tui.dsh_preset_auto_description").into()
+    } else {
+        description.unwrap_or("").to_owned()
+    }
 }
 
 /// 在途问答：多题推进状态机（D-1 逐题推进迁此）+ 当前题应答通道。

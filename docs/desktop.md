@@ -220,8 +220,8 @@ Session changes invalidate the previous tool's ownership. Runs continue while
 the user reads tools; the Conversation tab indicates activity and pending input.
 
 The pending-input popover shows each message and its attachments. **Next turn**
-waits for the active turn to finish. **Interject** moves the selected message
-to **Next step** in the current turn. Edit, recall and removal target the selected
+waits for the active turn to finish. **Interject** sends the selected message
+in the current turn. Edit, recall and removal target the selected
 message. The PWA uses the same controls.
 
 The composer and **Plans and goals** share one Host workflow. Plan Mode shows

@@ -227,7 +227,11 @@ impl CommandPalette {
         self.append_entries(rows.into_iter().take(12).map(dsh_session_entry));
     }
 
-    pub(super) fn add_dsh_commands(&mut self, commands: Vec<crate::dsh::commands::Command>) {
+    pub(super) fn add_dsh_commands(
+        &mut self,
+        commands: Vec<crate::dsh::commands::Command>,
+        locale: clat_core::client_ports::presentation::LocaleContext,
+    ) {
         let mut replacements = Vec::new();
         for command in commands {
             let text = format!("/{}", command.name);
@@ -239,7 +243,13 @@ impl CommandPalette {
             let entry = PaletteEntry {
                 group: PaletteGroup::Commands,
                 label: text,
-                detail: command.description,
+                detail: super::command_picker::host_command_description(
+                    &command.name,
+                    command.definition_id.as_deref(),
+                    &command.description,
+                    &serde_json::Value::Null,
+                )
+                .render(locale),
                 keywords,
                 action,
             };
