@@ -1090,7 +1090,11 @@ mod tests {
             .map(|l| l.spans.iter().map(|s| s.content.clone()).collect())
             .collect();
         // 列宽 = max(name=4/alpha=5, status=6/retrying=8) = {5, 8}。
-        let bar = if crate::tui::glyphs::legacy() { '|' } else { '│' };
+        let bar = if crate::tui::glyphs::legacy() {
+            '|'
+        } else {
+            '│'
+        };
         assert_eq!(plain[1], format!("{bar} name  {bar}  status  {bar}"));
         // 居中：ok 两侧留白。
         assert_eq!(plain[3], format!("{bar} alpha {bar}    ok    {bar}"));
@@ -1181,13 +1185,25 @@ mod tests {
                 .expect("separator row");
             let rule = rows[sep_idx].to_string();
             assert!(rule.contains(rule_mark), "{rule}");
-            let rule_col = UnicodeWidthStr::width(rule.split_once(junction).unwrap().0);
+            // The ASCII junction is also the row's first character. Measure up to
+            // the first junction after that leading border.
+            let rule_joint = rule
+                .char_indices()
+                .skip(1)
+                .find(|(_, ch)| *ch == junction)
+                .map(|(index, _)| index)
+                .expect("column junction");
             let body_row = rows[sep_idx + 1].to_string();
-            let edge_len = cell_edge.len_utf8();
-            let after_left = &body_row[edge_len..];
-            let body_col =
-                UnicodeWidthStr::width(&body_row[..edge_len + after_left.find(cell_edge).unwrap()]);
-            assert_eq!(rule_col, body_col);
+            let body_joint = body_row
+                .char_indices()
+                .skip(1)
+                .find(|(_, ch)| *ch == cell_edge)
+                .map(|(index, _)| index)
+                .expect("cell edge");
+            assert_eq!(
+                UnicodeWidthStr::width(&rule[..rule_joint]),
+                UnicodeWidthStr::width(&body_row[..body_joint])
+            );
             let expected_width = rows[0].width();
             assert!(expected_width <= width);
             assert!(rows.iter().all(|r| r.width() == expected_width));
