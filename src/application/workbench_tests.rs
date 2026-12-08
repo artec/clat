@@ -123,7 +123,7 @@ fn active_run_refuses_file_recovery_and_session_organization_before_mutation() {
         app.set_session_organization(id.as_str(), Some(true), Some(true), true)
             .unwrap_err()
             .to_string()
-            .contains("run is active")
+            .contains("still running")
     );
     assert!(!root.join("generated.txt").exists());
     release.send(()).unwrap();
@@ -213,12 +213,16 @@ fn organization_is_project_owned_durable_and_never_deletes_or_deselects_chat() {
         app.set_session_organization("foreign", Some(true), None, true)
             .is_err()
     );
+    // 归档流程新合同（2026-12-08）：归档不再要求先 pin，归档强制清 pin；
+    // 已归档会话拒绝再 pin（session.pin_archived）。
+    app.set_session_organization(id.as_str(), Some(true), None, false)
+        .unwrap();
+    app.set_session_organization(id.as_str(), None, Some(true), false)
+        .unwrap();
     assert!(
-        app.set_session_organization(id.as_str(), None, Some(true), false)
+        app.set_session_organization(id.as_str(), Some(true), None, false)
             .is_err()
     );
-    app.set_session_organization(id.as_str(), Some(true), Some(true), true)
-        .unwrap();
     assert_eq!(app.current_session_id(), Some(id.clone()));
     app.close().unwrap();
     let mut reopened = crate::test_support::reopen_after_close(|| {
@@ -226,7 +230,7 @@ fn organization_is_project_owned_durable_and_never_deletes_or_deselects_chat() {
     });
     let rows = reopened.list_sessions().unwrap();
     let row = rows.iter().find(|row| row.id == id).unwrap();
-    assert!(row.pinned && row.archived && row.message_count >= 2);
+    assert!(!row.pinned && row.archived && row.message_count >= 2);
     reopened
         .set_session_organization(id.as_str(), None, Some(false), false)
         .unwrap();

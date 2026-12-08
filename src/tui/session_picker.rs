@@ -228,11 +228,9 @@ impl SessionPicker {
             KeyCode::Char(ch)
                 if !key.modifiers.intersects(
                     crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::ALT,
-                ) =>
+                ) && self.filter.chars().count() < 256 =>
             {
-                if self.filter.chars().count() < 256 {
-                    self.filter.push(ch);
-                }
+                self.filter.push(ch);
             }
             _ => {}
         }

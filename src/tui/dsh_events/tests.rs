@@ -946,59 +946,72 @@ fn dropping_the_state_kills_the_host_we_spawned() {
 fn spawned_host_cleanup_takes_the_whole_tree() {
     use std::io::{Read as _, Write as _};
 
-    // 一次性 describe 服务：ensure_online 的 probe 指纹闸门所需。
+    // 新协议假宿主（0.2.2-rc.5+ 合同，2026-12-08 随原生 gateway 守卫升级）：
+    // describe 一律 401（不落 Legacy 指纹），就绪行带 launch token；
+    // token 交换 303+Set-Cookie、canOpen 200、session/events 探针回
+    // session/not-found——ensure_online 的 spawn + 能力面 + native gateway
+    // 验证三段全过，测试钉的仍是树级清理而非旧协议形状。
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let describe_port = server.local_addr().unwrap().port();
     std::thread::spawn(move || {
-        let Ok((mut stream, _)) = server.accept() else {
-            return;
-        };
-        // 读走请求（头到 \r\n\r\n + content-length body）。
-        let mut buf = Vec::new();
-        let mut byte = [0u8; 1];
-        while stream.read(&mut byte).is_ok_and(|n| n > 0) {
-            buf.push(byte[0]);
-            if buf.ends_with(b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&buf).into_owned();
-                let length: usize = head
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.trim()
-                            .eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse().ok())?
-                    })
-                    .unwrap_or(0);
-                let mut body = vec![0u8; length];
-                if length > 0 {
-                    let _ = stream.read_exact(&mut body);
+        for stream in server.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            // 读走请求（头到 \r\n\r\n + content-length body）。
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            while stream.read(&mut byte).is_ok_and(|n| n > 0) {
+                buf.push(byte[0]);
+                if buf.ends_with(b"\r\n\r\n") {
+                    break;
                 }
-                // 信封 rpcId 必须回显（client 校验）。
-                let rpc_id = serde_json::from_slice::<serde_json::Value>(&body)
-                    .ok()
-                    .and_then(|value| value.get("rpcId").cloned())
-                    .unwrap_or(serde_json::json!("rpc-tree-test"));
-                let describe = serde_json::json!({
-                    "version": "0.1.1-rc.2",
-                    "cwd": "/Users/dev/project",
-                    "attachedSessions": 1,
-                    "home": "/Users/dev",
-                });
-                let response = serde_json::json!({
+            }
+            let head_text = String::from_utf8_lossy(&buf).into_owned();
+            let length: usize = head_text
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse().ok())?
+                })
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            if length > 0 {
+                let _ = stream.read_exact(&mut body);
+            }
+            let mut request_parts = head_text.lines().next().unwrap_or_default().split(' ');
+            let method = request_parts.next().unwrap_or_default();
+            let path = request_parts.next().unwrap_or_default();
+            // 信封 rpcId 必须回显（client 校验）。
+            let rpc_id = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|value| value.get("rpcId").cloned())
+                .unwrap_or(serde_json::json!("rpc-tree-test"));
+            let response = if method == "GET" && path == "/?token=fake-token" {
+                "HTTP/1.1 303 See Other\r\nLocation: /\r\nSet-Cookie: dsh-auth-x=v1.y; Path=/; HttpOnly\r\nContent-Length: 0\r\n\r\n".to_owned()
+            } else if method == "POST"
+                && (path == "/api/session/canOpenWorkspacePath" || path == "/api/session/events")
+            {
+                let result = if path == "/api/session/events" {
+                    serde_json::json!({"ok": false, "error": {"code": "session/not-found", "message": "no such session"}})
+                } else {
+                    serde_json::json!({"ok": true, "value": true})
+                };
+                let payload = serde_json::json!({
                     "type": "server-response",
                     "rpcId": rpc_id,
-                    "result": {"ok": true, "value": describe},
-                });
-                let body = response.to_string();
-                let head = format!(
+                    "result": result,
+                })
+                .to_string();
+                format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(body.as_bytes());
-                break;
-            }
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                )
+            } else {
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_owned()
+            };
+            let _ = stream.write_all(response.as_bytes());
         }
     });
 
@@ -1012,7 +1025,7 @@ fn spawned_host_cleanup_takes_the_whole_tree() {
         &script,
         format!(
             "#!/bin/sh\n(trap '' TERM; exec sleep 60) &\necho $! > \"{pidfile}\"\n\
-             echo \"dsh web: http://127.0.0.1:{describe_port}\"\nsleep 60\n",
+             echo \"dsh web: http://127.0.0.1:{describe_port}/?token=fake-token\"\nsleep 60\n",
             pidfile = pidfile.display(),
             describe_port = describe_port,
         ),
@@ -2528,8 +2541,8 @@ fn dsh_palette_opens_local_settings_and_preserves_the_composer() {
         .unwrap()
         .paste_filter("/settings");
     assert!(app.handle_command_palette_key(KeyCode::Enter.into()));
-    assert!(!app.settings.is_some());
-    finish_unmatched_command(&mut app, &requests, "/settings");
+    // `/settings` 现由 handle_local_presentation_command 直开设置
+    // （不再绕 host 命令回环），草稿保留、无 DshTask::Command。
     assert!(app.settings.is_some());
     assert_eq!(app.input.text(), "keep this draft");
     assert!(
