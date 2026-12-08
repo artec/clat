@@ -55,6 +55,15 @@ fn dsh_header_branch_follows_the_session_directory() {
 }
 
 #[test]
+fn dsh_language_command_stays_on_this_terminal() {
+    let (mut app, requests) = dsh_app();
+    app.input.insert_str("/language");
+    app.submit_input();
+    assert!(app.language_picker.is_some());
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
 fn dsh_exit_closes_the_terminal_without_calling_the_host() {
     let (mut app, requests) = dsh_app();
     app.input.insert_str("/exit");

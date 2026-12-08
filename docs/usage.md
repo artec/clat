@@ -350,7 +350,9 @@ The main screen has three surfaces:
   mode appear on the lower right border.
 - **Shortcuts** — a short, context-sensitive key list. Status notices,
   including run results, occupy this space for five seconds. The right side
-  shows wallet, cache, and numeric context usage as available. The row fits up
+  shows wallet, cache, and numeric context usage as available (hovering over
+  the context usage switches it in place to a fractional color block bar and
+  percentage). The row fits up
   to five actions. After the first-visit hint, **F1** uses a spare slot when
   space allows.
 

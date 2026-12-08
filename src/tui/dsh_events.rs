@@ -1873,6 +1873,14 @@ impl App {
         if matches!(name, "/quit" | "/exit") && self.dispatch_dsh_client_command(input) {
             return;
         }
+        // 这些操作只属于当前终端：语言、主题、复制、未发送的图片草稿。
+        // 普通 CLAT 和 clat dsh 都先在本地处理，不交给任何 Host。
+        if self.handle_local_presentation_command(input)
+            || self.handle_language_command_text(input)
+            || self.handle_attachment_command(input)
+        {
+            return;
+        }
         let connected = self.dsh.as_ref().filter(|dsh| dsh.connected);
         let ready = connected.is_some_and(|dsh| dsh.current_session().is_some());
         if !ready

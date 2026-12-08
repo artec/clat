@@ -114,7 +114,6 @@ impl DshClient {
     }
 
     /// 探测变体：连接/全局超时压到 1s——指纹探测高频重试的形态。
-    #[cfg(test)]
     pub(crate) fn probe_describe(&self, port: u16) -> Result<Value, DshApiError> {
         let mut client = Self::new(port);
         client.agent = Self::agent(Duration::from_secs(1), Duration::from_secs(1));
@@ -342,8 +341,7 @@ pub(crate) fn decode_server_response(
 }
 
 /// describe 应答的 DSH 指纹判定（INV-D2/INV-D7）：形状 + version。
-/// 非 DSH 服务答不出这个形状。
-#[cfg(test)]
+/// 非 DSH 服务答不出这个形状。rc.5 不再把这种应答当成可连接宿主。
 pub(crate) fn looks_like_dsh(describe: &Value) -> bool {
     describe
         .get("version")

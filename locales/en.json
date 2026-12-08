@@ -1997,6 +1997,7 @@
   "tui.image_draft_full": "image draft already has the {limit}-image maximum",
   "tui.image_draft_row": "[Image #{id}] {name} · {width}x{height} · {size} · ~{tokens} tok",
   "tui.image_id_integer": "image id must be an integer such as 2 or #2",
+  "tui.image_command_usage": "usage: /image remove <id> · /image move <id> <position>",
   "tui.image_move_usage": "usage: /image move <image-id> <one-based-position>",
   "tui.image_position_positive": "position must be a positive integer",
   "tui.image_position_range": "position must be between 1 and {count}",

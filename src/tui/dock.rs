@@ -342,6 +342,7 @@ impl App {
         let on_target = self.layout.pointer.is_some_and(|point| {
             let hit = point.into();
             self.layout.sticky.contains(hit)
+                || self.layout.context_usage.get().contains(hit)
                 || self
                     .layout
                     .copy_button

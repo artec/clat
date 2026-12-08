@@ -561,6 +561,9 @@ pub(super) fn parse_attachment_command(
             }),
         );
     }
+    if matches!(value, "/image" | "/image remove" | "/image move") {
+        return Some(Err(UiMessage::new("tui.image_command_usage").into()));
+    }
     if let Some(arguments) = value.strip_prefix("/image remove ") {
         return Some(parse_stable_id(arguments).map(AttachmentCommand::Remove));
     }
@@ -841,6 +844,16 @@ mod tests {
             )
             .unwrap();
         bytes
+    }
+
+    #[test]
+    fn bare_image_command_explains_remove_and_move() {
+        let parsed = parse_attachment_command("/image remove");
+        assert!(matches!(parsed, Some(Err(_))));
+        assert!(matches!(
+            parse_attachment_command("/image remove 1"),
+            Some(Ok(AttachmentCommand::Remove(1)))
+        ));
     }
 
     #[test]

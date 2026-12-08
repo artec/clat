@@ -4,7 +4,6 @@
 //! 未安装」。掉线由前端横幅 + `/reconnect` 手动重试（INV-D2/D4）。
 
 use crate::client_ports::local_process::SupervisedChild;
-#[cfg(test)]
 use crate::dsh::client::looks_like_dsh;
 use crate::dsh::client::{DshClient, exchange_token, probe_typert};
 use crate::dsh::credentials;
@@ -92,7 +91,7 @@ pub(crate) enum ConnectFailure {
 /// 无宿主处理（保持异形占端口的旧语义：spawn 重试档兜底）。
 #[cfg(test)]
 enum ProbeOutcome {
-    LegacyDescribe(Value),
+    LegacyDescribe,
     AuthRequired,
     NoHost,
 }
@@ -102,7 +101,7 @@ fn probe(port: u16) -> ProbeOutcome {
     match DshClient::new(port).probe_describe(port) {
         Ok(describe) => {
             if looks_like_dsh(&describe) {
-                ProbeOutcome::LegacyDescribe(describe)
+                ProbeOutcome::LegacyDescribe
             } else {
                 ProbeOutcome::NoHost
             }
@@ -123,15 +122,7 @@ pub(crate) fn ensure_online(
     home: Option<&Path>,
 ) -> Result<Online, ConnectFailure> {
     match probe(preferred_port) {
-        ProbeOutcome::LegacyDescribe(describe) => {
-            return Ok(Online {
-                port: preferred_port,
-                describe,
-
-                cookie: None,
-                child: None,
-            });
-        }
+        ProbeOutcome::LegacyDescribe => return Err(old_describe_host()),
         // DV-10/B：宿主已在跑、载体要凭据——不再 spawn（旧路径 spawn
         // 会撞在别人宿主的端口上，EADDRINUSE 病历）。D 路径：读
         // `~/.dsh` 单条记录自铸短窗 cookie 直连（research §8）；失败
@@ -170,14 +161,8 @@ pub(crate) fn ensure_online(
             // 由就绪行 token 换 cookie 过能力面探测 → Typert（S3 解锁）。
             let deadline = Instant::now() + SPAWN_READY_TIMEOUT;
             while Instant::now() < deadline {
-                if let ProbeOutcome::LegacyDescribe(describe) = probe(port) {
-                    return Ok(Online {
-                        port,
-                        describe,
-
-                        cookie: None,
-                        child: Some(child),
-                    });
+                if let ProbeOutcome::LegacyDescribe = probe(port) {
+                    return Err(old_describe_host());
                 }
                 if let Some(token) = &token
                     && let Some(online) = typert_online(port, token)
@@ -231,6 +216,11 @@ pub(crate) fn ensure_native_online(
         })?;
         verify_native_gateway(&online)?;
         return Ok(online);
+    }
+    if let Ok(describe) = DshClient::new(port).probe_describe(port)
+        && looks_like_dsh(&describe)
+    {
+        return Err(old_describe_host());
     }
     if DshClient::new(port)
         .probe_gateway()
@@ -286,6 +276,13 @@ fn verify_native_gateway(online: &Online) -> Result<(), ConnectFailure> {
             "DSH session/events returned data for an unknown session".into(),
         )),
     }
+}
+
+fn old_describe_host() -> ConnectFailure {
+    ConnectFailure::Failed(
+        "this DSH host only speaks the old describe protocol; upgrade to DSH 0.2.2-rc.5 or later"
+            .into(),
+    )
 }
 
 fn verify_binary_version(binary: &str) -> Result<(), ConnectFailure> {

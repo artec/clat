@@ -554,6 +554,7 @@ impl App {
         self.layout.table_actions.clear();
         self.layout.earlier.set(Rect::default());
         self.layout.later.set(Rect::default());
+        self.layout.context_usage.set(Rect::default());
         self.picker_rows_area = None;
         self.layout.tabs.clear();
         self.layout.hover_rows.borrow_mut().clear();
@@ -1937,7 +1938,7 @@ impl App {
         };
         let left = self.status_left(area.width as usize);
         let budget = usize::from(area.width).saturating_sub(left.width() + 2);
-        let suffix = self.context_suffix(&segments, budget);
+        let suffix = self.context_suffix(&segments, budget, area);
         if suffix.spans.is_empty() {
             frame.render_widget(Paragraph::new(left), area);
             return;

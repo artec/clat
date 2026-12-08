@@ -10,6 +10,7 @@ pub(in crate::tui) struct LayoutRects {
     pub close: std::cell::Cell<Rect>,
     pub earlier: std::cell::Cell<Rect>,
     pub later: std::cell::Cell<Rect>,
+    pub context_usage: std::cell::Cell<Rect>,
     pub tabs: Vec<(Rect, usize)>,
     pub workbench_rows: Rect,
     pub(in crate::tui) dock: crate::tui::dock::DockState,
@@ -52,6 +53,7 @@ impl LayoutRects {
             self.close.get(),
             self.stop,
             self.sticky,
+            self.context_usage.get(),
             self.dock.close,
             self.dock.resize,
         ]
@@ -479,8 +481,61 @@ pub(in crate::tui) fn context_color(fraction: f64) -> ratatui::style::Color {
     }
     p.accent_error
 }
+const CONTEXT_GAUGE_MIN_WIDTH: usize = 4;
+const GAUGE_BLOCKS: [&str; 9] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"];
+const GAUGE_SHADES: [&str; 9] = ["", "░", "░", "░", "▒", "▒", "▓", "▓", "█"];
+
+/// 1/8 格精度上下文进度色块 + 百分比：色块宽度自适应占满原上下文槽位余量，
+/// 保证悬停前后总宽一致且与左侧分隔符之间不留多余空隙。
+fn context_gauge_spans(
+    bar_width: usize,
+    fraction: f64,
+    fill_color: ratatui::style::Color,
+) -> Vec<Span<'static>> {
+    let clamped = fraction.clamp(0.0, 1.0);
+    let total_eighths = (clamped * (bar_width * 8) as f64).round() as usize;
+    let full = (total_eighths / 8).min(bar_width);
+    let rem = total_eighths % 8;
+    let table = if glyphs::legacy() {
+        &GAUGE_SHADES
+    } else {
+        &GAUGE_BLOCKS
+    };
+    let palette = theme::current();
+    let bandless = palette.is_bandless();
+    let mut spans = Vec::with_capacity(bar_width + 1);
+    for cell in 0..bar_width {
+        let (symbol, filled) = if cell < full {
+            (table[8], true)
+        } else if cell == full && rem > 0 {
+            (table[rem], true)
+        } else if bandless {
+            (glyphs::choose("░", "-"), false)
+        } else {
+            (" ", false)
+        };
+        let style = match (filled, bandless) {
+            (true, true) => Style::default().fg(fill_color),
+            (true, false) => Style::default().fg(fill_color).bg(palette.bg_highlight),
+            (false, true) => Style::default().fg(palette.gray_dim),
+            (false, false) => Style::default().bg(palette.bg_highlight),
+        };
+        spans.push(Span::styled(symbol, style));
+    }
+    spans.push(Span::styled(
+        format!(" {:.1}%", clamped * 100.0),
+        Style::default().fg(palette.text_primary),
+    ));
+    spans
+}
+
 impl App {
-    pub(super) fn context_suffix(&self, segments: &[String], budget: usize) -> Line<'static> {
+    pub(super) fn context_suffix(
+        &self,
+        segments: &[String],
+        budget: usize,
+        bar_area: Rect,
+    ) -> Line<'static> {
         let numbers = if self.dsh.is_some() {
             self.dsh_context()
         } else {
@@ -499,6 +554,7 @@ impl App {
             })
         };
         let Some(((used, total), (context, other))) = numbers.zip(segments.split_last()) else {
+            self.layout.context_usage.set(Rect::default());
             let text = fit_status_suffix(segments, budget);
             return if text.is_empty() {
                 Line::default()
@@ -506,24 +562,174 @@ impl App {
                 Line::from(text)
             };
         };
-        if context.width() > budget {
+        let context_w = context.width();
+        if context_w > budget {
+            self.layout.context_usage.set(Rect::default());
             return Line::default();
         }
+        let fraction = (used as f64 / total.max(1) as f64).clamp(0.0, 1.0);
+        let pct_text = format!(" {:.1}%", fraction * 100.0);
+        let bar_w = context_w
+            .saturating_sub(pct_text.width())
+            .max(CONTEXT_GAUGE_MIN_WIDTH);
+        let gauge_w = bar_w + pct_text.width();
+        let hit_w = context_w.max(gauge_w).min(usize::from(bar_area.width)) as u16;
+        let hit_rect = Rect::new(bar_area.right().saturating_sub(hit_w), bar_area.y, hit_w, 1);
+        self.layout.context_usage.set(hit_rect);
+        let hovered = gauge_w <= budget
+            && self
+                .layout
+                .pointer
+                .is_some_and(|point| hit_rect.contains(point.into()));
+
+        let rendered_w = if hovered { gauge_w } else { context_w };
         let full_prefix = other.join(" · ");
-        let prefix = if full_prefix.width() + context.width() + 3 <= budget {
+        let prefix = if full_prefix.width() + rendered_w + 3 <= budget {
             full_prefix
         } else {
             String::new()
         };
-        let fraction = (used as f64 / total.max(1) as f64).clamp(0.0, 1.0);
         let mut spans = Vec::new();
-
         if !prefix.is_empty() {
             spans.push(Span::raw(prefix));
             spans.push(Span::styled(" · ", theme::style(theme::Role::Faint)));
         }
         let color = context_color(fraction);
-        spans.push(Span::styled(context.clone(), Style::default().fg(color)));
+        if hovered {
+            spans.extend(context_gauge_spans(bar_w, fraction, color));
+        } else {
+            spans.push(Span::styled(context.clone(), Style::default().fg(color)));
+        }
         Line::from(spans)
+    }
+}
+
+#[cfg(all(test, feature = "runtime-tests"))]
+mod tests {
+    use super::*;
+    use crate::tui::snapshot_tests::Harness;
+
+    #[test]
+    fn hovering_context_usage_switches_to_fractional_gauge_and_percentage() {
+        let mut harness = Harness::trusted("context-hover-gauge", 140, 24);
+        harness.app.config.max_context_tokens = Some(500_000);
+        harness.app.last_turn_usage = Some(Usage {
+            input_tokens: 349_000,
+            output_tokens: 1_000,
+            ..Default::default()
+        });
+        harness.draw_projection();
+
+        let hit = harness.app.layout.context_usage.get();
+        assert!(!hit.is_empty(), "context usage hitbox must be registered");
+        let row_text = |h: &Harness| {
+            let buf = h.terminal.backend().buffer();
+            (0..buf.area.width)
+                .map(|x| buf[(x, hit.y)].symbol())
+                .collect::<String>()
+        };
+        let resting = row_text(&harness);
+        assert!(
+            resting.contains("350k/500k"),
+            "resting shows numbers: {resting}"
+        );
+        assert!(!resting.contains("70.0%"), "{resting}");
+
+        // 鼠标悬停到上下文占用区域 → 切换为色块进度条 + 百分比。
+        harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: hit.x,
+            row: hit.y,
+            modifiers: KeyModifiers::NONE,
+        })));
+        harness.draw_projection();
+        let hovered = row_text(&harness);
+        assert!(
+            hovered.contains("70.0%"),
+            "hovered shows percentage: {hovered}"
+        );
+        assert!(
+            hovered.contains('█'),
+            "hovered shows block gauge: {hovered}"
+        );
+        assert!(!hovered.contains("350k/500k"), "{hovered}");
+
+        // 鼠标移出后恢复数字显示。
+        harness.event(UiEvent::Terminal(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        })));
+        harness.draw_projection();
+        let restored = row_text(&harness);
+        assert!(
+            restored.contains("350k/500k"),
+            "restored to numbers: {restored}"
+        );
+    }
+
+    #[test]
+    fn chinese_docked_status_bar_matches_actual_buffer_cells_and_wakes_unchanged_hover() {
+        let mut harness = Harness::trusted("context-hover-zh-dock", 180, 28);
+        harness.app.locale =
+            LocaleContext::new(clat_core::client_ports::presentation::Locale::Simplified);
+        harness.app.balance = Some("99%".into());
+        harness.app.config.max_context_tokens = Some(1_000_000);
+        harness.app.last_turn_usage = Some(Usage {
+            input_tokens: 30_000,
+            output_tokens: 0,
+            ..Default::default()
+        });
+        harness.key(KeyCode::F(6));
+        harness.draw_projection();
+        assert!(harness.app.workbench_docked());
+
+        // 从实际渲染出的终端缓冲里反查 “上” 字和 “M” 的真实屏幕坐标，
+        // 验证 context_usage 命中框与真实绘制位置逐列重合。
+        let buf = harness.terminal.backend().buffer();
+        let (ctx_x, ctx_y) = (0..buf.area.height)
+            .find_map(|y| {
+                (0..buf.area.width)
+                    .find(|&x| buf[(x, y)].symbol() == "上" && buf[(x + 2, y)].symbol() == "下")
+                    .map(|x| (x, y))
+            })
+            .expect("rendered 中文 上下文 label in status bar");
+
+        let hit = harness.app.layout.context_usage.get();
+        assert!(
+            hit.contains((ctx_x, ctx_y).into()),
+            "hit {hit:?} must cover rendered 上下文 at ({ctx_x}, {ctx_y})"
+        );
+
+        let move_in = UiEvent::Terminal(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: ctx_x,
+            row: ctx_y,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert!(
+            !harness.app.unchanged_hover(&move_in, None),
+            "entering context_usage must wake repaint loop"
+        );
+        harness.event(move_in);
+        harness.draw_projection();
+
+        assert!(harness.app.hover_uses_link_pointer());
+        let row: String = (0..harness.terminal.backend().buffer().area.width)
+            .map(|x| harness.terminal.backend().buffer()[(x, ctx_y)].symbol())
+            .collect();
+        assert!(row.contains("3.0%"), "hovered row must show 3.0%: {row}");
+        assert!(!row.contains("30k/1M"), "resting label replaced: {row}");
+        assert!(
+            !row.contains("·  "),
+            "gauge bar must sit flush after separator with no extra blank gap: {row}"
+        );
+        // 色块起始列必须紧贴原 “上” 字起点，前缀不发生任何位移。
+        assert_eq!(
+            harness.terminal.backend().buffer()[(ctx_x, ctx_y)].bg,
+            theme::current().bg_highlight,
+            "gauge track starts right at original context label column"
+        );
     }
 }

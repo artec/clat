@@ -1997,6 +1997,7 @@
   "tui.image_draft_full": "图片草稿已达到 {limit} 张上限",
   "tui.image_draft_row": "[图片 #{id}] {name} · {width}x{height} · {size} · ~{tokens} token",
   "tui.image_id_integer": "图片编号必须是整数，例如 2 或 #2",
+  "tui.image_command_usage": "用法：/image remove <编号> · /image move <编号> <位置>",
   "tui.image_move_usage": "用法：/image move <image-id> <one-based-position>",
   "tui.image_position_positive": "位置必须是正整数",
   "tui.image_position_range": "位置必须在 1 至 {count} 之间",

@@ -403,10 +403,14 @@ fn client_rejects_an_oversized_response_body() {
 
 #[test]
 fn connect_flow_probe_spawn_and_not_installed_legs() {
-    // 探测腿：真（fake）DSH 在跑 → 直接在线。
+    // 探测腿：只应答 host.describe 的旧宿主不能再被当成已连接。
     let host = FakeHost::spawn();
-    let online = ensure_online(host.port, "/nonexistent/dsh", None).expect("probe connects");
-    assert_eq!(online.port, host.port);
+    match ensure_online(host.port, "/nonexistent/dsh", None) {
+        Err(ConnectFailure::Failed(message)) => {
+            assert!(message.contains("old describe protocol"), "{message}")
+        }
+        other => panic!("expected an upgrade failure, got {other:?}"),
+    }
 
     // 异形服务占端口（describe 非 DSH 形状）+ 无可执行 + 无 home →
     // NotInstalled。
