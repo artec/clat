@@ -1933,6 +1933,55 @@ fn attached_tui_input_operations_share_identity_and_version() {
 }
 
 #[test]
+fn attached_tui_recall_shortcut_targets_first_next_turn() {
+    let (probe, requests) = std::sync::mpsc::channel();
+    let (mut app, storage) = shell_with_queue(Some(probe));
+    let (ui, replies) = crate::tui::ui_event_channel();
+    app.event_sender = Some(ui);
+    let item = |id, placement| {
+        json!({"id":id,"version":2,"phase":"queued","placement":placement,
+            "prioritized":false,"text":"queued draft","images":[],"draft":{}})
+    };
+    app.native_snapshot(json!({
+        "session":{"id":"session"},
+        "pending_inputs":{"paused":false,"interrupting":false,"items":[
+            item("steer-before", "next-step"),
+            item("queue-first", "next-turn"),
+            item("queue-last", "next-turn"),
+            item("steer-after", "next-step"),
+        ]}
+    }));
+    app.native.as_mut().unwrap().online = true;
+    app.input.insert_str("editing");
+    assert!(app.can_recall_next_turn());
+    assert!(app.handle_next_turn_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('q'),
+        crossterm::event::KeyModifiers::ALT,
+    )));
+    let (method, body) = requests.recv_timeout(crate::test_support::HANG).unwrap();
+    assert_eq!(method, "recall");
+    assert_eq!(body["id"], "queue-first");
+    assert_eq!(body["version"], 2);
+    assert_eq!(app.input.text(), "editing");
+    loop {
+        let event = replies.recv_timeout(crate::test_support::HANG).unwrap();
+        if matches!(event, UiEvent::Native(NativeEvent::HostQueueAction(..))) {
+            app.handle_ui_event(event);
+            break;
+        }
+    }
+    assert_eq!(app.input.text(), "recalled draft\nediting");
+
+    app.native_snapshot(json!({
+        "session":{"id":"session"},
+        "pending_inputs":{"paused":false,"interrupting":false,"items":[item("steer-only", "next-step")]}
+    }));
+    assert!(!app.can_recall_next_turn());
+    drop(app);
+    crate::test_support::cleanup_tree(&storage);
+}
+
+#[test]
 fn attached_tui_replayed_recall_restores_only_its_original_draft() {
     let (mut app, storage) = shell();
     let owner = SessionId::new("source");

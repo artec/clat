@@ -147,6 +147,11 @@ pub(crate) enum DshTask {
         session: String,
         generation: u64,
     },
+    SearchSessions {
+        generation: u64,
+        request: uuid::Uuid,
+        query: String,
+    },
     ListSessions {
         generation: u64,
         target: SessionListTarget,
@@ -318,6 +323,11 @@ pub(crate) enum TaskReply {
         source: String,
         generation: u64,
         result: Result<String, DshApiError>,
+    },
+    SessionSearch {
+        generation: u64,
+        request: uuid::Uuid,
+        result: Result<files::SearchResults, DshApiError>,
     },
     SessionList {
         generation: u64,
@@ -654,6 +664,15 @@ fn native_session_task(task: &DshTask, client: &DshClient) -> Option<TaskReply> 
             source: session.clone(),
             generation: *generation,
             result: files::fork_session(client, session),
+        }),
+        DshTask::SearchSessions {
+            generation,
+            request,
+            query,
+        } => Some(TaskReply::SessionSearch {
+            generation: *generation,
+            request: *request,
+            result: files::search_sessions(client, query),
         }),
         DshTask::ListSessions { generation, target } => Some(TaskReply::SessionList {
             generation: *generation,

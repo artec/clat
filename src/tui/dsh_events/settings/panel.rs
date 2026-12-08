@@ -34,17 +34,19 @@ impl App {
         if let Some(notice) = notice {
             footer.extend(wrap_dialog_line(Line::raw(locale.text(notice)), width));
         }
-        let key = if panel.is_editing() {
-            "tui.dsh_settings_edit_keys"
-        } else {
-            "tui.dsh_settings_keys"
-        };
+        let key = panel.key_hint();
         footer.extend(wrap_dialog_line(
             Line::styled(locale.text(key), theme::style(theme::Role::Dim)),
             width,
         ));
         let layout = size.layout(area, head.len(), rows.len(), footer.len());
-        let first = if panel.is_editing() {
+        let first = if let Some(candidates) = &panel.candidates {
+            selected_window_start(
+                candidates.selected,
+                rows.len(),
+                usize::from(layout.body.height),
+            )
+        } else if panel.is_editing() {
             0
         } else {
             selected_window_start(panel.selected, rows.len(), usize::from(layout.body.height))
@@ -114,8 +116,31 @@ impl App {
 }
 
 impl Panel {
+    fn key_hint(&self) -> &'static str {
+        if self.candidates.is_some() {
+            "tui.dsh_model_discovery_keys"
+        } else if let Some(form) = &self.provider {
+            form.key_hint()
+        } else if self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.model_list_base.is_some())
+        {
+            "tui.dsh_models_edit_keys"
+        } else if self.is_editing() {
+            "tui.dsh_settings_edit_keys"
+        } else if self.scope == Scope::Models {
+            "tui.dsh_host_models_keys"
+        } else {
+            "tui.dsh_settings_keys"
+        }
+    }
+
     fn is_editing(&self) -> bool {
-        self.draft.is_some() || self.credential.is_some()
+        self.draft.is_some()
+            || self.credential.is_some()
+            || self.provider.is_some()
+            || self.candidates.is_some()
     }
 
     fn content(
@@ -136,6 +161,14 @@ impl Panel {
             head.push(Line::raw(
                 locale.text("tui.dsh_settings_provider_incomplete"),
             ));
+        }
+        if let Some(candidates) = &self.candidates {
+            head.push(Line::raw(locale.text("tui.dsh_model_discovery_title")));
+            return (head, candidates.rows(width));
+        }
+        if let Some(form) = &self.provider {
+            head.push(Line::raw(locale.text("tui.dsh_provider_add")));
+            return (head, form.rows(locale, width));
         }
         if let Some(section) = self.section() {
             head.push(Line::styled(

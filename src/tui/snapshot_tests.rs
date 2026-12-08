@@ -45,7 +45,7 @@ use unicode_width::UnicodeWidthStr;
 /// 档位名（默认档 `Project Write`，与左上角 Message 对称）——本批引入
 /// 权限三档后的全局可见变化；help-dialog 额外因 /permission、/rename
 /// 两行命令条目而变化。新增场景：permission-picker /
-/// permission-confirm-full / permission-dialog-escalate / session-title /
+/// permission-confirm-full / permission-dialog-read-only-reviewed / session-title /
 /// rename-dialog / rename-not-named。
 /// 2026-08-19 同日二次刷新：权限命令更名 `/permission` → `/perm`
 ///（长名保留为别名）——permission-picker / permission-confirm-full 的
@@ -164,7 +164,7 @@ const SCENARIOS: &[&str] = &[
     "mcp-dialog",
     "permission-picker",
     "permission-confirm-full",
-    "permission-dialog-escalate",
+    "permission-dialog-read-only-reviewed",
     "session-title",
     // 2026-10-18 新增（AG-DOGFOOD-9 / TITLE-CUT-1）：56 列窄终端下 CJK
     // 会话右标题按显示宽度省略（19 汉字+…）且不覆盖左侧 Conversation
@@ -2886,7 +2886,7 @@ fn permission_dialog_scrolling_reaches_the_last_argument_line() {
 
 #[test]
 fn permission_dialog_revokes_review_when_resize_hides_arguments() {
-    use super::{PermissionDecision, PermissionMode};
+    use super::PermissionDecision;
 
     let mut harness = Harness::trusted("perm-reviewed-then-shrunk", 80, 40);
     let (decision_tx, decision_rx) = mpsc::channel();
@@ -2906,7 +2906,6 @@ fn permission_dialog_revokes_review_when_resize_hides_arguments() {
         pending.reviewed_to_end,
         "wide viewport must unlock approval"
     );
-    pending.escalations = vec![PermissionMode::ProjectWrite, PermissionMode::FullAccess];
 
     harness.terminal = Terminal::new(TestBackend::new(10, 8)).expect("small terminal");
     harness.draw();
@@ -3718,13 +3717,11 @@ fn permission_confirm_full_snapshot() {
     );
 }
 
-/// Read Only 下的权限弹框（P5）：Write 类调用 offered `w`（切 Project
-/// Write）与 `f`（切 Full Access）两个升级键。审阅到尾后动作行显示
-/// 两个升级提示。
+/// Read Only 下的工具审批已审阅完成，允许仅作用于这次工具调用。
 #[test]
 #[ignore = "Manual visual acceptance; excluded from CI"]
-fn visual_snapshot_permission_dialog_escalate_snapshot() {
-    let mut harness = Harness::trusted("snap-perm-escalate", 80, 24);
+fn visual_snapshot_permission_dialog_read_only_reviewed() {
+    let mut harness = Harness::trusted("snap-perm-read-only-reviewed", 80, 24);
     harness
         .app
         .application
@@ -3750,14 +3747,12 @@ fn visual_snapshot_permission_dialog_escalate_snapshot() {
     for _ in 0..6 {
         harness.key(KeyCode::Down);
     }
-    harness.snapshot("permission-dialog-escalate");
+    harness.snapshot("permission-dialog-read-only-reviewed");
 }
 
-/// 升级键的端到端行为（P5）：RO 下审阅完按 `w` = 档位已切 + 本次调用
-/// 收到 Allow。pre-fix（无升级键）上 'w' 不产生任何效果，断言必红。
 #[test]
-fn permission_dialog_escalation_key_switches_mode_and_allows() {
-    let mut harness = Harness::trusted("perm-escalate-key", 80, 24);
+fn permission_dialog_can_only_allow_once_without_changing_the_preset() {
+    let mut harness = Harness::trusted("perm-allow-once-key", 80, 24);
     harness
         .app
         .application
@@ -3776,7 +3771,7 @@ fn permission_dialog_escalation_key_switches_mode_and_allows() {
         },
         decision_tx,
     }));
-    // 审阅到尾（reviewed_to_end 在绘制期计算，先画一帧）再按升级键。
+    // 审阅到尾（reviewed_to_end 在绘制期计算，先画一帧）再验证审批按键。
     for _ in 0..6 {
         harness.key(KeyCode::Down);
     }
@@ -3789,25 +3784,23 @@ fn permission_dialog_escalation_key_switches_mode_and_allows() {
             .is_some_and(|pending| pending.reviewed_to_end),
         "the review gate is open after scrolling through"
     );
-    harness.key(KeyCode::Char('w'));
-    assert!(
-        harness.app.pending_permission.is_none(),
-        "the escalation key resolves the dialog"
+    for key in [KeyCode::Char('w'), KeyCode::Char('f')] {
+        harness.key(key);
+        assert!(harness.app.pending_permission.is_some());
+        assert!(matches!(
+            decision_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+    harness.key(KeyCode::Enter);
+    assert!(harness.app.pending_permission.is_none());
+    assert_eq!(
+        decision_rx.try_recv().unwrap(),
+        crate::PermissionDecision::Allow
     );
     assert_eq!(
-        decision_rx.recv().expect("decision"),
-        crate::PermissionDecision::Allow,
-        "escalating answers the pending call with Allow"
-    );
-    assert_eq!(
-        harness
-            .app
-            .application
-            .as_ref()
-            .expect("application")
-            .permission_mode(),
-        crate::PermissionMode::ProjectWrite,
-        "the mode cell switched before the call was allowed"
+        harness.app.current_permission_mode(),
+        crate::PermissionMode::ReadOnly
     );
 }
 
@@ -3878,8 +3871,8 @@ fn permission_dialog_decision_keys_require_plain_modifiers() {
         harness.app.pending_permission.is_some(),
         "Alt+N must not deny"
     );
-    // 对照组：裸 'w' 照常工作。
-    harness.key(KeyCode::Char('w'));
+    // 对照组：裸 'y' 确认本次调用。
+    harness.key(KeyCode::Char('y'));
     assert!(
         harness.app.pending_permission.is_none(),
         "the plain key still works"

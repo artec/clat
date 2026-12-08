@@ -588,7 +588,8 @@ impl App {
         }
         // Ctrl+R：Think 披露行全局展开/折叠。与 Ctrl+O 同为纯呈现
         // 状态；本地与 dsh 共用 ConversationModel，行为天然一致。
-        if self.bindings.matches(keymap::Action::Reasoning, key) {
+        if self.bindings.matches(keymap::Action::Reasoning, key) && !self.dsh_modal_refresh_key(key)
+        {
             let expanded = self.conversation.toggle_reasoning();
             self.flash_status(if expanded {
                 UiMessage::new("tui.reasoning_open")
@@ -751,20 +752,15 @@ impl App {
         if self.handle_suggestion_key(key) {
             return;
         }
-        if self.native.is_some() {
-            if key.code == KeyCode::Enter
-                && !key
-                    .modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
-            {
-                let text = self.input.take().trim().to_owned();
-                self.submit_native(text);
-                return;
-            }
-            if key.code == KeyCode::Esc && self.running {
-                self.submit_native("/cancel".into());
-                return;
-            }
+        if self.native.is_some()
+            && key.code == KeyCode::Enter
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
+        {
+            let text = self.input.take().trim().to_owned();
+            self.submit_native(text);
+            return;
         }
         self.handle_local_composer_key(key);
     }
@@ -890,27 +886,7 @@ impl App {
 
     fn handle_composer_esc(&mut self) {
         if self.running {
-            if self.dsh.is_some() {
-                if !self.recall_dsh_steering() {
-                    self.cancel_dsh();
-                }
-                return;
-            }
-            let last = self
-                .local_pending_queue()
-                .items
-                .into_iter()
-                .rev()
-                .find(|item| {
-                    item.phase == "queued"
-                        && item.placement
-                            == clat_core::client_ports::input::InputPlacement::NextStep
-                });
-            if let Some(item) = last {
-                self.recall_local_queue_item(&item);
-            } else if !self.recall_local_steering() {
-                self.cancel_active_turn();
-            }
+            self.cancel_active_turn();
         } else if let Some(handle) = self
             .compact_handle
             .as_ref()
@@ -923,46 +899,6 @@ impl App {
             self.input_scroll = 0;
             self.clear_attachment_draft();
         }
-    }
-
-    fn recall_local_steering(&mut self) -> bool {
-        let Some(message) = self
-            .application
-            .as_ref()
-            .and_then(|app| app.recall_pending_steering())
-        else {
-            return false;
-        };
-        // core 召回成功 ⇒ pending 区必含对应回显
-        //（入队与回显同路径）；区侧同步弹出最后一条。
-        // 回填按发送顺序排列、换行分隔（多次召回时
-        // 先发的想法靠前——见 prepend_recalled_line）。
-        self.conversation.recall_pending_steering();
-        let draft = self.pending_native_steering.pop_back();
-        if let Some(draft) = draft.filter(|draft| !draft.shares.is_empty()) {
-            self.input.prepend_recalled_line(&draft.prompt);
-            self.share_drafts.restore(draft.share_owner, draft.shares);
-        } else {
-            self.input
-                .prepend_recalled_line(&message.message.content.plain_text());
-        }
-        let roots = self.project.root().to_path_buf();
-        let restored = message.message.staged_attachments.len();
-        let restore = self
-            .attachments
-            .add_paths(&roots, message.message.staged_attachments);
-        match restore {
-            Ok(_) if restored > 0 => self.flash_message(
-                UiMessage::new("tui.steering_images_recalled").arg("count", restored),
-            ),
-            Ok(_) => self.flash_message(UiMessage::new("tui.steering_recalled")),
-            Err(error) => self.flash_message(
-                UiMessage::new("tui.steering_image_restore_failed")
-                    .arg_message("error", error.message()),
-            ),
-        }
-
-        true
     }
 
     fn handle_paste(&mut self, text: &str) {

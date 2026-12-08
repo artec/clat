@@ -47,6 +47,51 @@ pub(crate) fn list_sessions(
     Ok(items.iter().filter_map(session_summary_row).collect())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SearchHit {
+    pub(crate) session_id: String,
+    pub(crate) snippet: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SearchResults {
+    pub(crate) items: Vec<SearchHit>,
+    pub(crate) has_more: bool,
+    #[serde(skip)]
+    pub(crate) sessions: Vec<DshSessionRow>,
+}
+
+pub(crate) fn search_sessions(
+    client: &super::client::DshClient,
+    query: &str,
+) -> Result<SearchResults, super::client::DshApiError> {
+    let value = client
+        .call(
+            "session/search",
+            serde_json::json!({"request": {"query": query}}),
+        )
+        .map_err(|mut error| {
+            // rc.5 wraps an explicitly disabled index in a generic gateway error.
+            if error.code == "gateway/internal"
+                && error.message.contains("session search is disabled:")
+            {
+                error.code = "session/search-disabled".into();
+            }
+            error
+        })?;
+    let mut result: SearchResults =
+        serde_json::from_value(value).map_err(|_| super::client::DshApiError {
+            code: "protocol".into(),
+            message: "invalid session/search reply".into(),
+        })?;
+    if !result.items.is_empty() {
+        result.sessions = list_sessions(client)?;
+    }
+    Ok(result)
+}
+
 pub(crate) fn fork_session(
     client: &super::client::DshClient,
     session: &str,

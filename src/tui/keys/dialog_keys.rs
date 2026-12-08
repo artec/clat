@@ -2,6 +2,22 @@
 use super::*;
 
 impl App {
+    pub(super) fn dsh_modal_refresh_key(&self, key: KeyEvent) -> bool {
+        use crate::tui::shortcuts_bar::Surface;
+
+        key.modifiers == KeyModifiers::CONTROL
+            && matches!(key.code, KeyCode::Char('r' | 'R'))
+            && matches!(
+                self.modal_shortcut_surface(),
+                Some(
+                    Surface::DshSettings
+                        | Surface::DshMcp
+                        | Surface::DshSchedule
+                        | Surface::DshPluginManager
+                )
+            )
+    }
+
     pub(super) fn handle_modal_key(&mut self, key: KeyEvent) -> bool {
         use crate::tui::shortcuts_bar::Surface;
 
@@ -190,7 +206,7 @@ impl App {
             }
         }
         if let Some(reason) = submit_reason {
-            self.commit_permission_decision(false, None, Some(reason));
+            self.commit_permission_decision(false, Some(reason));
         }
     }
 
@@ -209,61 +225,26 @@ impl App {
             && self
                 .bindings
                 .matches_code(keymap::Action::ApprovalReject, key.code);
-        let escalate_write = plain && matches!(key.code, KeyCode::Char('w') | KeyCode::Char('W'));
-        let escalate_full = plain && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F'));
         let next_page = self
             .bindings
             .matches_code(keymap::Action::ApprovalContinue, key.code);
-        let mut blocked_allow = false;
-        let mut allow = false;
-        let mut escalation: Option<PermissionMode> = None;
-        if let Some(pending) = self.pending_permission.as_mut() {
-            scroll_permission_arguments(pending, key.code, next_page);
-            let can_allow = pending.can_allow();
-            if requested_allow {
-                allow = can_allow;
-                blocked_allow = !allow;
-            }
-            if escalate_write || escalate_full {
-                if can_allow {
-                    if escalate_write && pending.escalations.contains(&PermissionMode::ProjectWrite)
-                    {
-                        escalation = Some(PermissionMode::ProjectWrite);
-                    } else if escalate_full
-                        && pending.escalations.contains(&PermissionMode::FullAccess)
-                    {
-                        escalation = Some(PermissionMode::FullAccess);
-                    }
-                } else {
-                    blocked_allow = true;
-                }
-            }
-        }
-        if allow || deny || escalation.is_some() {
-            self.commit_permission_decision(allow, escalation, None);
-        }
-        if blocked_allow {
+        let Some(pending) = self.pending_permission.as_mut() else {
+            return;
+        };
+        scroll_permission_arguments(pending, key.code, next_page);
+        let allow = requested_allow && pending.can_allow();
+        if allow || deny {
+            self.commit_permission_decision(allow, None);
+        } else if requested_allow {
             self.flash_message(UiMessage::new("tui.permission_review"));
         }
     }
 
-    fn commit_permission_decision(
-        &mut self,
-        allow: bool,
-        escalation: Option<PermissionMode>,
-        deny_reason: Option<String>,
-    ) {
+    fn commit_permission_decision(&mut self, allow: bool, deny_reason: Option<String>) {
         let Some(pending) = self.pending_permission.take() else {
             return;
         };
-        let mut persist_warning = None;
-        if let Some(mode) = escalation
-            && let Some(application) = &self.application
-            && let Err(error) = application.set_permission_mode(mode)
-        {
-            persist_warning = Some(error.to_string());
-        }
-        let decision = if allow || escalation.is_some() {
+        let decision = if allow {
             PermissionDecision::Allow
         } else {
             PermissionDecision::Deny {
@@ -272,21 +253,7 @@ impl App {
         };
         let _ = pending.decision_tx.send(decision);
         self.advance_permission_queue();
-        if let Some(mode) = escalation {
-            match persist_warning {
-                Some(error) => self.flash_message(
-                    UiMessage::new(
-                        "tui.message_permission_mode_value_call_allowed_not_saved_to_this_session_value",
-                    )
-                    .arg("mode", mode.to_string())
-                    .arg("error", error),
-                ),
-                None => self.flash_message(
-                    UiMessage::new("tui.message_permission_mode_value_call_allowed")
-                        .arg("mode", mode.to_string()),
-                ),
-            }
-        } else if allow {
+        if allow {
             self.flash_message(UiMessage::new("tui.permission_granted"));
         } else {
             self.flash_message(UiMessage::new("tui.permission_denied_model"));

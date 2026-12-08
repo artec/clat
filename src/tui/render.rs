@@ -607,11 +607,10 @@ impl App {
             .filter(|_| self.inline_permission_dock())
         {
             let width = inner.saturating_sub(2).max(1);
-            let (arguments, _, escalation, reject) =
-                permission_review_content(pending, width, self.locale);
+            let (arguments, reject) = permission_review_content(pending, width, self.locale);
             let headers = permission_dock_headers(&pending.request, self.locale).len();
             let chrome = permission_chrome_rows(false, arguments.len(), width, self.locale);
-            return (headers + chrome + arguments.len() + escalation + reject).min(max_budget);
+            return (headers + chrome + arguments.len() + reject).min(max_budget);
         }
         let Some(pending) = self.pending_ask_user.as_ref() else {
             return 1;
@@ -1066,7 +1065,7 @@ impl App {
         } else {
             permission_headers(&pending.request, locale)
         };
-        let (argument_lines, escalation_hint, escalation_rows, reject_rows) =
+        let (argument_lines, reject_rows) =
             permission_review_content(pending, argument_width, locale);
         let available = (max_dialog_height as usize).saturating_sub(
             lines.len()
@@ -1076,7 +1075,6 @@ impl App {
                     argument_width,
                     locale,
                 )
-                + escalation_rows
                 + reject_rows,
         );
         if available == 0 || argument_width < 8 {
@@ -1089,7 +1087,6 @@ impl App {
             pending,
             &mut lines,
             argument_lines,
-            &escalation_hint,
             argument_width,
             available,
             locale,
@@ -1107,8 +1104,7 @@ impl App {
         } else {
             frame.render_widget(Clear, dialog);
         }
-        let warning = matches!(pending.request.effect, crate::ToolEffect::Destructive)
-            || !pending.escalations.is_empty();
+        let warning = matches!(pending.request.effect, crate::ToolEffect::Destructive);
         frame.render_widget(
             Paragraph::new(lines).block(popup::modal_block(&title, warning)),
             dialog,
@@ -1990,7 +1986,6 @@ fn page_permission_arguments(
     pending: &mut PendingPermission,
     lines: &mut Vec<Line<'static>>,
     argument_lines: Vec<Line<'static>>,
-    escalation_hint: &str,
     argument_width: usize,
     available: usize,
     locale: LocaleContext,
@@ -2014,15 +2009,7 @@ fn page_permission_arguments(
     let end = start + shown;
     pending.reviewed_through = advance_reviewed_through(pending.reviewed_through, start, end);
     pending.reviewed_to_end = pending.reviewed_through >= pending.argument_line_count;
-    append_permission_footer(
-        lines,
-        pending,
-        start,
-        end,
-        escalation_hint,
-        argument_width,
-        locale,
-    );
+    append_permission_footer(lines, pending, start, end, argument_width, locale);
 }
 
 fn seal_unreadable_permission(pending: &mut PendingPermission, argument_count: usize) {
@@ -2161,21 +2148,10 @@ fn permission_review_content(
     pending: &PendingPermission,
     argument_width: usize,
     locale: LocaleContext,
-) -> (Vec<Line<'static>>, String, usize, usize) {
+) -> (Vec<Line<'static>>, usize) {
     let argument_lines = permission_argument_lines(&pending.request, argument_width, locale);
-    let escalation_hint = permission_escalation_hint(&pending.escalations, locale);
-    let escalation_rows = if escalation_hint.is_empty() {
-        0
-    } else {
-        escalation_hint.lines().count()
-    };
     let reject_rows = usize::from(pending.reject_input.is_some()) * 2;
-    (
-        argument_lines,
-        escalation_hint,
-        escalation_rows,
-        reject_rows,
-    )
+    (argument_lines, reject_rows)
 }
 
 fn permission_headers(request: &PermissionRequest, locale: LocaleContext) -> Vec<Line<'static>> {
@@ -2352,19 +2328,6 @@ fn permission_argument_lines(
     }
 }
 
-fn permission_escalation_hint(escalations: &[PermissionMode], locale: LocaleContext) -> String {
-    escalations
-        .iter()
-        .map(|mode| match mode {
-            PermissionMode::ProjectWrite => locale.text("tui.permission_escalate_scope_write"),
-            PermissionMode::FullAccess => locale.text("tui.permission_escalate_scope_full"),
-            PermissionMode::ReadOnly => "",
-        })
-        .filter(|hint| !hint.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn render_compact_permission_warning(
     frame: &mut Frame,
     area: Rect,
@@ -2402,7 +2365,6 @@ fn append_permission_footer(
     pending: &PendingPermission,
     start: usize,
     end: usize,
-    escalation_hint: &str,
     argument_width: usize,
     locale: LocaleContext,
 ) {
@@ -2445,9 +2407,6 @@ fn append_permission_footer(
     if pending.allow_reject_reason {
         let reject_hint = locale.text("tui.permission_reject_reason_hint");
         actions = format!("{actions} · {reject_hint}");
-    }
-    if pending.reviewed_to_end && !escalation_hint.is_empty() {
-        actions = format!("{actions}\n{escalation_hint}");
     }
     let width = permission_hint_width(argument_width);
     for action in actions.split('\n') {

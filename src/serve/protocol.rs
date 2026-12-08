@@ -1757,15 +1757,23 @@ fn dispatch_organization(
         return Err(RpcError::bad_request("pinned or archived required"));
     }
     let id = required_str(params, "id")?;
+    let stop_activity = boolean("stopActivity")?.unwrap_or(false);
+    if stop_activity && archived != Some(true) {
+        return Err(RpcError::bad_request(
+            "stopActivity requires an archive request",
+        ));
+    }
     with_app(shared, |app| {
-        app.set_session_organization(
-            &id,
-            pinned,
-            archived,
-            params.get("confirmed").and_then(Value::as_bool) == Some(true),
-        )
+        app.organize_session(&id, pinned, archived, stop_activity)
     })
-    .map_err(session_error)?;
+    .map_err(|error| {
+        let message = error.presentation();
+        if message.key == "session.archive_active" {
+            RpcError::busy(message.english()).with_presentation(message)
+        } else {
+            session_error(error)
+        }
+    })?;
     Ok(json!({"organized":true}))
 }
 

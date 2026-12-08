@@ -148,7 +148,8 @@ impl App {
         self.native
             .as_ref()
             .is_none_or(|native| native.online && !native.queue_pending)
-            && (self.has_pending_queue_item(None) || self.pending_recall_retry().is_some())
+            && (self.has_pending_queue_item(Some(InputPlacement::NextTurn))
+                || self.pending_recall_retry().is_some())
     }
 
     pub(super) fn handle_next_turn_key(&mut self, key: KeyEvent) -> bool {
@@ -165,9 +166,7 @@ impl App {
         if self.dsh.is_some() {
             if enqueue {
                 self.enqueue_dsh_next_turn();
-            } else if !self.retry_pending_recall()
-                && let Some(item) = self.dsh_next_turn_items().first()
-            {
+            } else if let Some(item) = self.dsh_next_turn_items().first() {
                 self.select_dsh_pending_input(&item.id, true);
             }
         } else if enqueue {
@@ -176,12 +175,12 @@ impl App {
             } else {
                 self.flash_message(UiMessage::new("tui.queue_hint"));
             }
-        } else if let Some(item) = self
-            .local_pending_queue()
-            .items
-            .into_iter()
-            .rev()
-            .find(|item| item.phase == "queued")
+        } else if !self.retry_pending_recall()
+            && let Some(item) = self
+                .local_pending_queue()
+                .items
+                .into_iter()
+                .find(eligible_next_turn)
         {
             self.recall_local_queue_item(&item);
         }

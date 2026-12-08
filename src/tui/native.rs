@@ -70,6 +70,7 @@ pub(super) enum NativeEvent {
     ),
     ApprovalReply(Result<Value, String>),
     Sessions(u64, u64, Result<Vec<crate::SessionSummary>, String>),
+    ArchiveActivity(u64, u64, SessionId),
     PaletteSessions(u64, u64, Result<Vec<crate::SessionSummary>, String>),
     SharePreview(
         u64,
@@ -794,6 +795,14 @@ impl App {
             return;
         };
         match event {
+            NativeEvent::ArchiveActivity(epoch, selection, id)
+                if self
+                    .native
+                    .as_ref()
+                    .is_some_and(|n| n.epoch == epoch && n.selection == selection) =>
+            {
+                self.confirm_archive_activity(&id);
+            }
             NativeEvent::Sessions(epoch, selection, result)
                 if self
                     .native
@@ -1492,7 +1501,6 @@ impl App {
             argument_line_count: 0,
             reviewed_through: 0,
             reviewed_to_end: false,
-            escalations: Vec::new(),
             rpc_id: Some(id.clone()),
             fullscreen: false,
             allow_reject_reason: true,

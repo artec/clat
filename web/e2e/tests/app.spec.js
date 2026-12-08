@@ -428,18 +428,13 @@ test('session actions support right click keyboard and more button', async ({ pa
   await expect(page.getByRole('menu')).toHaveCount(0);
 });
 
-// 桌面 webview（wry WKWebView）不实现原生 JS 对话框面板：window.confirm 恒返
-// false。确认型操作必须走应用内对话框，否则桌面端表现为“点了没反应”。
-test('confirm-gated actions use the in-app dialog when native confirm is unavailable', async ({ page }) => {
+test('an idle conversation can be archived directly from the session menu', async ({ page }) => {
   await page.addInitScript(() => { window.confirm = () => false; });
   await openWorkbench(page, hostInfo('history'));
   const row = page.locator('#session-list li.active .session-item').first();
   await expect(row).toBeVisible(LIVE);
   await row.click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Archive session…', exact: true }).click();
-  const dialog = page.locator('dialog.clat-dialog');
-  await expect(dialog).toBeVisible(LIVE);
-  await dialog.locator('[data-role="accept"]').click();
   await expect(page.locator('#session-list li.active')).toHaveCount(0, LIVE);
 });
 

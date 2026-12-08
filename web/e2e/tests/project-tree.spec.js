@@ -193,9 +193,6 @@ test('archive tabs classify selected conversations in both active and retained p
     await expect.poll(() => page.evaluate(() => state.switching), LIVE).toBe(false);
     await page.locator(`[data-session-id="${id}"] .session-more`).click();
     await page.getByRole('menuitem', { name: 'Archive session…', exact: true }).click();
-    const archiveDialog = page.locator('dialog.clat-dialog');
-    await expect(archiveDialog).toBeVisible(LIVE);
-    await archiveDialog.locator('[data-role="accept"]').click();
     await expect(entry(page,id)).toBeHidden(LIVE);
     await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).toBeNull();
   };
@@ -219,4 +216,58 @@ test('archive tabs classify selected conversations in both active and retained p
   await expect(entry(page,fixture.secondaryProject.sessions[0])).toBeVisible(LIVE);
   await expect(page.locator('#prompt')).toHaveValue('Keep B draft when filtering');
   expect(await page.evaluate(() => state.sessionId)).toBe(b);
+});
+
+for (const desktop of [false, true]) test(`active archive asks before stopping the turn in ${desktop ? 'Desktop renderer' : 'PWA'}`, async ({ page }) => {
+  if (desktop) {
+    await page.addInitScript(() => {
+      window.__CLAT_NATIVE_FRAME__ = 'macos';
+      window.__TAURI__ = { event: { listen: async () => () => {} }, core: { invoke: async () => ({}) } };
+    });
+  }
+  await openWorkbench(page, hostInfo('queue-command'));
+  const previousSelection = await page.evaluate(() => state.selectionGeneration);
+  await page.click('.project-group:has(#session-list) [data-action=new-project-session]');
+  await page.waitForFunction(previous => state.connected && !state.switching
+    && state.sessionId === null && state.selectionGeneration !== previous, previousSelection, LIVE);
+  await page.evaluate(() => rpc('permission.set', { mode: 'read-only' }));
+  const start = async text => {
+    await page.fill('#prompt', text);
+    await page.click('#send');
+    const card = page.locator('.approval-card').last();
+    await expect(card).toBeVisible(LIVE);
+    return card;
+  };
+  const first = await start('Materialize the archive test conversation');
+  await first.getByRole('button', { name: 'Allow', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => state.runActive), LIVE).toBe(false);
+  await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).not.toBeNull();
+  const id = await page.evaluate(() => state.sessionId);
+  const approval = await start('Block this turn on an approval');
+  const row = page.locator(`[data-session-id="${id}"]`);
+  await expect(row).toHaveAttribute('data-running', 'true', LIVE);
+  const dialog = page.locator('dialog.clat-dialog[open]');
+  const requestArchive = async () => {
+    await row.hover();
+    await row.locator('.session-more').click();
+    await page.getByRole('menuitem', { name: 'Archive session…', exact: true }).click();
+    await expect(dialog).toBeVisible(LIVE);
+  };
+
+  await requestArchive();
+  await dialog.locator('[data-role="cancel"]').click();
+  await expect(dialog).toBeHidden();
+  await expect(entry(page, id)).toBeVisible();
+  await expect(approval).toBeVisible();
+  expect(await page.evaluate(() => state.runActive)).toBe(true);
+  await requestArchive();
+  const confirmed = page.waitForResponse(response => response.url().endsWith('/api/session.organize')
+    && response.request().postDataJSON()?.stopActivity === true);
+  await dialog.locator('[data-role="accept"]').click();
+  const response = await confirmed;
+  expect((await response.json()).ok).toBe(true);
+  await expect.poll(() => page.evaluate(() => state.runActive), LIVE).toBe(false);
+  await expect(entry(page, id)).toBeHidden(LIVE);
+  await page.click('#archived-sessions');
+  await expect(entry(page, id)).toBeVisible(LIVE);
 });

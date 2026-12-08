@@ -751,7 +751,7 @@ impl ConversationModel {
         self.push_user(text);
     }
 
-    /// ESC 召回（INV-SV4）：back 出区，文本退回调用方（编辑框）。
+    #[cfg(test)]
     pub(crate) fn recall_pending_steering(&mut self) -> Option<String> {
         let text = self.pending_steering.pop_back()?;
         self.pending_generation += 1;

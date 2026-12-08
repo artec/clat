@@ -16,24 +16,37 @@ impl App {
         operation: native_workspace::Operation,
     ) {
         let Some(dsh) = self.dsh.as_mut() else { return };
-        if !dsh.connected || dsh.organizing_session || dsh.workspace_state.is_none() {
+        if !dsh.connected || dsh.organizing_session.is_some() || dsh.workspace_state.is_none() {
             self.flash_message(UiMessage::new("tui.dsh_listing"));
             return;
         }
-        dsh.organizing_session = true;
-        dsh.send_task(DshTask::Organize {
-            session,
+        let task = DshTask::Organize {
+            session: session.clone(),
             generation: dsh.generation,
             operation,
-        });
+        };
+        if dsh.tasks.send(task).is_ok() {
+            dsh.organizing_session = Some((session, operation));
+        }
     }
 
     pub(super) fn dsh_organized(&mut self, generation: u64, result: Result<(), DshApiError>) {
         let Some(dsh) = self.dsh.as_mut().filter(|dsh| dsh.generation == generation) else {
             return;
         };
-        dsh.organizing_session = false;
+        let Some((id, operation)) = dsh.organizing_session.take() else {
+            return;
+        };
         if let Err(error) = result {
+            if operation == native_workspace::Operation::Archive
+                && error.code == "workspace/session-active"
+                && self
+                    .session_picker
+                    .as_mut()
+                    .is_some_and(|picker| picker.confirm_stop_and_archive(&id))
+            {
+                return;
+            }
             self.flash_status(error.to_string());
         }
     }

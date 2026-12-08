@@ -1,6 +1,7 @@
 use super::*;
 use crate::dsh::{client::DshApiError, mcp as api};
 
+mod advanced;
 mod panel;
 
 #[derive(Default)]
@@ -16,6 +17,8 @@ struct Dialog {
     selected: Option<String>,
     confirmation: Option<Confirmation>,
     form: Option<ServerForm>,
+    advanced: Option<advanced::AdvancedForm>,
+    credential: Option<advanced::CredentialForm>,
     pending: bool,
     notice: Option<UiMessage>,
 }
@@ -217,6 +220,7 @@ impl State {
         self.stream = None;
         if let Some(dialog) = &mut self.dialog {
             dialog.confirmation = None;
+            dialog.credential = None;
             dialog.config = None;
             dialog.pending = false;
             dialog.notice = Some(UiMessage::new("tui.dsh_mcp_reload"));
@@ -318,13 +322,19 @@ impl App {
             }
             Ok(api::Reply::Edited(config)) => {
                 dialog.form = None;
+                dialog.advanced = None;
                 dialog.config = Some(config);
+                UiMessage::new("tui.dsh_settings_saved")
+            }
+            Ok(api::Reply::CredentialSaved) => {
+                dialog.credential = None;
                 UiMessage::new("tui.dsh_settings_saved")
             }
             Ok(api::Reply::Restarted) => UiMessage::new("tui.dsh_mcp_restarted"),
             Ok(api::Reply::Probed(report)) => probe_notice(report),
             Err(error) => {
                 dialog.config = None;
+                dialog.credential = None;
                 UiMessage::new(match error.code.as_str() {
                     "settings/conflict" => "tui.dsh_settings_conflict",
                     "settings/rejected" => "tui.dsh_settings_rejected",
@@ -336,12 +346,19 @@ impl App {
     }
 
     pub(in crate::tui) fn paste_dsh_mcp(&mut self, text: &str) {
-        if let Some(add) = self
+        let Some(dialog) = self
             .dsh
             .as_mut()
             .and_then(|dsh| dsh.mcp.dialog.as_mut())
             .filter(|dialog| !dialog.pending && dialog.confirmation.is_none())
-            .and_then(|dialog| dialog.form.as_mut())
+        else {
+            return;
+        };
+        if let Some(form) = &mut dialog.advanced {
+            form.paste(text);
+        } else if let Some(form) = &mut dialog.credential {
+            form.paste(text);
+        } else if let Some(add) = &mut dialog.form
             && !add.name_locked()
             && !text.chars().any(char::is_control)
         {
@@ -418,6 +435,9 @@ impl State {
     }
 
     fn confirmation_valid(&self, confirmation: &Confirmation) -> bool {
+        if matches!(confirmation.action, api::Action::Credential { .. }) {
+            return true;
+        }
         self.rows().is_some_and(|rows| {
             let exists = rows
                 .iter()
@@ -435,7 +455,11 @@ impl State {
     fn key(&mut self, key: KeyEvent) -> Option<api::Action> {
         let dialog = self.dialog.as_mut()?;
         if key.code == KeyCode::Esc {
-            if dialog.confirmation.take().is_none() && dialog.form.take().is_none() {
+            if dialog.confirmation.take().is_none()
+                && dialog.form.take().is_none()
+                && dialog.advanced.take().is_none()
+                && dialog.credential.take().is_none()
+            {
                 self.dialog = None;
             }
             return None;
@@ -460,22 +484,45 @@ impl State {
             }
             return None;
         }
+        if dialog.advanced.is_some() {
+            self.edit_advanced(key);
+            return None;
+        }
+        if dialog.credential.is_some() {
+            self.edit_credential(key);
+            return None;
+        }
         if dialog.form.is_some() {
             self.edit_form(key);
             return None;
         }
+        self.list_key(key);
+        None
+    }
+
+    fn list_key(&mut self, key: KeyEvent) {
         if key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
-            return None;
+            return;
         }
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
         match key.code {
             KeyCode::Up => self.move_row(-1),
             KeyCode::Down => self.move_row(1),
             KeyCode::PageUp => self.move_row(-8),
             KeyCode::PageDown => self.move_row(8),
             KeyCode::Char('e' | 'E') => self.begin_existing(),
+            KeyCode::Char('x' | 'X') => self.begin_advanced(),
+            KeyCode::Char('c' | 'C')
+                if dialog.config.as_ref().is_some_and(api::Config::writable) =>
+            {
+                dialog.credential = Some(advanced::CredentialForm::default());
+                dialog.notice = None;
+            }
             KeyCode::Char('a' | 'A')
                 if matches!(self.stream, Some(api::Frame::Roster(_)))
                     && dialog.config.as_ref().is_some_and(api::Config::writable) =>
@@ -493,7 +540,6 @@ impl State {
                 }
             }
         }
-        None
     }
 
     fn begin_existing(&mut self) {

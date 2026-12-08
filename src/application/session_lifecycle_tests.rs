@@ -81,6 +81,76 @@ fn archived_sessions_reject_run_admission_without_writes_or_materialization() {
     crate::test_support::cleanup_tree(&root);
 }
 
+#[test]
+fn idle_archive_clears_the_pin_and_restore_does_not_reinstate_it() {
+    let (storage, root) = roots("archive-clears-pin");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut app = mount(&Project::new(&root), &storage, TestBehavior::Success);
+    configure_test_model(&app);
+    quiet_utilities(&app);
+    run(&mut app, "pinned conversation").unwrap();
+    let id = app.current_session_id().unwrap();
+    app.set_session_organization(id.as_str(), Some(true), None, false)
+        .unwrap();
+
+    app.set_session_organization(id.as_str(), None, Some(true), false)
+        .unwrap();
+    let archived = app.list_sessions().unwrap().pop().unwrap();
+    assert!(archived.archived);
+    assert!(!archived.pinned);
+    assert!(
+        app.set_session_organization(id.as_str(), Some(true), None, false)
+            .is_err()
+    );
+
+    app.set_session_organization(id.as_str(), None, Some(false), false)
+        .unwrap();
+    let restored = app.list_sessions().unwrap().pop().unwrap();
+    assert!(!restored.archived && !restored.pinned);
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&root);
+}
+
+#[test]
+fn active_archive_requires_permission_to_stop_only_the_selected_turn() {
+    let (storage, root) = roots("archive-active-turn");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut app = mount(
+        &Project::new(&root),
+        &storage,
+        TestBehavior::TimedDeltas {
+            count: 10,
+            interval_ms: 100,
+        },
+    );
+    configure_test_model(&app);
+    quiet_utilities(&app);
+    let first = start_run_text(&mut app, "create conversation").unwrap();
+    first.join().unwrap();
+    let idle = app.current_session_id().unwrap();
+    app.new_session().unwrap();
+    let active = start_run_text(&mut app, "current activity").unwrap();
+    let current = app.current_session_id().unwrap();
+    assert!(!active.is_finished());
+    app.set_session_organization(idle.as_str(), None, Some(true), false)
+        .unwrap();
+    let refusal = app
+        .set_session_organization(current.as_str(), None, Some(true), false)
+        .unwrap_err();
+    assert_eq!(refusal.presentation().key, "session.archive_active");
+    assert!(!app.selection_is_archived(&current).unwrap());
+    assert!(!active.is_finished());
+
+    app.organize_session(current.as_str(), None, Some(true), true)
+        .unwrap();
+    assert!(app.selection_is_archived(&current).unwrap());
+    active.join().unwrap();
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&root);
+}
+
 /// INV-SL1/4：删除只存在于归档域。未归档 → `session.delete_not_archived`；
 /// 未确认 → 显式拒绝；不存在的 id → 明确 "does not exist"（幂等重删同款，
 /// 不 panic）。删除成功后目录与列表无孤儿，历史搜索（懒同步清理后）

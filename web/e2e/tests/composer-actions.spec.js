@@ -107,6 +107,7 @@ for (const desktop of [false, true]) test(`queue placements and workflow phase i
   expect(cancellationRequests).toEqual([]);
   await approval.getByRole('button', { name: 'Allow', exact: true }).click();
   await expect(page.locator('#cancel')).toBeHidden(LIVE);
+  await expect(page.locator('#composer-permission')).toHaveAttribute('data-mode', 'read-only', LIVE);
   await expect.poll(async () => page.evaluate(async messages => {
     const { events } = await rpc('session.history', {});
     return {

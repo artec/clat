@@ -12,8 +12,6 @@ pub(super) struct PendingPermission {
     pub(super) reviewed_through: usize,
     /// 只有参数最后一页实际进入过视口，才允许批准。
     pub(super) reviewed_to_end: bool,
-    /// 升级选项（P5）：能让本次调用直接放行的更宽档位（宽度升序）。
-    pub(super) escalations: Vec<PermissionMode>,
     /// Native Host 审批 RPC 标识（用于多审批排队去重与远端解决摘除）。
     pub(super) rpc_id: Option<String>,
     /// `Ctrl+F` 切换底部 Inline Dock（false）与全屏居中审阅（true，TUI-OC-07）。

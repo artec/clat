@@ -25,6 +25,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
+mod search;
+
 #[derive(Debug)]
 pub(crate) enum ResumeAction {
     Continue,
@@ -35,12 +37,19 @@ pub(crate) enum ResumeAction {
         pinned: Option<bool>,
         archived: Option<bool>,
     },
+    StopAndArchive {
+        id: SessionId,
+    },
     /// SL-U3：删除某个已归档会话（两次 D 确认后；core 侧守卫兜底）。
     Delete {
         id: SessionId,
     },
     /// dsh 形态：恢复某个宿主会话（携带收养所需的 workspace_path）。
     OpenDsh(Box<DshResumeRow>),
+    SearchDsh {
+        request: uuid::Uuid,
+        query: String,
+    },
     OrganizeDsh {
         id: String,
         operation: crate::dsh::workspace::Operation,
@@ -105,6 +114,7 @@ pub(crate) struct DshResumeData {
     current_session: Option<String>,
     workspace: Option<crate::dsh::workspace::State>,
     list_request: Option<uuid::Uuid>,
+    search: Option<search::State>,
 }
 
 impl DshResumeData {
@@ -220,7 +230,9 @@ impl SessionPicker {
                     crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::ALT,
                 ) =>
             {
-                self.filter.push(ch);
+                if self.filter.chars().count() < 256 {
+                    self.filter.push(ch);
+                }
             }
             _ => {}
         }
@@ -229,6 +241,9 @@ impl SessionPicker {
     }
 
     fn apply_filter(&mut self) {
+        if let Some(dsh) = self.dsh.as_mut() {
+            dsh.search = None;
+        }
         let query = self.filter.to_lowercase();
         self.sessions = self
             .all_sessions
@@ -367,6 +382,7 @@ impl SessionPicker {
             current_session,
             workspace: None,
             list_request: None,
+            search: None,
         };
         let selected = dsh
             .first_in_current_workspace()
@@ -425,6 +441,14 @@ impl SessionPicker {
             self.selected = position
                 .or_else(|| dsh.first_in_current_workspace())
                 .unwrap_or(self.selected);
+            if self.archive_confirmation.as_ref().is_some_and(|id| {
+                dsh.archived(id.as_str())
+                    || dsh
+                        .session_at(self.selected)
+                        .is_none_or(|row| row.session_id != id.as_str())
+            }) {
+                self.archive_confirmation = None;
+            }
         }
     }
 
@@ -481,14 +505,6 @@ impl SessionPicker {
             if !self.share_only
                 && let Some(session) = self.sessions.get(self.selected)
             {
-                items.push(hint(
-                    "p",
-                    if session.pinned {
-                        "tui.shortcuts_unpin"
-                    } else {
-                        "tui.shortcuts_pin"
-                    },
-                ));
                 if session.archived {
                     items.push(hint("a", "tui.shortcuts_restore"));
                     let label = if self.delete_confirmation.as_ref() == Some(&session.id) {
@@ -498,12 +514,15 @@ impl SessionPicker {
                     };
                     items.insert(0, hint("d", label));
                 } else {
-                    let label = if self.archive_confirmation.as_ref() == Some(&session.id) {
-                        "tui.shortcuts_confirm_archive"
-                    } else {
-                        "tui.shortcuts_archive"
-                    };
-                    items.push(hint("a", label));
+                    items.push(hint(
+                        "p",
+                        if session.pinned {
+                            "tui.shortcuts_unpin"
+                        } else {
+                            "tui.shortcuts_pin"
+                        },
+                    ));
+                    items.push(hint("a", "tui.shortcuts_archive"));
                 }
             }
         }
@@ -511,12 +530,21 @@ impl SessionPicker {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> ResumeAction {
+        if !matches!(key.code, KeyCode::Char('a' | 'A'))
+            && self.archive_confirmation.take().is_some()
+            && key.code == KeyCode::Esc
+        {
+            return ResumeAction::Continue;
+        }
         if self.dsh_list_request().is_some() {
             return if key.code == KeyCode::Esc {
                 ResumeAction::Cancel
             } else {
                 ResumeAction::Continue
             };
+        }
+        if let Some(action) = self.handle_dsh_search_key(key) {
+            return action;
         }
         if self.handle_filter_key(key) {
             return ResumeAction::Continue;
@@ -634,17 +662,38 @@ impl SessionPicker {
                 }
             }
             KeyCode::Char('a' | 'A') if archived => Operation::Restore,
-            KeyCode::Char('a' | 'A') if confirmation.as_ref() == Some(&id) => Operation::Archive,
-            KeyCode::Char('a' | 'A') => {
-                self.archive_confirmation = Some(id);
-                return Some(ResumeAction::Continue);
+            KeyCode::Char('a' | 'A') if confirmation.as_ref() == Some(&id) => {
+                Operation::StopAndArchive
             }
+            KeyCode::Char('a' | 'A') => Operation::Archive,
             _ => return None,
         };
         Some(ResumeAction::OrganizeDsh {
             id: row.session_id.clone(),
             operation,
         })
+    }
+
+    pub(in crate::tui) fn confirm_stop_and_archive(&mut self, id: &str) -> bool {
+        let selected = match self.dsh.as_ref() {
+            Some(dsh) => {
+                !dsh.archived(id)
+                    && dsh
+                        .session_at(self.selected)
+                        .is_some_and(|row| row.session_id == id)
+            }
+            None => {
+                !self.share_only
+                    && self
+                        .sessions
+                        .get(self.selected)
+                        .is_some_and(|row| !row.archived && row.id.as_str() == id)
+            }
+        };
+        if selected {
+            self.archive_confirmation = Some(SessionId::new(id));
+        }
+        selected
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent, area: Rect) -> ResumeAction {
@@ -683,8 +732,12 @@ impl SessionPicker {
         paint_dialog(frame, area, title, false);
         if !parts.head.is_empty() {
             let filter = self.locale.render(
-                &UiMessage::new("tui.message_filter_title_id_value_enter_browse_esc_clear")
-                    .arg("value1", self.filter.as_str()),
+                &UiMessage::new(if self.dsh.is_some() {
+                    "tui.dsh_session_search_input"
+                } else {
+                    "tui.message_filter_title_id_value_enter_browse_esc_clear"
+                })
+                .arg("value1", self.filter.as_str()),
             );
             frame.render_widget(Paragraph::new(filter), parts.head);
         }
@@ -793,11 +846,10 @@ impl SessionPicker {
                 } else if self.delete_confirmation.is_some() {
                     self.locale.text("tui.d_again_confirm_delete_esc_cancel")
                 } else if self.archive_confirmation.is_some() {
-                    self.locale
-                        .text("tui.a_again_confirm_archive_content_retained_esc_cancel")
+                    self.locale.text("tui.dsh_confirm_stop_and_archive")
                 } else if self.show_archived {
                     self.locale
-                        .text("tui.enter_open_find_p_pin_a_restore_f2_active_esc")
+                        .text("tui.enter_open_find_a_restore_f2_active_esc")
                 } else {
                     self.locale
                         .text("tui.enter_open_find_p_pin_a_archive_f2_archived_esc")
@@ -811,6 +863,9 @@ impl SessionPicker {
     /// 会话标题和活跃时间分别对齐，工作区归属由分组头表达，
     /// 行内不再带标签；✓ 锚定名称，居数字列之后（VP-3 四轮定稿）。
     fn draw_dsh(&self, dsh: &DshResumeData, lines: &mut Vec<Line<'static>>, row_width: usize) {
+        if self.draw_dsh_search(dsh, lines, row_width) {
+            return;
+        }
         if dsh.rows.is_empty() {
             lines.push(Line::from(if dsh.list_request.is_some() {
                 self.locale.text("tui.dsh_listing")
@@ -870,7 +925,7 @@ impl SessionPicker {
         }
         lines.push(Line::from(""));
         let footer = if self.archive_confirmation.is_some() {
-            "tui.a_again_confirm_archive_content_retained_esc_cancel"
+            "tui.dsh_confirm_stop_and_archive"
         } else if self.show_archived {
             "tui.dsh_archived_picker_hint"
         } else if dsh.workspace.is_some() {
@@ -911,7 +966,7 @@ impl SessionPicker {
             return None;
         }
         let session = self.sessions.get(self.selected)?;
-        if key.code == KeyCode::Char('p') || key.code == KeyCode::Char('P') {
+        if !session.archived && matches!(key.code, KeyCode::Char('p' | 'P')) {
             self.archive_confirmation = None;
             self.delete_confirmation = None;
             return Some(ResumeAction::Organize {
@@ -920,17 +975,18 @@ impl SessionPicker {
                 archived: None,
             });
         }
-        if key.code == KeyCode::Char('a') || key.code == KeyCode::Char('A') {
+        if matches!(key.code, KeyCode::Char('a' | 'A')) {
             self.delete_confirmation = None;
-            if session.archived || self.archive_confirmation.as_ref() == Some(&session.id) {
-                return Some(ResumeAction::Organize {
+            if self.archive_confirmation.take().as_ref() == Some(&session.id) && !session.archived {
+                return Some(ResumeAction::StopAndArchive {
                     id: session.id.clone(),
-                    pinned: None,
-                    archived: Some(!session.archived),
                 });
             }
-            self.archive_confirmation = Some(session.id.clone());
-            return Some(ResumeAction::Continue);
+            return Some(ResumeAction::Organize {
+                id: session.id.clone(),
+                pinned: None,
+                archived: Some(!session.archived),
+            });
         }
         // SL-U3：删除只布防于归档列表（F2）——活动域零删除入口，
         // core 侧 INV-SL1 兜底。两次 D 确认（profile_delete 先例）。
@@ -1132,7 +1188,42 @@ mod tests {
     }
 
     #[test]
-    fn explicit_archive_confirmation_filter_precedence_and_restore_are_distinct() {
+    fn dsh_archive_requests_the_host_before_asking_to_stop_activity() {
+        use crate::dsh::workspace::Operation;
+
+        let mut picker = SessionPicker::new_dsh(fixture_rows(), None);
+        picker.dsh_workspace(Some(&crate::dsh::workspace::State::default()));
+        let archive = KeyCode::Char('a').into();
+        let ResumeAction::OrganizeDsh {
+            id,
+            operation: Operation::Archive,
+        } = picker.handle_key(archive)
+        else {
+            panic!("ordinary archive must ask the host without stopping");
+        };
+        assert!(!picker.confirm_stop_and_archive("unrelated-session"));
+        assert!(picker.confirm_stop_and_archive(&id));
+        assert!(matches!(
+            picker.handle_key(KeyCode::Esc.into()),
+            ResumeAction::Continue
+        ));
+        assert!(matches!(
+            picker.handle_key(archive),
+            ResumeAction::OrganizeDsh {
+                operation: Operation::Archive,
+                ..
+            }
+        ));
+        assert!(picker.confirm_stop_and_archive(&id));
+        assert!(
+            matches!(picker.handle_key(archive), ResumeAction::OrganizeDsh {
+            operation: Operation::StopAndArchive, id: target
+        } if target == id)
+        );
+    }
+
+    #[test]
+    fn idle_archive_filter_precedence_and_restore_are_distinct() {
         let row = |id: &str, archived| SessionSummary {
             id: SessionId::new(id),
             title: Some(id.into()),
@@ -1147,14 +1238,20 @@ mod tests {
         assert_eq!(picker.row_count(), 1);
         assert!(matches!(
             picker.handle_key(KeyEvent::from(KeyCode::Char('a'))),
-            ResumeAction::Continue
-        ));
-        assert!(matches!(
-            picker.handle_key(KeyEvent::from(KeyCode::Char('a'))),
             ResumeAction::Organize {
                 archived: Some(true),
                 ..
             }
+        ));
+        assert!(picker.confirm_stop_and_archive("active"));
+        assert!(matches!(
+            picker.handle_key(KeyCode::Esc.into()),
+            ResumeAction::Continue
+        ));
+        assert!(picker.confirm_stop_and_archive("active"));
+        assert!(matches!(
+            picker.handle_key(KeyCode::Char('a').into()),
+            ResumeAction::StopAndArchive { id } if id.as_str() == "active"
         ));
         picker.handle_key(KeyEvent::from(KeyCode::F(2)));
         assert_eq!(picker.sessions[0].id.as_str(), "old");
@@ -1220,6 +1317,41 @@ mod tests {
         assert!(
             matches!(dsh.handle_key(KeyEvent::from(KeyCode::Enter)), ResumeAction::OpenDsh(row) if row.session_id == "session-b1")
         );
+    }
+
+    #[test]
+    fn dsh_content_search_rejects_stale_results_and_opens_the_host_match() {
+        use crate::dsh::files::{SearchHit, SearchResults};
+        let mut picker = SessionPicker::new_dsh(fixture_rows(), None);
+        let answer = || SearchResults {
+            items: vec![SearchHit {
+                session_id: "session-b1".into(),
+                snippet: "a literal phrase found only in the conversation".into(),
+            }],
+            has_more: false,
+            sessions: Vec::new(),
+        };
+        picker.paste_filter("literal phrase");
+        let ResumeAction::SearchDsh { request: stale, .. } =
+            picker.handle_key(KeyEvent::from(KeyCode::F(3)))
+        else {
+            panic!("expect a host content search");
+        };
+        picker.handle_key(KeyEvent::from(KeyCode::Esc));
+        picker.paste_filter("new query");
+        let ResumeAction::SearchDsh { request, query } =
+            picker.handle_key(KeyEvent::from(KeyCode::F(3)))
+        else {
+            panic!("expect a fresh search");
+        };
+        assert_eq!(query, "new query");
+        picker.accept_dsh_search(stale, Ok(answer()));
+        assert_eq!(picker.row_count(), 0);
+        picker.accept_dsh_search(request, Ok(answer()));
+        assert!(matches!(
+            picker.handle_key(KeyEvent::from(KeyCode::Enter)),
+            ResumeAction::OpenDsh(row) if row.session_id == "session-b1"
+        ));
     }
 
     /// 活跃时间格式：固定 epoch 的稳定输出（快照确定性锚）。

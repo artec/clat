@@ -3416,9 +3416,9 @@ function openSessionMenu(session, x, y, source) {
     ['chat', 'web.open_session', () => switchSession(session.id), state.switching || state.compactionActive],
     ['tool', 'web.rename_session', () => dom['session-title'].click(), session.id !== state.sessionId || state.switching || state.compactionActive],
     ['copy', 'web.copy_session_id', () => navigator.clipboard.writeText(session.id), false],
-    [session.pinned ? 'unpin' : 'pin', session.pinned ? 'web.unpin_session' : 'web.pin_session', () => organizeSession(session, { pinned: !session.pinned }), state.runActive || state.switching || state.compactionActive],
-    [session.archived ? 'restore' : 'archive', session.archived ? 'web.restore_archived_session' : 'web.archive_session', () => organizeSession(session, { archived: !session.archived }), state.runActive || state.switching || state.compactionActive],
+    [session.archived ? 'restore' : 'archive', session.archived ? 'web.restore_archived_session' : 'web.archive_session', () => organizeSession(session, { archived: !session.archived }), state.switching || state.compactionActive],
   ];
+  if (!session.archived) actions.splice(3, 0, [session.pinned ? 'unpin' : 'pin', session.pinned ? 'web.unpin_session' : 'web.pin_session', () => organizeSession(session, { pinned: !session.pinned }), state.runActive || state.switching || state.compactionActive]);
   // SL-U3：删除入口只出现在归档行——活动列表不显示灰置死项（2026-11-19
   // 负责人裁定）。强制力不靠 UI：INV-SL1 由 core 的 session.delete 仅
   // 归档守卫兜底，UI 只做诚实展示。

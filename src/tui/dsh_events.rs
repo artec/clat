@@ -27,6 +27,7 @@ mod queue;
 mod references;
 mod rename;
 mod schedule;
+mod session_search;
 mod settings;
 mod skills;
 mod workspace;
@@ -232,7 +233,7 @@ pub(crate) struct DshState {
     projections: crate::dsh::projections::Projections,
     pub(super) change_seq: Option<u64>,
     workspace_state: Option<crate::dsh::workspace::State>,
-    organizing_session: bool,
+    organizing_session: Option<(String, crate::dsh::workspace::Operation)>,
     fork_pending: bool,
     pub(super) account: crate::tui::workbench::dsh_account::State,
     mcp: mcp::State,
@@ -365,7 +366,7 @@ impl DshState {
             projections: Default::default(),
             change_seq: None,
             workspace_state: None,
-            organizing_session: false,
+            organizing_session: None,
             fork_pending: false,
             account: Default::default(),
             permission_request: 0,
@@ -1005,7 +1006,7 @@ impl App {
         dsh.epoch.store(dsh.generation, Ordering::SeqCst);
         dsh.projections = Default::default();
         dsh.workspace_state = None;
-        dsh.organizing_session = false;
+        dsh.organizing_session = None;
         dsh.fork_pending = false;
         dsh.account = Default::default();
         dsh.mcp.disconnected();
@@ -1104,6 +1105,13 @@ impl App {
                 result,
             } => {
                 self.dsh_changes_loaded(&session, generation, &request, result);
+            }
+            TaskReply::SessionSearch {
+                generation,
+                request,
+                result,
+            } => {
+                self.dsh_session_search_reply(generation, request, result);
             }
             reply @ (TaskReply::Forked { .. }
             | TaskReply::Organized { .. }
@@ -1692,12 +1700,9 @@ impl App {
     }
 
     fn dismiss_loading_dsh_resume(&mut self) {
-        if self
-            .session_picker
-            .as_ref()
-            .and_then(SessionPicker::dsh_list_request)
-            .is_some()
-        {
+        if self.session_picker.as_ref().is_some_and(|picker| {
+            picker.dsh_list_request().is_some() || picker.dsh_search_pending()
+        }) {
             self.session_picker = None;
         }
     }
@@ -1838,13 +1843,10 @@ impl App {
         if matches!(name, "/quit" | "/exit") && self.dispatch_dsh_client_command(input) {
             return;
         }
-        let ready = self
-            .dsh
-            .as_ref()
-            .is_some_and(|dsh| dsh.connected && dsh.current_session().is_some());
+        let connected = self.dsh.as_ref().filter(|dsh| dsh.connected);
+        let ready = connected.is_some_and(|dsh| dsh.current_session().is_some());
         if !ready
-            && (matches!(name, "/help")
-                || name == "/new" && self.dsh.as_ref().is_some_and(|dsh| dsh.connected))
+            && (name == "/help" || matches!(name, "/new" | "/resume") && connected.is_some())
             && self.dispatch_dsh_client_command(input)
         {
             return;

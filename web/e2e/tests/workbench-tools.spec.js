@@ -331,9 +331,6 @@ test('UX-4 archiving the current conversation jumps to a fresh one; archived res
   await expect(row).toHaveAttribute('data-pinned', 'true', LIVE);
   await settle();
   await menuAction('Archive session…');
-  const archiveSession = page.locator('dialog.clat-dialog');
-  await expect(archiveSession).toBeVisible(LIVE);
-  await archiveSession.locator('[data-role="accept"]').click();
   // INV-SL3（SL-U1）：归档当前会话 → 跳转全新会话（懒物化：sessionId
   // 为空、转录空态），原会话从活动列表消失。
   await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).toBe(null);
@@ -346,6 +343,7 @@ test('UX-4 archiving the current conversation jumps to a fresh one; archived res
   await expect(page.locator('#archived-sessions')).toHaveAttribute('aria-pressed','true');
   await expect(page.locator('#prompt')).toHaveValue('保留未发送草稿');
   await expect(row).toBeVisible(LIVE);
+  await expect(row).not.toHaveAttribute('data-pinned', 'true');
   await menuAction('Restore archived session');
   await expect.poll(() => page.evaluate(async (id) => (await rpc('session.list', {})).sessions.find(s => s.id === id).archived, id), LIVE).toBe(false);
   await expect(row).toBeHidden(LIVE);

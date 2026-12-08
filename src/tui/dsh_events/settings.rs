@@ -3,6 +3,7 @@ use crate::dsh::{client::DshApiError, presets::Preset, settings as api};
 
 mod credentials;
 mod panel;
+mod providers;
 mod web;
 
 #[derive(Default)]
@@ -18,6 +19,9 @@ pub(super) struct Panel {
     selected: usize,
     hit_rows: Option<(Rect, usize)>,
     draft: Option<Draft>,
+    provider: Option<providers::Form>,
+    candidates: Option<providers::Candidates>,
+    after_provider_reload: Option<&'static str>,
     pending: bool,
     reload_required: bool,
     generation: u64,
@@ -64,7 +68,10 @@ impl Panel {
     fn load(&mut self, mut snapshot: api::Snapshot, presets: Vec<Preset>) {
         snapshot.namespaces.retain(|ns| match self.scope {
             Scope::All => true,
-            Scope::Models => self.providers.sections().any(|section| section == ns.ns),
+            Scope::Models => {
+                ns.ns == api::providers::create::NAMESPACE
+                    || self.providers.sections().any(|section| section == ns.ns)
+            }
             Scope::Web => web::web_namespace(&ns.ns),
         });
         snapshot.namespaces.sort_by(|a, b| a.ns.cmp(&b.ns));
@@ -422,6 +429,22 @@ impl App {
                 panel.providers = providers;
                 panel.web = web;
                 panel.load(snapshot, presets);
+                if let Some(notice) = panel.after_provider_reload.take() {
+                    panel.notice = Some(notice);
+                }
+            }
+            Ok(api::Reply::DiscoveredModels(models)) => panel.discovered(models),
+            Ok(api::Reply::ProviderCreated { missing }) => {
+                panel.provider = None;
+                panel.namespace = Some(api::providers::create::NAMESPACE.into());
+                panel.after_provider_reload = Some(if missing.is_some() {
+                    "tui.dsh_provider_created_key_pending"
+                } else {
+                    "tui.dsh_provider_created"
+                });
+                if let Some(dsh) = &mut self.dsh {
+                    dsh.request_settings(api::Action::Load { web_only: false });
+                }
             }
             Ok(api::Reply::CredentialSaved(reference, status)) => {
                 panel.providers.update_credential(reference, status);
@@ -439,6 +462,9 @@ impl App {
                 panel.draft = None;
                 panel.selected = panel.selected.min(panel.row_count().saturating_sub(1));
                 panel.notice = Some("tui.dsh_settings_saved");
+            }
+            Err(error) if error.code == "llm/model-discovery-rejected" => {
+                panel.notice = Some("tui.dsh_model_discovery_failed");
             }
             Err(error) => {
                 panel.reload_required = true;
@@ -463,16 +489,37 @@ impl App {
             panel.reload_required = true;
             panel.notice = Some("tui.dsh_settings_failed");
             panel.credential = None;
+            panel.provider = None;
+            panel.candidates = None;
         }
         if panel.pending {
             return true;
         }
         if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL {
             panel.credential = None;
+            panel.provider = None;
+            panel.candidates = None;
             if dsh.connected {
                 let web_only = panel.scope == Scope::Web;
                 dsh.request_settings(api::Action::Load { web_only });
             }
+            return true;
+        }
+        if panel.candidates.is_some() {
+            panel.candidate_key(key);
+            return true;
+        }
+        if panel.provider.is_some() {
+            if let Some(action) = panel.provider_key(key) {
+                dsh.request_settings(action);
+            }
+            return true;
+        }
+        if key.code == KeyCode::F(3)
+            && panel.editable()
+            && let Some(action) = panel.discover_existing()
+        {
+            dsh.request_settings(action);
             return true;
         }
         if panel.credential.is_some() {
@@ -495,6 +542,7 @@ impl App {
             }
             KeyCode::Esc => dsh.settings = None,
             KeyCode::Enter => panel.begin(false),
+            KeyCode::Char('a' | 'A') => panel.begin_provider(),
             KeyCode::Char('d') => panel.begin(true),
             KeyCode::Up => panel.move_row(-1),
             KeyCode::Down => panel.move_row(1),
@@ -514,7 +562,12 @@ impl App {
         else {
             return;
         };
-        if let Some(edit) = &mut panel.credential {
+        if panel.candidates.is_some() {
+            return;
+        }
+        if let Some(form) = &mut panel.provider {
+            form.insert(text.trim_matches(['\r', '\n']));
+        } else if let Some(edit) = &mut panel.credential {
             edit.insert(text.trim_matches(['\r', '\n']));
         } else if let Some(Draft {
             change: Change::Scalar(buffer),
@@ -530,6 +583,50 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn existing_provider_discovery_sends_endpoint_without_credential_value() {
+        let provider = "custom.route";
+        let mut panel = Panel {
+            scope: Scope::Models,
+            initially_open: Some("llm-pi-ai".into()),
+            providers: api::providers::Catalog::test_directory(json!([{
+                "provider": provider, "displayName": "Fixture",
+                "settingsNs": "llm-pi-ai", "settingsPath": ["providers", provider]
+            }])),
+            ..Panel::default()
+        };
+        let snapshot = serde_json::from_value(json!({
+            "writable": true,
+            "namespaces": [{
+                "ns":"llm-pi-ai", "revision":8, "secrets":[],
+                "value":{"providers":{provider:{
+                    "api":"openai-completions", "baseURL":"https://example.test/v1",
+                    "apiKeyEnv":"FIXTURE_API_KEY", "models":[{"id":"old"}]
+                }}}
+            }]
+        }))
+        .unwrap();
+        panel.load(snapshot, Vec::new());
+        panel.draft = Some(Draft {
+            path: ["providers", provider, "models"]
+                .map(str::to_owned)
+                .to_vec(),
+            change: Change::Scalar(Box::default()),
+            model_list_base: Some(json!([{"id":"old"}])),
+        });
+        let Some(api::Action::DiscoverModels { namespace, request }) = panel.discover_existing()
+        else {
+            panic!("expected a host discovery request");
+        };
+        assert_eq!(namespace, "llm-pi-ai");
+        assert_eq!(
+            request,
+            json!({
+                "provider":provider, "baseURL":"https://example.test/v1", "api":"openai-completions"
+            })
+        );
+    }
 
     #[test]
     fn configured_provider_model_list_saves_only_its_native_path() {

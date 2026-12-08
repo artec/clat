@@ -1,12 +1,22 @@
 let showArchivedSessions = false;
 async function organizeSession(session, flags) {
-  if (flags.archived === true && !await CLATDialog.confirm(CLATI18n.msg("web.archive_this_session_in_the_shared_project_list_chat_content_is_retained_and_can_b", {}, "Archive this session in the shared project list? Chat content is retained and can be restored."))) return;
   const wasCurrent = session.id === state.sessionId;
-  await rpc('session.organize', { id: session.id, ...flags, confirmed: flags.archived === true });
+  const selection = state.selectionGeneration;
+  const params = { id: session.id, ...flags, expected_selection_generation: selection };
+  let stoppedActivity = false;
+  try {
+    await rpc('session.organize', params);
+  } catch (error) {
+    if (flags.archived !== true || error.presentation?.key !== 'session.archive_active') throw error;
+    if (!await CLATDialog.confirm(CLATI18n.msg('web.stop_and_archive_session'))) return;
+    if (state.selectionGeneration !== selection) return;
+    await rpc('session.organize', { ...params, stopActivity: true });
+    stoppedActivity = true;
+  }
   // INV-SL3（SL-U1）：归档当前会话 → 跳转全新会话（与 /new 完全同
   // 流程：懒物化，首条消息前零 journal/列表条目）；归档非当前会话则
   // 选择不变。
-  if (flags.archived === true && wasCurrent) { await newSession(); return; }
+  if (flags.archived === true && wasCurrent && !stoppedActivity && state.selectionGeneration === selection) { await newSession(); return; }
   await refreshSessions();
 }
 // SL-U3：归档域两段式删除——两次确认，第二确认点名会话标题；入口

@@ -3,6 +3,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod create;
+
 #[derive(Debug, Default)]
 pub(crate) struct Catalog {
     pub(super) entries: Vec<Provider>,
@@ -78,6 +80,13 @@ impl Catalog {
 
     pub(crate) fn sections(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|row| row.settings_ns.as_str())
+    }
+
+    pub(crate) fn discovery_route(&self, namespace: &str, path: &[String]) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|provider| provider.settings_ns == namespace && provider.settings_path == path)
+            .map(|provider| provider.provider.as_str())
     }
 
     pub(crate) fn is_model_list(&self, namespace: &str, path: &[String]) -> bool {

@@ -24,10 +24,12 @@ impl App {
         id: SessionId,
         pinned: Option<bool>,
         archived: Option<bool>,
+        stop_activity: bool,
     ) {
         // INV-SL3（SL-U2）：归档的会话是当前会话时，成功后跳转全新会话
         //（与 /new 完全同语义）；归档非当前会话则选择不变。
-        let jump_to_new = archived == Some(true) && Some(&id) == self.session_id.as_ref();
+        let jump_to_new =
+            archived == Some(true) && !stop_activity && Some(&id) == self.session_id.as_ref();
         if let (Some(native), Some(ui)) = (&self.native, self.event_sender.clone()) {
             let client = native.client.clone();
             let (epoch, selection) = (native.epoch, native.selection);
@@ -39,7 +41,22 @@ impl App {
                 if let Some(archived) = archived {
                     params["archived"] = serde_json::json!(archived);
                 }
-                let result = client.call("session.organize", &params).and_then(|_| {
+                if stop_activity {
+                    params["stopActivity"] = serde_json::json!(true);
+                }
+                let organized = client.call_with_receipt("session.organize", &params);
+                if organized.as_ref().is_err_and(|error| {
+                    error
+                        .presentation
+                        .as_ref()
+                        .is_some_and(|message| message.key == "session.archive_active")
+                }) {
+                    let _ = ui.send(worker::UiEvent::Native(
+                        native::NativeEvent::ArchiveActivity(epoch, selection, id),
+                    ));
+                    return;
+                }
+                let result = organized.map_err(|error| error.to_string()).and_then(|_| {
                     // 跳转 = 服务器侧 /new：session.new 广播 selection
                     // notice → 客户端自动重订阅，转录清空、会话指针更新。
                     if jump_to_new {
@@ -53,18 +70,35 @@ impl App {
             });
             return;
         }
-        let result = self
-            .application
-            .as_mut()
-            .ok_or("application unavailable".to_owned())
-            .and_then(|app| {
-                app.set_session_organization(id.as_str(), pinned, archived, true)
-                    .map_err(|e| e.to_string())?;
-                if jump_to_new {
-                    app.new_session().map_err(|e| e.to_string())?;
-                }
-                app.list_sessions().map_err(|e| e.to_string())
-            });
+        self.organize_standalone_session(id, pinned, archived, stop_activity, jump_to_new);
+    }
+
+    fn organize_standalone_session(
+        &mut self,
+        id: SessionId,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+        stop_activity: bool,
+        jump_to_new: bool,
+    ) {
+        let Some(app) = self.application.as_mut() else {
+            return;
+        };
+        let result = app.organize_session(id.as_str(), pinned, archived, stop_activity);
+        if let Err(error) = result {
+            if error.presentation().key == "session.archive_active" {
+                self.confirm_archive_activity(&id);
+            } else {
+                self.flash_message(error.presentation());
+            }
+            return;
+        }
+        let result = (|| {
+            if jump_to_new {
+                app.new_session()?;
+            }
+            app.list_sessions()
+        })();
         match result {
             Ok(rows) => {
                 if jump_to_new {
@@ -75,7 +109,13 @@ impl App {
                 }
                 self.refresh_picker_sessions(rows);
             }
-            Err(error) => self.flash_status(error),
+            Err(error) => self.flash_message(error.presentation()),
+        }
+    }
+
+    pub(in crate::tui) fn confirm_archive_activity(&mut self, id: &SessionId) {
+        if let Some(picker) = &mut self.session_picker {
+            picker.confirm_stop_and_archive(id.as_str());
         }
     }
 

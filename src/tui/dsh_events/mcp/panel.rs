@@ -25,6 +25,12 @@ impl App {
                     .collect(),
                 0,
             )
+        } else if let Some(form) = &dialog.advanced {
+            let rows = form.rows(locale, width);
+            let cursor = rows.len().saturating_sub(1);
+            (rows, cursor)
+        } else if let Some(form) = &dialog.credential {
+            (form.rows(locale, width), 0)
         } else if let Some(add) = &dialog.form {
             (add.rows(locale, width), add.field + 1)
         } else {
@@ -37,6 +43,8 @@ impl App {
         }
         let key = if dialog.confirmation.is_some() {
             "tui.dsh_mcp_confirm_keys"
+        } else if dialog.advanced.is_some() || dialog.credential.is_some() {
+            "tui.dsh_mcp_edit_keys"
         } else if let Some(form) = &dialog.form {
             if form.original.is_some() {
                 "tui.dsh_mcp_edit_keys"

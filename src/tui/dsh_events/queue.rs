@@ -14,7 +14,6 @@ pub(super) struct PromptAttempt {
 
 pub(super) struct Pending {
     id: uuid::Uuid,
-    affects_steering: bool,
 }
 
 impl DshState {
@@ -137,33 +136,6 @@ impl App {
             dsh.admitted_inputs.insert(id.to_owned(), seq);
             self.sync_dsh_pending_steering();
         }
-    }
-
-    pub(in crate::tui) fn recall_dsh_steering(&mut self) -> bool {
-        let Some(dsh) = self.dsh.as_ref() else {
-            return false;
-        };
-        let item = self.dsh_pending_steering().pop();
-        let steering_in_flight = dsh
-            .queue_pending
-            .as_ref()
-            .is_some_and(|pending| pending.affects_steering);
-        if steering_in_flight || (item.is_some() && self.dsh_queue_busy()) {
-            self.flash_message(UiMessage::new("tui.queue_waiting"));
-            return true;
-        }
-        let Some(item) = item else {
-            return false;
-        };
-        if let Some(text) = item.text() {
-            self.send_dsh_queue(Operation::Remove {
-                id: item.id,
-                recall: Some(text),
-            });
-        } else {
-            self.flash_message(UiMessage::new("tui.dsh_queue_attachment_recall"));
-        }
-        true
     }
 
     pub(in crate::tui) fn enqueue_dsh_next_turn(&mut self) {
@@ -290,18 +262,6 @@ impl App {
             self.flash_message(UiMessage::new("tui.queue_waiting"));
             return None;
         }
-        let affects_steering = match &operation {
-            Operation::Enqueue { delivery, .. } => *delivery == Delivery::Steer,
-            Operation::Promote { .. } => true,
-            Operation::Remove {
-                id,
-                recall: Some(_),
-            } => self
-                .dsh_pending_steering()
-                .iter()
-                .any(|item| item.id == *id),
-            _ => false,
-        };
         let dsh = self.dsh.as_mut()?;
         let Some(session) = dsh.current_session().map(str::to_owned) else {
             self.flash_message(UiMessage::new("tui.dsh_no_session"));
@@ -318,10 +278,7 @@ impl App {
             self.flash_message(UiMessage::new("tui.dsh_connecting"));
             return None;
         }
-        dsh.queue_pending = Some(Pending {
-            id: request,
-            affects_steering,
-        });
+        dsh.queue_pending = Some(Pending { id: request });
         Some(request)
     }
 

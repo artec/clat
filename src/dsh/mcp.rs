@@ -6,6 +6,9 @@ use super::{
     settings::{self, Operation},
 };
 
+mod advanced;
+pub(crate) use advanced::Field;
+
 const NAMESPACE: &str = "mcp-manager";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +115,7 @@ pub(crate) enum Edit {
     Enabled(bool),
     Add(Endpoint),
     Endpoint { before: Endpoint, after: Endpoint },
+    Advanced(Vec<(Vec<String>, Operation)>),
     Remove,
 }
 
@@ -158,6 +162,10 @@ impl Endpoint {
 
 pub(crate) enum Action {
     Load,
+    Credential {
+        reference: String,
+        value: String,
+    },
     Restart(String),
     Probe(String),
     Edit {
@@ -173,6 +181,7 @@ pub(crate) enum Reply {
     Restarted,
     Probed(Probe),
     Edited(Config),
+    CredentialSaved,
 }
 
 impl Action {
@@ -190,6 +199,10 @@ impl Action {
                             writable: settings.writable,
                         }),
                 ))
+            }
+            Self::Credential { reference, value } => {
+                settings::providers::write_credential(client, &reference, Some(value))?;
+                Ok(Reply::CredentialSaved)
             }
             Self::Restart(name) => {
                 client.call("mcpManager/restart", json!({"name": name}))?;
@@ -237,6 +250,7 @@ impl Edit {
             }
             Self::Add(endpoint) => vec![(path, Operation::Set(endpoint.entry()))],
             Self::Remove => vec![(path, Operation::Unset)],
+            Self::Advanced(changes) => changes,
             Self::Endpoint { before, after } => after
                 .changes(before)
                 .into_iter()

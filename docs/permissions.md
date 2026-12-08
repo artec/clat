@@ -101,22 +101,19 @@ SafeByDefault classifier described below and does not append mode events.
 
 ### Switching modes
 
-There are three interactive paths:
+The terminal and browser expose the permission preset as a separate setting.
 
 - **TUI `/perm` or `/permission`** — choose any mode. A cold switch to Full
   Access requires a second confirmation. This is also the normal downgrade
   path.
-- **TUI approval escalation** — while reviewing one call, `w` switches to
-  Project Write only if that mode would allow this effect; `f` switches to Full
-  Access. The same action approves the pending call after its arguments have
-  been reviewed.
 - **PWA Workbench settings** — calls the core setter through
   `permission.set`. `danger-full-access` additionally requires
   `confirm: "danger-full-access"`; a checked browser control alone is not
   authority.
 
-A switch affects the next permission check. It does not retroactively change
-an approval already waiting on screen.
+An approval applies to the current tool call. Switch presets explicitly with
+the permission picker or settings. The chosen preset applies at the next
+permission check, and any open approval still requires its own decision.
 
 ## Tool-effect classification
 

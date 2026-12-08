@@ -142,27 +142,19 @@ impl TrustedProjectApplication {
         id: &str,
         pinned: Option<bool>,
         archived: Option<bool>,
-        confirmed: bool,
+        _confirmed: bool,
     ) -> Result<(), ApplicationError> {
-        self.reject_session_switch_while_busy()?;
-        if archived == Some(true) && self.has_schedule_rules(Some(id))? {
-            return Err(super::schedules::schedule_message("archive_blocked"));
-        }
-        if archived == Some(true)
-            && self
-                .jobs
-                .as_ref()
-                .is_some_and(|jobs| jobs.has_session_work(id))
-        {
-            return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
-                "job.archive_blocked",
-            )));
-        }
-        if archived == Some(true) && !confirmed {
-            return Err(ApplicationError::new(
-                "explicit archive confirmation required",
-            ));
-        }
+        self.organize_session(id, pinned, archived, false)
+    }
+
+    pub fn organize_session(
+        &mut self,
+        id: &str,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+        stop_activity: bool,
+    ) -> Result<(), ApplicationError> {
+        self.check_session_organization_activity(id, archived)?;
         if !self.list_sessions()?.iter().any(|s| s.id.as_str() == id) {
             return Err(ApplicationError::not_found(
                 "session does not exist in this project",
@@ -179,15 +171,74 @@ impl TrustedProjectApplication {
             .get(id)
             .cloned()
             .unwrap_or_default();
-        if let Some(value) = pinned {
-            flags.pinned = value;
+        let stop_turn = archived == Some(true)
+            && self.active_run.as_ref().is_some_and(|handle| {
+                !handle.is_finished()
+                    && handle
+                        .session_id()
+                        .is_some_and(|session| session.as_str() == id)
+            });
+        if stop_turn && !stop_activity {
+            return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
+                "session.archive_active",
+            )));
+        }
+        if flags.archived {
+            flags.pinned = false;
         }
         if let Some(value) = archived {
             flags.archived = value;
         }
+        if flags.archived {
+            if pinned == Some(true) {
+                return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
+                    "session.pin_archived",
+                )));
+            }
+            flags.pinned = false;
+        } else if let Some(value) = pinned {
+            flags.pinned = value;
+        }
         self.control
             .set_session_flags(workspace, id, flags)
-            .map_err(|e| ApplicationError::new(e.to_string()))
+            .map_err(|e| ApplicationError::new(e.to_string()))?;
+        // Commit the archive before cancellation can wake the pending queue.
+        if stop_turn {
+            self.cancel_active_run();
+        }
+        Ok(())
+    }
+
+    fn check_session_organization_activity(
+        &self,
+        id: &str,
+        archived: Option<bool>,
+    ) -> Result<(), ApplicationError> {
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|selected| selected.as_str() == id)
+            && self
+                .active_compaction
+                .as_ref()
+                .is_some_and(|handle| !handle.is_finished())
+        {
+            self.reject_session_switch_while_busy()?;
+        }
+        if archived == Some(true) && self.has_schedule_rules(Some(id))? {
+            return Err(super::schedules::schedule_message("archive_blocked"));
+        }
+        if archived == Some(true)
+            && self
+                .jobs
+                .as_ref()
+                .is_some_and(|jobs| jobs.has_session_work(id))
+        {
+            return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
+                "job.archive_blocked",
+            )));
+        }
+        Ok(())
     }
 
     pub(super) fn organize_summaries(&self, summaries: &mut [crate::SessionSummary]) {
@@ -199,7 +250,7 @@ impl TrustedProjectApplication {
         for summary in summaries.iter_mut() {
             let SessionFlags { pinned, archived } =
                 flags.get(summary.id.as_str()).cloned().unwrap_or_default();
-            summary.pinned = pinned;
+            summary.pinned = pinned && !archived;
             summary.archived = archived;
         }
         summaries.sort_by_key(|s| (!s.pinned, std::cmp::Reverse(s.last_activity_ms)));

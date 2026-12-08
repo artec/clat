@@ -19,13 +19,6 @@ impl App {
                 decision_tx,
             } => {
                 self.phases.finish();
-                let escalations = self
-                    .application
-                    .as_ref()
-                    .map(|application| {
-                        escalation_targets(application.permission_mode(), request.effect)
-                    })
-                    .unwrap_or_default();
                 self.enqueue_permission(PendingPermission {
                     request,
                     decision_tx,
@@ -34,7 +27,6 @@ impl App {
                     argument_line_count: 0,
                     reviewed_through: 0,
                     reviewed_to_end: false,
-                    escalations,
                     rpc_id: None,
                     fullscreen: false,
                     allow_reject_reason: true,

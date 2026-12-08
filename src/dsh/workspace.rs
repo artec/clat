@@ -54,6 +54,7 @@ pub(crate) fn apply(state: &mut Option<State>, frame: Frame) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
     Archive,
+    StopAndArchive,
     Restore,
     Pin,
     Unpin,
@@ -62,12 +63,19 @@ pub(crate) enum Operation {
 impl Operation {
     pub(crate) fn execute(self, client: &DshClient, session: &str) -> Result<(), DshApiError> {
         let (endpoint, field, expected) = match self {
-            Self::Archive => ("workspace/archiveSession", "archivedSessionIds", true),
+            Self::Archive | Self::StopAndArchive => {
+                ("workspace/archiveSession", "archivedSessionIds", true)
+            }
             Self::Restore => ("workspace/unarchiveSession", "archivedSessionIds", false),
             Self::Pin => ("workspace/pinSession", "pinnedSessionIds", true),
             Self::Unpin => ("workspace/unpinSession", "pinnedSessionIds", false),
         };
-        let reply = client.call(endpoint, json!({"request": {"sessionId": session}}))?;
+        let request = if self == Self::StopAndArchive {
+            json!({"sessionId": session, "stopActivity": true})
+        } else {
+            json!({"sessionId": session})
+        };
+        let reply = client.call(endpoint, json!({"request": request}))?;
         if reply[field]
             .as_array()
             .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(session)) == expected)

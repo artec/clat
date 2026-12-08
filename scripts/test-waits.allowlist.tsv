@@ -89,7 +89,6 @@ src/test_support/agent_eval.rs	run_fixture	recv	1dbcfcb5e40755ad	1	Existing run/
 src/tui/conversation.rs	tests::assert_frontend_parity	recv	d3007b6c35c3f937	1	Existing run/request completion in tests::assert_frontend_parity; exact-site legacy exception.
 src/tui/dsh_events/tests.rs	alive	output	e0c6a2e21ed5461a	1	Existing local tooling/probe in alive; exact-site legacy exception.
 src/tui/dsh_events/tests.rs	dropping_the_state_kills_the_host_we_spawned	wait	f7e703c99c122afc	1	Existing lease/teardown child reap in dropping_the_state_kills_the_host_we_spawned; exact-site legacy exception.
-src/tui/snapshot_tests.rs	permission_dialog_escalation_key_switches_mode_and_allows	recv	1ed48d5f4f7bce94	1	Existing injected UI/permission channel in permission_dialog_escalation_key_switches_mode_and_allows; exact-site legacy exception.
 src/tui/snapshot_tests.rs	permission_dialog_decision_keys_require_plain_modifiers	recv	1ed48d5f4f7bce94	1	Existing injected UI/permission channel in permission_dialog_decision_keys_require_plain_modifiers; exact-site legacy exception.
 src/tui/snapshot_tests.rs	ask_dialog_answers_selection_custom_and_decline	recv	58ebabfb1eee287c	1	Existing injected UI/permission channel in ask_dialog_answers_selection_custom_and_decline; exact-site legacy exception.
 src/tui/snapshot_tests.rs	ask_dialog_answers_selection_custom_and_decline	recv	58ebabfb1eee287c	2	Existing injected UI/permission channel in ask_dialog_answers_selection_custom_and_decline; exact-site legacy exception.

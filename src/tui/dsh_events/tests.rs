@@ -64,6 +64,35 @@ fn dsh_exit_closes_the_terminal_without_calling_the_host() {
 }
 
 #[test]
+fn dsh_schedule_refresh_takes_precedence_over_conversation_reasoning() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    let (mut app, _requests) = dsh_app();
+    app.dsh.as_mut().unwrap().client = DshClient::new(0);
+    app.open_dsh_schedule();
+    let dsh = app.dsh.as_ref().unwrap();
+    let (generation, first_request) = (dsh.generation, dsh.schedule_request);
+    app.dsh_schedule_reply(
+        generation,
+        first_request,
+        Ok(crate::dsh::schedule::Reply::List(vec![])),
+    );
+
+    let refresh = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    app.handle_ui_event(UiEvent::Terminal(Event::Key(refresh)));
+
+    assert_eq!(
+        app.dsh.as_ref().unwrap().schedule_request,
+        first_request + 1
+    );
+    assert!(app.conversation.toggle_reasoning());
+    assert!(!app.conversation.toggle_reasoning());
+    app.handle_ui_event(UiEvent::Terminal(Event::Key(KeyEvent::from(KeyCode::Esc))));
+    app.handle_ui_event(UiEvent::Terminal(Event::Key(refresh)));
+    assert!(!app.conversation.toggle_reasoning());
+}
+
+#[test]
 fn dsh_composer_shows_plan_mode_without_opening_the_workbench() {
     use crate::dsh::projections::Change;
 
@@ -2252,6 +2281,24 @@ fn dsh_file_reference_lookup_cannot_publish_candidates_after_disconnect() {
 }
 
 #[test]
+fn dsh_resume_can_open_host_search_without_an_active_session() {
+    let (mut app, requests) = dsh_app();
+    app.dsh.as_mut().unwrap().current_session = None;
+    app.input.insert_str("/resume");
+
+    app.submit_input();
+
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(DshTask::ListSessions {
+            target: SessionListTarget::Resume { current: None, .. },
+            ..
+        })
+    ));
+    assert!(app.session_picker.is_some());
+}
+
+#[test]
 fn dsh_resume_escape_dismisses_loading_and_ignores_its_late_reply() {
     let (mut app, requests) = dsh_app();
 
@@ -2577,7 +2624,34 @@ fn dsh_find_older_page_failure_preserves_view_and_can_retry() {
 }
 
 #[test]
-fn dsh_steering_escape_recalls_latest_user_input_only_after_native_ack() {
+fn dsh_escape_stops_without_removing_pending_steering() {
+    let (mut app, requests) = dsh_app();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    app.dsh.as_mut().unwrap().client = DshClient::new(server.local_addr().unwrap().port());
+    app.running = true;
+    app.dsh_projection_baseline(
+        "session-test",
+        serde_json::from_value(json!({
+            "asOfSeq": 5,
+            "values": {"inbox": {"next-turn": [], "next-step": [{
+                "id": "pending", "source": {"kind": "user"},
+                "content": [{"type": "text", "text": "pending steering"}]
+            }]}}
+        }))
+        .unwrap(),
+    );
+    app.input.insert_str("current draft");
+
+    app.handle_ui_event(UiEvent::Terminal(Event::Key(KeyCode::Esc.into())));
+
+    assert!(app.cancel_requested);
+    assert!(requests.try_recv().is_err(), "stop must not edit the inbox");
+    assert_eq!(app.conversation.pending_steering_count(), 1);
+    assert_eq!(app.input.text(), "current draft");
+}
+
+#[test]
+fn dsh_explicit_steering_recall_restores_draft_only_after_native_ack() {
     use crate::dsh::{projections::Change, queue::Operation};
 
     let (mut app, requests) = dsh_app();
@@ -2606,8 +2680,7 @@ fn dsh_steering_escape_recalls_latest_user_input_only_after_native_ack() {
     assert_eq!(app.conversation.pending_steering_count(), 2);
     app.input.insert_str("existing draft");
 
-    let esc = || UiEvent::Terminal(Event::Key(KeyCode::Esc.into()));
-    app.handle_ui_event(esc());
+    app.select_dsh_pending_input("latest", true);
     let DshTask::Queue {
         session,
         generation,
@@ -2615,16 +2688,16 @@ fn dsh_steering_escape_recalls_latest_user_input_only_after_native_ack() {
         operation,
     } = requests.try_recv().unwrap()
     else {
-        panic!("Esc must remove the native pending input without cancelling the turn");
+        panic!("Recall must remove the selected pending input without cancelling the turn");
     };
     assert!(
         matches!(&operation, Operation::Remove { id, recall: Some(text) } if id == "latest" && text == "second input")
     );
     assert_eq!(app.input.text(), "existing draft");
-    app.handle_ui_event(esc());
+    app.select_dsh_pending_input("older", true);
     assert!(
         requests.try_recv().is_err(),
-        "Esc while the receipt is outstanding must not cancel"
+        "another recall must wait for the outstanding receipt"
     );
 
     app.handle_dsh_reply(TaskReply::Queue {
@@ -2695,6 +2768,8 @@ fn dsh_steering_keeps_draft_until_direct_prompt_accepted() {
 
     let (mut app, requests) = dsh_app();
 
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    app.dsh.as_mut().unwrap().client = DshClient::new(server.local_addr().unwrap().port());
     app.running = true;
     app.dsh_projection_changes(
         "session-test",
@@ -2721,7 +2796,10 @@ fn dsh_steering_keeps_draft_until_direct_prompt_accepted() {
     );
     assert_eq!(app.input.text(), "draft to steer");
     app.handle_ui_event(UiEvent::Terminal(Event::Key(KeyCode::Esc.into())));
-    assert!(!app.cancel_requested, "Esc must wait for direct steering");
+    assert!(
+        app.cancel_requested,
+        "stop does not wait for a steering receipt"
+    );
     app.handle_dsh_reply(TaskReply::Queue {
         session,
         generation,

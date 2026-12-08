@@ -19,6 +19,8 @@ pub(crate) struct Namespace {
     pub(crate) ns: String,
     pub(crate) value: Value,
     #[serde(default)]
+    pub(crate) schema: Value,
+    #[serde(default)]
     pub(crate) base: Value,
     #[serde(default)]
     pub(crate) user: Value,
@@ -136,6 +138,11 @@ pub(crate) enum Action {
     Load {
         web_only: bool,
     },
+    CreateProvider(providers::create::NewProvider),
+    DiscoverModels {
+        namespace: String,
+        request: Value,
+    },
     WriteCredential {
         reference: String,
         value: Option<String>,
@@ -157,6 +164,10 @@ pub(crate) enum Reply {
         web: Option<web::Directory>,
     },
     Saved(Namespace),
+    ProviderCreated {
+        missing: Option<String>,
+    },
+    DiscoveredModels(Vec<providers::create::DiscoverModel>),
     CredentialSaved(String, providers::Credential),
 }
 
@@ -200,6 +211,10 @@ impl Action {
                     providers,
                     web,
                 })
+            }
+            Self::CreateProvider(draft) => draft.apply(client),
+            Self::DiscoverModels { namespace, request } => {
+                providers::create::discover(client, namespace, request).map(Reply::DiscoveredModels)
             }
             Self::WriteCredential { reference, value } => {
                 providers::write_credential(client, &reference, value)

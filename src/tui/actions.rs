@@ -144,6 +144,7 @@ impl App {
     pub(super) fn apply_resume_action(&mut self, action: ResumeAction) {
         match action {
             ResumeAction::Continue => {}
+            ResumeAction::SearchDsh { request, query } => self.dsh_search_sessions(request, query),
             ResumeAction::OrganizeDsh { id, operation } => self.dsh_organize(id, operation),
             ResumeAction::Organize {
                 id,
@@ -151,7 +152,12 @@ impl App {
                 archived,
             } => {
                 if self.share_picker.is_none() {
-                    self.organize_picker_session(id, pinned, archived);
+                    self.organize_picker_session(id, pinned, archived, false);
+                }
+            }
+            ResumeAction::StopAndArchive { id } => {
+                if self.share_picker.is_none() {
+                    self.organize_picker_session(id, None, Some(true), true);
                 }
             }
             ResumeAction::Delete { id } => {
