@@ -2226,8 +2226,9 @@
   "tui.preset_description_hy-glm-5.3-flash": "Hy 通用套餐上的智谱多模态视觉模型（可读取图片）",
   "tui.preset_description_hy-k3.1-pro": "Hy 通用套餐上的月之暗面旗舰模型（自动上下文缓存，可读取图片）",
   "tui.preset_description_hy-k3": "Hy 通用套餐上的月之暗面 K3（自动上下文缓存，可读取图片）",
-  "tui.preset_description_hy-minimax-m3": "Hy 通用套餐上的 MiniMax M3 推理模型（可读取图片）",
   "tui.preset_description_hy-minimax-m3.1-flash": "Hy 通用套餐上的 MiniMax 快速稀疏注意力模型（可读取图片）",
+  "tui.preset_description_hy-minimax-m4": "Hy 通用套餐上的 MiniMax 旗舰编码模型 M4（可读取图片）",
+  "tui.preset_description_hy-step-5": "Hy 通用套餐上的阶跃 Step 5（可读取图片）",
   "tui.preset_description_hy4": "通过 Hy Token Plan 使用腾讯混元旗舰模型",
   "tui.preset_description_k3": "通过 Kimi Coding 会员使用月之暗面 K3（自动上下文缓存）",
   "tui.preset_description_kimi-for-coding": "适合日常编程工作的高效 Kimi Code 伴生模型",
@@ -2243,8 +2244,11 @@
   "tui.preset_description_opencode-grok-4.7": "通过 OpenCode Go 网关使用 xAI 前沿模型，适合长时 Agent 任务（可读取图片）",
   "tui.preset_description_opencode-kimi-k3": "通过 OpenCode Go 网关使用 Kimi K3（可读取图片）",
   "tui.preset_description_opencode-kimi-k3.1-pro": "通过 OpenCode Go 网关使用 Kimi K3.1 Pro 旗舰（可读取图片）",
-  "tui.preset_description_opencode-minimax-m3": "通过 OpenCode Go 网关使用 MiniMax M3（可读取图片）",
   "tui.preset_description_opencode-qwen4-max": "通过 OpenCode Go 网关使用阿里 Qwen4 Max（可读取图片）",
+  "tui.preset_description_opencode-qwen3.8-flash": "通过 OpenCode Go 网关使用阿里 Qwen3.8 Flash（可读取图片）",
+  "tui.preset_description_opencode-minimax-m4": "通过 OpenCode Go 网关使用 MiniMax 旗舰编码模型 M4（可读取图片）",
+  "tui.preset_description_opencode-minimax-m3.1-flash": "通过 OpenCode Go 网关使用 MiniMax 快速模型 M3.1 Flash（可读取图片）",
+  "tui.preset_description_opencode-step-5": "通过 OpenCode Go 网关使用阶跃 Step 5（可读取图片）",
   "tui.preset_description_qwen3.8-flash": "通过 Qwen Token Plan 使用阿里快速模型（可读取图片）",
   "tui.preset_description_qwen3.8-max": "通过 Qwen Token Plan 使用阿里上一代旗舰模型（隐式上下文缓存，可读取图片）",
   "tui.preset_description_qwen4-max": "通过 Qwen Token Plan 使用阿里旗舰模型（隐式上下文缓存，可读取图片）",
@@ -2256,6 +2260,7 @@
   "tui.preset_description_va-glm-5.3": "通过 VA Coding Plan 使用智谱 GLM 5.3",
   "tui.preset_description_va-glm-5.3-flash": "通过 VA Coding Plan 使用智谱多模态视觉模型 GLM 5.3 Flash（可读取图片）",
   "tui.preset_description_va-kimi-k2.8-preview": "通过 VA Coding Plan 使用无思考版 Kimi K2.8 Preview（可读取图片）",
+  "tui.preset_description_va-minimax-m4": "通过 VA Agent 入口使用 MiniMax 旗舰编码模型 M4（可读取图片）",
   "tui.preset_description_va-kimi-k3.1-pro": "通过 VA Coding Plan 使用 Kimi K3.1 Pro 旗舰（可读取图片）",
   "tui.preset_description_minimax-m4": "通过 M Plan 使用 MiniMax 旗舰编码模型 M4（可读取图片）",
   "tui.preset_description_minimax-m3.1-flash": "通过 M Plan 使用 MiniMax 快速模型 M3.1 Flash（可读取图片）",
@@ -4211,16 +4216,46 @@
   "round.processing": "已处理 {duration}",
   "round.elapsed": "用时 {duration}",
   "round.elapsed_estimated": "用时约 {duration}",
-  "round.fold_thought": { "one": "{count} 段思考", "other": "{count} 段思考" },
-  "round.fold_command": { "one": "{count} 条命令", "other": "{count} 条命令" },
-  "round.fold_shell": { "one": "{count} 次 shell", "other": "{count} 次 shell" },
-  "round.fold_read": { "one": "{count} 次读取", "other": "{count} 次读取" },
-  "round.fold_search": { "one": "{count} 次搜索", "other": "{count} 次搜索" },
-  "round.fold_list": { "one": "{count} 次列出", "other": "{count} 次列出" },
-  "round.fold_edit": { "one": "{count} 次编辑", "other": "{count} 次编辑" },
-  "round.fold_web": { "one": "{count} 次联网", "other": "{count} 次联网" },
-  "round.fold_tool": { "one": "{count} 个工具", "other": "{count} 个工具" },
-  "round.fold_failed": { "one": "{count} 次失败", "other": "{count} 次失败" },
+  "round.fold_thought": {
+    "one": "{count} 段思考",
+    "other": "{count} 段思考"
+  },
+  "round.fold_command": {
+    "one": "{count} 条命令",
+    "other": "{count} 条命令"
+  },
+  "round.fold_shell": {
+    "one": "{count} 次 shell",
+    "other": "{count} 次 shell"
+  },
+  "round.fold_read": {
+    "one": "{count} 次读取",
+    "other": "{count} 次读取"
+  },
+  "round.fold_search": {
+    "one": "{count} 次搜索",
+    "other": "{count} 次搜索"
+  },
+  "round.fold_list": {
+    "one": "{count} 次列出",
+    "other": "{count} 次列出"
+  },
+  "round.fold_edit": {
+    "one": "{count} 次编辑",
+    "other": "{count} 次编辑"
+  },
+  "round.fold_web": {
+    "one": "{count} 次联网",
+    "other": "{count} 次联网"
+  },
+  "round.fold_tool": {
+    "one": "{count} 个工具",
+    "other": "{count} 个工具"
+  },
+  "round.fold_failed": {
+    "one": "{count} 次失败",
+    "other": "{count} 次失败"
+  },
   "round.compacted": "上下文已压缩",
   "round.compacted_records": "上下文已压缩 · {count} 条日志记录",
   "round.range": "日志范围：{start}–{end}",

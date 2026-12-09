@@ -76,8 +76,9 @@ The shipped catalog is the source used by both the picker and runtime:
 | GLM 5.3 Flash · Hy Common | `hy-glm-5.3-flash` | `https://tokenhub.tencentmaas.com/plan/v3` | 1M | 128K |
 | Kimi K3.1 Pro · Hy Common | `hy-k3.1-pro` | `https://tokenhub.tencentmaas.com/plan/v3` | 1M | 128K |
 | Kimi K3 · Hy Common | `hy-k3` | `https://tokenhub.tencentmaas.com/plan/v3` | 1M | 128K |
-| MiniMax M3 · Hy Common | `hy-minimax-m3` | `https://tokenhub.tencentmaas.com/plan/v3` | 1M | 128K |
+| MiniMax M4 · Hy Common | `hy-minimax-m4` | `https://tokenhub.tencentmaas.com/plan/v3` | 1M | 256K |
 | MiniMax M3.1 Flash · Hy Common | `hy-minimax-m3.1-flash` | `https://tokenhub.tencentmaas.com/plan/v3` | 1M | 128K |
+| Step 5 · Hy Common | `hy-step-5` | `https://tokenhub.tencentmaas.com/plan/v3` | 1M | 64K |
 | Doubao Seed 2.1 Pro · VA Coding Plan | `va-doubao-seed-2.1-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 256K |
 | Doubao Seed 2.1 Lite · VA Coding Plan | `va-doubao-seed-2.1-lite` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 256K |
 | GLM 5.3 · VA Coding Plan | `va-glm-5.3` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
@@ -86,6 +87,7 @@ The shipped catalog is the source used by both the picker and runtime:
 | DeepSeek V4.0 Pro · VA Coding Plan | `va-deepseek-v4-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 384K |
 | Kimi K3.1 Pro · VA Coding Plan | `va-kimi-k3.1-pro` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
 | Kimi K2.8 Preview · VA Coding Plan | `va-kimi-k2.8-preview` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 128K |
+| MiniMax M4 · VA Coding Plan | `va-minimax-m4` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 1M | 256K |
 | DeepSeek V4 Pro · OpenCode Go | `opencode-deepseek-v4-pro` | `https://opencode.ai/inference/go/v1` | 1M | 384K |
 | DeepSeek V4.1 Flash · OpenCode Go | `opencode-deepseek-v4.1-flash` | `https://opencode.ai/inference/go/v1` | 1M | 384K |
 | Kimi K3.1 Pro · OpenCode Go | `opencode-kimi-k3.1-pro` | `https://opencode.ai/inference/go/v1` | 1M | 256K |
@@ -93,7 +95,10 @@ The shipped catalog is the source used by both the picker and runtime:
 | GLM 5.3 · OpenCode Go | `opencode-glm-5.3` | `https://opencode.ai/inference/go/v1` | 1M | 128K |
 | GLM 5.3 Flash · OpenCode Go | `opencode-glm-5.3-flash` | `https://opencode.ai/inference/go/v1` | 1M | 128K |
 | Qwen4 Max · OpenCode Go | `opencode-qwen4-max` | `https://opencode.ai/inference/go/v1` | 1M | 262K |
-| MiniMax M3 · OpenCode Go | `opencode-minimax-m3` | `https://opencode.ai/inference/go/v1` | 1M | 128K |
+| Qwen3.8 Flash · OpenCode Go | `opencode-qwen3.8-flash` | `https://opencode.ai/inference/go/v1` | 1M | 128K |
+| MiniMax M4 · OpenCode Go | `opencode-minimax-m4` | `https://opencode.ai/inference/go/v1` | 1M | 256K |
+| MiniMax M3.1 Flash · OpenCode Go | `opencode-minimax-m3.1-flash` | `https://opencode.ai/inference/go/v1` | 1M | 512K |
+| Step 5 · OpenCode Go | `opencode-step-5` | `https://opencode.ai/inference/go/v1` | 1M | 64K |
 | Claude Haiku 5.5 · OpenCode Go | `opencode-claude-haiku-5-5` | `https://opencode.ai/inference/go/v1` | 1M | 128K |
 | GPT-6 Luna · OpenCode Go | `opencode-gpt-6-luna` | `https://opencode.ai/inference/go/v1` | 1.05M | 128K |
 | Gemini 4 Argon · OpenCode Go | `opencode-gemini-4-argon` | `https://opencode.ai/inference/go/v1` | 1M | 64K |
@@ -129,7 +134,7 @@ presets stay available on both tiers. The Hy Token Plan heading offers a
 **Common** or **Hy** plan radio (Common is the default): both plans share
 one key and endpoint (the official "independent subscriptions"), so the
 radio switches only the selection surface — the Hy plan shows the Hunyuan
-pair, the Common plan additionally shows the eight third-party presets
+pair, the Common plan additionally shows the nine third-party presets
 (`hy-`-prefixed ids; specs pinned per each model's own documentation).
 Quota credentials for Qianwen, Aliyun Bailian, Tencent and Volcengine are
 managed under **Settings → Authorizations**, not in the model editor.
@@ -156,10 +161,12 @@ presets — `deepseek-flash`, `qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`,
 `hy-deepseek-v4.1-flash-1017`, `hy-k3.1-pro`, `hy-k3`,
 `hy-minimax-m3`, and `hy-minimax-m3.1-flash` — plus GLM 5.3 Flash and GLM 5.4 (and their Hy Common twins `hy-glm-5.3-flash` / `hy-glm-5.4`) all enable
 the image attachments described in
-[Using CLAT](usage.md#image-attachments), as do the ten OpenCode Go vision
+[Using CLAT](usage.md#image-attachments), as do the thirteen OpenCode Go vision
 presets (`opencode-deepseek-v4.1-flash`, `opencode-kimi-k3.1-pro`,
 `opencode-kimi-k3`, `opencode-glm-5.3-flash`, `opencode-qwen4-max`,
-`opencode-minimax-m3`, `opencode-claude-haiku-5-5`, `opencode-gpt-6-luna`,
+`opencode-qwen3.8-flash`, `opencode-minimax-m4`,
+`opencode-minimax-m3.1-flash`, `opencode-step-5`,
+`opencode-claude-haiku-5-5`, `opencode-gpt-6-luna`,
 `opencode-gemini-4-argon`, `opencode-grok-4.7`; gateway `/v1/models`
 metadata), as do the seven VA Coding Plan vision routes
 (`va-doubao-seed-2.1-pro`, `va-doubao-seed-2.1-lite`, `va-glm-5.3-flash`,
@@ -184,7 +191,8 @@ session naming, manual prompt suggestions and automatic Web/Desktop next steps: 
 flagships use the gateway's flash tiers —
 `opencode-glm-5.3` uses `opencode-glm-5.3-flash`, and presets without an
 in-family light tier (`opencode-deepseek-v4-pro`, `opencode-kimi-k3.1-pro`,
-`opencode-kimi-k3`, `opencode-qwen4-max`, `opencode-minimax-m3`,
+`opencode-kimi-k3`, `opencode-qwen4-max`, `opencode-qwen3.8-flash`,
+`opencode-minimax-m4`, `opencode-minimax-m3.1-flash`, `opencode-step-5`,
 `opencode-gemini-4-argon`, `opencode-grok-4.7`) use
 `opencode-deepseek-v4.1-flash` on the same endpoint and key slot, while
 `opencode-claude-haiku-5-5` and `opencode-gpt-6-luna` are themselves light

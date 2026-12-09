@@ -13,7 +13,7 @@ use companions::{HY4, HY4_FLASH, KIMI_FOR_CODING};
 mod hy_plan;
 use hy_plan::{
     HY_DEEPSEEK_V41_FLASH, HY_GLM_53, HY_GLM_53_FLASH, HY_GLM_54, HY_K3, HY_K3_1_PRO,
-    HY_MINIMAX_M3, HY_MINIMAX_M31_FLASH,
+    HY_MINIMAX_M4, HY_MINIMAX_M31_FLASH, HY_STEP_5,
 };
 mod entry;
 pub(crate) use entry::{
@@ -27,13 +27,13 @@ use m_plan::{MINIMAX_M3_1_FLASH, MINIMAX_M4};
 mod opencode;
 use opencode::{
     OC_CLAUDE_HAIKU_5_5, OC_DEEPSEEK_V4_PRO, OC_DEEPSEEK_V41_FLASH, OC_GEMINI_4_ARGON, OC_GLM_53,
-    OC_GLM_53_FLASH, OC_GPT_6_LUNA, OC_GROK_4_7, OC_KIMI_K3, OC_KIMI_K31_PRO, OC_MINIMAX_M3,
-    OC_QWEN4_MAX,
+    OC_GLM_53_FLASH, OC_GPT_6_LUNA, OC_GROK_4_7, OC_KIMI_K3, OC_KIMI_K31_PRO, OC_MINIMAX_M4,
+    OC_MINIMAX_M31_FLASH, OC_QWEN4_MAX, OC_QWEN38_FLASH, OC_STEP_5,
 };
 mod va_plan;
 use va_plan::{
     VA_DEEPSEEK_V4_PRO, VA_DEEPSEEK_V41_FLASH, VA_DOUBAO_SEED_21_LITE, VA_DOUBAO_SEED_21_PRO,
-    VA_GLM_53, VA_GLM_53_FLASH, VA_KIMI_K28_PREVIEW, VA_KIMI_K31_PRO,
+    VA_GLM_53, VA_GLM_53_FLASH, VA_KIMI_K28_PREVIEW, VA_KIMI_K31_PRO, VA_MINIMAX_M4,
 };
 
 /// INV-MM2-1 预设侧能力矩阵（const 友好的静态切片；`apply` 时转入
@@ -739,8 +739,9 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
     HY_GLM_53_FLASH,
     HY_K3_1_PRO,
     HY_K3,
-    HY_MINIMAX_M3,
+    HY_MINIMAX_M4,
     HY_MINIMAX_M31_FLASH,
+    HY_STEP_5,
     // VA Coding Plan（2026-12-03 负责人令；同日二次令裁掉 economy 与
     // v4-flash，十收窄为八）：火山方舟订阅网关八预设——Doubao 主力+
     // 辅助两条、GLM 两条、DeepSeek 两条（v4.1-flash 多模态 + v4-pro
@@ -756,9 +757,13 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
     VA_DEEPSEEK_V4_PRO,
     VA_KIMI_K31_PRO,
     VA_KIMI_K28_PREVIEW,
-    // OC-Go（2026-11-18）：OpenCode Go 合规网关八开源预设；2026-11-19
+    // 2026-12-09 负责人令：MiniMax M4 上架（仅 Agent Plan 表在列）。
+    VA_MINIMAX_M4,
+    // OC-Go（2026-11-18）：OpenCode Go 合规网关开源系预设；2026-11-19
     // 负责人令追加四海外闭源预设。2026-12-07 负责人令：保持末位。
-    // 钉值与接入纪律见 presets/opencode.rs。
+    // 2026-12-09 升级令：Qwen4 Max 伴生 Qwen3.8 Flash；MiniMax M3
+    // 原位替换为 M4（伴生 M3.1 Flash）；Step 5 置于开源系之下、闭源
+    // 之上。钉值与接入纪律见 presets/opencode.rs。
     OC_DEEPSEEK_V4_PRO,
     OC_DEEPSEEK_V41_FLASH,
     OC_KIMI_K31_PRO,
@@ -766,7 +771,10 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
     OC_GLM_53,
     OC_GLM_53_FLASH,
     OC_QWEN4_MAX,
-    OC_MINIMAX_M3,
+    OC_QWEN38_FLASH,
+    OC_MINIMAX_M4,
+    OC_MINIMAX_M31_FLASH,
+    OC_STEP_5,
     OC_CLAUDE_HAIKU_5_5,
     OC_GPT_6_LUNA,
     OC_GEMINI_4_ARGON,
@@ -1446,6 +1454,23 @@ mod tests {
             true
         );
 
+        // MiniMax M4（2026-12-09 负责人令）：仅 Agent Plan 表在列
+        //（coding 表无 MiniMax——预设描述注明 Agent 入口）；表值
+        // 1049K/256K → 二进制 1,048,576/262,144；思考参数表无行 →
+        // 原厂口径（默认 max）pin 中档 high；输入模态"文本、图片"开图；
+        // 伴生 VA 统一轻档；双入口互认照常。
+        let m4 = preset_by_id("va-minimax-m4").expect("preset exists");
+        assert_eq!(m4.model, "minimax-m4");
+        assert_eq!(m4.context_window, 1_048_576);
+        assert_eq!(m4.output_limit, 262_144);
+        assert_eq!(m4.reasoning_effort, Some("high"));
+        assert!(m4.owned_capabilities().accepts_image_input());
+        assert_eq!(m4.utility_model, Some("va-doubao-seed-2.1-lite"));
+        assert!(preset_accepts_endpoint(
+            m4,
+            "https://ark.cn-beijing.volces.com/api/plan/v3"
+        ));
+
         // 视觉分工（官方输入模态列）：glm-5.3 与 deepseek v4-pro 纯文本，
         // glm-5.3-flash / deepseek v4.1-flash 开图（2026-12-03 二次令裁掉
         // economy 与 v4-flash 后的八条名单）。
@@ -1483,9 +1508,9 @@ mod tests {
         }
 
         // 负责人令名单裁定（2026-12-03；同日二次令裁掉 economy 与
-        // v4-flash）：glm-5.4 不收；MiniMax 已于 2026-10-19 启动下线、
-        // 无在列条目；kimi-k3 即将下线不收。整份八条名单逐条钉死
-        //——增删任一模型此断言红。
+        // v4-flash）：glm-5.4 不收；kimi-k3 即将下线不收；2026-12-09
+        // 负责人令追加 minimax-m4（仅 Agent Plan 表在列）。整份九条
+        // 名单逐条钉死——增删任一模型此断言红。
         let va_models: Vec<&str> = presets_by_vendor("VA Coding Plan")
             .iter()
             .map(|preset| preset.model)
@@ -1501,6 +1526,7 @@ mod tests {
                 "deepseek-v4-pro",
                 "kimi-k3.1-pro",
                 "kimi-k2.8-preview",
+                "minimax-m4",
             ]
         );
         // 二次令裁掉的两条不复活（零回退纪律）。
@@ -1852,7 +1878,8 @@ mod tests {
             ("hy-glm-5.3-flash", 1_000_000, 131_072),
             ("hy-k3.1-pro", 1_048_576, 131_072),
             ("hy-k3", 1_048_576, 131_072),
-            ("hy-minimax-m3", 1_000_000, 128 * 1024),
+            ("hy-minimax-m4", 1_000_000, 262_144),
+            ("hy-step-5", 1_000_000, 65_536),
             ("hy-minimax-m3.1-flash", 1_000_000, 131_072),
         ] {
             let preset = preset_by_id(id).unwrap_or_else(|| panic!("{id}"));
@@ -1888,7 +1915,11 @@ mod tests {
             ("opencode-glm-5.3", 1_000_000, 128 * 1024),
             ("opencode-glm-5.3-flash", 1_000_000, 128 * 1024),
             ("opencode-qwen4-max", 1_000_000, 262_144),
-            ("opencode-minimax-m3", 1_000_000, 128 * 1024),
+            // 2026-12-09 升级令四模型（快照钉值）。
+            ("opencode-qwen3.8-flash", 1_000_000, 131_072),
+            ("opencode-minimax-m4", 1_000_000, 262_144),
+            ("opencode-minimax-m3.1-flash", 1_000_000, 524_288),
+            ("opencode-step-5", 1_000_000, 65_536),
         ] {
             let preset = preset_by_id(id).unwrap_or_else(|| panic!("{id}"));
             assert_eq!(preset.context_window, context, "{id}");
@@ -1965,7 +1996,25 @@ mod tests {
                 Some("high"),
                 &["low", "high", "xhigh"],
             ),
-            ("opencode-minimax-m3", None, &[]),
+            // 2026-12-09 升级令：qwen3.8-flash 数组无 high/max；M4 /
+            // M3.1-Flash 全档（pin 中位）；Step 5 reasoning 无 effort
+            // 数组 → 不发（minimax-m3 先例）。
+            (
+                "opencode-qwen3.8-flash",
+                Some("medium"),
+                &["low", "medium", "xhigh"],
+            ),
+            (
+                "opencode-minimax-m4",
+                Some("high"),
+                &["low", "medium", "high", "xhigh", "max"],
+            ),
+            (
+                "opencode-minimax-m3.1-flash",
+                Some("high"),
+                &["low", "medium", "high", "xhigh", "max"],
+            ),
+            ("opencode-step-5", None, &[]),
             (
                 "opencode-claude-haiku-5-5",
                 Some("medium"),
@@ -1996,11 +2045,10 @@ mod tests {
                 );
             }
         }
-        // minimax：无档位 → extra_body 不发 reasoning_effort（hy4 先例）。
+        // 无 effort 数组 → extra_body 不发 reasoning_effort（hy4/m3 先例；
+        // 2026-12-09 起用 Step 5 作探针——M3 已随升级令退役）。
         let mut config = ModelConfig::default();
-        preset_by_id("opencode-minimax-m3")
-            .unwrap()
-            .apply(&mut config);
+        preset_by_id("opencode-step-5").unwrap().apply(&mut config);
         assert_eq!(
             config.extra_body,
             json!({"stream_options":{"include_usage":true}})
@@ -2076,26 +2124,33 @@ mod tests {
         // 2026-11-28：Hy Token Plan 十模型——混元两条（Hy 套餐）+
         // 通用套餐八第三方（presets/hy_plan.rs，min_plan_tier =
         // "common"，选择面按套餐过滤）。
-        assert_eq!(presets_by_vendor("Hy Token Plan").len(), 10);
-        // OC-Go：OpenCode Go 网关预设（2026-11-18 八开源接入；2026-11-19
-        // 追加四海外闭源），旗舰在前、追加四条殿后。
-        assert_eq!(presets_by_vendor("OpenCode Go").len(), 12);
+        assert_eq!(presets_by_vendor("Hy Token Plan").len(), 11);
+        // OC-Go：2026-11-18 开源系接入；2026-11-19 追加四海外闭源；
+        // 2026-12-09 升级令：Qwen3.8 Flash 与 M4/M3.1 Flash 进开源系
+        //（M3 原位替换），Step 5 置于开源系之下、闭源之上。
+        assert_eq!(presets_by_vendor("OpenCode Go").len(), 15);
         assert_eq!(
             presets_by_vendor("OpenCode Go")[0].id,
             "opencode-deepseek-v4-pro"
         );
         assert_eq!(
             presets_by_vendor("OpenCode Go")[7].id,
-            "opencode-minimax-m3"
+            "opencode-qwen3.8-flash"
         );
         assert_eq!(
             presets_by_vendor("OpenCode Go")[8].id,
+            "opencode-minimax-m4"
+        );
+        assert_eq!(presets_by_vendor("OpenCode Go")[10].id, "opencode-step-5");
+        assert_eq!(
+            presets_by_vendor("OpenCode Go")[11].id,
             "opencode-claude-haiku-5-5"
         );
-        assert_eq!(presets_by_vendor("OpenCode Go")[11].id, "opencode-grok-4.7");
+        assert_eq!(presets_by_vendor("OpenCode Go")[14].id, "opencode-grok-4.7");
         // 2026-12-03：VA Coding Plan 八预设（二次令裁掉 economy 与
-        // v4-flash 后），MiniMax M Plan 两预设（双入口 cn/io）。
-        assert_eq!(presets_by_vendor("VA Coding Plan").len(), 8);
+        // v4-flash 后）；2026-12-09 追加 minimax-m4 后九预设。MiniMax
+        // M Plan 两预设（双入口 cn/io）。
+        assert_eq!(presets_by_vendor("VA Coding Plan").len(), 9);
         assert_eq!(
             presets_by_vendor("VA Coding Plan")[0].id,
             "va-doubao-seed-2.1-pro"
@@ -2123,8 +2178,9 @@ mod tests {
             "hy-glm-5.3-flash",
             "hy-k3.1-pro",
             "hy-k3",
-            "hy-minimax-m3",
+            "hy-minimax-m4",
             "hy-minimax-m3.1-flash",
+            "hy-step-5",
         ]
         .iter()
         .enumerate()
@@ -2169,8 +2225,9 @@ mod tests {
             ("hy-glm-5.3-flash", Some("hy4-flash")),
             ("hy-k3.1-pro", Some("hy4-flash")),
             ("hy-k3", Some("hy4-flash")),
-            ("hy-minimax-m3", Some("hy4-flash")),
+            ("hy-minimax-m4", Some("hy4-flash")),
             ("hy-minimax-m3.1-flash", Some("hy4-flash")),
+            ("hy-step-5", Some("hy4-flash")),
             // OC-Go：同端点 flash 轻档；网关内无 Kimi/Qwen/MiniMax 轻档，
             // 旗舰伴生取同端点的 DeepSeek Flash（同 vendor 同凭据槽）。
             (
@@ -2185,8 +2242,14 @@ mod tests {
             ("opencode-kimi-k3", Some("opencode-deepseek-v4.1-flash")),
             ("opencode-glm-5.3", Some("opencode-glm-5.3-flash")),
             ("opencode-glm-5.3-flash", None),
-            ("opencode-qwen4-max", Some("opencode-deepseek-v4.1-flash")),
-            ("opencode-minimax-m3", Some("opencode-deepseek-v4.1-flash")),
+            // 2026-12-09 升级令：Qwen4 Max 伴生同族 Qwen3.8 Flash
+            //（自身轻档 None）；M4 伴生同族 M3.1 Flash；Step 5 伴生
+            // 全网关主力轻档（M3 行随替换移除）。
+            ("opencode-qwen4-max", Some("opencode-qwen3.8-flash")),
+            ("opencode-qwen3.8-flash", None),
+            ("opencode-minimax-m4", Some("opencode-minimax-m3.1-flash")),
+            ("opencode-minimax-m3.1-flash", None),
+            ("opencode-step-5", Some("opencode-deepseek-v4.1-flash")),
             // OC-Go 增补（2026-11-19；2026-12-05 负责人令改裁：Haiku /
             // Luna 不再按"自身即轻档"豁免，伴生取既定同端点轻档）；
             // Gemini Argon / Grok 4.7 为重量旗舰，伴生同。
@@ -2256,14 +2319,18 @@ mod tests {
                     | "hy-glm-5.3-flash"
                     | "hy-k3.1-pro"
                     | "hy-k3"
-                    | "hy-minimax-m3"
+                    | "hy-minimax-m4"
                     | "hy-minimax-m3.1-flash"
+                    | "hy-step-5"
                     | "opencode-deepseek-v4.1-flash"
                     | "opencode-kimi-k3.1-pro"
                     | "opencode-kimi-k3"
                     | "opencode-glm-5.3-flash"
                     | "opencode-qwen4-max"
-                    | "opencode-minimax-m3"
+                    | "opencode-qwen3.8-flash"
+                    | "opencode-minimax-m4"
+                    | "opencode-minimax-m3.1-flash"
+                    | "opencode-step-5"
                     | "opencode-claude-haiku-5-5"
                     | "opencode-gpt-6-luna"
                     | "opencode-gemini-4-argon"
@@ -2279,6 +2346,7 @@ mod tests {
                     | "va-deepseek-v4.1-flash"
                     | "va-kimi-k3.1-pro"
                     | "va-kimi-k2.8-preview"
+                    | "va-minimax-m4"
                     // MiniMax M Plan（2026-12-03）：双模型官方声明
                     // "原生多模态"（模型概览表 + API 图片理解示例）。
                     | "minimax-m4"
@@ -2372,8 +2440,9 @@ mod tests {
             "hy-deepseek-v4.1-flash-1017",
             "hy-k3.1-pro",
             "hy-k3",
-            "hy-minimax-m3",
+            "hy-minimax-m4",
             "hy-minimax-m3.1-flash",
+            "hy-step-5",
             // 2026-11-07 负责人裁定：hy4 支持多模态（此前 text-only 判定
             // 为误判），随 GA 升级入 officially-declared 矩阵。
             "hy4",
@@ -2384,7 +2453,10 @@ mod tests {
             "opencode-kimi-k3",
             "opencode-glm-5.3-flash",
             "opencode-qwen4-max",
-            "opencode-minimax-m3",
+            "opencode-qwen3.8-flash",
+            "opencode-minimax-m4",
+            "opencode-minimax-m3.1-flash",
+            "opencode-step-5",
             "opencode-claude-haiku-5-5",
             "opencode-gpt-6-luna",
             "opencode-gemini-4-argon",

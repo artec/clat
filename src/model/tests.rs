@@ -848,7 +848,15 @@ fn opencode_model_ladders_match_the_gateway_arrays() {
         ("glm-5.3", &["low", "high", "max"]),
         ("glm-5.3-flash", &["low", "high", "max"]),
         ("qwen4-max", &["low", "high", "xhigh"]),
-        ("minimax-m3", &[]),
+        // 2026-12-09 快照：qwen3.8-flash 无 high/max（仅 Low 入阶梯）；
+        // M4 / M3.1-Flash 全档；Step 5 reasoning 无 effort 数组。
+        ("qwen3.8-flash", &["low", "medium", "xhigh"]),
+        ("minimax-m4", &["low", "medium", "high", "xhigh", "max"]),
+        (
+            "minimax-m3.1-flash",
+            &["low", "medium", "high", "xhigh", "max"],
+        ),
+        ("step-5", &[]),
         (
             "claude-haiku-5-5",
             &["low", "medium", "high", "xhigh", "max"],
@@ -1038,14 +1046,15 @@ fn out_of_ladder_thinking_level_falls_back_to_the_preset_pin() {
         .expect("kimi preset")
         .apply(&mut kimi);
     assert_eq!(effective_thinking_level(&kimi), Some(ThinkingLevel::Max));
-    // minimax 无档位：显示 None，循环不可用。
-    let mut minimax = ModelConfig::default();
-    crate::preset_by_id("opencode-minimax-m3")
-        .expect("minimax preset")
-        .apply(&mut minimax);
-    assert_eq!(effective_thinking_level(&minimax), None);
+    // 无 effort 数组（Step 5，2026-12-09；m3 先例已退役）：显示 None，
+    // 循环不可用。
+    let mut step = ModelConfig::default();
+    crate::preset_by_id("opencode-step-5")
+        .expect("step preset")
+        .apply(&mut step);
+    assert_eq!(effective_thinking_level(&step), None);
     assert_eq!(
-        next_thinking_level_for(ModelVendor::OpenCode, "minimax-m3", ThinkingLevel::High),
+        next_thinking_level_for(ModelVendor::OpenCode, "step-5", ThinkingLevel::High),
         None
     );
 }

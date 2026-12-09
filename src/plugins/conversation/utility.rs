@@ -313,9 +313,12 @@ mod tests {
             ("k3.1-pro", "kimi-for-coding"),
             ("hy4", "hy4-flash"),
             // OC-Go：同族 flash 伴生 + 跨族轻档（同端点同凭据槽）；
-            // Haiku/Luna 2026-12-05 负责人令改裁不再豁免。
+            // Haiku/Luna 2026-12-05 负责人令改裁不再豁免；2026-12-09
+            // 升级令：Qwen4 Max → 同族 Qwen3.8 Flash、M4 → M3.1 Flash。
             ("opencode-glm-5.3", "opencode-glm-5.3-flash"),
             ("opencode-kimi-k3.1-pro", "opencode-deepseek-v4.1-flash"),
+            ("opencode-qwen4-max", "opencode-qwen3.8-flash"),
+            ("opencode-minimax-m4", "opencode-minimax-m3.1-flash"),
             ("opencode-claude-haiku-5-5", "opencode-deepseek-v4.1-flash"),
             ("opencode-gpt-6-luna", "opencode-deepseek-v4.1-flash"),
         ] {

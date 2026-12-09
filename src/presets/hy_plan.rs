@@ -5,8 +5,9 @@
 //! - **两个独立套餐共用同一 API Key 与端点**
 //!   `https://tokenhub.tencentmaas.com/plan/v3`：Hy（混元系，现有
 //!   hy4/hy4-flash 预设）与通用 Common（多厂商聚合）。通用名单 =
-//!   Hy 系全部 + 第三方模型——本模块八条（不含下线/直供/Auto 等
-//!   未点名条目）；
+//!   Hy 系全部 + 第三方模型——本模块十条（2026-12-09 负责人令：M3
+//!   原位替换为 M4、新增 Step 5；不含下线/直供/GLM-5.2/MiMo 等未
+//!   点名条目）；
 //! - **预设 id 加 `hy-` 前缀**（OC-Go 先例）：网关模型 id 与直连
 //!   预设撞名（`deepseek-v4.1-flash-1017`/`glm-5.4`/`glm-5.3`/
 //!   `glm-5.3-flash`），且腾讯侧 Kimi id（`kimi-k3.1-pro`/`kimi-k3`）
@@ -30,7 +31,7 @@
 
 use super::{ModelPreset, ModelProtocol, OFFICIAL_VISION_CAPS, PresetCapabilities, TEXT_CAPS};
 
-/// 共用钉值的 const 构造器（opencode_preset 同款九参形态）：八条
+/// 共用钉值的 const 构造器（opencode_preset 同款九参形态）：十条
 /// 仅 id/名称/能力/模型 id/窗口与输出不同，端点级参数全部钉死。
 #[allow(clippy::too_many_arguments)]
 const fn hy_common_preset(
@@ -142,16 +143,18 @@ pub(super) const HY_K3: ModelPreset = hy_common_preset(
     131_072,
 );
 
-/// MiniMax M3（腾讯网关原 id）：1M 窗 / 128K 输出（同 OpenCode 网关
-/// 快照钉值，M3 官方口径一致）；官方声明视觉输入。
-pub(super) const HY_MINIMAX_M3: ModelPreset = hy_common_preset(
-    "hy-minimax-m3",
+/// MiniMax M4（2026-12-09 负责人令替换 M3——官方通用套餐表已列
+/// `minimax-m4`；M3 虽仍在腾讯表，按令原位替换）：原厂规格 1M 窗 /
+/// 262,144 输出（M Plan / OC 网关同表互证）；原生多模态（文本+
+/// 图片）→ officially-declared。
+pub(super) const HY_MINIMAX_M4: ModelPreset = hy_common_preset(
+    "hy-minimax-m4",
     OFFICIAL_VISION_CAPS,
-    "MiniMax M3 (Hy Common)",
-    "MiniMax M3 reasoning model on the Hy common plan (reads images)",
-    "minimax-m3",
+    "MiniMax M4 (Hy Common)",
+    "MiniMax flagship coding model on the Hy common plan (reads images)",
+    "minimax-m4",
     1_000_000,
-    128 * 1024,
+    262_144,
 );
 
 /// MiniMax M3.1 Flash（腾讯网关原 id；CLAT 首次收录该模型）：官方
@@ -165,4 +168,20 @@ pub(super) const HY_MINIMAX_M31_FLASH: ModelPreset = hy_common_preset(
     "minimax-m3.1-flash",
     1_000_000,
     131_072,
+);
+
+/// Step 5（2026-12-09 负责人令接入；官方通用套餐表已列 `step-5`）：
+/// 阶跃星辰旗舰；原厂规格 1M 窗 / 65,536 输出（"64K"——OC 网关快照
+/// 同值 65,536 互证）；输入 文本、图片、视频 → officially-declared
+///（视频维持 CLAT 范围外）。原厂 Chat Completions 腿原生
+/// `reasoning_effort` low..max——但 TC-0 端点结论维持：plan/v3 上
+/// 零思考参数下发。
+pub(super) const HY_STEP_5: ModelPreset = hy_common_preset(
+    "hy-step-5",
+    OFFICIAL_VISION_CAPS,
+    "Step 5 (Hy Common)",
+    "StepFun flagship coding model on the Hy common plan (reads images)",
+    "step-5",
+    1_000_000,
+    65_536,
 );

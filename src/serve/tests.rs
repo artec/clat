@@ -5437,7 +5437,7 @@ fn model_preset_hy_tier_http_route_switches_roster() {
             .filter(|preset| preset["vendor"] == "Hy Token Plan")
             .map(|preset| preset["id"].as_str().expect("preset id"))
             .collect();
-        let expected = if tier == "hy" { 2 } else { 10 };
+        let expected = if tier == "hy" { 2 } else { 11 };
         assert_eq!(hy_presets.len(), expected, "{tier}: {hy_presets:?}");
         assert_eq!(
             hy_presets.contains(&"hy-deepseek-v4.1-flash-1017"),

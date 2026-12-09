@@ -63,7 +63,7 @@ fn minimax_entry_survives_model_changes_and_restart() {
     assert_eq!(app.model_state().unwrap().0.endpoint, IO);
     // 入口词只对本族预设有效；其它厂商预设拒绝。
     assert!(
-        app.select_model_preset("opencode-minimax-m3", None, Some("io"))
+        app.select_model_preset("opencode-minimax-m4", None, Some("io"))
             .is_err()
     );
     // 跨厂商换模型后，入口 RPC 对非双入口预设报错。

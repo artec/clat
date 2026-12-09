@@ -3,9 +3,13 @@
 //! 接入纪律（任务书 docs/todo/opencode-go-integration.md）：
 //! - **必须走合规地址** `https://opencode.ai/inference/go`（OpenAI 兼容；
 //!   Anthropic 路由由 Console 翻译，本项目不接）；
-//! - 模型池 = 开源系八模型（DeepSeek V4 系 / Kimi K3 系 / GLM-5.3 系 /
-//!   Qwen4 / MiniMax M3）+ **2026-11-19 负责人令追加四海外闭源模型**
-//!   （Claude Haiku 5.5 / GPT-6 Luna / Gemini 4 Argon / Grok 4.7）；
+//! - 模型池 = 开源系模型（DeepSeek V4 系 / Kimi K3 系 / GLM-5.3 系 /
+//!   Qwen4 Max + Qwen3.8 Flash / MiniMax M4 + M3.1 Flash）+ **Step 5**
+//!  （2026-12-09 负责人令接入，排位在开源系之下、海外闭源之上）+
+//!   **2026-11-19 负责人令追加四海外闭源模型**（Claude Haiku 5.5 /
+//!   GPT-6 Luna / Gemini 4 Argon / Grok 4.7）；同日升级令：Qwen4 Max
+//!   伴生改同族 Qwen3.8 Flash、MiniMax M3 原位替换为 M4（伴生
+//!   M3.1 Flash）——钉值 = 2026-12-09 网关 `/v1/models` 实测快照；
 //! - 第三方政策：明文允许 coding agent，ZCode 在其已验证客户端清单；
 //!   要求**自有 UA** + 每会话稳定 `x-opencode-session` 头（缺失 400，
 //!   头注入见 openai_compatible.rs；会话 id 接线见 run 侧 OC-1）。
@@ -166,7 +170,8 @@ pub(super) const OC_GLM_53_FLASH: ModelPreset = opencode_preset(
 
 pub(super) const OC_QWEN4_MAX: ModelPreset = opencode_preset(
     "opencode-qwen4-max",
-    Some("opencode-deepseek-v4.1-flash"),
+    // 2026-12-09 负责人令：伴生改同族 Qwen3.8 Flash（原主力轻档）。
+    Some("opencode-qwen3.8-flash"),
     OFFICIAL_VISION_CAPS,
     "Qwen4 Max (OpenCode Go)",
     "Alibaba Qwen4 Max via the OpenCode Go gateway (reads images)",
@@ -177,17 +182,70 @@ pub(super) const OC_QWEN4_MAX: ModelPreset = opencode_preset(
     Some("high"),
 );
 
-pub(super) const OC_MINIMAX_M3: ModelPreset = opencode_preset(
-    "opencode-minimax-m3",
+/// Qwen3.8 Flash（`qwen3.8-flash`，2026-12-09 负责人令接入）：网关
+/// 快照 1,000,000 / 131,072；视觉输入（含 bmp/tiff/heic 等扩展格式，
+/// 按 png+jpeg 保守档）；effort 数组 low,medium,xhigh（无 high/max）
+/// → pin 中位 medium；reasoning 另带 toggle+budget 元数据，未定义
+/// 参数不发给严格网关。自身即 flash 轻档 → utility 伴生 None。
+pub(super) const OC_QWEN38_FLASH: ModelPreset = opencode_preset(
+    "opencode-qwen3.8-flash",
+    None,
+    OFFICIAL_VISION_CAPS,
+    "Qwen3.8 Flash (OpenCode Go)",
+    "Alibaba Qwen flash tier via the OpenCode Go gateway (reads images)",
+    "qwen3.8-flash",
+    1_000_000,
+    131_072,
+    Some("medium"),
+);
+
+/// MiniMax M4（`minimax-m4`，2026-12-09 负责人令替换 M3）：网关快照
+/// 1,000,000 / 262,144；视觉输入；effort 数组 low..max、网关默认
+/// max → pin 中位 high（Kimi 直连"默认 max pin 中档"先例）。闭源权重
+///（open_weights=false，快照 2026-12-09）。
+pub(super) const OC_MINIMAX_M4: ModelPreset = opencode_preset(
+    "opencode-minimax-m4",
+    // 2026-12-09 负责人令：伴生同族 M3.1 Flash。
+    Some("opencode-minimax-m3.1-flash"),
+    OFFICIAL_VISION_CAPS,
+    "MiniMax M4 (OpenCode Go)",
+    "MiniMax flagship coding model via the OpenCode Go gateway (reads images)",
+    "minimax-m4",
+    1_000_000,
+    262_144,
+    Some("high"),
+);
+
+/// MiniMax M3.1 Flash（`minimax-m3.1-flash`，2026-12-09 负责人令接入）：
+/// 网关快照 1,000,000 / 524,288（与 MiniMax M Plan 同表口径）；视觉
+/// 输入含视频（视频维持 CLAT 范围外）；effort 数组 low..max → pin
+/// 中位 high。自身即 flash 轻档 → utility 伴生 None。
+pub(super) const OC_MINIMAX_M31_FLASH: ModelPreset = opencode_preset(
+    "opencode-minimax-m3.1-flash",
+    None,
+    OFFICIAL_VISION_CAPS,
+    "MiniMax M3.1 Flash (OpenCode Go)",
+    "MiniMax fast sparse-attention model via the OpenCode Go gateway (reads images)",
+    "minimax-m3.1-flash",
+    1_000_000,
+    524_288,
+    Some("high"),
+);
+
+/// Step 5（`step-5`，2026-12-09 负责人令接入）：阶跃星辰旗舰（编码与
+/// 专业知识工作，网关自述）；快照 1,000,000 / 65,536；视觉输入含视频
+///（视频维持 CLAT 范围外）；reasoning supported 但**无 effort 数组**
+/// → 不发无定义参数（minimax-m3/hy4 先例），阶梯空。2026-12-09 排位
+/// 令：置于开源系之下、海外闭源模型之上。
+pub(super) const OC_STEP_5: ModelPreset = opencode_preset(
+    "opencode-step-5",
     Some("opencode-deepseek-v4.1-flash"),
     OFFICIAL_VISION_CAPS,
-    "MiniMax M3 (OpenCode Go)",
-    "MiniMax M3 via the OpenCode Go gateway (reads images)",
-    "minimax-m3",
+    "Step 5 (OpenCode Go)",
+    "StepFun flagship coding model via the OpenCode Go gateway (reads images)",
+    "step-5",
     1_000_000,
-    128 * 1024,
-    // reasoning 仅 toggle、无 effort 档位（2026-11-19 快照）——不发
-    // 无效果参数（hy4 先例），extra_body 为空对象。
+    65_536,
     None,
 );
 

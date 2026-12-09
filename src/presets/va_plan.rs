@@ -9,6 +9,10 @@
 //!   Plan 简写）；预设 id 加 `va-` 前缀（hy-/OC- 先例）——网关模型 id
 //!   与直连/百炼/Hy 预设撞名（`glm-5.3`、`deepseek-v4-pro` 等），
 //!   前缀让 `preset_by_id` 各方可达、持久化引用互不串道；
+//!   **MiniMax 条目（2026-12-09 负责人令）**：`minimax-m4` 上架
+//!   Agent Plan 表（进阶档全档位；原 2026-12-03"无任何 MiniMax 在列
+//!   模型"的结论随 M4 发布失效），但 **Coding Plan 表仍无 MiniMax**——
+//!   预设仅 Agent 入口可用（见下方 VA_MINIMAX_M4 注释）；
 //! - **OpenAI 兼容腿端点 `https://ark.cn-beijing.volces.com/api/coding/v3`**
 //!   （官方 Codex/OpenCode 配置页；Anthropic 腿 `/api/coding` 与按量
 //!   `/api/v3` 均不适用——官方明示按量端点不消耗套餐额度而产生额外
@@ -27,9 +31,11 @@
 //!   （`doubao-seed-2.1-pro` / `doubao-seed-2.1-lite`，官方清单在列
 //!   的其余 doubao 系不收）；glm-5.4 不收（负责人令）；`kimi-k3`
 //!   官方标记"即将下线"（2026-11-11 启动下线）不收（零回退纪律）；
-//!   **MiniMax 无条目**——`minimax-m3` 已于 2026-10-19 启动下线，
-//!   当前官方套餐模型表无任何 MiniMax 在列模型（MiniMax 官方订阅
-//!   M Plan 由 `presets/m_plan.rs` 独立接入）；同日二次令去掉
+//!   **MiniMax 演变**——接入时（2026-12-03）`minimax-m3` 已于
+//!   2026-10-19 启动下线、两表均无 MiniMax 在列（MiniMax 官方订阅
+//!   M Plan 由 `presets/m_plan.rs` 独立接入）；2026-12-09 负责人令
+//!   接入 `minimax-m4`（仅 Agent Plan 表在列，见上方双入口注记与
+//!   下方 VA_MINIMAX_M4）；同日二次令去掉
 //!   `deepseek-v4.1-flash-economy` 与 `deepseek-v4-flash`——DeepSeek
 //!   家族保留 v4.1-flash（多模态主力）与 v4-pro（旗舰）两条；
 //!   `ark-code-latest`（控制台切换的 Auto 模式，官方明示工具配置不
@@ -242,4 +248,27 @@ pub(super) const VA_KIMI_K28_PREVIEW: ModelPreset = va_coding_preset(
     1_048_576,
     131_072,
     None,
+);
+
+/// MiniMax M4（2026-12-09 负责人令接入）：**Agent Plan 表在列**（文本
+/// 生成·进阶档，Small/Medium/Large/Max 全档位；官方 agent-plan 概览
+/// 2026-12-09 核验），**Coding Plan 表仍无任何 MiniMax 条目**——预设
+/// 在 Agent 入口（api/plan/v3）可用，coding 入口上调用会因模型不在
+/// 表内而失败（描述注明 Agent 入口）。表值"1049K 窗 / 256K 输出"按
+/// K 口径二进制换算：1049K 是 1,048,576 的千进制取整（与 doubao 256K
+/// =262,144 互证）→ 1,048,576 / 262,144；输入模态"文本、图片"（无
+/// 视频）→ officially-declared。官方深度思考参数表无 minimax 行
+///（2026-12-09 核验）→ 按原厂 MiniMax 口径（reasoning_effort 枚举
+/// low..max、默认 max，M Plan / OC 网关同款）pin 中档 `high`
+///（默认 max pin 中档纪律，Kimi 直连先例）。伴生同 VA 统一轻档。
+pub(super) const VA_MINIMAX_M4: ModelPreset = va_coding_preset(
+    "va-minimax-m4",
+    Some("va-doubao-seed-2.1-lite"),
+    OFFICIAL_VISION_CAPS,
+    "MiniMax M4",
+    "MiniMax flagship coding model via the VA Agent Plan entry (reads images)",
+    "minimax-m4",
+    1_048_576,
+    262_144,
+    Some("high"),
 );

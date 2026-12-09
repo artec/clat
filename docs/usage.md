@@ -1538,17 +1538,18 @@ The rail shows its filename, measured dimensions, source size, estimated visual
 tokens, and draft totals. `/image remove` and `/image move` operate on that
 stable id. Text-only model routes keep the draft visible but block sending;
 switch to a vision-capable route or remove the images. Vision capability is
-hardcoded per preset, never probed at runtime: 38 of the 47 built-in presets,
+hardcoded per preset, never probed at runtime: 44 of the 52 built-in presets,
 spanning all eight vendors, open image input — officially-declared for
 `deepseek-flash`, `qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`, `deepseek-v4.1-flash-1017`,
 `k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `kimi-for-coding`,
 `hy4`, `hy4-flash`,
 `hy-deepseek-v4.1-flash-1017`, `hy-k3.1-pro`, `hy-k3`,
-`hy-minimax-m3`, `hy-minimax-m3.1-flash` and ten OpenCode Go presets (from the gateway's model
-metadata), plus the six VA Coding Plan routes following the plan's
+`hy-minimax-m4`, `hy-minimax-m3.1-flash`, `hy-step-5` and thirteen OpenCode Go presets (from the gateway's model
+metadata), plus the seven VA Coding Plan routes following the plan's
 supported-models table (`va-doubao-seed-2.1-pro`, `va-doubao-seed-2.1-lite`,
 `va-glm-5.3-flash`, `va-deepseek-v4.1-flash`, `va-kimi-k3.1-pro`,
-`va-kimi-k2.8-preview`) and the two MiniMax M Plan routes (official
+`va-kimi-k2.8-preview`, `va-minimax-m4` — the last one from the Agent Plan
+table only) and the two MiniMax M Plan routes (official
 multimodal declarations plus the documented `image_url` examples),
 probe-verified for `glm-5.3-flash` (with `glm-5.4` and the Hy
 Common twins `hy-glm-5.3-flash` / `hy-glm-5.4` reusing the Flash vision

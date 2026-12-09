@@ -2226,8 +2226,9 @@
   "tui.preset_description_hy-glm-5.3-flash": "Hy 通用套餐上的智譜多模態視覺模型（可讀取圖片）",
   "tui.preset_description_hy-k3.1-pro": "Hy 通用套餐上的 Moonshot 旗艦模型（自動上下文快取，可讀取圖片）",
   "tui.preset_description_hy-k3": "Hy 通用套餐上的 Moonshot K3（自動上下文快取，可讀取圖片）",
-  "tui.preset_description_hy-minimax-m3": "Hy 通用套餐上的 MiniMax M3 推理模型（可讀取圖片）",
   "tui.preset_description_hy-minimax-m3.1-flash": "Hy 通用套餐上的 MiniMax 快速稀疏注意力模型（可讀取圖片）",
+  "tui.preset_description_hy-minimax-m4": "Hy 通用套餐上的 MiniMax 旗艦編碼模型 M4（可讀取圖片）",
+  "tui.preset_description_hy-step-5": "Hy 通用套餐上的階躍 Step 5（可讀取圖片）",
   "tui.preset_description_hy4": "透過 Hy Token Plan 使用騰訊混元旗艦模型",
   "tui.preset_description_k3": "透過 Kimi Coding 會員使用 Moonshot K3（自動上下文快取）",
   "tui.preset_description_kimi-for-coding": "適合日常程式設計工作的高效 Kimi Code 輔助模型",
@@ -2243,8 +2244,11 @@
   "tui.preset_description_opencode-grok-4.7": "透過 OpenCode Go 閘道使用 xAI 前沿模型，適合長時 Agent 任務（可讀取圖片）",
   "tui.preset_description_opencode-kimi-k3": "透過 OpenCode Go 閘道使用 Kimi K3（可讀取圖片）",
   "tui.preset_description_opencode-kimi-k3.1-pro": "透過 OpenCode Go 閘道使用 Kimi K3.1 Pro 旗艦（可讀取圖片）",
-  "tui.preset_description_opencode-minimax-m3": "透過 OpenCode Go 閘道使用 MiniMax M3（可讀取圖片）",
   "tui.preset_description_opencode-qwen4-max": "透過 OpenCode Go 閘道使用阿里 Qwen4 Max（可讀取圖片）",
+  "tui.preset_description_opencode-qwen3.8-flash": "透過 OpenCode Go 閘道使用阿里 Qwen3.8 Flash（可讀取圖片）",
+  "tui.preset_description_opencode-minimax-m4": "透過 OpenCode Go 閘道使用 MiniMax 旗艦編碼模型 M4（可讀取圖片）",
+  "tui.preset_description_opencode-minimax-m3.1-flash": "透過 OpenCode Go 閘道使用 MiniMax 快速模型 M3.1 Flash（可讀取圖片）",
+  "tui.preset_description_opencode-step-5": "透過 OpenCode Go 閘道使用階躍 Step 5（可讀取圖片）",
   "tui.preset_description_qwen3.8-flash": "透過 Qwen Token Plan 使用阿里快速模型（可讀取圖片）",
   "tui.preset_description_qwen3.8-max": "透過 Qwen Token Plan 使用阿里上一代旗艦模型（隱式上下文快取，可讀取圖片）",
   "tui.preset_description_qwen4-max": "透過 Qwen Token Plan 使用阿里旗艦模型（隱式上下文快取，可讀取圖片）",
@@ -2256,6 +2260,7 @@
   "tui.preset_description_va-glm-5.3": "透過 VA Coding Plan 使用智譜 GLM 5.3",
   "tui.preset_description_va-glm-5.3-flash": "透過 VA Coding Plan 使用智譜多模態視覺模型 GLM 5.3 Flash（可讀取圖片）",
   "tui.preset_description_va-kimi-k2.8-preview": "透過 VA Coding Plan 使用無思考版 Kimi K2.8 Preview（可讀取圖片）",
+  "tui.preset_description_va-minimax-m4": "透過 VA Agent 入口使用 MiniMax 旗艦編碼模型 M4（可讀取圖片）",
   "tui.preset_description_va-kimi-k3.1-pro": "透過 VA Coding Plan 使用 Kimi K3.1 Pro 旗艦（可讀取圖片）",
   "tui.preset_description_minimax-m4": "透過 M Plan 使用 MiniMax 旗艦編碼模型 M4（可讀取圖片）",
   "tui.preset_description_minimax-m3.1-flash": "透過 M Plan 使用 MiniMax 快速模型 M3.1 Flash（可讀取圖片）",
@@ -4211,16 +4216,46 @@
   "round.processing": "已處理 {duration}",
   "round.elapsed": "用時 {duration}",
   "round.elapsed_estimated": "用時約 {duration}",
-  "round.fold_thought": { "one": "{count} 段思考", "other": "{count} 段思考" },
-  "round.fold_command": { "one": "{count} 條命令", "other": "{count} 條命令" },
-  "round.fold_shell": { "one": "{count} 次 shell", "other": "{count} 次 shell" },
-  "round.fold_read": { "one": "{count} 次讀取", "other": "{count} 次讀取" },
-  "round.fold_search": { "one": "{count} 次搜尋", "other": "{count} 次搜尋" },
-  "round.fold_list": { "one": "{count} 次列出", "other": "{count} 次列出" },
-  "round.fold_edit": { "one": "{count} 次編輯", "other": "{count} 次編輯" },
-  "round.fold_web": { "one": "{count} 次聯網", "other": "{count} 次聯網" },
-  "round.fold_tool": { "one": "{count} 個工具", "other": "{count} 個工具" },
-  "round.fold_failed": { "one": "{count} 次失敗", "other": "{count} 次失敗" },
+  "round.fold_thought": {
+    "one": "{count} 段思考",
+    "other": "{count} 段思考"
+  },
+  "round.fold_command": {
+    "one": "{count} 條命令",
+    "other": "{count} 條命令"
+  },
+  "round.fold_shell": {
+    "one": "{count} 次 shell",
+    "other": "{count} 次 shell"
+  },
+  "round.fold_read": {
+    "one": "{count} 次讀取",
+    "other": "{count} 次讀取"
+  },
+  "round.fold_search": {
+    "one": "{count} 次搜尋",
+    "other": "{count} 次搜尋"
+  },
+  "round.fold_list": {
+    "one": "{count} 次列出",
+    "other": "{count} 次列出"
+  },
+  "round.fold_edit": {
+    "one": "{count} 次編輯",
+    "other": "{count} 次編輯"
+  },
+  "round.fold_web": {
+    "one": "{count} 次聯網",
+    "other": "{count} 次聯網"
+  },
+  "round.fold_tool": {
+    "one": "{count} 個工具",
+    "other": "{count} 個工具"
+  },
+  "round.fold_failed": {
+    "one": "{count} 次失敗",
+    "other": "{count} 次失敗"
+  },
   "round.compacted": "上下文已壓縮",
   "round.compacted_records": "上下文已壓縮 · {count} 條日誌記錄",
   "round.range": "日誌範圍：{start}–{end}",

@@ -63,8 +63,9 @@ The preset catalog configures the OpenAI-compatible adapter:
 | GLM 5.3 Flash · Hy Common | `hy-glm-5.3-flash` | 1M | 128K | — (always on) |
 | Kimi K3.1 Pro · Hy Common | `hy-k3.1-pro` | 1M | 128K | — (always on) |
 | Kimi K3 · Hy Common | `hy-k3` | 1M | 128K | — (always on) |
-| MiniMax M3 · Hy Common | `hy-minimax-m3` | 1M | 128K | — (always on) |
+| MiniMax M4 · Hy Common | `hy-minimax-m4` | 1M | 256K | — (always on) |
 | MiniMax M3.1 Flash · Hy Common | `hy-minimax-m3.1-flash` | 1M | 128K | — (always on) |
+| Step 5 · Hy Common | `hy-step-5` | 1M | 64K | — (always on) |
 | Doubao Seed 2.1 Pro · VA Coding Plan | `va-doubao-seed-2.1-pro` | 1M | 256K | `high` |
 | Doubao Seed 2.1 Lite · VA Coding Plan | `va-doubao-seed-2.1-lite` | 1M | 256K | `high` |
 | GLM 5.3 · VA Coding Plan | `va-glm-5.3` | 1M | 128K | `high` |
@@ -73,6 +74,7 @@ The preset catalog configures the OpenAI-compatible adapter:
 | DeepSeek V4.0 Pro · VA Coding Plan | `va-deepseek-v4-pro` | 1M | 384K | `high` |
 | Kimi K3.1 Pro · VA Coding Plan | `va-kimi-k3.1-pro` | 1M | 128K | `high` |
 | Kimi K2.8 Preview · VA Coding Plan | `va-kimi-k2.8-preview` | 1M | 128K | — (no thinking) |
+| MiniMax M4 · VA Coding Plan | `va-minimax-m4` | 1M | 256K | `high` |
 | DeepSeek V4 Pro · OpenCode Go | `opencode-deepseek-v4-pro` | 1M | 384K | `high` |
 | DeepSeek V4.1 Flash · OpenCode Go | `opencode-deepseek-v4.1-flash` | 1M | 384K | `high` |
 | Kimi K3.1 Pro · OpenCode Go | `opencode-kimi-k3.1-pro` | 1M | 256K | `high` |
@@ -80,7 +82,10 @@ The preset catalog configures the OpenAI-compatible adapter:
 | GLM 5.3 · OpenCode Go | `opencode-glm-5.3` | 1M | 128K | `high` |
 | GLM 5.3 Flash · OpenCode Go | `opencode-glm-5.3-flash` | 1M | 128K | `high` |
 | Qwen4 Max · OpenCode Go | `opencode-qwen4-max` | 1M | 262K | `high` |
-| MiniMax M3 · OpenCode Go | `opencode-minimax-m3` | 1M | 128K | — (toggle only) |
+| Qwen3.8 Flash · OpenCode Go | `opencode-qwen3.8-flash` | 1M | 128K | `medium` |
+| MiniMax M4 · OpenCode Go | `opencode-minimax-m4` | 1M | 256K | `high` |
+| MiniMax M3.1 Flash · OpenCode Go | `opencode-minimax-m3.1-flash` | 1M | 512K | `high` |
+| Step 5 · OpenCode Go | `opencode-step-5` | 1M | 64K | — (no effort array) |
 | Claude Haiku 5.5 · OpenCode Go | `opencode-claude-haiku-5-5` | 1M | 128K | `medium` |
 | GPT-6 Luna · OpenCode Go | `opencode-gpt-6-luna` | 1.05M | 128K | `medium` |
 | Gemini 4 Argon · OpenCode Go | `opencode-gemini-4-argon` | 1M | 64K | `medium` |
@@ -92,21 +97,23 @@ image-input routes are `deepseek-flash`, `qwen4-max`,
 `qwen3.8-max`, `qwen3.8-flash`, `deepseek-v4.1-flash-1017`, `k3.1-pro`,
 `k3.1-pro-highspeed`, `k3`, `kimi-for-coding`, `hy4`, `hy4-flash`,
 `hy-deepseek-v4.1-flash-1017`, `hy-k3.1-pro`, `hy-k3`,
-`hy-minimax-m3`, and `hy-minimax-m3.1-flash` (the Hy Common third-party
+`hy-minimax-m4`, `hy-minimax-m3.1-flash`, and `hy-step-5` (the Hy Common third-party
 routes follow each model's own official documentation) — plus
 `glm-5.3-flash` and `glm-5.4` (both verified for image tool results; 5.4
 reuses the Flash vision matrix) and their Hy Common twins
 `hy-glm-5.3-flash` and `hy-glm-5.4`, which reuse that probe-verified
-matrix — and the ten
+matrix — and the thirteen
 OpenCode Go vision routes (`opencode-deepseek-v4.1-flash`,
 `opencode-kimi-k3.1-pro`, `opencode-kimi-k3`, `opencode-glm-5.3-flash`,
-`opencode-qwen4-max`, `opencode-minimax-m3`, `opencode-claude-haiku-5-5`,
+`opencode-qwen4-max`, `opencode-qwen3.8-flash`, `opencode-minimax-m4`,
+`opencode-minimax-m3.1-flash`, `opencode-step-5`, `opencode-claude-haiku-5-5`,
 `opencode-gpt-6-luna`, `opencode-gemini-4-argon`, `opencode-grok-4.7`)
-follow the gateway's own `/v1/models` metadata snapshot — and the six
+follow the gateway's own `/v1/models` metadata snapshot — and the seven
 VA Coding Plan vision routes (`va-doubao-seed-2.1-pro`,
 `va-doubao-seed-2.1-lite`, `va-glm-5.3-flash`, `va-deepseek-v4.1-flash`,
 `va-kimi-k3.1-pro`, `va-kimi-k2.8-preview`) follow the plan's official
-supported-models table (input-modality column, 2026-12-03), as do the two
+supported-models table (input-modality column, 2026-12-03), as does
+`va-minimax-m4` (Agent Plan table, 2026-12-09), as do the two
 MiniMax M Plan routes (`minimax-m4`, `minimax-m3.1-flash`; official
 multimodal declarations plus the documented `image_url` examples). The vendor-declared
 visual presets
@@ -407,11 +414,14 @@ The official docs define the two as
 independent subscriptions sharing one API key and endpoint; the radio
 therefore switches only the selection surface, not the endpoint: the Hy
 plan's roster is the Hunyuan pair, while the Common plan additionally
-carries eight third-party presets (`hy-deepseek-v4.1-flash-1017`,
+carries nine third-party presets (`hy-deepseek-v4.1-flash-1017`,
 `hy-glm-5.4`, `hy-glm-5.3`, `hy-glm-5.3-flash`, `hy-k3.1-pro`, `hy-k3`,
-`hy-minimax-m3`, `hy-minimax-m3.1-flash`; ids carry the `hy-` prefix so
+`hy-minimax-m4`, `hy-minimax-m3.1-flash`, `hy-step-5`; the 2026-12-09
+owner order replaced MiniMax M3 in place with M4 and added StepFun's
+Step 5 — both newly listed on the official Common-plan table; ids carry
+the `hy-` prefix so
 they never shadow the direct vendors' presets, and the gateway's raw Kimi
-ids are `kimi-k3.1-pro`/`kimi-k3`). On the Hy radio the eight are hidden
+ids are `kimi-k3.1-pro`/`kimi-k3`). On the Hy radio the nine are hidden
 from every selection surface and direct selection is refused; if one is
 the active model, downgrading the plan is refused until another model is
 selected. The choice persists like the Kimi tier (`hyTier` in
@@ -513,12 +523,19 @@ Concurrency limits scale with the plan tier and may tighten at peak hours.
 
 ### OpenCode Go
 
-Twelve presets ride the compliant OpenCode gateway
+Fifteen presets ride the compliant OpenCode gateway
 `https://opencode.ai/inference/go/v1` — the owner-mandated address
-(2026-11-18): eight open-source models (DeepSeek V4 line, Kimi K3 line,
-GLM-5.3 line, Qwen4, MiniMax M3) plus four overseas closed models added by
+(2026-11-18): the open-source models (DeepSeek V4 line, Kimi K3 line,
+GLM-5.3 line, Qwen4 Max with Qwen3.8 Flash, MiniMax M4 with M3.1 Flash),
+StepFun's Step 5 (added 2026-12-09, ordered below the open-source group and
+above the closed one), plus four overseas closed models added by
 the owner on 2026-11-19 (Claude Haiku 5.5, GPT-6 Luna, Gemini 4 Argon,
-Grok 4.7). The gateway is OpenAI-compatible; preset ids carry an
+Grok 4.7). The 2026-12-09 owner upgrade replaced MiniMax M3 in place with
+M4 (companion M3.1 Flash) and gave Qwen4 Max its same-family companion
+Qwen3.8 Flash; all pinned from that day's `/v1/models` snapshot. Step 5
+declares reasoning without an effort array, so it sends no effort parameter
+(the M3/hy4 precedent) and its Shift+Tab ladder is empty; Qwen3.8 Flash's
+array (low/medium/xhigh) leaves only Low in the ladder. The gateway is OpenAI-compatible; preset ids carry an
 `opencode-` prefix because four gateway model ids collide with the direct
 Connection-plan presets (`glm-5.3`, `glm-5.3-flash`, `qwen4-max`,
 `deepseek-v4-pro`) — the `model` field still uses the raw gateway id.
@@ -624,8 +641,11 @@ ruling); the same owner order retired `deepseek-v4.1-flash-economy` and
 `deepseek-v4-flash` (2026-12-03), leaving the DeepSeek pair
 `deepseek-v4.1-flash` + `deepseek-v4-pro`; `kimi-k3` is marked
 "即将下线" (decommissioning) and stays out;
-**no MiniMax preset exists** because `minimax-m3` began decommissioning
-on 2026-10-19 and the current plan table lists no MiniMax model;
+the MiniMax slot changed on 2026-12-09: `va-minimax-m4` joined from the
+**Agent Plan table** (advanced tier, all four tiers, text+image input) —
+the Coding Plan table still lists no MiniMax model, so this preset only
+answers on the Agent entry (the model errors as absent on the coding
+endpoint);
 `ark-code-latest` (the console-switched Auto alias) and the embedding
 model are not presetted. Context/output values come from the plan table's
 K notation read as binary KiB — cross-checked by the output limits that
@@ -826,7 +846,9 @@ empty, `Shift+Tab` has no effect on that vendor, and the title bar shows
 On OpenCode Go the mapping above is the vendor-wide default, and the actual
 ladder is narrowed per model from the gateway's effort arrays (see the
 OpenCode Go section): models without `max` never offer Max, Kimi K3 offers
-only Max, and a saved out-of-ladder level is not sent — the preset pin goes
+only Max, Qwen3.8 Flash's array (low/medium/xhigh) leaves Low as its only
+rung, Step 5 declares no effort array at all (empty ladder, no parameter
+sent), and a saved out-of-ladder level is not sent — the preset pin goes
 out instead.
 
 On VA Coding Plan the same applies with the platform's official per-model

@@ -2226,8 +2226,9 @@
   "tui.preset_description_hy-glm-5.3-flash": "Zhipu multimodal vision model on the Hy common plan (reads images)",
   "tui.preset_description_hy-k3.1-pro": "Moonshot flagship on the Hy common plan (auto context cache, reads images)",
   "tui.preset_description_hy-k3": "Moonshot K3 on the Hy common plan (auto context cache, reads images)",
-  "tui.preset_description_hy-minimax-m3": "MiniMax M3 reasoning model on the Hy common plan (reads images)",
   "tui.preset_description_hy-minimax-m3.1-flash": "MiniMax fast sparse-attention model on the Hy common plan (reads images)",
+  "tui.preset_description_hy-minimax-m4": "MiniMax flagship coding model on the Hy common plan (reads images)",
+  "tui.preset_description_hy-step-5": "StepFun flagship coding model on the Hy common plan (reads images)",
   "tui.preset_description_hy4": "Tencent Hunyuan flagship model via Hy Token Plan",
   "tui.preset_description_k3": "Moonshot K3 via Kimi Coding membership (auto context cache)",
   "tui.preset_description_kimi-for-coding": "Efficient Kimi Code companion for routine coding work",
@@ -2243,8 +2244,11 @@
   "tui.preset_description_opencode-grok-4.7": "xAI frontier model for long-running agents via the OpenCode Go gateway (reads images)",
   "tui.preset_description_opencode-kimi-k3": "Kimi K3 via the OpenCode Go gateway (reads images)",
   "tui.preset_description_opencode-kimi-k3.1-pro": "Kimi K3.1 Pro flagship via the OpenCode Go gateway (reads images)",
-  "tui.preset_description_opencode-minimax-m3": "MiniMax M3 via the OpenCode Go gateway (reads images)",
   "tui.preset_description_opencode-qwen4-max": "Alibaba Qwen4 Max via the OpenCode Go gateway (reads images)",
+  "tui.preset_description_opencode-qwen3.8-flash": "Alibaba Qwen flash tier via the OpenCode Go gateway (reads images)",
+  "tui.preset_description_opencode-minimax-m4": "MiniMax flagship coding model via the OpenCode Go gateway (reads images)",
+  "tui.preset_description_opencode-minimax-m3.1-flash": "MiniMax fast sparse-attention model via the OpenCode Go gateway (reads images)",
+  "tui.preset_description_opencode-step-5": "StepFun flagship coding model via the OpenCode Go gateway (reads images)",
   "tui.preset_description_qwen3.8-flash": "Alibaba fast tier via Qwen Token Plan (reads images)",
   "tui.preset_description_qwen3.8-max": "Alibaba previous flagship via Qwen Token Plan (implicit context cache, reads images)",
   "tui.preset_description_qwen4-max": "Alibaba flagship via Qwen Token Plan (implicit context cache, reads images)",
@@ -2256,6 +2260,7 @@
   "tui.preset_description_va-glm-5.3": "Zhipu coding model via VA Coding Plan",
   "tui.preset_description_va-glm-5.3-flash": "Zhipu multimodal vision model via VA Coding Plan (reads images)",
   "tui.preset_description_va-kimi-k2.8-preview": "Non-thinking Kimi coding tier via VA Coding Plan (reads images)",
+  "tui.preset_description_va-minimax-m4": "MiniMax flagship coding model via the VA Agent Plan entry (reads images)",
   "tui.preset_description_va-kimi-k3.1-pro": "Moonshot flagship via VA Coding Plan (reads images)",
   "tui.preset_description_minimax-m4": "MiniMax flagship coding model via M Plan (reads images)",
   "tui.preset_description_minimax-m3.1-flash": "MiniMax fast sparse-attention model via M Plan (reads images)",
@@ -4211,16 +4216,46 @@
   "round.processing": "Working · {duration}",
   "round.elapsed": "Worked for {duration}",
   "round.elapsed_estimated": "Worked for approximately {duration}",
-  "round.fold_thought": { "one": "{count} thought", "other": "{count} thoughts" },
-  "round.fold_command": { "one": "{count} command", "other": "{count} commands" },
-  "round.fold_shell": { "one": "{count} shell", "other": "{count} shells" },
-  "round.fold_read": { "one": "{count} read", "other": "{count} reads" },
-  "round.fold_search": { "one": "{count} search", "other": "{count} searches" },
-  "round.fold_list": { "one": "{count} list", "other": "{count} lists" },
-  "round.fold_edit": { "one": "{count} edit", "other": "{count} edits" },
-  "round.fold_web": { "one": "{count} web", "other": "{count} web" },
-  "round.fold_tool": { "one": "{count} tool", "other": "{count} tools" },
-  "round.fold_failed": { "one": "{count} failed", "other": "{count} failed" },
+  "round.fold_thought": {
+    "one": "{count} thought",
+    "other": "{count} thoughts"
+  },
+  "round.fold_command": {
+    "one": "{count} command",
+    "other": "{count} commands"
+  },
+  "round.fold_shell": {
+    "one": "{count} shell",
+    "other": "{count} shells"
+  },
+  "round.fold_read": {
+    "one": "{count} read",
+    "other": "{count} reads"
+  },
+  "round.fold_search": {
+    "one": "{count} search",
+    "other": "{count} searches"
+  },
+  "round.fold_list": {
+    "one": "{count} list",
+    "other": "{count} lists"
+  },
+  "round.fold_edit": {
+    "one": "{count} edit",
+    "other": "{count} edits"
+  },
+  "round.fold_web": {
+    "one": "{count} web",
+    "other": "{count} web"
+  },
+  "round.fold_tool": {
+    "one": "{count} tool",
+    "other": "{count} tools"
+  },
+  "round.fold_failed": {
+    "one": "{count} failed",
+    "other": "{count} failed"
+  },
   "round.compacted": "Context compacted",
   "round.compacted_records": "Context compacted · {count} journal records",
   "round.range": "Journal range: {start}–{end}",

@@ -245,7 +245,10 @@ pub fn model_thinking_levels(vendor: ModelVendor, model: &str) -> &'static [Thin
             | "glm-5.3"
             | "glm-5.3-flash"
             | "claude-haiku-5-5"
-            | "gpt-6-luna" => &[ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max],
+            | "gpt-6-luna"
+            // 2026-12-09 快照：MiniMax M4 / M3.1-Flash 数组 low..max。
+            | "minimax-m4"
+            | "minimax-m3.1-flash" => &[ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max],
             // 数组 high,max：无 low。
             "deepseek-v4-pro" => &[ThinkingLevel::High, ThinkingLevel::Max],
             // 数组仅 max。
@@ -254,7 +257,12 @@ pub fn model_thinking_levels(vendor: ModelVendor, model: &str) -> &'static [Thin
             "qwen4-max" | "gemini-4-argon" | "grok-4.7" => {
                 &[ThinkingLevel::Low, ThinkingLevel::High]
             }
-            // minimax-m3：reasoning 仅 toggle、无 effort 档位（OC-14）。
+            // 2026-12-09 快照：qwen3.8-flash 数组 low,medium,xhigh——
+            // 厂商级 wire 映射（low/high/max）只有 low 在数组内，阶梯
+            // 收敛为仅 Low（无证据档不提供，fail-closed 纪律）。
+            "qwen3.8-flash" => &[ThinkingLevel::Low],
+            // reasoning 无 effort 数组（OC-14 minimax-m3 先例；2026-12-09
+            // 起在列的是 Step 5——m3 已随升级令退役）。
             _ => &[],
         },
         // VA Coding Plan（2026-12-03；同日二次令裁名单后 DeepSeek 家族
@@ -275,7 +283,10 @@ pub fn model_thinking_levels(vendor: ModelVendor, model: &str) -> &'static [Thin
             | "glm-5.3-flash"
             | "deepseek-v4.1-flash"
             | "deepseek-v4-pro"
-            | "kimi-k3.1-pro" => &[ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max],
+            | "kimi-k3.1-pro"
+            // 2026-12-09：minimax-m4 上架（仅 Agent Plan 表）——思考
+            // 参数表无行，按原厂 MiniMax 口径 low/high/max 原生直通。
+            | "minimax-m4" => &[ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max],
             _ => &[],
         },
         // MiniMax M Plan 无逐模型分支：两款语言模型档位表相同

@@ -540,8 +540,10 @@ fn cycling_preset_applies_official_deepseek_parameters() {
         "hy-glm-5.3-flash",
         "hy-k3.1-pro",
         "hy-k3",
-        "hy-minimax-m3",
+        "hy-minimax-m4",
         "hy-minimax-m3.1-flash",
+        // 2026-12-09 负责人令：M3 原位替换为 M4，新增 Step 5。
+        "hy-step-5",
     ] {
         editor.handle_key(key(KeyCode::Right));
         assert_eq!(editor.preset.map(|preset| preset.id), Some(expected));
@@ -562,22 +564,27 @@ fn cycling_preset_applies_official_deepseek_parameters() {
         "va-deepseek-v4-pro",
         "va-kimi-k3.1-pro",
         "va-kimi-k2.8-preview",
+        // 2026-12-09 负责人令：MiniMax M4 上架（仅 Agent Plan 表）。
+        "va-minimax-m4",
     ] {
         editor.handle_key(key(KeyCode::Right));
         assert_eq!(editor.preset.map(|preset| preset.id), Some(expected));
     }
     let (config, _) = editor.build().unwrap();
-    // 循环经过 va-kimi-k2.8-preview（零思考参数）：端点钉 coding 腿、
-    // extra_body 只有流式 usage 开关、无 thinking 对象。
+    // 循环经过 va-minimax-m4（VA 块末条，2026-12-09 上架）：端点钉
+    // coding 腿、effort pin high、流式 usage 开关（k28 的零思考钉值
+    // 在 presets 测试）。
     assert_eq!(
         config.endpoint,
         "https://ark.cn-beijing.volces.com/api/coding/v3"
     );
-    assert!(config.extra_body.get("reasoning_effort").is_none());
+    assert_eq!(config.extra_body["reasoning_effort"], "high");
     assert_eq!(config.extra_body["stream_options"]["include_usage"], true);
     // OC-Go（2026-11-18）殿后（2026-12-07 负责人排位令保持末位）：
     // VA 之后接连排布 OpenCode Go 网关预设（presets/opencode.rs 钉值；
-    // 2026-11-19 追加四海外闭源模型），最后回落 Custom（None）。
+    // 2026-11-19 追加四海外闭源模型；2026-12-09 升级令：Qwen3.8 Flash
+    // 与 M4/M3.1 Flash 进开源系、M3 原位替换、Step 5 置于开源系之下
+    // 闭源之上），最后回落 Custom（None）。
     for expected in [
         "opencode-deepseek-v4-pro",
         "opencode-deepseek-v4.1-flash",
@@ -586,7 +593,10 @@ fn cycling_preset_applies_official_deepseek_parameters() {
         "opencode-glm-5.3",
         "opencode-glm-5.3-flash",
         "opencode-qwen4-max",
-        "opencode-minimax-m3",
+        "opencode-qwen3.8-flash",
+        "opencode-minimax-m4",
+        "opencode-minimax-m3.1-flash",
+        "opencode-step-5",
         "opencode-claude-haiku-5-5",
         "opencode-gpt-6-luna",
         "opencode-gemini-4-argon",
@@ -761,12 +771,12 @@ fn plus_tier_hides_the_pro_gated_preset_and_pro_restores_it() {
     let unknown = kimi(&[]);
     assert_eq!(unknown.row_count(), 4, "unknown tier does not filter");
 
-    // Hy 套餐：hy 档仅混元两条；通用（common）档全量 10 条（混元 +
-    // 第三方八模型）。
+    // Hy 套餐：hy 档仅混元两条；通用（common）档全量 11 条（混元 +
+    // 第三方九模型——2026-12-09 令 M3 原位换 M4、新增 Step 5）。
     let hy_only = hy(&[("Hy Token Plan", "hy".into())]);
     assert_eq!(hy_only.row_count(), 2, "Hy plan shows the Hunyuan pair");
     let common = hy(&[("Hy Token Plan", "common".into())]);
-    assert_eq!(common.row_count(), 10, "Common plan shows the full roster");
+    assert_eq!(common.row_count(), 11, "Common plan shows the full roster");
 }
 
 /// 编辑器 Preset 循环跳过当前档位不可见的预设（2026-11-28）：Plus
@@ -826,7 +836,7 @@ fn preset_cycle_skips_plan_gated_presets_on_plus() {
         Some("va-doubao-seed-2.1-pro"),
         "common-plan presets are skipped on the Hy tier"
     );
-    // VA 八预设之后是殿后的 OC 网关（无门槛）。
+    // VA 九预设（2026-12-09 追加 M4）之后是殿后的 OC 网关（无门槛）。
     for expected in [
         "va-doubao-seed-2.1-lite",
         "va-glm-5.3",
@@ -835,6 +845,7 @@ fn preset_cycle_skips_plan_gated_presets_on_plus() {
         "va-deepseek-v4-pro",
         "va-kimi-k3.1-pro",
         "va-kimi-k2.8-preview",
+        "va-minimax-m4",
         "opencode-deepseek-v4-pro",
     ] {
         hy.handle_key(key(KeyCode::Right));

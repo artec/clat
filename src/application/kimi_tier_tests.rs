@@ -219,7 +219,8 @@ fn hy_tier_gates_the_common_plan_roster_and_guards_downgrade() {
         .filter(|preset| preset.vendor == "Hy Token Plan")
         .map(|preset| preset.id.as_str())
         .collect();
-    assert_eq!(hy_presets.len(), 10);
+    // 2026-12-09：M3 原位换 M4、新增 Step 5 后通用档 11 条（混元 2 + 第三方 9）。
+    assert_eq!(hy_presets.len(), 11);
     assert!(hy_presets.contains(&"hy-deepseek-v4.1-flash-1017"));
     application
         .select_model_preset(
