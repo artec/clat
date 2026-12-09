@@ -67,6 +67,7 @@ thread_local! {
     static ACTIVE: std::cell::Cell<ThemeMode> = const {std::cell::Cell::new(ThemeMode::Dark)};
     static PALETTE: std::cell::Cell<Palette> = std::cell::Cell::new(Palette::new(ThemeMode::Dark,level()));
     static DETECTED: std::cell::Cell<ThemeMode> = const {std::cell::Cell::new(ThemeMode::Dark)};
+    static INITIALIZED: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
 }
 pub(crate) fn current_mode() -> ThemeMode {
     ACTIVE.get()
@@ -77,6 +78,7 @@ pub(crate) fn current() -> Palette {
 pub(crate) fn set_mode(mode: ThemeMode) {
     ACTIVE.set(mode);
     PALETTE.set(Palette::new(mode, level()));
+    INITIALIZED.set(true);
 }
 pub(crate) fn detected_mode() -> ThemeMode {
     DETECTED.get()
@@ -670,6 +672,83 @@ fn decode_utf8_char(slice: &[u8]) -> Option<(char, usize)> {
     }
 }
 
+/// 终端升级下载进度条使用的主题色配置（复用 CLAT 当前主题 `accent_brand`）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeBarTheme {
+    /// 已下载部分（`━`/`╸`）的前景 ANSI SGR 序列；无色终端为空串。
+    pub fill_ansi: String,
+    /// 未下载轨道（`─`）的前景 ANSI SGR 序列；无色终端为空串。
+    pub track_ansi: String,
+    /// 是否使用 Unicode 细线字符（`━╸─`），老旧控制台或 `TERM=dumb` 回退 ASCII。
+    pub unicode: bool,
+}
+
+/// 读取当前 CLAT 主题的升级进度条配色。
+/// 若由 TUI 按 `Ctrl+U` 退出衔接升级，直接复用 TUI 已激活的调色板；
+/// 若直接运行 `clat upgrade`，则按持久化主题偏好与系统明暗解析，不触发 OSC 11 探测。
+pub fn upgrade_bar_theme() -> UpgradeBarTheme {
+    let palette = if INITIALIZED.get() {
+        current()
+    } else {
+        resolve_cli_palette()
+    };
+    let dumb = std::env::var("TERM")
+        .map(|term| term.eq_ignore_ascii_case("dumb"))
+        .unwrap_or(false);
+    let unicode = !crate::tui::glyphs::legacy() && !dumb;
+    upgrade_bar_theme_for_palette(palette, unicode)
+}
+
+fn resolve_cli_palette() -> Palette {
+    let prefs = appearance::Appearance::load(None);
+    let detected = appearance::system_mode()
+        .or_else(|| {
+            std::env::var("COLORFGBG")
+                .ok()
+                .as_deref()
+                .and_then(mode_from_colorfgbg)
+        })
+        .unwrap_or(ThemeMode::Dark);
+    let mode = match prefs.preference {
+        ThemePreference::Fixed(kind) if kind.supported() => kind,
+        _ if detected == ThemeMode::Light => prefs.light,
+        _ => prefs.dark,
+    };
+    Palette::new(mode, level())
+}
+
+fn upgrade_bar_theme_for_palette(palette: Palette, unicode: bool) -> UpgradeBarTheme {
+    UpgradeBarTheme {
+        fill_ansi: color_to_fg_ansi(palette.accent_brand),
+        track_ansi: color_to_fg_ansi(palette.gray_dim),
+        unicode,
+    }
+}
+
+fn color_to_fg_ansi(color: Color) -> String {
+    match color {
+        Color::Rgb(r, g, b) => format!("\x1b[38;2;{r};{g};{b}m"),
+        Color::Indexed(index) => format!("\x1b[38;5;{index}m"),
+        Color::Black => "\x1b[30m".into(),
+        Color::Red => "\x1b[31m".into(),
+        Color::Green => "\x1b[32m".into(),
+        Color::Yellow => "\x1b[33m".into(),
+        Color::Blue => "\x1b[34m".into(),
+        Color::Magenta => "\x1b[35m".into(),
+        Color::Cyan => "\x1b[36m".into(),
+        Color::Gray => "\x1b[37m".into(),
+        Color::DarkGray => "\x1b[90m".into(),
+        Color::LightRed => "\x1b[91m".into(),
+        Color::LightGreen => "\x1b[92m".into(),
+        Color::LightYellow => "\x1b[93m".into(),
+        Color::LightBlue => "\x1b[94m".into(),
+        Color::LightMagenta => "\x1b[95m".into(),
+        Color::LightCyan => "\x1b[96m".into(),
+        Color::White => "\x1b[97m".into(),
+        Color::Reset => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -875,6 +954,43 @@ mod tests {
         assert!(matches!(events[1], Event::Key(k) if k.code == KeyCode::Up));
         assert!(matches!(events[2], Event::Key(k) if k.code == KeyCode::Enter));
         assert!(matches!(&events[3], Event::Paste(p) if p == "hi"));
+    }
+
+    #[test]
+    fn upgrade_bar_theme_maps_brand_and_track_colors_across_themes_and_levels() {
+        let dark = upgrade_bar_theme_for_palette(
+            Palette::new(ThemeMode::Dark, ColorLevel::TrueColor),
+            true,
+        );
+        assert_eq!(dark.fill_ansi, "\x1b[38;2;91;141;240m");
+        assert_eq!(dark.track_ansi, "\x1b[38;2;88;88;88m");
+        assert!(dark.unicode);
+
+        let rose = upgrade_bar_theme_for_palette(
+            Palette::new(ThemeMode::RosePine, ColorLevel::TrueColor),
+            true,
+        );
+        assert_eq!(rose.fill_ansi, "\x1b[38;2;196;167;231m");
+
+        let indexed = upgrade_bar_theme_for_palette(
+            Palette::new(ThemeMode::Light, ColorLevel::Ansi256),
+            true,
+        );
+        assert!(indexed.fill_ansi.starts_with("\x1b[38;5;"));
+        assert!(indexed.track_ansi.starts_with("\x1b[38;5;"));
+
+        let terminal = upgrade_bar_theme_for_palette(
+            Palette::new(ThemeMode::Terminal, ColorLevel::TrueColor),
+            true,
+        );
+        assert_eq!(terminal.fill_ansi, "\x1b[34m");
+        assert_eq!(terminal.track_ansi, "\x1b[90m");
+
+        let plain =
+            upgrade_bar_theme_for_palette(Palette::new(ThemeMode::Dark, ColorLevel::None), false);
+        assert!(plain.fill_ansi.is_empty());
+        assert!(plain.track_ansi.is_empty());
+        assert!(!plain.unicode);
     }
 }
 

@@ -4,6 +4,9 @@ use super::*;
 pub struct PreparedTool {
     pub(crate) tool: Arc<dyn Tool>,
     pub(crate) workspace_enforced: bool,
+    /// False when preparation already proved the call cannot start. Approval
+    /// cannot make a missing session or a rejected plan runnable.
+    pub(crate) runnable: bool,
     pub(crate) status: String,
     pub(crate) approval: Option<PreparedApproval>,
 }

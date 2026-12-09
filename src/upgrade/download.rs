@@ -1,6 +1,10 @@
 use super::*;
+use std::time::Instant;
 
 type Reporter<'a> = &'a mut dyn FnMut(UpgradeProgress);
+
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
+const PROGRESS_EMIT_BYTES: u64 = 128 * 1024;
 
 /// Download, continuing a partial file for this asset URL, then verify.
 pub(super) fn download_asset(
@@ -21,7 +25,7 @@ pub(super) fn download_asset(
         ));
     }
     report(UpgradeProgress::Downloading);
-    let (slot, actual) = download_to_slot(asset, work_dir)?;
+    let (slot, actual) = download_to_slot(asset, work_dir, report)?;
     prepare_downloaded_asset(asset, slot, work_dir, report, || {
         verify_checksum(checksum, index, &actual, &asset.name, release_tag)
     })
@@ -29,13 +33,17 @@ pub(super) fn download_asset(
 
 const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 
-fn download_to_slot(asset: &ReleaseAsset, work_dir: &Path) -> Result<(PathBuf, String), String> {
+fn download_to_slot(
+    asset: &ReleaseAsset,
+    work_dir: &Path,
+    report: Reporter<'_>,
+) -> Result<(PathBuf, String), String> {
     let directory = super::resume::upgrade_partial_dir();
     fs::create_dir_all(&directory)
         .map_err(|error| format!("stage download {}: {error}", asset.name))?;
     let cache = super::resume::partial_path(&directory, &asset.url);
     super::resume::retain_partial(&directory, &cache);
-    resume_into(&asset.url, &asset.name, &cache, MAX_ASSET_BYTES)?;
+    resume_into(&asset.url, &asset.name, &cache, MAX_ASSET_BYTES, report)?;
     let actual = hash_file(&cache, &asset.name)?;
     let slot = work_dir.join(if is_bare_binary(&asset.name) {
         "clat-download"
@@ -47,7 +55,13 @@ fn download_to_slot(asset: &ReleaseAsset, work_dir: &Path) -> Result<(PathBuf, S
     Ok((slot, actual))
 }
 
-fn resume_into(url: &str, name: &str, dest: &Path, max: u64) -> Result<(), String> {
+fn resume_into(
+    url: &str,
+    name: &str,
+    dest: &Path,
+    max: u64,
+    report: Reporter<'_>,
+) -> Result<(), String> {
     let mut restarted = false;
     loop {
         let offset = usable_prefix(dest, max)?;
@@ -74,13 +88,20 @@ fn resume_into(url: &str, name: &str, dest: &Path, max: u64) -> Result<(), Strin
             let _ = fs::remove_file(dest);
             continue;
         }
-        if super::resume::resume_total(status, range.as_deref(), length)
-            .is_some_and(|total| total > max)
-        {
+        let total = super::resume::resume_total(status, range.as_deref(), length);
+        if total.is_some_and(|total| total > max) {
             let _ = fs::remove_file(dest);
             return Err(format!("download {name}: asset larger than {max} bytes"));
         }
-        let written = write_response(name, dest, action, body.as_reader(), length, max)?;
+        let spec = WriteSpec {
+            name,
+            dest,
+            action,
+            length,
+            total,
+            max,
+        };
+        let written = write_response(spec, body.as_reader(), report)?;
         if length.is_some_and(|expected| written != expected) {
             return Err(format!("download {name}: connection closed early"));
         }
@@ -126,19 +147,74 @@ fn header_text(headers: &ureq::http::HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn write_response(
-    name: &str,
-    dest: &Path,
+struct WriteSpec<'a> {
+    name: &'a str,
+    dest: &'a Path,
     action: super::resume::ResumeAction,
-    mut body: impl Read,
     length: Option<u64>,
+    total: Option<u64>,
     max: u64,
+}
+
+struct ProgressThrottle {
+    total: Option<u64>,
+    last_reported: u64,
+    last_emit: Instant,
+}
+
+impl ProgressThrottle {
+    fn start(initial: u64, total: Option<u64>, report: Reporter<'_>) -> Self {
+        report(UpgradeProgress::DownloadProgress {
+            downloaded: initial,
+            total,
+        });
+        Self {
+            total,
+            last_reported: initial,
+            last_emit: Instant::now(),
+        }
+    }
+
+    fn on_advance(&mut self, position: u64, report: Reporter<'_>) {
+        let delta = position.saturating_sub(self.last_reported);
+        if delta >= PROGRESS_EMIT_BYTES || self.last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
+            self.emit(position, report);
+        }
+    }
+
+    fn finish(&mut self, position: u64, report: Reporter<'_>) {
+        if position != self.last_reported {
+            self.emit(position, report);
+        }
+    }
+
+    fn emit(&mut self, position: u64, report: Reporter<'_>) {
+        self.last_reported = position;
+        self.last_emit = Instant::now();
+        report(UpgradeProgress::DownloadProgress {
+            downloaded: position,
+            total: self.total,
+        });
+    }
+}
+
+fn write_response(
+    spec: WriteSpec<'_>,
+    mut body: impl Read,
+    report: Reporter<'_>,
 ) -> Result<u64, String> {
-    let (file, position, incoming) = open_for_action(dest, &action)?;
-    let mut file = file;
-    let mut position = position;
+    let WriteSpec {
+        name,
+        dest,
+        action,
+        length,
+        total,
+        max,
+    } = spec;
+    let (mut file, mut position, incoming) = open_for_action(dest, &action)?;
     let mut chunk = vec![0u8; 64 * 1024];
     let written_from = position;
+    let mut progress = ProgressThrottle::start(position, total, report);
     let result = loop {
         let read = match body.read(&mut chunk) {
             Ok(0) => break Ok(position - written_from),
@@ -146,7 +222,10 @@ fn write_response(
             Err(error) => break Err(format!("read {name}: {error}")),
         };
         match super::resume::accept_chunk(&mut file, &chunk[..read], position, max) {
-            Ok(next) => position = next,
+            Ok(next) => {
+                position = next;
+                progress.on_advance(position, report);
+            }
             Err(error) => {
                 drop(file);
                 let _ = fs::remove_file(dest);
@@ -157,6 +236,7 @@ fn write_response(
             }
         }
     };
+    progress.finish(position, report);
     drop(file);
     match result {
         Ok(written) if length.is_some_and(|expected| written != expected) => {

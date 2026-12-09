@@ -206,6 +206,7 @@ impl Tool for ScheduleTool {
         Some(crate::tool::PreparedTool {
             approval: None,
             workspace_enforced: false,
+            runnable: true,
             status: "host-schedule-control".into(),
             tool: Arc::new(Self {
                 scope: self.scope.clone(),

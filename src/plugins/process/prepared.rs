@@ -79,6 +79,7 @@ pub(super) fn prepare_native(
     crate::tool::PreparedTool {
         approval: None,
         workspace_enforced,
+        runnable: call_can_start(&plan, &stdin),
         status,
         tool: Arc::new(FrozenProcessTool {
             source,
@@ -187,6 +188,17 @@ impl Tool for FrozenProcessTool {
             NativeProcessTool::RunCommand(t) => t.invoke_planned(a, p, c, plan),
             NativeProcessTool::WriteStdin(t) => t.invoke_planned(a, p, c, self.stdin.as_ref()),
         }
+    }
+}
+
+fn call_can_start(
+    plan: &Result<Option<crate::process::PreparedProcess>, ToolError>,
+    stdin: &Option<crate::process::PreparedStdin>,
+) -> bool {
+    match plan {
+        Ok(Some(_)) => true,
+        Ok(None) => stdin.is_some(),
+        Err(_) => false,
     }
 }
 

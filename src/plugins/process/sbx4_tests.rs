@@ -60,15 +60,26 @@ fn sbx4_execute_requires_real_provider_and_network_requests_still_ask() {
         matches!(decision, crate::PermissionDecision::Allow),
         cfg!(any(target_os = "macos", windows))
     );
-    for args in [
-        json!({"cmd":"echo sbx4","network":true}),
-        json!({"cmd":"echo sbx4","sandbox":"off"}),
-    ] {
-        assert!(matches!(
-            sbx4_decision(&tool, &args, Arc::clone(&mode), &project),
-            crate::PermissionDecision::Ask { .. }
-        ));
-    }
+    assert!(matches!(
+        sbx4_decision(
+            &tool,
+            &json!({"cmd":"echo sbx4","network":true}),
+            Arc::clone(&mode),
+            &project,
+        ),
+        crate::PermissionDecision::Ask { .. }
+    ));
+    let off = json!({"cmd":"echo sbx4","sandbox":"off"});
+    assert!(matches!(
+        sbx4_decision(&tool, &off, Arc::clone(&mode), &project),
+        crate::PermissionDecision::Allow
+    ));
+    assert!(
+        tool.invoke(&off, &project, &CancelToken::new())
+            .unwrap_err()
+            .to_string()
+            .contains("Full Access")
+    );
     service.unbind_run(generation).unwrap();
     service.close().unwrap();
     std::fs::remove_dir_all(root).unwrap();
@@ -187,6 +198,65 @@ fn sbx4_mode_guard_covers_admitted_operation_and_plan_is_single_use() {
             .unwrap_err()
             .to_string()
             .contains("already consumed")
+    );
+    service.unbind_run(generation).unwrap();
+    service.close().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn sbx4_unstartable_execute_fails_without_asking() {
+    let (root, service, mode, generation) = sbx4_fixture();
+    let project = Project::new(&root);
+    let stdin = WriteStdinTool {
+        service: Arc::clone(&service),
+    };
+    let poll = json!({"session_id":1,"chars":"SHOULD_NOT","yield_time_ms":250});
+    assert!(
+        matches!(
+            sbx4_decision(&stdin, &poll, Arc::clone(&mode), &project),
+            crate::PermissionDecision::Allow
+        ),
+        "a missing session is not an approval question"
+    );
+    let prepared = stdin.prepare_execution(&poll).unwrap();
+    let command = if cfg!(unix) {
+        "sleep 30"
+    } else {
+        "ping -n 30 127.0.0.1"
+    };
+    let id = service
+        .start(ProcessStart {
+            command: command.into(),
+            workdir: None,
+            tty: false,
+            network: false,
+            sandbox: SandboxRequest::Auto,
+        })
+        .unwrap();
+    assert_eq!(id, 1);
+    let missed = prepared
+        .tool
+        .invoke(&poll, &project, &CancelToken::new())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        missed.contains("not available"),
+        "approval cannot attach the poll to a session that appears later: {missed}"
+    );
+    let outside = json!({"cmd":"echo no","workdir":"/"});
+    let exec = ExecCommandTool {
+        service: Arc::clone(&service),
+    };
+    assert!(matches!(
+        sbx4_decision(&exec, &outside, mode, &project),
+        crate::PermissionDecision::Allow
+    ));
+    assert!(
+        exec.invoke(&outside, &project, &CancelToken::new())
+            .unwrap_err()
+            .to_string()
+            .contains("scratch")
     );
     service.unbind_run(generation).unwrap();
     service.close().unwrap();

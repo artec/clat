@@ -69,10 +69,15 @@ no explicit network request. The Windows read/network/hard-link limitations
 below remain part of this boundary. `write_stdin` qualifies only through the
 actual facts of a command session owned by the same run.
 
-Unavailable enforcement returns to Ask; an approved call still fails closed
-if its required provider cannot start. Mode/run changes invalidate a prepared
-invocation rather than rebuilding it with wider authority. `sandbox: off`
-requires Full Access. Third-party Execute tools cannot mint the native proof.
+A call that cannot start does not ask. That includes a `write_stdin` id with
+no session in the current run, a workdir outside the active scratch, and
+`sandbox: off` outside Full Access. The tool returns that error directly.
+Allowing it would not create the session or widen the plan. A runnable command
+whose enforcement is not the automatic workspace grant still asks, including
+explicit `network: true` and Linux's unenforced provider. Mode/run changes
+invalidate a prepared invocation rather than rebuilding it with wider
+authority. `sandbox: off` requires Full Access. Third-party Execute tools
+cannot mint the native proof.
 Read Only, Full Access, Destructive and the classic headless approval policy
 retain their existing decisions. Approval reasons for prepared native commands
 include enforcement status.

@@ -247,8 +247,11 @@ installation gets its own confirmation. Failure prints an error and no upgrade
 success line. An interrupted download keeps the bytes already received for that
 same release asset. The next `clat upgrade` continues from there. A different
 release starts over. Signature and checksum verification still run only after
-the asset is complete. Output uses ordinary newline-separated text, so redirected logs
-contain no spinner control codes. This command updates the CLI executable;
+the asset is complete. On an interactive terminal, the download phase renders a
+live thin progress bar styled with the active CLAT theme accent color, showing
+downloaded/total size and estimated remaining time; non-interactive and
+redirected output keeps ordinary newline-separated text with no terminal control
+codes. This command updates the CLI executable;
 Desktop retains its independent updater. The TUI uses the same automatic-check
 preference, schedule and signed release index as Desktop. When the index
 announces a newer stable version, the TUI shows it at the right of its title bar
@@ -2192,7 +2195,9 @@ Native command calls accept `sandbox: auto|required|off` and `network`:
 In Project Write, native commands bound to macOS Seatbelt or the Windows ACL
 runner run without a prompt. Explicit `network: true`, Linux fallback and
 third-party Execute tools still ask. `write_stdin` uses the same-run command's
-actual sandbox facts. Missing enforcement never grants automatic approval;
+actual sandbox facts. A session id that is not in the current run, or a command
+rejected before it can start, fails directly and does not open an approval
+prompt. Missing enforcement never grants automatic approval;
 provider launch failures fail closed. Read Only and classic `clat exec` approval
 behavior are unchanged.
 

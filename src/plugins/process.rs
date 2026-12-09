@@ -633,9 +633,7 @@ impl WriteStdinTool {
                 close_stdin,
                 terminate,
             ),
-            None => self
-                .service
-                .write_stdin(session_id, chars.as_bytes(), close_stdin, terminate),
+            None => Err(crate::process::ProcessError::SessionUnavailable(session_id)),
         }
         .map_err(prepared::process_error)?;
         let output = self

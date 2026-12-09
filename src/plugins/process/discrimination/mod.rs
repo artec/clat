@@ -42,6 +42,7 @@ impl Tool for TestDiscriminationTool {
         Some(crate::tool::PreparedTool {
             approval: None,
             workspace_enforced,
+            runnable: pair.is_ok(),
             status: pair.as_ref().map_or_else(Clone::clone, |p| p.status()),
             tool: Arc::new(FrozenPair {
                 source: self.clone(),

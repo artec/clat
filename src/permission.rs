@@ -513,6 +513,10 @@ impl PermissionPolicy for ModePolicy {
         prepared: Option<&crate::tool::PreparedTool>,
     ) -> PermissionDecision {
         let mode = self.mode();
+        if tool.effect == ToolEffect::Execute && prepared.is_some_and(|prepared| !prepared.runnable)
+        {
+            return PermissionDecision::Allow;
+        }
         if mode == PermissionMode::ProjectWrite
             && tool.effect == ToolEffect::Execute
             && let Some(prepared) = prepared

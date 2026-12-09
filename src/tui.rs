@@ -171,6 +171,8 @@ pub enum TuiExit {
     Upgrade(LocaleContext),
 }
 
+pub use theme::{UpgradeBarTheme, upgrade_bar_theme};
+
 pub fn run(project: Project) -> io::Result<()> {
     run_with_locale(project, LocaleContext::default()).map(|_| ())
 }

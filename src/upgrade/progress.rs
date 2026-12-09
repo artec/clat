@@ -3,14 +3,25 @@ use super::*;
 /// Ephemeral observations of CLI self-update; never journaled as run events.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UpgradeProgress {
-    Checking { current: &'static str },
-    Found { tag: String },
+    Checking {
+        current: &'static str,
+    },
+    Found {
+        tag: String,
+    },
     Downloading,
+    /// 流式下载过程中的字节进度（兼容断点续传偏移与未知总长度）。
+    DownloadProgress {
+        downloaded: u64,
+        total: Option<u64>,
+    },
     Verifying,
     Extracting,
     Verified,
     Installing,
-    Installed { tag: String },
+    Installed {
+        tag: String,
+    },
 }
 
 type Reporter<'a> = &'a mut dyn FnMut(UpgradeProgress);

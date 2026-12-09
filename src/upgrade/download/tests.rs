@@ -280,14 +280,31 @@ fn interrupted_upgrade_download_continues_from_bytes_already_received() {
     });
     let dir = resume_fixture("continue");
     let dest = dir.join("asset.partial");
-    let error = super::resume_into(&url, "clat-test", &dest, 1024).unwrap_err();
+    let mut first_progress = Vec::new();
+    let error = super::resume_into(&url, "clat-test", &dest, 1024, &mut |event| {
+        if let UpgradeProgress::DownloadProgress { downloaded, total } = event {
+            first_progress.push((downloaded, total));
+        }
+    })
+    .unwrap_err();
     assert!(
         error.contains("closed") || error.contains("read"),
         "{error}"
     );
     assert_eq!(fs::read(&dest).unwrap(), &body[..8]);
-    super::resume_into(&url, "clat-test", &dest, 1024).unwrap();
+    assert_eq!(first_progress.first(), Some(&(0, Some(20))));
+    assert_eq!(first_progress.last(), Some(&(8, Some(20))));
+
+    let mut resumed_progress = Vec::new();
+    super::resume_into(&url, "clat-test", &dest, 1024, &mut |event| {
+        if let UpgradeProgress::DownloadProgress { downloaded, total } = event {
+            resumed_progress.push((downloaded, total));
+        }
+    })
+    .unwrap();
     assert_eq!(fs::read(&dest).unwrap(), body);
+    assert_eq!(resumed_progress.first(), Some(&(8, Some(20))));
+    assert_eq!(resumed_progress.last(), Some(&(20, Some(20))));
     let seen = ranges.lock().unwrap().clone();
     assert_eq!(seen[1].as_deref(), Some("bytes=8-"));
     let _ = fs::remove_dir_all(dir);
@@ -305,8 +322,19 @@ fn ignored_range_replaces_the_saved_prefix() {
     let dir = resume_fixture("replace");
     let dest = dir.join("asset.partial");
     fs::write(&dest, b"PREFIX-THAT-MUST-NOT-REMAIN").unwrap();
-    super::resume_into(&url, "clat-test", &dest, 1024).unwrap();
+    let mut progress = Vec::new();
+    super::resume_into(&url, "clat-test", &dest, 1024, &mut |event| {
+        if let UpgradeProgress::DownloadProgress { downloaded, total } = event {
+            progress.push((downloaded, total));
+        }
+    })
+    .unwrap();
     assert_eq!(fs::read(&dest).unwrap(), body);
+    assert_eq!(progress.first(), Some(&(0, Some(body.len() as u64))));
+    assert_eq!(
+        progress.last(),
+        Some(&(body.len() as u64, Some(body.len() as u64)))
+    );
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -337,11 +365,84 @@ fn rejected_range_downloads_the_asset_once_from_the_start() {
     let dir = resume_fixture("restart");
     let dest = dir.join("asset.partial");
     fs::write(&dest, b"stale").unwrap();
-    super::resume_into(&url, "clat-test", &dest, 1024).unwrap();
+    let mut progress = Vec::new();
+    super::resume_into(&url, "clat-test", &dest, 1024, &mut |event| {
+        if let UpgradeProgress::DownloadProgress { downloaded, total } = event {
+            progress.push((downloaded, total));
+        }
+    })
+    .unwrap();
     assert_eq!(fs::read(&dest).unwrap(), body);
+    assert_eq!(progress.first(), Some(&(0, Some(body.len() as u64))));
+    assert_eq!(
+        progress.last(),
+        Some(&(body.len() as u64, Some(body.len() as u64)))
+    );
     let seen = ranges.lock().unwrap().clone();
     assert_eq!(seen[0].as_deref(), Some("bytes=5-"));
     assert_eq!(seen[1], None);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn streaming_write_emits_monotonic_progress_across_large_and_unknown_total_bodies() {
+    let dir = resume_fixture("streaming-progress");
+    let dest = dir.join("large.partial");
+    // 超过 2 * PROGRESS_EMIT_BYTES（256 KiB）的大流，确保中间节流上报与 100% 收尾都触发。
+    let payload = vec![b'x'; 320 * 1024];
+    let mut known = Vec::new();
+    let written = super::write_response(
+        super::WriteSpec {
+            name: "clat-test",
+            dest: &dest,
+            action: super::super::resume::ResumeAction::Replace,
+            length: Some(payload.len() as u64),
+            total: Some(payload.len() as u64),
+            max: 1024 * 1024,
+        },
+        payload.as_slice(),
+        &mut |event| {
+            if let UpgradeProgress::DownloadProgress { downloaded, total } = event {
+                known.push((downloaded, total));
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(written, payload.len() as u64);
+    assert!(
+        known.len() >= 3,
+        "large stream should emit initial, intermediate and final progress: {known:?}"
+    );
+    assert_eq!(known.first(), Some(&(0, Some(payload.len() as u64))));
+    assert_eq!(
+        known.last(),
+        Some(&(payload.len() as u64, Some(payload.len() as u64)))
+    );
+    assert!(known.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+
+    // 无 Content-Length 时 total 为 None，但字节数依然精确上报到完成。
+    let dest_unknown = dir.join("unknown.partial");
+    let small = vec![b'y'; 4096];
+    let mut unknown = Vec::new();
+    super::write_response(
+        super::WriteSpec {
+            name: "clat-test",
+            dest: &dest_unknown,
+            action: super::super::resume::ResumeAction::Replace,
+            length: None,
+            total: None,
+            max: 1024 * 1024,
+        },
+        small.as_slice(),
+        &mut |event| {
+            if let UpgradeProgress::DownloadProgress { downloaded, total } = event {
+                unknown.push((downloaded, total));
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(unknown.first(), Some(&(0, None)));
+    assert_eq!(unknown.last(), Some(&(small.len() as u64, None)));
     let _ = fs::remove_dir_all(dir);
 }
 

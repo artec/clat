@@ -118,6 +118,7 @@ impl Tool for WebTool {
                 quota: self.quota.clone(),
             }),
             workspace_enforced: false,
+            runnable: true,
             status: "native-network".into(),
         })
     }

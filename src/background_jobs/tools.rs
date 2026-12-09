@@ -128,6 +128,7 @@ impl Tool for JobTool {
         Some(PreparedTool {
             approval: None,
             workspace_enforced: false,
+            runnable: plan.is_ok(),
             status: "host-background-command".into(),
             tool: Arc::new(FrozenStart {
                 source: Self {

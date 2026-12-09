@@ -92,6 +92,7 @@ impl UiTool {
         Ok(PreparedTool {
             tool: Arc::new(prepared),
             workspace_enforced: false,
+            runnable: true,
             status: String::new(),
             approval: Some(approval),
         })
