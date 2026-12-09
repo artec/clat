@@ -463,14 +463,24 @@ impl App {
     }
 }
 
+/// Context-meter color shared by the resting token text and the hover blocks.
+/// Calm usage stays on ordinary text, then the user accent. Warning and error
+/// arrive only once the window is tight (50 / 65 / 75 / 85 / 95, the grok
+/// context bar). On a bandless terminal palette the calm stops stay on the
+/// terminal foreground: blending those named colors painted an unreadable gray.
 pub(in crate::tui) fn context_color(fraction: f64) -> ratatui::style::Color {
     let p = theme::current();
+    let calm = if p.is_bandless() {
+        p.text_primary
+    } else {
+        p.accent_user
+    };
     let stops = [
-        (0.0, p.text_secondary),
-        (0.5, p.accent_brand),
-        (0.7, p.accent_brand),
-        (0.8, p.accent_warning),
-        (0.9, p.accent_warning),
+        (0.0, p.text_primary),
+        (0.50, calm),
+        (0.65, calm),
+        (0.75, p.accent_warning),
+        (0.85, p.accent_warning),
         (0.95, p.accent_error),
     ];
     for pair in stops.windows(2) {

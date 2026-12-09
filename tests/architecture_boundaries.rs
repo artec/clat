@@ -66,12 +66,20 @@ fn is_terminal_frontend(path: &Path) -> bool {
 
 /// Every local client of the Application boundary. `main.rs` stays a
 /// composition root; these modules own presentation/transport only.
+///
+/// The CLI command family (`src/cli/`) belongs here too: it is wired into the
+/// root binary package through `#[path]` attributes in `src/main.rs` and is
+/// absent from the `clat-core` module tree (`src/core.rs`), so it is a client
+/// of the Application facade rather than core code. The Cargo graph already
+/// makes a core→frontend edge impossible; this classification keeps the
+/// source-level guard aligned with that physics.
 fn is_local_frontend(path: &Path) -> bool {
     is_terminal_frontend(path)
         || is_src_root_file(path, "exec.rs")
         || is_under_src_dir(path, "exec")
         || is_src_root_file(path, "serve.rs")
         || is_under_src_dir(path, "serve")
+        || is_under_src_dir(path, "cli")
 }
 
 fn relative<'a>(root: &'a Path, path: &'a Path) -> &'a Path {
@@ -117,8 +125,9 @@ fn internal_owner_violation(source: &str) -> Option<&'static str> {
 }
 
 /// Every Rust source below src is classified automatically. lib.rs and
-/// main.rs are composition roots; TUI/DSH/exec/serve are local clients; every
-/// other source is core, including newly added nested plugin/provider files.
+/// main.rs are composition roots; TUI/DSH/exec/serve/CLI are local clients;
+/// every other source is core, including newly added nested plugin/provider
+/// files.
 #[test]
 fn core_modules_do_not_depend_on_local_frontend_code() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -182,6 +191,10 @@ fn local_frontends_do_not_reach_internal_core_owners() {
             frontends
                 .iter()
                 .any(|path| is_src_root_file(path, "serve.rs") || is_under_src_dir(path, "serve")),
+        ),
+        (
+            "CLI",
+            frontends.iter().any(|path| is_under_src_dir(path, "cli")),
         ),
     ] {
         assert!(

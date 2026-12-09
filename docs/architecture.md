@@ -1687,8 +1687,9 @@ Before adding code, identify its owner and contract:
 6. If it changes user-visible behavior or a public event shape, update the
    matching public document in the same change.
 
-The architecture test suite automatically classifies TUI, DSH, exec, and serve
-as local clients, enforces the core-to-frontend dependency direction, and
+The architecture test suite automatically classifies TUI, DSH, exec, serve,
+and the CLI command family as local clients, enforces the core-to-frontend
+dependency direction, and
 rejects direct frontend references to storage/session/composition/context/
 execution owners. Behavioral tests must also exercise lifecycle sequences—
 open, run, switch, close, reopen—because static boundaries alone cannot prove

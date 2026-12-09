@@ -145,7 +145,7 @@
 .editor-feedback:empty{display:none}.editor-feedback.error{color:var(--danger)}
 .dev-editor-detail{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--surface)}
 .dev-editor .dev-file-tabs{background:color-mix(in srgb,var(--surface-raised) 65%,var(--surface));min-height:36px}
-.dev-editor .dev-file-tab{padding-right:4px;gap:2px}
+.dev-editor .dev-file-tab{padding-right:8px;gap:2px}
 .editor-tab-label{display:flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--text-muted);padding:8px 8px 8px 11px;font-size:12.5px;white-space:nowrap}
 .dev-file-tab.is-selected .editor-tab-label{color:var(--text)}
 .editor-tab-label svg{width:16px;height:16px;flex:none}.dev-file-tab.is-preview .editor-tab-name{font-style:italic}

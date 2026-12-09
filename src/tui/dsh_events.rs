@@ -2178,6 +2178,7 @@ pub(super) fn dsh_help_commands(locale: LocaleContext) -> Vec<CommandInfo> {
             Safety,
         ),
         ("quit", Some("exit"), "command.quit.description", Meta),
+        ("editor", None, "tui.command_editor", Meta),
     ]
     .into_iter()
     .map(|(name, alias, description, group)| CommandInfo {

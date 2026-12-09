@@ -5,7 +5,10 @@
 .dev-file-tab{display:flex;align-items:center;flex:none;padding-right:8px;border-right:1px solid var(--line);border-bottom:2px solid transparent}
 .dev-file-tab.is-selected{border-bottom-color:var(--accent);background:var(--surface-raised)}
 .dev-file-tab .ghost{white-space:nowrap;font-size:12px;padding:10px 12px}
-.dev-file-tab .icon-button{width:25px;height:25px;min-height:0;font-size:15px}
+/* The close button is a .shell-button too, so it inherits padding:8px 10px; inside a
+   25px box that leaves 5px for the 18px glyph, which then overflows the button to the
+   right. Reset the padding and centre the glyph. */
+.dev-file-tab .icon-button{width:25px;height:25px;min-height:0;font-size:15px;padding:0;justify-content:center}
 .dev-editor-toolbar{padding:7px 12px;border-bottom:1px solid var(--line)}
 .dev-editor-path{flex-basis:100%;font-size:12px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dev-editor-toolbar button,.dev-actions button{font-size:12px;min-height:28px;padding:4px 8px}

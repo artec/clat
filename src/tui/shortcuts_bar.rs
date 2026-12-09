@@ -205,6 +205,11 @@ mod tests {
         let composer = shortcuts_plain(ShortcutContext::Composer, 80);
         let block = shortcuts_plain(ShortcutContext::Block, 80);
         assert!(composer.contains("shortcut_palette"));
+        if cfg!(target_os = "macos") {
+            assert!(!composer.contains("Alt+E"));
+        } else {
+            assert!(composer.contains("Alt+E"));
+        }
         assert!(block.contains("shortcut_copy_block"));
         assert_ne!(composer, block);
         let narrow = shortcuts_plain(ShortcutContext::Composer, 12);

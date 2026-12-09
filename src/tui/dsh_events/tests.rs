@@ -55,6 +55,14 @@ fn dsh_header_branch_follows_the_session_directory() {
 }
 
 #[test]
+fn dsh_slash_menu_lists_the_local_editor_command() {
+    let (app, _requests) = dsh_app();
+    let commands = dsh_help_commands(app.locale);
+    let editor = commands.iter().find(|command| command.name == "editor");
+    assert!(editor.is_some());
+}
+
+#[test]
 fn dsh_language_command_stays_on_this_terminal() {
     let (mut app, requests) = dsh_app();
     app.input.insert_str("/language");

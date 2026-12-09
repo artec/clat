@@ -355,7 +355,9 @@ The main screen has three surfaces:
   including run results, occupy this space for five seconds. The right side
   shows wallet, cache, and numeric context usage as available (hovering over
   the context usage switches it in place to a fractional color block bar and
-  percentage). The row fits up
+  percentage). As the window fills, the numbers and those blocks shift from
+  the ordinary text color through the user accent to the warning color and
+  finally the error color. The row fits up
   to five actions. After the first-visit hint, **F1** uses a spare slot when
   space allows.
 
@@ -500,7 +502,7 @@ default keys.
 | `Esc` (block focused or viewer open) | return focus to the composer; closing the viewer restores the transcript scroll position |
 | `r` / `n` (block viewer) | toggle source text / line numbers |
 | `j` / `k`, `↑` / `↓`, `PageUp` / `PageDown`, `Home` / `End` (block viewer) | scroll one line, one page, or to the top or bottom; drag the viewer's own scrollbar. `c` copies the source text |
-| `Alt+E` | edit the current composer draft in `$VISUAL` / `$EDITOR` (also `/editor`) |
+| `Alt+E` | edit the current composer draft in `$VISUAL` / `$EDITOR`. On macOS, Option+E does not reach the terminal, so use `/editor` |
 | `Alt+X` | expand a folded long-paste chip (`[Pasted #N · M lines]`) at the cursor back into editable text |
 | `Ctrl+U` | when the composer has text, delete to the start of the current line; when the composer is empty, idle, with no modal dialog open and a newer stable release is shown, exit the TUI and run the signed upgrade in the same terminal process |
 | mouse wheel | scroll the conversation (also works above an open permission or question inline dock) |

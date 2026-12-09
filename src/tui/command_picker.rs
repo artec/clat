@@ -831,7 +831,11 @@ fn local_choices() -> Vec<Choice> {
         text: "/editor".into(),
         label: "/editor".into(),
         description: UiMessage::new("tui.command_editor").into(),
-        hint: "Alt+E".into(),
+        hint: if cfg!(target_os = "macos") {
+            "/editor".into()
+        } else {
+            "Alt+E".into()
+        },
         aliases: "vim nvim nano".into(),
         unavailable: false,
         skill: false,

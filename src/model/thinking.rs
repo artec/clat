@@ -99,8 +99,10 @@ fn bailian_third_party_ladder(vendor: ModelVendor, model: &str) -> bool {
 /// （Hy Token Plan）只提供 key 记忆与 usage 派生状态——TC-0 探针实证
 /// `reasoning_effort` 在 Hy Token Plan 订阅端点上无可复现效果（无效
 /// 值也不报错，网关接受但忽略；2026-11-07 GA 后官方调用指南在
-/// TokenHub 平台 `/v1` 端点文档化了该参数，但 plan/v3 订阅端点未经
-/// 重新探针，结论维持），思考档位留空、不发送无效果参数，其它端点
+/// TokenHub 平台 `/v1` 端点文档化了该参数；2026-12-09 复测：网关
+/// 已开始解析该参数——无效值改回 400——但 low/max 配对 12 发思考
+/// token 中位 108 vs 102、配对命中 2/6，效果仍不可复现，结论维持），
+/// 思考档位留空、不发送无效果参数，其它端点
 /// 一律 `Other`（不提供该功能，显示层隐藏相关内容）。OpenCode
 /// （OC-Go，2026-11-18 接入）：opencode.ai 合规网关提供思考档位
 /// （网关统一 low/medium/high/max）与额度查询（`/usage` 三窗）。

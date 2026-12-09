@@ -5,7 +5,7 @@
 //!   Anthropic 路由由 Console 翻译，本项目不接）；
 //! - 模型池 = 开源系模型（DeepSeek V4 系 / Kimi K3 系 / GLM-5.3 系 /
 //!   Qwen4 Max + Qwen3.8 Flash / MiniMax M4 + M3.1 Flash）+ **Step 5**
-//!  （2026-12-09 负责人令接入，排位在开源系之下、海外闭源之上）+
+//!   （2026-12-09 负责人令接入，排位在开源系之下、海外闭源之上）+
 //!   **2026-11-19 负责人令追加四海外闭源模型**（Claude Haiku 5.5 /
 //!   GPT-6 Luna / Gemini 4 Argon / Grok 4.7）；同日升级令：Qwen4 Max
 //!   伴生改同族 Qwen3.8 Flash、MiniMax M3 原位替换为 M4（伴生

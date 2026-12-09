@@ -7,10 +7,17 @@ fn context_bar_color_interpolates_from_normal_to_warning_to_error() {
     let p = current();
     assert_eq!(
         context_color(0.2),
-        blend(p.text_secondary, p.accent_brand, 0.4)
+        blend(p.text_primary, p.accent_user, 0.4)
     );
+    // The user accent holds through the calm plateau. Warning is exact at
+    // 75%, and only a nearly full window is the error color.
+    assert_eq!(context_color(0.60), p.accent_user);
+    assert_eq!(context_color(0.75), p.accent_warning);
     assert_eq!(context_color(0.82), p.accent_warning);
     assert_eq!(context_color(0.97), p.accent_error);
+    set_mode(ThemeMode::Terminal);
+    assert_eq!(context_color(0.40), current().text_primary);
+    assert_eq!(context_color(0.80), current().accent_warning);
     color_support::TEST_LEVEL.set(ColorLevel::None);
     set_mode(ThemeMode::Dark);
     assert_eq!(context_color(0.2), Color::Reset);
