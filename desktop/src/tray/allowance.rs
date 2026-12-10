@@ -230,6 +230,7 @@ fn quota_percent(value: &str) -> String {
     value
         .trim()
         .parse::<f64>()
+        .ok()
         .filter(|number| number.is_finite())
         .map(clat_core::client_ports::host::format_quota_percent)
         .unwrap_or_else(|| value.to_owned())
@@ -272,4 +273,17 @@ fn countdown(locale: LocaleContext, reset: u64, now: u64) -> Option<String> {
             .collect::<Vec<_>>()
             .join(" "),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quota_percent;
+
+    #[test]
+    fn quota_percent_rounds_finite_text_and_keeps_unreadable_text() {
+        assert_eq!(quota_percent("13.230000000000004"), "13.23");
+        assert_eq!(quota_percent(" 99 "), "99");
+        assert_eq!(quota_percent("nan"), "nan");
+        assert_eq!(quota_percent("not-a-number"), "not-a-number");
+    }
 }
