@@ -4,9 +4,7 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/artec/clat/main/install.sh | sh
 #
-# Detects the OS and architecture, prefers a prebuilt binary from GitHub
-# Releases, and falls back to building from source when no release exists
-# yet (offering to install the Rust toolchain if cargo is missing).
+# Installs the verified prebuilt binary for this OS and architecture.
 set -euo pipefail
 
 REPO="artec/clat"
@@ -29,7 +27,6 @@ text() {
     en:installer.archive_link_entry) value='release archive contains a link entry' ;;
     en:installer.archive_links) value='cannot inspect release archive links for {asset}' ;;
     en:installer.archive_path) value='unsafe path in release archive: {entry}' ;;
-    en:installer.build) value='building CLAT from source (takes a few minutes)' ;;
     en:installer.checksum_invalid) value='invalid checksum file for {asset} — aborting' ;;
     en:installer.checksum_mismatch) value='checksum mismatch for {asset} — aborting' ;;
     en:installer.checksum_missing) value='required checksum unavailable for {asset} — aborting' ;;
@@ -41,9 +38,7 @@ text() {
     en:installer.language_invalid) value='unsupported installer language: {value}; use system|en|zh-Hans|zh-Hant' ;;
     en:installer.os) value='unsupported OS: {os} — use install.ps1 on Windows' ;;
     en:installer.path) value='add {dest} to your PATH, for example:  {command}' ;;
-    en:installer.path_simple) value='add {dest} to your PATH' ;;
-    en:installer.rust) value='Rust is required to build from source; installing via {installer}' ;;
-    en:installer.source_fallback) value='no prebuilt release for {target} — building from source' ;;
+    en:installer.release_unavailable) value='Could not download the prebuilt package for {target}. Check {url}.' ;;
     en:installer.target) value='detected target: {target}' ;;
     en:installer.usage) value='usage: install.sh [--lang system|en|zh-Hans|zh-Hant]' ;;
     zh-Hans:installer.arch) value='不支持的 {platform} 架构：{arch}' ;;
@@ -52,7 +47,6 @@ text() {
     zh-Hans:installer.archive_link_entry) value='发布归档中含有链接项' ;;
     zh-Hans:installer.archive_links) value='无法检查 {asset} 归档中的链接' ;;
     zh-Hans:installer.archive_path) value='发布归档中包含不安全路径：{entry}' ;;
-    zh-Hans:installer.build) value='正在从源码构建 CLAT（需要几分钟）' ;;
     zh-Hans:installer.checksum_invalid) value='{asset} 校验文件无效，已中止' ;;
     zh-Hans:installer.checksum_mismatch) value='{asset} 校验和不匹配，已中止' ;;
     zh-Hans:installer.checksum_missing) value='找不到 {asset} 所需校验和，已中止' ;;
@@ -64,9 +58,7 @@ text() {
     zh-Hans:installer.language_invalid) value='不支持的安装语言：{value}；可选 system|en|zh-Hans|zh-Hant' ;;
     zh-Hans:installer.os) value='不支持的系统：{os}，Windows 请使用 install.ps1' ;;
     zh-Hans:installer.path) value='请将 {dest} 添加到 PATH，例如：{command}' ;;
-    zh-Hans:installer.path_simple) value='请将 {dest} 添加到 PATH' ;;
-    zh-Hans:installer.rust) value='源码构建需要 Rust，正在通过 {installer} 安装' ;;
-    zh-Hans:installer.source_fallback) value='没有 {target} 预编译版本，将从源码构建' ;;
+    zh-Hans:installer.release_unavailable) value='无法下载 {target} 的预编译包，请查看 {url}。' ;;
     zh-Hans:installer.target) value='检测到目标平台：{target}' ;;
     zh-Hans:installer.usage) value='用法：install.sh [--lang system|en|zh-Hans|zh-Hant]' ;;
     zh-Hant:installer.arch) value='不支援的 {platform} 架構：{arch}' ;;
@@ -75,7 +67,6 @@ text() {
     zh-Hant:installer.archive_link_entry) value='發佈封存檔中含有連結項' ;;
     zh-Hant:installer.archive_links) value='無法檢查 {asset} 封存檔中的連結' ;;
     zh-Hant:installer.archive_path) value='發佈封存檔中包含不安全路徑：{entry}' ;;
-    zh-Hant:installer.build) value='正在從原始碼建置 CLAT（需要幾分鐘）' ;;
     zh-Hant:installer.checksum_invalid) value='{asset} 校驗檔案無效，已中止' ;;
     zh-Hant:installer.checksum_mismatch) value='{asset} 校驗碼不符，已中止' ;;
     zh-Hant:installer.checksum_missing) value='找不到 {asset} 所需校驗碼，已中止' ;;
@@ -87,9 +78,7 @@ text() {
     zh-Hant:installer.language_invalid) value='不支援的安裝語言：{value}；可選 system|en|zh-Hans|zh-Hant' ;;
     zh-Hant:installer.os) value='不支援的系統：{os}，Windows 請使用 install.ps1' ;;
     zh-Hant:installer.path) value='請將 {dest} 加入 PATH，例如：{command}' ;;
-    zh-Hant:installer.path_simple) value='請將 {dest} 加入 PATH' ;;
-    zh-Hant:installer.rust) value='原始碼建置需要 Rust，正在透過 {installer} 安裝' ;;
-    zh-Hant:installer.source_fallback) value='沒有 {target} 預先編譯版本，將從原始碼建置' ;;
+    zh-Hant:installer.release_unavailable) value='無法下載 {target} 的預先編譯套件，請查看 {url}。' ;;
     zh-Hant:installer.target) value='偵測到目標平台：{target}' ;;
     zh-Hant:installer.usage) value='用法：install.sh [--lang system|en|zh-Hans|zh-Hant]' ;;
     *) value="$key" ;;
@@ -178,13 +167,23 @@ install_binary() {
   esac
 }
 
-# Returns 0 and installs the prebuilt binary, or 1 when no release asset
-# exists for this target.
+# Resolve the public release redirect without using the rate-limited REST API.
+latest_release_tag() {
+  local releases="https://github.com/$REPO/releases" url tag
+  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$releases/latest") || return 1
+  case "$url" in
+    "$releases/tag/"*) tag=${url#"$releases/tag/"} ;;
+    *) return 1 ;;
+  esac
+  case "$tag" in
+    ""|*[!a-zA-Z0-9._-]*) return 1 ;;
+  esac
+  printf '%s\n' "$tag"
+}
+
 install_from_release() {
   local target="$1" tag asset url tmp checksum_url
-  tag=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1) || return 1
-  [ -n "$tag" ] || return 1
+  tag=$(latest_release_tag) || fail "$(text installer.release_unavailable target "$target" url "https://github.com/$REPO/releases/latest")"
   asset="clat-${tag}-${target}.tar.gz"
   url="https://github.com/$REPO/releases/download/${tag}/${asset}"
   checksum_url="${url}.sha256"
@@ -192,7 +191,7 @@ install_from_release() {
   info "$(text installer.download url "$url")"
   if ! curl -fsSL -o "$tmp/$asset" "$url"; then
     rm -rf "$tmp"
-    return 1
+    fail "$(text installer.release_unavailable target "$target" url "https://github.com/$REPO/releases/latest")"
   fi
   # The checksum is mandatory. Missing, malformed, misnamed, and mismatched
   # checksum files all abort instead of silently installing unverified bytes.
@@ -282,35 +281,14 @@ install_from_release() {
   rm -rf "$tmp"
 }
 
-install_from_source() {
-  if ! command -v cargo >/dev/null 2>&1; then
-    info "$(text installer.rust installer rustup)"
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-    # shellcheck disable=SC1091
-    . "$HOME/.cargo/env"
-  fi
-  info "$(text installer.build)"
-  cargo install --git "https://github.com/$REPO.git" --locked
-  info "$(text installer.installed bin "$BIN" dest "$HOME/.cargo/bin")"
-  case ":$PATH:" in
-    *":$HOME/.cargo/bin:"*) ;;
-    *) warn "$(text installer.path_simple dest "$HOME/.cargo/bin")" ;;
-  esac
-}
-
 main() {
   local target
   installer_language "$@"
   info "$(text installer.installing repo "$REPO")"
   target=$(detect_target)
   info "$(text installer.target target "$target")"
-  if install_from_release "$target"; then
-    info "$(text installer.done)"
-  else
-    warn "$(text installer.source_fallback target "$target")"
-    install_from_source
-    info "$(text installer.done)"
-  fi
+  install_from_release "$target"
+  info "$(text installer.done)"
 }
 
 main "$@"

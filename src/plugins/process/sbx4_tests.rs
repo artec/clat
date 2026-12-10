@@ -244,7 +244,17 @@ fn sbx4_unstartable_execute_fails_without_asking() {
         missed.contains("not available"),
         "approval cannot attach the poll to a session that appears later: {missed}"
     );
-    let outside = json!({"cmd":"echo no","workdir":"/"});
+    // `/` 在 Unix 是绝对路径，在 Windows 只是根相对路径（无盘符前缀），
+    // 旧值在 Windows 走相对 workdir 分支，到不了越界拒绝——2026-12-09
+    // windows-latest 红：sbx4_unstartable_execute_fails_without_asking。
+    // 每轮 scratch 建在系统临时目录之下，故临时目录本身在各平台都是
+    // scratch 之外的绝对现成目录，两边都命中同一 WorkdirOutOfScope 分支。
+    let outside_dir = std::env::temp_dir();
+    assert!(
+        outside_dir.is_absolute(),
+        "fixture outside workdir must be absolute on every platform"
+    );
+    let outside = json!({"cmd":"echo no","workdir": outside_dir.display().to_string()});
     let exec = ExecCommandTool {
         service: Arc::clone(&service),
     };

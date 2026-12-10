@@ -157,12 +157,11 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/artec/clat/main/install.ps1 | iex
 ```
 
-The installers prefer prebuilt release artifacts and fall back to a source
-build when an artifact is unavailable. Prebuilt binaries cover macOS arm64 and
-x86_64, Windows x86_64 and arm64, and Linux x86_64 and aarch64 with glibc
-2.39+. Older Linux systems can build from source with the stable Rust
-toolchain. See [release signing](docs/releasing.md) for the trust model and
-platform baselines.
+The installers use prebuilt artifacts from GitHub Releases. If the package
+cannot be downloaded, the installer exits with an error. Prebuilt binaries cover
+macOS arm64 and x86_64, Windows x86_64 and arm64, and Linux x86_64 and aarch64
+with glibc 2.39+. See [release signing](docs/releasing.md) for the trust model
+and platform baselines.
 
 Prebuilt installs go to `~/.local/bin/clat` on macOS/Linux and
 `%LOCALAPPDATA%\clat\bin\clat.exe` on Windows; the installer prints a PATH hint

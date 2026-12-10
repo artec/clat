@@ -3,9 +3,7 @@
 # Usage:
 #   irm https://raw.githubusercontent.com/artec/clat/main/install.ps1 | iex
 #
-# Detects the architecture, prefers a prebuilt binary from GitHub
-# Releases, and falls back to building from source when no release exists
-# yet (offering to install the Rust toolchain if cargo is missing).
+# Installs the verified prebuilt binary for this architecture.
 param([string]$Lang = "")
 $ErrorActionPreference = "Stop"
 
@@ -26,7 +24,6 @@ $script:InstallTexts = @{
   'installer.archive_link_entry' = 'release archive contains a link entry'
   'installer.archive_links' = 'cannot inspect release archive links for {asset}'
   'installer.archive_path' = 'unsafe path in release archive: {entry}'
-  'installer.build' = 'building CLAT from source (takes a few minutes)'
   'installer.checksum_invalid' = 'invalid checksum file for {asset} — aborting'
   'installer.checksum_mismatch' = 'checksum mismatch for {asset} — aborting'
   'installer.checksum_missing' = 'required checksum unavailable for {asset} — aborting'
@@ -38,9 +35,7 @@ $script:InstallTexts = @{
   'installer.language_invalid' = 'unsupported installer language: {value}; use system|en|zh-Hans|zh-Hant'
   'installer.os' = 'unsupported OS: {os} — use install.ps1 on Windows'
   'installer.path' = 'add {dest} to your PATH, for example:  {command}'
-  'installer.path_simple' = 'add {dest} to your PATH'
-  'installer.rust' = 'Rust is required to build from source; installing via {installer}'
-  'installer.source_fallback' = 'no prebuilt release for {target} — building from source'
+  'installer.release_unavailable' = 'Could not download the prebuilt package for {target}. Check {url}.'
   'installer.target' = 'detected target: {target}'
   'installer.usage' = 'usage: install.sh [--lang system|en|zh-Hans|zh-Hant]'
 }
@@ -51,7 +46,6 @@ $script:InstallTexts = @{
   'installer.archive_link_entry' = '发布归档中含有链接项'
   'installer.archive_links' = '无法检查 {asset} 归档中的链接'
   'installer.archive_path' = '发布归档中包含不安全路径：{entry}'
-  'installer.build' = '正在从源码构建 CLAT（需要几分钟）'
   'installer.checksum_invalid' = '{asset} 校验文件无效，已中止'
   'installer.checksum_mismatch' = '{asset} 校验和不匹配，已中止'
   'installer.checksum_missing' = '找不到 {asset} 所需校验和，已中止'
@@ -63,9 +57,7 @@ $script:InstallTexts = @{
   'installer.language_invalid' = '不支持的安装语言：{value}；可选 system|en|zh-Hans|zh-Hant'
   'installer.os' = '不支持的系统：{os}，Windows 请使用 install.ps1'
   'installer.path' = '请将 {dest} 添加到 PATH，例如：{command}'
-  'installer.path_simple' = '请将 {dest} 添加到 PATH'
-  'installer.rust' = '源码构建需要 Rust，正在通过 {installer} 安装'
-  'installer.source_fallback' = '没有 {target} 预编译版本，将从源码构建'
+  'installer.release_unavailable' = '无法下载 {target} 的预编译包，请查看 {url}。'
   'installer.target' = '检测到目标平台：{target}'
   'installer.usage' = '用法：install.sh [--lang system|en|zh-Hans|zh-Hant]'
 }
@@ -76,7 +68,6 @@ $script:InstallTexts = @{
   'installer.archive_link_entry' = '發佈封存檔中含有連結項'
   'installer.archive_links' = '無法檢查 {asset} 封存檔中的連結'
   'installer.archive_path' = '發佈封存檔中包含不安全路徑：{entry}'
-  'installer.build' = '正在從原始碼建置 CLAT（需要幾分鐘）'
   'installer.checksum_invalid' = '{asset} 校驗檔案無效，已中止'
   'installer.checksum_mismatch' = '{asset} 校驗碼不符，已中止'
   'installer.checksum_missing' = '找不到 {asset} 所需校驗碼，已中止'
@@ -88,9 +79,7 @@ $script:InstallTexts = @{
   'installer.language_invalid' = '不支援的安裝語言：{value}；可選 system|en|zh-Hans|zh-Hant'
   'installer.os' = '不支援的系統：{os}，Windows 請使用 install.ps1'
   'installer.path' = '請將 {dest} 加入 PATH，例如：{command}'
-  'installer.path_simple' = '請將 {dest} 加入 PATH'
-  'installer.rust' = '原始碼建置需要 Rust，正在透過 {installer} 安裝'
-  'installer.source_fallback' = '沒有 {target} 預先編譯版本，將從原始碼建置'
+  'installer.release_unavailable' = '無法下載 {target} 的預先編譯套件，請查看 {url}。'
   'installer.target' = '偵測到目標平台：{target}'
   'installer.usage' = '用法：install.sh [--lang system|en|zh-Hans|zh-Hant]'
 }
@@ -138,16 +127,33 @@ function Install-Binary($file) {
     }
 }
 
-# Returns $true and installs the prebuilt binary, or $false when no
-# release asset exists for this target.
-function Install-FromRelease($target) {
+# Windows PowerShell and PowerShell expose the redirected URI on different types.
+function Get-LatestReleaseTag {
+    $releases = "https://github.com/$Repo/releases"
     try {
-        $release = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest"
+        $release = Invoke-WebRequest -Uri "$releases/latest" -Method Head -UseBasicParsing
     } catch {
-        return $false
+        Write-Warning $_.Exception.Message
+        return
     }
-    $tag = $release.tag_name
-    if (-not $tag) { return $false }
+    $response = $release.BaseResponse
+    $uri = if ($response -is [System.Net.HttpWebResponse]) {
+        $response.ResponseUri
+    } else {
+        $response.RequestMessage.RequestUri
+    }
+    $prefix = "$releases/tag/"
+    if ($null -eq $uri -or -not $uri.AbsoluteUri.StartsWith($prefix, [StringComparison]::Ordinal)) {
+        return
+    }
+    $tag = $uri.AbsoluteUri.Substring($prefix.Length)
+    if ($tag -cmatch '^[a-zA-Z0-9._-]+$') { return $tag }
+}
+
+function Install-FromRelease($target) {
+    $tag = Get-LatestReleaseTag
+    $unavailable = Text "installer.release_unavailable" @{target=$target;url="https://github.com/$Repo/releases/latest"}
+    if (-not $tag) { Fail $unavailable }
 
     $asset = "clat-$tag-$target.zip"
     $url = "https://github.com/$Repo/releases/download/$tag/$asset"
@@ -156,7 +162,12 @@ function Install-FromRelease($target) {
     try {
         Info (Text "installer.download" @{url=$url})
         $archive = Join-Path $tmp $asset
-        Invoke-WebRequest -Uri $url -OutFile $archive
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $archive
+        } catch {
+            Write-Warning $_.Exception.Message
+            Fail $unavailable
+        }
         # The checksum is mandatory. Missing, malformed, misnamed, and
         # mismatched checksum files all abort the release install.
         $checksumFile = Join-Path $tmp "$asset.sha256"
@@ -220,34 +231,12 @@ function Install-FromRelease($target) {
             Fail (Text "installer.archive_binary" @{bin="$Bin.exe"})
         }
         Install-Binary $binary
-        return $true
-    } catch {
-        return $false
     } finally {
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
-function Install-FromSource {
-    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-        Info (Text "installer.rust" @{installer="winget"})
-        winget install -e --id Rustlang.Rustup `
-            --accept-source-agreements --accept-package-agreements
-        # Refresh PATH for this session with the freshly installed toolchain.
-        $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "User") +
-            ";" + [System.Environment]::GetEnvironmentVariable("Path", "Machine")
-    }
-    Info (Text "installer.build")
-    cargo install --git "https://github.com/$Repo.git" --locked
-    Info (Text "installer.installed" @{bin=$Bin;dest="~/.cargo/bin"})
-}
-
 $target = Get-Target
 Info (Text "installer.installing" @{repo=$Repo})
-if (Install-FromRelease $target) {
-    Info (Text "installer.done")
-} else {
-    Warn (Text "installer.source_fallback" @{target=$target})
-    Install-FromSource
-    Info (Text "installer.done")
-}
+Install-FromRelease $target
+Info (Text "installer.done")

@@ -140,10 +140,9 @@ Windows（PowerShell）：
 irm https://raw.githubusercontent.com/artec/clat/main/install.ps1 | iex
 ```
 
-安装器优先使用预编译发行产物，没有对应产物时回退源码构建。预编译
-覆盖 macOS arm64 / x86_64、Windows x86_64 / arm64，以及 glibc 2.39+
-的 Linux x86_64 / aarch64。更老的 Linux 可用稳定版 Rust 工具链源码
-构建。信任模型与平台基线见[发布签名](docs/releasing.md)。
+安装器使用 GitHub Releases 的预编译包。无法下载时，安装器会报错退出。
+预编译包覆盖 macOS arm64 / x86_64、Windows x86_64 / arm64，以及 glibc 2.39+
+的 Linux x86_64 / aarch64。信任模型与平台基线见[发布签名](docs/releasing.md)。
 
 预编译版本在 macOS/Linux 安装到 `~/.local/bin/clat`，在 Windows 安装到
 `%LOCALAPPDATA%\clat\bin\clat.exe`；PATH 未包含该目录时安装器会给出
