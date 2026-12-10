@@ -20,6 +20,7 @@ pub(in crate::tui) struct LayoutRects {
     pub branch_project: Option<PathBuf>,
     pub branch: Option<String>,
     pub block_focus: Option<u64>,
+    pub focused_link: usize,
     pub viewer: Option<super::super::block_viewer::Viewer>,
     pub copy_button: Option<Rect>,
     pub enlarge_button: Option<Rect>,

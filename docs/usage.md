@@ -256,7 +256,7 @@ Desktop retains its independent updater. The TUI uses the same automatic-check
 preference, schedule and signed release index as Desktop. When the index
 announces a newer stable version, the TUI shows it at the right of its title bar
 when space allows. When the composer is idle and has no draft or attachments,
-the shortcuts row gives `Ctrl+U` Upgrade first priority. Pressing it in that
+the shortcuts row gives `/upgrade` first priority. Running it in that
 state cleanly exits the TUI, restores the terminal, and
 runs the signed `clat upgrade` flow in the same process before returning to the
 shell.
@@ -380,8 +380,11 @@ into its process summary (with the failure count shown in the TUI summary and
 readable error text surfaced ahead of raw recovery payloads); permission
 denials, interactive prompts, and failed or cancelled turns stay visible.
 
-Terminal appearance, wheel scroll lines, reduced motion, and completion
-sounds are local to the TUI. Trackpad and wheel input normalize per-terminal
+Terminal appearance, the clock on today's question timestamps, wheel scroll
+lines, reduced motion, and completion sounds are local to the TUI. The clock
+is 24-hour by default. 12-hour form adds a localized morning or afternoon
+marker, and questions from earlier days stay relative. Trackpad and wheel
+input normalize per-terminal
 event density, accumulate sub-line trackpad movement, and pace updates at a
 60fps cadence with tapered coasting scaled by the configured wheel scroll
 lines. Reduced motion uses static indicators and retains
@@ -460,13 +463,14 @@ list is used in the bottom bar. The help lists all effective keys. Invalid
 overrides activate the default bindings and display a diagnostic.
 
 The configurable actions include `conversation.find`, `palette.toggle`,
-`workbench.toggle`, `workbench.dock.toggle`, `workbench.dock.focus`,
-`composer.editor`, `composer.suggest`, `queue.add`,
-`queue.recall`, `conversation.round`, `conversation.followups`,
+`workbench.toggle`, `workbench.dock.focus`,
+`session.resume`, `session.new`, `composer.stash`, `composer.suggest`,
+`queue.add`, `queue.recall`, `conversation.round`, `conversation.followups`,
 `conversation.compaction`, `conversation.tool_cards`,
 `conversation.tool_at_viewport`, and `conversation.reasoning`. Use a
 replacement function key from F10 through F24, or keep any of the action's
-default keys.
+default keys. `composer.editor` and `workbench.dock.toggle` have no default
+key; the external editor is `/editor`, and the workbench opens with `F6`.
 
 | Key | Action |
 |---|---|
@@ -477,18 +481,19 @@ default keys.
 | `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | insert a line break |
 | `←` / `→`, `Home` / `End`, `Ctrl+A` / `Ctrl+E` | move the input cursor (current logical line start/end; `Ctrl+Home` / `Ctrl+End` jump to draft start/end) |
 | `Alt+←` / `Alt+→`, `Alt+B` / `Alt+F`, `Ctrl+←` / `Ctrl+→` | move by word in the composer |
-| `Backspace` / `Delete`, `Ctrl+W` / `Alt+Backspace`, `Ctrl+K` | delete character, previous word, or to end of line |
+| `Backspace` / `Delete`, `Ctrl+W` / `Alt+Backspace`, `Ctrl+K` / `Ctrl+U` | delete a character, the previous word, to the end of the line, or to the start of the line |
 | `Ctrl+Z`, `Ctrl+Shift+Z` / `Alt+Shift+Z` | undo / redo composer edits |
 | `↑` / `↓` | move across multiline or wrapped draft lines; at the top/bottom edge, recall input history or scroll the conversation |
 | `PageUp` / `PageDown` | scroll the conversation |
 | `Shift+Tab` | cycle the active vendor's reasoning level |
+| `Ctrl+R` | search and resume a session. In a DSH settings, MCP, schedule, or plugin panel, refresh that panel instead |
+| `Ctrl+N` | start a new session |
+| `Ctrl+S` or `/stash` | stash the composer draft, or restore it when the composer is empty. Some terminals swallow `Ctrl+S` |
 | `F6` | open or focus the workbench. Switch tabs with Tab, or in list views with Left/Right, 1–8, or a click on the tab bar. In the turn list, Enter jumps to the selected turn |
-| `Ctrl+B` | show or hide the workbench pane on a wide terminal |
 | `Ctrl+\` | switch keyboard focus between the chat and the open workbench pane |
 | `F7` | expand or collapse the completed turn in the conversation viewport |
 | `F9` | expand or collapse the first compaction disclosure in the conversation viewport |
 | `F8` | select an available automatic next-step suggestion; Enter adds it to the draft without sending; when none is available, show a status message |
-| `Ctrl+R` | expand or collapse Think details in the conversation |
 | `Ctrl+O` | cycle tool cards through collapsed, expanded and hidden states |
 | `Alt+O` | expand or collapse the active exploration group or single tool card in the viewport (clicking a card or group also toggles it in place) |
 | `Ctrl+P` | open the global fuzzy Command Palette (commands, quick actions/settings, and recent sessions) |
@@ -496,15 +501,20 @@ default keys.
 | `Ctrl+G` (also `Alt+S`) | request one manual prompt suggestion when the utility policy allows it |
 | `Alt+↑` / `Alt+↓`, `Alt+j` / `Alt+k` | focus the next or previous conversation block |
 | `j` / `k` (block focused) | move to the next or previous block |
+| `g` / `G` (block focused) | jump to the top or the bottom of the conversation |
+| `e` / `E` (block focused) | fold the block in the viewport, or fold and restore every tool card |
+| `o` / `O` (block focused) | open the next or previous link in the focused block |
+| `Ctrl+E` (block focused) | expand or collapse Think details. In the composer, `Ctrl+E` still moves to the end of the line |
+| `Ctrl+U` / `Ctrl+D` (block focused) | scroll half a page. In the composer, `Ctrl+U` still deletes to the start of the line |
 | `Ctrl+↑` (empty composer) | focus the previous conversation block |
 | `Enter`, `Space`, or `Alt+V` (block focused) | open the focused block in the block viewer |
 | `c` (block focused) | copy the focused block's source text |
 | `Esc` (block focused or viewer open) | return focus to the composer; closing the viewer restores the transcript scroll position |
 | `r` / `n` (block viewer) | toggle source text / line numbers |
 | `j` / `k`, `↑` / `↓`, `PageUp` / `PageDown`, `Home` / `End` (block viewer) | scroll one line, one page, or to the top or bottom; drag the viewer's own scrollbar. `c` copies the source text |
-| `Alt+E` | edit the current composer draft in `$VISUAL` / `$EDITOR`. On macOS, Option+E does not reach the terminal, so use `/editor` |
+| `/editor` | edit the current composer draft in `$VISUAL` / `$EDITOR`. Option+E and Command+E do not reach the program on macOS |
 | `Alt+X` | expand a folded long-paste chip (`[Pasted #N · M lines]`) at the cursor back into editable text |
-| `Ctrl+U` | when the composer has text, delete to the start of the current line; when the composer is empty, idle, with no modal dialog open and a newer stable release is shown, exit the TUI and run the signed upgrade in the same terminal process |
+| `/upgrade` | when a newer stable release is shown and nothing is running, exit the TUI and run the signed upgrade in the same process |
 | mouse wheel | scroll the conversation (also works above an open permission or question inline dock) |
 | mouse drag | select text and copy it on release via OSC 52 and the system clipboard |
 | `Alt+C` | copy the active selection, or the latest assistant reply when nothing is selected |
@@ -533,8 +543,8 @@ value, and the stashed draft remains recoverable past the newest entry.
 
 Reasoning is shown inline in both local and `clat dsh` conversations. While a
 model is thinking, the collapsed `Think` row follows its latest non-empty line;
-after settlement it keeps the first line as the summary. Press `Ctrl+R` to
-expand or collapse the complete reasoning text.
+after settlement it keeps the first line as the summary. Focus a conversation
+block and press `Ctrl+E` to expand or collapse the complete reasoning text.
 
 The right side inspector opens at 120 columns or wider, with a default width of
 47 columns. Dragging keeps it at least 42 columns wide and still leaves the
@@ -543,7 +553,7 @@ and **Quota** (DSH mode exposes only **Turns**). It uses a borderless surface
 with a single left edge line, aligns its header and three-action footer
 (`Select`, `Open`, `Back`) with the main pane, and shifts secondary shortcuts
 into the main bottom bar while active. Keyboard focus changes only on explicit
-click or key chords (`F6`, `Ctrl+B`, `Ctrl+\`, `Esc`): hovering and wheel
+click or key chords (`F6`, `Ctrl+\`, `Esc`): hovering and wheel
 scrolling never steal focus, while the active side is visibly distinguished by
 a lit composer border vs. lit left divider, bold accented active tab underline,
 and highlighted selection rail. The conversation scrollbar and timeline stay at
@@ -597,10 +607,10 @@ Typing `@` followed by a path fragment (without a space) opens an inline fuzzy
 file picker backed by the project file browser, supporting subsequence matches,
 frecency ranking for recently chosen files, and preserved `#L` line suffixes.
 `Tab` or `Enter` replaces only the active `@` token; email addresses and the
-leading `@ <image>` attachment alias are left untouched. Press `Alt+E` (or run
-`/editor`) to pause the TUI, edit the current expanded draft in `$VISUAL` /
-`$EDITOR` through a private temporary file, and return the saved text as an
-undoable composer edit.
+leading `@ <image>` attachment alias are left untouched. Run `/editor` to
+pause the TUI, edit the current expanded draft in `$VISUAL` / `$EDITOR`
+through a private temporary file, and return the saved text as an undoable
+composer edit.
 
 When a run ends, the transcript explains the stop in place: `completed`,
 `cancelled`, or — for a failed run — `error: <reason>` with the host's real
@@ -3322,7 +3332,7 @@ is the create path.
 - `/schedule` manages scheduled prompts on the host. Press A to add, E to edit, P to pause or resume, R to deliver immediately, H for delivery history, or D to remove. Enter opens details or confirms a reviewed change. Ctrl+R refreshes the host catalog. Timings include `after 600`, `at 2030-05-01T09:00:00Z`, `every 3600`, `daily 09:00:00 Asia/Shanghai`, `weekly 09:00:00 Asia/Shanghai 1,3,5`, `cron Asia/Shanghai 0 9 * * 1-5`, and `rrule` followed by the DTSTART and RRULE lines. Use `session <id>` for an existing conversation, `new_once` for a new conversation reused on later deliveries, or `new` for a fresh conversation each time. An immediate delivery confirms that the target accepted the prompt.
 - `/plugin` manages plugins on the DSH host. Press Tab to switch between bundles and profile entries, Enter for details, or Space to review an enable or disable action. In the bundle list, use I to inspect a package source, U to browse available registry versions, or D to review removal. Newly installed bundles stay disabled until explicitly enabled. While an installation is pending, press C to ask DSH to cancel it. The panel waits for the original installation result. Press Ctrl+R to reload the host catalog.
 
-In the DSH settings, MCP, scheduled tasks, and plugin dialogs, Ctrl+R refreshes the open dialog. In the conversation view, the default Ctrl+R binding expands or collapses reasoning details.
+In the DSH settings, MCP, scheduled tasks, and plugin dialogs, Ctrl+R refreshes the open dialog. Elsewhere, Ctrl+R searches and resumes a session. Focus a conversation block and press Ctrl+E to expand or collapse reasoning details.
 
 CLAT reconnects after a transport or temporary host-service failure. If a prompt receipt is lost, CLAT checks the pending queue and recent history for that request. If the host still cannot confirm it, CLAT keeps the draft and leaves any resend to the user.
 

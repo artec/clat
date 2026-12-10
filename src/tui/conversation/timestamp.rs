@@ -5,7 +5,12 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::tui::theme;
 
-pub(super) fn label(time_ms: i64, now: &jiff::Zoned, locale: LocaleContext) -> Option<String> {
+pub(super) fn label(
+    time_ms: i64,
+    now: &jiff::Zoned,
+    hour12: bool,
+    locale: LocaleContext,
+) -> Option<String> {
     if time_ms <= 0 || time_ms > now.timestamp().as_millisecond() {
         return None;
     }
@@ -14,7 +19,7 @@ pub(super) fn label(time_ms: i64, now: &jiff::Zoned, locale: LocaleContext) -> O
         .to_zoned(now.time_zone().clone());
     let days = then.date().until(now.date()).ok()?.get_days();
     if days == 0 {
-        return Some(format!("{:02}:{:02}", then.hour(), then.minute()));
+        return Some(same_day_clock(then.hour(), then.minute(), hour12, locale));
     }
     let (key, count) = if days < 7 {
         ("tui.time_days_ago", days)
@@ -26,6 +31,25 @@ pub(super) fn label(time_ms: i64, now: &jiff::Zoned, locale: LocaleContext) -> O
         ("tui.time_years_ago", days / 365)
     };
     Some(locale.render(&UiMessage::new(key).arg("count", count)))
+}
+
+/// Same-day clock. 24-hour stays `HH:MM`. 12-hour rolls 0 and 12 to 12 and
+/// uses the locale's morning or afternoon marker.
+fn same_day_clock(hour: i8, minute: i8, hour12: bool, locale: LocaleContext) -> String {
+    if !hour12 {
+        return format!("{hour:02}:{minute:02}");
+    }
+    let key = if hour < 12 {
+        "tui.time_am"
+    } else {
+        "tui.time_pm"
+    };
+    let hour = if hour % 12 == 0 { 12 } else { hour % 12 };
+    locale.render(
+        &UiMessage::new(key)
+            .arg("hour", format!("{hour:02}"))
+            .arg("minute", format!("{minute:02}")),
+    )
 }
 
 pub(in crate::tui) fn style() -> ratatui::style::Style {
@@ -40,8 +64,9 @@ pub(super) fn append(
     time_ms: Option<i64>,
     now: &jiff::Zoned,
     locale: LocaleContext,
+    hour12: bool,
 ) {
-    let Some(text) = time_ms.and_then(|time| label(time, now, locale)) else {
+    let Some(text) = time_ms.and_then(|time| label(time, now, hour12, locale)) else {
         return;
     };
     let label_width = UnicodeWidthStr::width(text.as_str());
@@ -81,23 +106,23 @@ mod tests {
         let time = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_millisecond();
         let locale = LocaleContext::new(Locale::English);
         assert_eq!(
-            label(time("2026-11-04T16:05:00Z"), &now, locale).as_deref(),
+            label(time("2026-11-04T16:05:00Z"), &now, false, locale).as_deref(),
             Some("00:05")
         );
         assert_eq!(
-            label(time("2026-11-04T15:59:00Z"), &now, locale).as_deref(),
+            label(time("2026-11-04T15:59:00Z"), &now, false, locale).as_deref(),
             Some("1 day ago")
         );
         assert_eq!(
-            label(time("2026-10-29T04:00:00Z"), &now, locale).as_deref(),
+            label(time("2026-10-29T04:00:00Z"), &now, false, locale).as_deref(),
             Some("1 week ago")
         );
         assert_eq!(
-            label(time("2026-09-01T04:00:00Z"), &now, locale).as_deref(),
+            label(time("2026-09-01T04:00:00Z"), &now, false, locale).as_deref(),
             Some("2 months ago")
         );
-        assert!(label(0, &now, locale).is_none());
-        assert!(label(now.timestamp().as_millisecond() + 1, &now, locale).is_none());
+        assert!(label(0, &now, false, locale).is_none());
+        assert!(label(now.timestamp().as_millisecond() + 1, &now, false, locale).is_none());
     }
 
     #[test]
@@ -137,6 +162,7 @@ mod tests {
             Some(now.timestamp().as_millisecond()),
             &now,
             LocaleContext::default(),
+            false,
         );
         let result: String = lines
             .iter()
@@ -145,5 +171,52 @@ mod tests {
             .collect();
         assert!(result.contains(original.trim_end()));
         assert!(result.contains("12:30"));
+    }
+
+    #[test]
+    fn twelve_hour_clock_rolls_midnight_and_noon_and_follows_locale() {
+        let midnight: jiff::Zoned = "2026-11-05T00:30:00+08:00[Asia/Shanghai]".parse().unwrap();
+        let afternoon: jiff::Zoned = "2026-11-05T13:05:00+08:00[Asia/Shanghai]".parse().unwrap();
+        let time = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_millisecond();
+        let english = LocaleContext::new(Locale::English);
+        let simplified = LocaleContext::new(Locale::Simplified);
+        let traditional = LocaleContext::new(Locale::Traditional);
+        assert_eq!(
+            label(time("2026-11-04T16:05:00Z"), &midnight, true, english).as_deref(),
+            Some("12:05 AM")
+        );
+        assert_eq!(
+            label(time("2026-11-05T04:00:00Z"), &afternoon, true, english).as_deref(),
+            Some("12:00 PM")
+        );
+        assert_eq!(
+            label(
+                afternoon.timestamp().as_millisecond(),
+                &afternoon,
+                true,
+                english
+            )
+            .as_deref(),
+            Some("01:05 PM")
+        );
+        assert_eq!(
+            label(time("2026-11-04T16:05:00Z"), &midnight, true, simplified).as_deref(),
+            Some("上午 12:05")
+        );
+        assert_eq!(
+            label(
+                afternoon.timestamp().as_millisecond(),
+                &afternoon,
+                true,
+                traditional
+            )
+            .as_deref(),
+            Some("下午 01:05")
+        );
+        // Older than today stays relative in either clock.
+        assert_eq!(
+            label(time("2026-11-04T15:59:00Z"), &midnight, true, english).as_deref(),
+            Some("1 day ago")
+        );
     }
 }

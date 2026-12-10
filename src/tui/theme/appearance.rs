@@ -17,6 +17,8 @@ pub(crate) struct Appearance {
     pub wheel_rows: usize,
     pub reduce_motion: bool,
     pub completion_bell: bool,
+    /// Question timestamps from today. False keeps `HH:MM`.
+    pub hour12: bool,
     watcher: Option<std::sync::mpsc::Sender<()>>,
 }
 
@@ -34,6 +36,7 @@ impl Default for Appearance {
             wheel_rows: 2,
             reduce_motion: false,
             completion_bell: true,
+            hour12: false,
             watcher: None,
         }
     }
@@ -73,6 +76,7 @@ impl Appearance {
             wheel_rows: data["tuiWheelRows"].as_u64().unwrap_or(2).clamp(1, 12) as usize,
             reduce_motion: data["tuiReduceMotion"].as_bool().unwrap_or(false),
             completion_bell: data["tuiCompletionBell"].as_bool().unwrap_or(true),
+            hour12: data["tuiClock"].as_str() == Some("12"),
             watcher: None,
         }
     }

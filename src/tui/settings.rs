@@ -12,6 +12,7 @@ mod panel;
 enum Setting {
     Updates,
     Time,
+    Clock,
     Process,
     Language,
     Theme,
@@ -29,10 +30,11 @@ enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Language,
         Self::Updates,
         Self::Time,
+        Self::Clock,
         Self::Process,
         Self::Theme,
         Self::AutoDark,
@@ -52,6 +54,7 @@ impl Setting {
         match self {
             Self::Updates => ("updates", "general", "autoCheck update upgrade"),
             Self::Time => ("time", "reading", "time timestamp"),
+            Self::Clock => ("clock", "reading", "clock hour 12 24 time format"),
             Self::Process => ("process", "reading", "processView summary fold collapse"),
             Self::Language => ("language", "general", "language locale i18n"),
             Self::Theme => ("theme", "appearance", "theme color"),
@@ -104,6 +107,7 @@ impl Setting {
             Self::Wheel => "tuiWheelRows",
             Self::Motion => "tuiReduceMotion",
             Self::Bell => "tuiCompletionBell",
+            Self::Clock => "tuiClock",
             _ => return None,
         })
     }
@@ -123,12 +127,14 @@ impl Setting {
             Self::Wheel => json!(WHEEL_SCROLL_ROWS),
             Self::Process => json!(ProcessView::Summaries),
             Self::Language => json!("system"),
+            Self::Clock => json!("24"),
             Self::Shortcuts | Self::SuggestionStatus => Value::Null,
         }
     }
 
     fn choices(self) -> Vec<Value> {
         match self {
+            Self::Clock => vec![json!("24"), json!("12")],
             Self::Process => vec![json!(ProcessView::Summaries), json!(ProcessView::Expanded)],
             Self::Wheel => (1..=12).map(|rows| json!(rows)).collect(),
             Self::Language => ["system", "en", "zh-Hans", "zh-Hant"]
@@ -184,6 +190,13 @@ impl Setting {
                 .into(),
             Self::Shortcuts => locale.text("tui.settings_open").into(),
             Self::SuggestionStatus => locale.text("tui.settings_unavailable").into(),
+            Self::Clock => locale
+                .text(if id == "12" {
+                    "tui.settings_clock_12"
+                } else {
+                    "tui.settings_clock_24"
+                })
+                .into(),
             _ => value.to_string(),
         }
     }
@@ -261,8 +274,10 @@ impl App {
             self.appearance.compact,
             super::layout_v2::frame_rows(),
         );
+        let hour12 = self.appearance.hour12;
         let reading_changed = self.conversation.reading_preferences() != target;
-        if !reading_changed && self.conversation.is_compact() == compact {
+        let clock_changed = self.conversation.hour12() != hour12;
+        if !reading_changed && !clock_changed && self.conversation.is_compact() == compact {
             return;
         }
         let anchor = (self.conversation_scroll_from_bottom > 0)
@@ -274,6 +289,9 @@ impl App {
         self.conversation.set_compact(compact);
         if reading_changed {
             self.conversation.set_reading_preferences(target);
+        }
+        if clock_changed {
+            self.conversation.set_hour12(hour12);
         }
         let width = conversation_wrap_width(self.conversation_area);
         self.conversation.ensure_rendered(width);
@@ -326,6 +344,7 @@ impl App {
         match key {
             Setting::Updates => json!(self.shared_settings.auto_check),
             Setting::Time => json!(self.shared_settings.show_message_time),
+            Setting::Clock => json!(if self.appearance.hour12 { "12" } else { "24" }),
             Setting::Process => json!(self.shared_settings.process_view.unwrap_or_default()),
             Setting::Language => json!(dialog.language.id()),
             Setting::Theme => match self.appearance.preference {
@@ -675,6 +694,47 @@ mod tests {
         let saved = load_ui_preferences(&profile).unwrap();
         assert_eq!(saved["tuiWheelRows"], WHEEL_SCROLL_ROWS);
         assert_eq!(saved["tuiCompletionBell"], false);
+    }
+
+    #[test]
+    fn clock_format_switches_todays_question_time_between_24_and_12_hour() {
+        use clat_core::client_ports::presentation::Locale;
+
+        let mut terminal = Harness::trusted("settings-clock", 100, 24);
+        let profile = terminal.storage_root.join("ui/terminal.json");
+        std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        std::fs::write(&profile, r#"{"tuiClock":"nope"}"#).unwrap();
+        terminal.app.appearance = theme::appearance::Appearance::read(Some(profile.clone()));
+        assert!(
+            !terminal.app.appearance.hour12,
+            "unknown clock stays 24-hour"
+        );
+        terminal.app.locale = LocaleContext::new(Locale::English);
+        terminal.app.shared_settings.show_message_time = true;
+        terminal.app.conversation.push_user("when".into());
+        let before = terminal.draw_projection();
+        assert!(
+            !before.contains(" AM") && !before.contains(" PM"),
+            "default clock is 24-hour: {before}"
+        );
+
+        terminal.app.open_settings();
+        terminal.key(KeyCode::Char('/'));
+        terminal.app.paste_settings("hour");
+        terminal.key(KeyCode::Enter);
+        terminal.key(KeyCode::Enter);
+        terminal.key(KeyCode::Down);
+        terminal.key(KeyCode::Enter);
+        terminal.key(KeyCode::Esc);
+        terminal.app.shared_settings.show_message_time = true;
+        let after = terminal.draw_projection();
+        assert_eq!(load_ui_preferences(&profile).unwrap()["tuiClock"], "12");
+        assert!(terminal.app.appearance.hour12);
+        assert!(terminal.app.conversation.hour12());
+        assert!(
+            after.contains(" AM") || after.contains(" PM"),
+            "12-hour clock marks morning or afternoon: {after}"
+        );
     }
 
     #[test]

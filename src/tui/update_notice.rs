@@ -62,16 +62,21 @@ impl App {
         {
             return false;
         }
+        self.start_signed_upgrade();
+        true
+    }
+
+    pub(super) fn start_signed_upgrade(&mut self) {
         if self.update_version.is_none() {
-            return true;
+            self.flash_message(UiMessage::new("tui.upgrade_none"));
+            return;
         }
         if self.upgrade_blocked_by_active_work() {
             self.flash_message(UiMessage::new("tui.upgrade_busy"));
-            return true;
+            return;
         }
         self.upgrade_on_exit = true;
         self.should_quit = true;
-        true
     }
 
     pub(super) fn exit_outcome(&self) -> TuiExit {
@@ -152,7 +157,7 @@ mod tests {
             let header = lines[..3].join("\n");
             let composer_y = harness.app.input_area.y as usize;
             let upgrade = format!(
-                "Ctrl+U {}",
+                "/upgrade {}",
                 harness.app.locale.text("tui.shortcuts_upgrade")
             );
             let version = harness
@@ -194,7 +199,7 @@ mod tests {
         harness.event(UiEvent::UpdateNotice(Some("9.9.9".into())));
         let zh = LocaleContext::new(Locale::Simplified);
         harness.app.locale = zh;
-        harness.key_with_modifiers(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(harness.app.handle_local_presentation_command("/upgrade"));
         assert!(harness.app.should_quit);
         assert!(matches!(
             harness.app.exit_outcome(),
@@ -222,14 +227,14 @@ mod tests {
         );
         harness.key_with_modifiers(KeyCode::Char('u'), KeyModifiers::CONTROL);
         assert!(!harness.app.should_quit);
-        assert!(matches!(harness.app.exit_outcome(), TuiExit::Done));
+        assert!(harness.app.handle_local_presentation_command("/upgrade"));
+        assert!(!harness.app.should_quit);
         assert!(
-            harness.app.status.contains("Ctrl+U"),
-            "status bar explains waiting or cancelling before Ctrl+U upgrade: {}",
+            harness.app.status.contains("/upgrade") || harness.app.status.contains("升级"),
+            "status explains that an active task blocks /upgrade: {}",
             harness.app.status
         );
 
-        // 打开模态弹窗时，弹窗优先消费按键，不触发升级退出。
         harness.app.running = false;
         harness.app.info_dialog = Some(InfoDialog::new(InfoDialogKind::Help));
         harness.key_with_modifiers(KeyCode::Char('u'), KeyModifiers::CONTROL);
@@ -252,9 +257,9 @@ mod tests {
         assert!(matches!(harness.app.exit_outcome(), TuiExit::Done));
         assert_eq!(harness.app.input.text(), "");
 
-        // 同一个更新提示下，当输入框为空时再按 Ctrl+U：才进入升级退出流程。
+        // 输入框清空后，Ctrl+U 仍只做行编辑，不退出升级。升级走 /upgrade。
         harness.key_with_modifiers(KeyCode::Char('u'), KeyModifiers::CONTROL);
-        assert!(harness.app.should_quit);
-        assert!(matches!(harness.app.exit_outcome(), TuiExit::Upgrade(_)));
+        assert!(!harness.app.should_quit);
+        assert!(matches!(harness.app.exit_outcome(), TuiExit::Done));
     }
 }

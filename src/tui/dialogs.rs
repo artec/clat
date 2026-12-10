@@ -254,6 +254,9 @@ fn help_key_entries(locale: LocaleContext, bindings: &keymap::Bindings) -> Vec<S
         .map(|(name, description)| format!("  {name} — {description}"))
         .chain(
             [
+                (keymap::Action::Resume, "tui.shortcut_resume"),
+                (keymap::Action::NewSession, "tui.shortcut_new"),
+                (keymap::Action::Stash, "tui.shortcut_stash"),
                 (keymap::Action::Suggestion, "tui.key_suggest"),
                 (keymap::Action::Help, "tui.shortcuts_help"),
                 (keymap::Action::ToolCards, "tui.key_cards"),

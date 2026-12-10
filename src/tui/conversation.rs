@@ -495,6 +495,7 @@ pub(crate) struct ConversationModel {
     round_expanded: std::collections::BTreeMap<u64, bool>,
     expand_settled_rounds: bool,
     hide_message_time: bool,
+    hour12: bool,
     live_rounds: Vec<rounds::LiveRound>,
     /// 未 claim 的 steering 回显尾部区（纯视图状态，INV-SV1）：FIFO 与
     /// core 队列同序，渲染在全部 items 之后（流式 assistant 仍是最后
@@ -534,6 +535,17 @@ impl ConversationModel {
         self.expand_settled_rounds = expanded;
         self.hide_message_time = !show_time;
         self.invalidate_theme_cache();
+    }
+
+    pub(super) fn hour12(&self) -> bool {
+        self.hour12
+    }
+
+    pub(super) fn set_hour12(&mut self, hour12: bool) {
+        if self.hour12 != hour12 {
+            self.hour12 = hour12;
+            self.invalidate_theme_cache();
+        }
     }
 
     pub(crate) fn new() -> Self {
@@ -1432,6 +1444,7 @@ impl ConversationModel {
                 self.items[index].1.replay_time_ms,
                 now,
                 self.locale,
+                self.hour12,
             );
             folded = folded.map(|row| row + rendered.len() - before);
         }

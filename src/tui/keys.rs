@@ -586,18 +586,6 @@ impl App {
                 return true;
             }
         }
-        // Ctrl+R：Think 披露行全局展开/折叠。与 Ctrl+O 同为纯呈现
-        // 状态；本地与 dsh 共用 ConversationModel，行为天然一致。
-        if self.bindings.matches(keymap::Action::Reasoning, key) && !self.dsh_modal_refresh_key(key)
-        {
-            let expanded = self.conversation.toggle_reasoning();
-            self.flash_status(if expanded {
-                UiMessage::new("tui.reasoning_open")
-            } else {
-                UiMessage::new("tui.reasoning_closed")
-            });
-            return true;
-        }
         // Ctrl+C：**有选区时优先复制**。原因：Cmd+C 被终端自身截留
         //（鼠标上报模式又禁用了终端原生拖选，终端复制的是空选区），
         // 而多数终端把 Ctrl+Shift+C 编码成 ^C——Ctrl+C 是选区复制唯一
@@ -776,7 +764,13 @@ impl App {
             self.start_smart_clipboard_paste();
             return;
         }
-        // Alt+E：挂起 TUI 外呼 $EDITOR 编辑草稿（TUI-OC-08）。
+        if self.session_chord(key) {
+            return;
+        }
+        if self.focused_reading_chord(key) {
+            return;
+        }
+        // 外部编辑器只走 /editor。Alt+E 和 Cmd+E 在 macOS 上都到不了程序。
         if self.bindings.matches(keymap::Action::Editor, key) {
             self.request_external_editor();
             return;
@@ -824,6 +818,65 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn session_chord(&mut self, key: KeyEvent) -> bool {
+        if self.dsh_modal_refresh_key(key) {
+            return false;
+        }
+        if self.bindings.matches(keymap::Action::Resume, key) {
+            self.run_slash("/resume");
+        } else if self.bindings.matches(keymap::Action::NewSession, key) {
+            self.run_slash("/new");
+        } else if self.bindings.matches(keymap::Action::Stash, key) {
+            self.stash_composer();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn run_slash(&mut self, command: &str) {
+        if self.dsh.is_some() {
+            self.dispatch_dsh_command(command);
+        } else if self.native.is_some() {
+            self.submit_native(command.to_owned());
+        } else {
+            self.execute_standalone_slash_command(command);
+        }
+    }
+
+    pub(super) fn stash_composer(&mut self) {
+        let message = match self.input.stash_toggle() {
+            Some(true) => "tui.stash_saved",
+            Some(false) => "tui.stash_restored",
+            None => "tui.stash_empty",
+        };
+        self.flash_message(UiMessage::new(message));
+    }
+
+    /// 对话块获得焦点时的阅读键。输入框里的 Ctrl+E / Ctrl+U 仍是行编辑。
+    fn focused_reading_chord(&mut self, key: KeyEvent) -> bool {
+        if self.layout.block_focus.is_none() {
+            return false;
+        }
+        let ctrl = key.modifiers == KeyModifiers::CONTROL;
+        if ctrl && self.bindings.matches(keymap::Action::Reasoning, key) {
+            let expanded = self.conversation.toggle_reasoning();
+            self.flash_status(if expanded {
+                UiMessage::new("tui.reasoning_open")
+            } else {
+                UiMessage::new("tui.reasoning_closed")
+            });
+            return true;
+        }
+        let rows = (self.conversation_visible_rows() / 2).max(1);
+        match key.code {
+            KeyCode::Char('u' | 'U') if ctrl => self.scroll_up(rows),
+            KeyCode::Char('d' | 'D') if ctrl => self.scroll_down(rows),
+            _ => return false,
+        }
+        true
     }
 
     fn handle_composer_enter(&mut self, key: KeyEvent) {

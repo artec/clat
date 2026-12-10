@@ -271,6 +271,9 @@ impl super::App {
     fn block_focus_key(&mut self, key: KeyEvent) -> bool {
         let alt = key.modifiers == KeyModifiers::ALT;
         let focused = self.layout.block_focus.is_some();
+        if focused && self.focused_plain_key(key) {
+            return true;
+        }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') if alt => self.nudge_block(1),
             KeyCode::Up
@@ -309,6 +312,45 @@ impl super::App {
             }
             _ => false,
         }
+    }
+
+    fn focused_plain_key(&mut self, key: KeyEvent) -> bool {
+        let shift = key.modifiers == KeyModifiers::SHIFT || key.modifiers.is_empty();
+        match key.code {
+            KeyCode::Char('g') if key.modifiers.is_empty() => {
+                self.scroll_up(usize::MAX);
+                true
+            }
+            KeyCode::Char('G') if shift => {
+                self.jump_to_latest();
+                true
+            }
+            KeyCode::Char('e') if key.modifiers.is_empty() => {
+                if !self.toggle_tool_or_group_at_viewport() {
+                    let _ = self.toggle_round_at_viewport();
+                }
+                true
+            }
+            KeyCode::Char('E') if shift => self.fold_all_tool_cards(),
+            KeyCode::Char('o' | 'O') if shift => {
+                let backward =
+                    key.code == KeyCode::Char('O') || key.modifiers.contains(KeyModifiers::SHIFT);
+                self.cycle_focused_link(backward);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn fold_all_tool_cards(&mut self) -> bool {
+        use crate::tui::conversation::ToolCardVisibility;
+        self.card_visibility = if self.card_visibility == ToolCardVisibility::Hidden {
+            ToolCardVisibility::Collapsed
+        } else {
+            ToolCardVisibility::Hidden
+        };
+        self.flash_message(self.card_visibility.presentation());
+        true
     }
 
     fn nudge_block(&mut self, delta: isize) -> bool {
@@ -367,6 +409,40 @@ impl super::App {
         let mut viewer = Viewer::open(text, saved);
         viewer.markdown = self.conversation.is_markdown_block(index);
         self.layout.viewer = Some(viewer);
+    }
+
+    fn cycle_focused_link(&mut self, backward: bool) {
+        let Some(key) = self.layout.block_focus else {
+            return;
+        };
+        let hit = self
+            .layout
+            .block_hits
+            .iter()
+            .find(|(candidate, _)| *candidate == key)
+            .map(|(_, rect)| *rect);
+        let links: Vec<_> = self
+            .layout
+            .links
+            .iter()
+            .filter(|(rect, _)| hit.is_none_or(|hit| rect.intersects(hit)))
+            .cloned()
+            .collect();
+        if links.is_empty() {
+            self.flash_message(clat_core::client_ports::presentation::UiMessage::new(
+                "tui.no_block_link",
+            ));
+            return;
+        }
+        let count = links.len();
+        let next = if backward {
+            self.layout.focused_link.saturating_add(count - 1)
+        } else {
+            self.layout.focused_link.saturating_add(1)
+        } % count;
+        self.layout.focused_link = next;
+        let (anchor, url) = links[next].clone();
+        self.open_link_popover(anchor, url);
     }
 
     pub(super) fn copy_focused_block(&mut self) {

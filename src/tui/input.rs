@@ -50,6 +50,8 @@ pub(crate) struct InputBuffer {
     /// 同值快照替换不清空；列表真变化且游标锚点失效时也保留——`↓` 仍可
     /// 精确取回；用户编辑（leave_history）即接管所有权并丢弃。
     draft: Option<DraftSnapshot>,
+    /// Ctrl+S / `/stash` 的一份草稿。与 ↑ 浏览历史时的临时暂存分开。
+    stashed: Option<DraftSnapshot>,
     generation: u64,
     /// 连续视觉上下行移动时记住的目标列。
     preferred_col: Option<usize>,
@@ -677,6 +679,29 @@ impl InputBuffer {
     /// 它判断“空历史但可还原”，不能只看条目数）。
     pub fn has_pending_history_draft(&self) -> bool {
         self.draft.is_some()
+    }
+
+    /// 有正文时收进暂存并清空输入；输入为空时取回。`Some(true)` 是收起。
+    pub fn stash_toggle(&mut self) -> Option<bool> {
+        self.history_index = None;
+        self.draft = None;
+        if self.text.is_empty() && self.pasted_blocks.is_empty() {
+            let saved = self.stashed.take()?;
+            self.text = saved.text;
+            self.cursor = saved.cursor.min(self.text.len());
+            self.pasted_blocks = saved.blocks;
+            self.generation = self.generation.wrapping_add(1);
+            return Some(false);
+        }
+        self.stashed = Some(DraftSnapshot {
+            text: std::mem::take(&mut self.text),
+            cursor: self.cursor,
+            blocks: std::mem::take(&mut self.pasted_blocks),
+        });
+        self.cursor = 0;
+        self.clear_undo();
+        self.generation = self.generation.wrapping_add(1);
+        Some(true)
     }
 
     pub fn history_previous(&mut self) {

@@ -844,7 +844,7 @@ impl ConversationModel {
         let now = jiff::Zoned::now();
         cache
             .replay_time_ms
-            .and_then(|time| timestamp::label(time, &now, self.locale))
+            .and_then(|time| timestamp::label(time, &now, self.hour12, self.locale))
             .unwrap_or_default()
     }
 }
@@ -914,6 +914,7 @@ mod tests {
         let expected = super::super::timestamp::label(
             model.items[0].1.replay_time_ms.unwrap(),
             &now,
+            model.hour12(),
             model.locale,
         )
         .unwrap();

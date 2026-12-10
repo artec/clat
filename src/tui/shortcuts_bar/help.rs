@@ -341,10 +341,13 @@ pub(super) fn base_hints(context: ShortcutContext, bindings: &Bindings) -> Vec<H
     if context == ShortcutContext::Composer {
         // macOS Option+E is a dead key and does not arrive as Alt+E.
         // The draft editor remains available as /editor.
-        let mut actions = vec![Action::Palette, Action::Workbench];
-        if cfg!(not(target_os = "macos")) {
-            actions.push(Action::Editor);
-        }
+        let actions = [
+            Action::Palette,
+            Action::Workbench,
+            Action::Resume,
+            Action::NewSession,
+            Action::Stash,
+        ];
         return actions
             .into_iter()
             .flat_map(|action| action_hints(bindings, action))

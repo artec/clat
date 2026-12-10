@@ -130,7 +130,7 @@ struct Definition {
 // Keep the action type and its metadata in one list. Consumers refer to the action,
 // so a replacement key reaches dispatch, the footer, and both help views.
 macro_rules! actions {
-    ($($action:ident, $id:literal, $label:literal, $scope:ident, $editable:literal => [$($key:expr),+];)+) => {
+    ($($action:ident, $id:literal, $label:literal, $scope:ident, $editable:literal => [$($key:expr),*];)+) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub(super) enum Action { $($action),+ }
         const DEFINITIONS: &[Definition] = &[$(Definition {
@@ -138,7 +138,7 @@ macro_rules! actions {
             id: $id,
             label: $label,
             scope: Scope::$scope,
-            keys: &[$($key),+],
+            keys: &[$($key),*],
             editable: $editable,
         }),+];
     };
@@ -147,7 +147,7 @@ macro_rules! actions {
 actions! {
     Help, "shortcuts.help", "tui.shortcuts_help", Global, false => [Chord::function(1)];
     Find, "conversation.find", "tui.shortcuts_find", Conversation, true => [Chord::ctrl('f')];
-    Upgrade, "app.upgrade", "tui.shortcuts_upgrade", Conversation, false => [Chord::ctrl('u')];
+    Upgrade, "app.upgrade", "tui.shortcuts_upgrade", Conversation, false => [];
     ApprovalLayout, "approval.layout", "tui.shortcuts_approval_layout", Approval, false => [Chord::ctrl('f')];
     ApprovalAllow, "approval.allow", "tui.shortcuts_allow", Approval, false => [Chord::plain(KeyCode::Enter), Chord::plain(KeyCode::Char('y'))];
     ApprovalReject, "approval.reject", "tui.shortcuts_reject", Approval, false => [Chord::plain(KeyCode::Esc), Chord::plain(KeyCode::Char('n'))];
@@ -158,9 +158,12 @@ actions! {
     QuestionLayout, "question.layout", "tui.shortcuts_approval_layout", Question, false => [Chord::ctrl('f')];
     Palette, "palette.toggle", "tui.shortcut_palette", Global, true => [Chord::ctrl('p')];
     Workbench, "workbench.toggle", "tui.workbench", Conversation, true => [Chord::function(6)];
-    DockToggle, "workbench.dock.toggle", "tui.dock_toggle", Conversation, true => [Chord::ctrl('b')];
+    DockToggle, "workbench.dock.toggle", "tui.dock_toggle", Conversation, true => [];
     DockFocus, "workbench.dock.focus", "tui.dock_focus", Conversation, true => [Chord::ctrl('\\')];
-    Editor, "composer.editor", "tui.shortcut_editor", Conversation, true => [Chord::alt('e')];
+    Editor, "composer.editor", "tui.shortcut_editor", Conversation, true => [];
+    Resume, "session.resume", "tui.shortcut_resume", Conversation, true => [Chord::ctrl('r')];
+    NewSession, "session.new", "tui.shortcut_new", Conversation, true => [Chord::ctrl('n')];
+    Stash, "composer.stash", "tui.shortcut_stash", Conversation, true => [Chord::ctrl('s')];
     Suggestion, "composer.suggest", "tui.shortcut_suggest", Conversation, true => [Chord::ctrl('g'), Chord::alt('s')];
     QueueAdd, "queue.add", "tui.shortcut_queue", Conversation, true => [Chord::ctrl('q')];
     QueueRecall, "queue.recall", "tui.shortcuts_recall", Conversation, true => [Chord::alt('q')];
@@ -169,7 +172,7 @@ actions! {
     Compaction, "conversation.compaction", "tui.shortcuts_fold_compaction", Conversation, true => [Chord::function(9)];
     ToolCards, "conversation.tool_cards", "tui.key_cards", Global, true => [Chord::ctrl('o')];
     ToolAtViewport, "conversation.tool_at_viewport", "tui.shortcuts_fold_tool", Global, true => [Chord::alt('o')];
-    Reasoning, "conversation.reasoning", "tui.key_details", Global, true => [Chord::ctrl('r')];
+    Reasoning, "conversation.reasoning", "tui.key_details", Conversation, true => [Chord::ctrl('e')];
 }
 
 impl Action {

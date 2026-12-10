@@ -158,7 +158,9 @@ impl App {
     fn composer_reference_hints(&self) -> Vec<Hint> {
         let mut items = base_hints(ShortcutContext::Composer, &self.bindings);
         items.extend(action_hints(&self.bindings, Action::Find));
-        items.extend(action_hints(&self.bindings, Action::Upgrade));
+        items.extend(action_hints(&self.bindings, Action::Resume));
+        items.extend(action_hints(&self.bindings, Action::NewSession));
+        items.extend(action_hints(&self.bindings, Action::Stash));
         if self.dock_allowed_for_width() {
             items.extend(action_hints(&self.bindings, Action::DockToggle));
             items.extend(action_hints(&self.bindings, Action::DockFocus));
@@ -458,7 +460,7 @@ impl App {
         }
         self.add_selection_copy_hint(&mut items);
         if context == ShortcutContext::Composer && self.upgrade_available_in_composer() {
-            items.splice(0..0, action_hints(&self.bindings, Action::Upgrade));
+            items.insert(0, hint("/upgrade", "tui.shortcuts_upgrade"));
         }
         items
     }

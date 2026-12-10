@@ -106,7 +106,8 @@ fn dsh_schedule_refresh_takes_precedence_over_conversation_reasoning() {
     assert!(!app.conversation.toggle_reasoning());
     app.handle_ui_event(UiEvent::Terminal(Event::Key(KeyEvent::from(KeyCode::Esc))));
     app.handle_ui_event(UiEvent::Terminal(Event::Key(refresh)));
-    assert!(!app.conversation.toggle_reasoning());
+    // 面板关掉之后 Ctrl+R 是恢复会话，不再展开思考。
+    assert!(app.conversation.toggle_reasoning());
 }
 
 #[test]

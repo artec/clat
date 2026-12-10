@@ -62,6 +62,14 @@ impl App {
             self.request_external_editor();
             return true;
         }
+        if trimmed == "/stash" {
+            self.stash_composer();
+            return true;
+        }
+        if trimmed == "/upgrade" {
+            self.start_signed_upgrade();
+            return true;
+        }
         if trimmed == "/copy" || trimmed.starts_with("/copy ") {
             let arg = trimmed.strip_prefix("/copy").unwrap_or("").trim();
             match arg {

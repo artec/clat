@@ -70,6 +70,14 @@ fn capsules(context: ShortcutContext) -> &'static [Capsule] {
                 label: "tui.shortcut_next_block",
             },
             Capsule {
+                key: "g/G",
+                label: "tui.shortcut_ends",
+            },
+            Capsule {
+                key: "e",
+                label: "tui.shortcut_fold",
+            },
+            Capsule {
                 key: "Esc",
                 label: "tui.shortcut_focus_input",
             },
@@ -205,11 +213,8 @@ mod tests {
         let composer = shortcuts_plain(ShortcutContext::Composer, 80);
         let block = shortcuts_plain(ShortcutContext::Block, 80);
         assert!(composer.contains("shortcut_palette"));
-        if cfg!(target_os = "macos") {
-            assert!(!composer.contains("Alt+E"));
-        } else {
-            assert!(composer.contains("Alt+E"));
-        }
+        assert!(!composer.contains("Alt+E"));
+        assert!(composer.contains("shortcut_resume"));
         assert!(block.contains("shortcut_copy_block"));
         assert_ne!(composer, block);
         let narrow = shortcuts_plain(ShortcutContext::Composer, 12);
