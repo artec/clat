@@ -492,7 +492,7 @@ fn bailian_allowance(control: &ControlStorage) -> ProviderAllowance {
                 .into_iter()
                 .map(|window| AllowanceItem {
                     kind: "quota".into(),
-                    value: format!("{:.1}", window.remaining_percent),
+                    value: crate::providers::format_quota_percent(window.remaining_percent),
                     unit: Some("%".into()),
                     reset_at: window.reset_at_ms,
                     window_hours: Some(window.window_hours),
@@ -531,7 +531,7 @@ fn qianwen_allowance(control: &ControlStorage) -> ProviderAllowance {
                 .into_iter()
                 .map(|window| AllowanceItem {
                     kind: "quota".into(),
-                    value: format!("{:.1}", window.remaining_percent),
+                    value: crate::providers::format_quota_percent(window.remaining_percent),
                     unit: Some("%".into()),
                     reset_at: window.reset_at_ms,
                     window_hours: Some(window.window_hours),
@@ -616,7 +616,7 @@ fn tencent_allowance(control: &ControlStorage) -> ProviderAllowance {
                 auth: None,
                 items: vec![AllowanceItem {
                     kind: "quota".into(),
-                    value: format!("{remaining:.1}"),
+                    value: crate::providers::format_quota_percent(remaining),
                     unit: Some("%".into()),
                     // 周期刷新时间 = ExpireTime（北京时钟裸串；2026-11-23
                     // live：套餐 13:12 开通、ExpireTime 恰为 +30 天——按
@@ -688,7 +688,9 @@ fn remaining_allowance(windows: Vec<tokenplan_quota::VolcUsageWindow>) -> Provid
             .into_iter()
             .map(|window| AllowanceItem {
                 kind: "quota".into(),
-                value: format!("{:.1}", (100.0 - window.used_percent).clamp(0.0, 100.0)),
+                value: crate::providers::format_quota_percent(
+                    (100.0 - window.used_percent).clamp(0.0, 100.0),
+                ),
                 unit: Some("%".into()),
                 reset_at: window.reset_at_ms,
                 window_hours: Some(window.window_hours),

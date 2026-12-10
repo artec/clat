@@ -58,7 +58,7 @@ function authorizationQuota(row, view) {
     meter.value = Number(item.value);
     const name = () => railWindowLabel(Number(item.window_hours), railText);
     const amount = () => (meter.value / 100).toLocaleString(CLATI18n.locale, {
-      style: 'percent', maximumFractionDigits: 1,
+      style: 'percent', maximumFractionDigits: 2, minimumFractionDigits: 0,
     });
     CLATI18n.attribute(meter, 'aria-label', name);
     line.append(el('span', '', name), meter, el('strong', '', amount));

@@ -24,7 +24,9 @@ function installPendingInputs() {
   const badge = el('span', 'pending-input-count'); badge.hidden = true; trigger.append(svgIcon('pending'), badge);
   const popup = pendingInputPopup = el('section', 'usage-popover input-popover hidden'); popup.setAttribute('role', 'dialog');
   CLATI18n.attribute(popup, 'aria-label', () => inputText('title')); seat.append(trigger, popup);
-  dom.send.before(seat);
+  // Keep the queue left of both Send and Stop. Anchoring on #send puts Stop
+  // on the left once a run hides Send.
+  dom.send.parentElement.before(seat);
   pendingInputPopover = attachComposerPopup(seat, trigger, popup, renderPendingInputPopup, 'right');
   trigger.onclick = pendingInputPopover.toggle;
   document.addEventListener('keydown', event => {

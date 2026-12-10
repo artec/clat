@@ -101,6 +101,15 @@ test('quota windows present 720 hours as a monthly window and keep weeks and hou
  assert.equal(label(0),label(undefined),label(NaN)?undefined:'remaining');
  assert.equal(label(0),'remaining');
 });
+test('quota percentages keep at most two decimal places',()=>{
+ scope.CLATI18n={locale:'zh-CN'};
+ assert.equal(scope.quotaPercent(13.230000000000004),'13.23');
+ assert.equal(scope.quotaPercent('99'),'99');
+ assert.equal(scope.quotaPercent(100),'100');
+ assert.equal(scope.quotaPercent(13.6),'13.6');
+ assert.equal(scope.quotaPercent(92.44),'92.44');
+ assert.equal(scope.quotaPercent(92.456),'92.46');
+});
 test('reset countdowns compose days, hours and minutes instead of raw minutes',()=>{
  const t=(key,args)=>args&&args.count!==undefined?`${args.count} ${key}`:key;
  const countdown=minutes=>scope.railResetCountdown(minutes,t);

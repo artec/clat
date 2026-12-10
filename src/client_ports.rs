@@ -48,6 +48,7 @@ pub mod host {
         ComputerUseActivity, ComputerUseKind, ComputerUsePreview, ComputerUseSnapshot,
         ComputerUseTarget,
     };
+    pub use crate::providers::format_quota_percent;
     pub fn journal_format_version() -> u32 {
         crate::session::compat::SESSION_FORMAT_VERSION
     }

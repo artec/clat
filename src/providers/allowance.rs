@@ -221,6 +221,23 @@ fn numeric(value: &Value) -> Option<f64> {
         .or_else(|| value.as_str()?.parse().ok())
         .filter(|v| v.is_finite())
 }
+
+/// Quota percentages keep at most two decimal places. Further digits are
+/// binary residue from `100 - used`, not a quantity the provider reported.
+pub fn format_quota_percent(value: f64) -> String {
+    let rounded = if value.is_finite() {
+        (value * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+    let text = format!("{rounded:.2}");
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-" {
+        "0".into()
+    } else {
+        trimmed.to_owned()
+    }
+}
 fn glm_allowance_items(body: &Value) -> Option<Vec<AllowanceItem>> {
     let items = body["data"]["limits"]
         .as_array()?
@@ -237,7 +254,7 @@ fn glm_allowance_items(body: &Value) -> Option<Vec<AllowanceItem>> {
             .filter(|hours| *hours > 0);
             Some(AllowanceItem {
                 kind: "quota".into(),
-                value: remaining.to_string(),
+                value: format_quota_percent(remaining),
                 unit: Some("%".into()),
                 reset_at: row["nextResetTime"]
                     .as_u64()
@@ -263,7 +280,7 @@ fn opencode_allowance_items(body: &Value) -> Option<Vec<AllowanceItem>> {
             let remaining = (100.0 - numeric(&row["percent"])?).clamp(0.0, 100.0);
             Some(AllowanceItem {
                 kind: "quota".into(),
-                value: remaining.to_string(),
+                value: format_quota_percent(remaining),
                 unit: Some("%".into()),
                 reset_at: allowance_reset_millis(row.get("resetsAt")),
                 window_hours: Some(hours),
@@ -293,7 +310,7 @@ fn kimi_allowance_items(body: &Value) -> Option<Vec<AllowanceItem>> {
                 let used = numeric(row.get("used_ratio")?)?;
                 Some(AllowanceItem {
                     kind: "quota".into(),
-                    value: (100.0 - used * 100.0).clamp(0.0, 100.0).to_string(),
+                    value: format_quota_percent((100.0 - used * 100.0).clamp(0.0, 100.0)),
                     unit: Some("%".into()),
                     reset_at: allowance_reset_millis(row.get("reset_time")),
                     window_hours: Some(hours),
@@ -382,7 +399,7 @@ fn kimi_legacy_allowance_items(body: &Value) -> Option<Vec<AllowanceItem>> {
         let remaining = numeric(detail.get("remaining")?)?;
         items.push(AllowanceItem {
             kind: "quota".into(),
-            value: (remaining / total * 100.0).clamp(0.0, 100.0).to_string(),
+            value: format_quota_percent((remaining / total * 100.0).clamp(0.0, 100.0)),
             unit: Some("%".into()),
             reset_at: allowance_reset_millis(detail.get("resetTime")),
             window_hours: row.get("window").and_then(kimi_limit_window_hours),
@@ -396,7 +413,7 @@ fn kimi_legacy_allowance_items(body: &Value) -> Option<Vec<AllowanceItem>> {
         let remaining = numeric(row.get("remaining")?)?;
         Some(AllowanceItem {
             kind: "quota".into(),
-            value: (remaining / total * 100.0).clamp(0.0, 100.0).to_string(),
+            value: format_quota_percent((remaining / total * 100.0).clamp(0.0, 100.0)),
             unit: Some("%".into()),
             reset_at: None,
             window_hours: Some(168),
@@ -500,7 +517,7 @@ fn minimax_window_item(
     });
     Some(AllowanceItem {
         kind: "quota".into(),
-        value: remaining.clamp(0.0, 100.0).to_string(),
+        value: format_quota_percent(remaining.clamp(0.0, 100.0)),
         unit: Some("%".into()),
         reset_at,
         window_hours: Some(fields.hours),
@@ -562,6 +579,25 @@ fn parse_allowance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_percent_stops_at_two_decimal_places() {
+        let residue = 100.0 - 0.8677 * 100.0;
+        assert_eq!(residue.to_string(), "13.230000000000004");
+        assert_eq!(format_quota_percent(residue), "13.23");
+        assert_eq!(format_quota_percent(99.0), "99");
+        assert_eq!(format_quota_percent(100.0), "100");
+        assert_eq!(format_quota_percent(13.6), "13.6");
+        assert_eq!(format_quota_percent(92.4), "92.4");
+        assert_eq!(format_quota_percent(0.004), "0");
+        let kimi = parse_allowance(
+            "kimi",
+            &serde_json::json!({"usages":{"limit_5h":{"used_ratio":0.8677}}}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(kimi.items[0].value, "13.23");
+    }
 
     fn opencode_rolling_sample(start: u64, reset: u64, spent: u64) -> AllowanceSample {
         let body = serde_json::json!({"usage": {

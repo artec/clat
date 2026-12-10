@@ -106,6 +106,11 @@ function railResetCountdown(minutes,t){
   return parts.join(' ');
 }
 const railText=(key,args)=>CLATI18n.t('rail.'+key,args);
+function quotaPercent(value){
+  const number=Number(value);
+  if(!Number.isFinite(number))return '';
+  return number.toLocaleString(CLATI18n.locale,{maximumFractionDigits:2,minimumFractionDigits:0});
+}
 function projectRailAllowance(allowance){
   // QUOTA-2（2026-11-22 负责人裁定）：可授权未授权 → ring + ⚿ 态
   //（悬停禁用、点击发起授权）；provider 决定点击动作（浏览器设备码/密钥输入）。
@@ -154,7 +159,7 @@ function paintRailAllowance(button,ring,mark,balance,allowance){
   ring.set(allowance.remaining);
   button.dataset.low=String(allowance.remaining<=20);button.dataset.critical=String(allowance.remaining<=5);
   CLATI18n.attribute(button,'aria-label',()=>{
-    const percent=allowance.remaining.toLocaleString(CLATI18n.locale,{maximumFractionDigits:1});
+    const percent=quotaPercent(allowance.remaining);
     return allowance.window_hours>0
       ? railText('remaining_percent_window',{percent,window:railWindowLabel(allowance.window_hours,railText)})
       : railText('remaining_percent',{percent});
@@ -183,7 +188,7 @@ function createRailAllowance(){
     if(wallet)for(const item of allowance.items)CLATRailPopover.fact(popup,text('wallet'),moneyExact(item));
     else for(const item of allowance.items){
       const window=railWindowLabel(Number(item.window_hours),text);
-      CLATRailPopover.fact(popup,window,Number(item.value).toLocaleString(CLATI18n.locale,{maximumFractionDigits:1})+'%');
+      CLATRailPopover.fact(popup,window,quotaPercent(item.value)+'%');
       const reset=Number(item.reset_at);if(Number.isFinite(reset)&&reset>0&&reset<=8640000000000000){
         CLATRailPopover.fact(popup,text('reset'),new Date(reset).toLocaleString(CLATI18n.locale));
         CLATRailPopover.fact(popup,text('reset_in'),railResetCountdown(Math.ceil((reset-Date.now())/60000),text));

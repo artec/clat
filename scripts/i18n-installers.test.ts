@@ -76,6 +76,13 @@ for (const missing of ['release', 'archive'] as const) {
 
 const powershell = Bun.which('pwsh') ?? Bun.which('powershell');
 
+// Spawning PowerShell is an external-process cold start: the interpreter
+// needs roughly 5-8s on a loaded CI runner, which overruns bun's implicit 5s
+// per-test budget and turns a green installer path into a red that says
+// nothing about the installer. Bound the wait explicitly; the assertion
+// itself still fails fast when the installer misbehaves.
+const POWERSHELL_COLD_START_BUDGET_MS = 60_000;
+
 test.skipIf(!powershell)('Windows stops when the prebuilt release is unavailable', () => {
   const result = Bun.spawnSync([powershell!, '-NoProfile', '-NonInteractive', '-Command', `
     $env:PROCESSOR_ARCHITECTURE = 'AMD64'
@@ -90,4 +97,4 @@ test.skipIf(!powershell)('Windows stops when the prebuilt release is unavailable
   expect(result.stdout.toString()).toContain('Could not download the prebuilt package for x86_64-pc-windows-msvc');
   expect(result.stdout.toString()).not.toContain('unexpected toolchain invocation');
   expect(result.stdout.toString()).not.toContain('done');
-});
+}, POWERSHELL_COLD_START_BUDGET_MS);

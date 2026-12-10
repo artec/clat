@@ -226,12 +226,21 @@ fn now_millis() -> u64 {
         .as_millis() as u64
 }
 
+fn quota_percent(value: &str) -> String {
+    value
+        .trim()
+        .parse::<f64>()
+        .filter(|number| number.is_finite())
+        .map(clat_core::client_ports::host::format_quota_percent)
+        .unwrap_or_else(|| value.to_owned())
+}
+
 fn title(locale: LocaleContext, row: &AccountAllowance, now: u64) -> String {
     let Some(item) = &row.item else {
         return "—".into();
     };
     let value = match item.unit.as_deref() {
-        Some("%") => format!("{}%", item.value),
+        Some("%") => format!("{}%", quota_percent(&item.value)),
         Some(unit) => format!("{} {unit}", item.value),
         None => item.value.clone(),
     };

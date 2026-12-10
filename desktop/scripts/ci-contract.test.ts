@@ -35,6 +35,16 @@ test('CI and Docker share the pinned Bun runtime before desktop tooling', () => 
   expect(source('scripts/ci-box/Dockerfile')).toContain('npm install --global bun@1.3.14');
   const gates = source('scripts/gates.sh'); expect(gates).toContain('bun test ./desktop/scripts --timeout 60000'); expect(gates).toContain('typescript/bin/tsc');
 });
+test('the installer test budgets its external PowerShell interpreter explicitly', () => {
+  // The Windows installer case spawns a real PowerShell process, whose cold
+  // start needs 5-8s on a loaded runner. Bun's implicit 5s per-test default
+  // would cut that off and report a red that says nothing about the
+  // installer, so the case must carry its own budget. Pin it here so the
+  // budget cannot silently fall back to the default.
+  const installers = source('scripts/i18n-installers.test.ts');
+  expect(installers).toContain('POWERSHELL_COLD_START_BUDGET_MS');
+  expect(installers).toMatch(/Windows stops when the prebuilt release is unavailable[\s\S]*?\}, POWERSHELL_COLD_START_BUDGET_MS\);/);
+});
 test('desktop entry points and CI no longer invoke Python desktop scripts', () => {
   for (const path of ['.github/workflows/desktop.yml', '.github/workflows/release.yml', 'publish', 'scripts/gates.sh']) expect(source(path)).not.toMatch(/python3[^\n]*(desktop\/scripts|release\.py|workflow\.py)/);
   for (const name of ['workflow.py', 'release.py', 'owner_release.py', 'protect_key.py', 'test_release.py', 'test_workflow.py', 'test_protect_key.py']) expect(existsSync(join(ROOT, 'desktop/scripts', name))).toBe(false);

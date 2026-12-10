@@ -1247,7 +1247,9 @@ sets, named parameters, quantity forms, templates and literal source references.
 subsets. The shared CI gate runs both checks and their Bun tests; changes to language
 runtime/manifest/checker code also select native desktop and web checks. Catalog
 wording alone uses structural validation rather than four native checks. Windows CI parses
-the PowerShell installer with the native parser.
+the PowerShell installer with the native parser. The installer test spawns a real
+PowerShell process, whose cold start needs 5-8s on a loaded runner, so that case
+carries its own explicit budget instead of Bun's implicit 5s per-test default.
 
 Use focused checks during editing:
 

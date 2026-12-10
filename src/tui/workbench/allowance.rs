@@ -322,12 +322,7 @@ fn reset_countdown(minutes: i64, locale: LocaleContext) -> String {
 }
 
 fn format_percent(value: f64) -> String {
-    let rounded = (value * 10.0).round() / 10.0;
-    if (rounded - rounded.trunc()).abs() < f64::EPSILON {
-        format!("{}", rounded as i64)
-    } else {
-        format!("{rounded:.1}")
-    }
+    crate::host::format_quota_percent(value)
 }
 
 fn format_local_timestamp(ms: i64, now_ms: i64) -> String {

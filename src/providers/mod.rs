@@ -10,6 +10,7 @@ mod allowance;
 mod capacity;
 pub use allowance::AllowanceItem;
 pub use allowance::ProviderAllowance;
+pub use allowance::format_quota_percent;
 pub(crate) use allowance::{
     direct_allowance_provider_for_endpoint, fetch_provider_allowance,
     goal_direct_allowance_provider,
