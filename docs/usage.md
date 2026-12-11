@@ -2372,12 +2372,13 @@ Under **Settings → Companion** (alongside **Model handoff**), **Model activati
 the shared Host keep 5-hour quota windows started for selected built-in vendors that
 carry a 5-hour rolling/periodic window (currently GLM Coding Plan, Kimi Coding Plan,
 OpenCode Go, MiniMax M Plan and VA Coding Plan — MiniMax since 2026-12-04 through the
-official `GET /v1/token_plan/remains` quota endpoint, with one target per cn/io entry,
-and VA the same day through the Volcengine control-plane `GetCodingPlanUsage` after the
-owner approved collecting account Access Keys in **Settings → Authorizations**; since
-2026-12-05 the VA card's Agent Plan entry joins as a second activation target
-(`va:agent`), its AFP quota read by the control-plane `GetAFPUsage` with the same
-Volcengine Access Key; DeepSeek
+official `GET /v1/token_plan/remains` quota endpoint. GLM, MiniMax and VA each have
+two entries and two key slots. The activation list offers only the entry currently
+chosen in model settings; a key already saved on the other entry stays in that slot
+and is not listed until that entry is the chosen one. VA quota is read through the
+Volcengine control-plane `GetCodingPlanUsage` (Coding) or `GetAFPUsage` (Agent) after
+the owner approved collecting account Access Keys in **Settings → Authorizations**;
+both entries share that Access Key. DeepSeek
 is balance-based, while Qwen Token Plan and Hy Token Plan are monthly plans; future
 5-hour vendors with a quota endpoint appear automatically).
 
@@ -2396,10 +2397,11 @@ You configure two choices:
    - **Scheduled activation**: checks on the hour starting from local `00:00` every
      **1, 2, 3, or 4 hours**. When CLAT can read the vendor's 5-hour quota and sees
      the window is already counting down, it skips sending.
-2. **Model vendors**: choose which configured 5-hour vendors participate. Each vendor
-   automatically uses its lightest built-in flash/companion model (for example,
-   `glm-5.3-flash`, `kimi-for-coding`, or `deepseek-v4.1-flash` on OpenCode Go)
-   without requiring manual per-model selection.
+2. **Model vendors**: choose which configured 5-hour vendors participate. A vendor
+   with two entries can be selected only for the entry currently chosen in model
+   settings. Each vendor automatically uses its lightest built-in flash/companion
+   model (for example, `glm-5.3-flash`, `kimi-for-coding`, or `deepseek-v4.1-flash`
+   on OpenCode Go) without requiring manual per-model selection.
 
 Project instruction loading can be disabled with `builtin.project_instructions`
 in the same restart-based configuration. This stops automatic AGENTS.md and

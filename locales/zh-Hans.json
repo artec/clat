@@ -4808,7 +4808,7 @@
   "activation.interval_3h": "每 3 小时整点（00:00、03:00…）",
   "activation.interval_4h": "每 4 小时整点（00:00、04:00…）",
   "activation.vendors_legend": "模型厂商",
-  "activation.vendors_help": "已选厂商会自动使用各自最轻量的 flash 或伴生模型激活，无需手选模型；未来新增带五小时限额的厂商会自动出现在此处。",
+  "activation.vendors_help": "已选厂商会自动使用各自最轻量的 flash 或伴生模型激活，无需手选模型。同一厂商有两个入口时，这里只列出模型设置里当前选定的那个。未来新增带五小时限额的厂商会自动出现在此处。",
   "activation.auto_model": "自动使用 {model}",
   "activation.vendor_unconfigured": "请先在「设置 → 模型」配置 API Key。",
   "activation.vendor_needs_auth": "自动模式需先在「授权中心」完成授权；定时模式可直接启用。",

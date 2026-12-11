@@ -496,3 +496,98 @@ fn application_persists_activation_settings_across_reopen_and_rejects_unconfigur
     reopened.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn activation_lists_only_the_chosen_entry_and_keeps_the_other_key() {
+    let dir = std::env::temp_dir().join(format!("clat-activation-entry-{}", uuid::Uuid::new_v4()));
+    let project_root = dir.join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let app =
+        crate::BootstrapApplication::open(crate::Project::new(&project_root), dir.join("state"))
+            .unwrap()
+            .authorize_and_mount(crate::ProjectAuthorization::grant())
+            .unwrap();
+
+    app.select_model_preset(
+        "va-doubao-seed-2.1-lite",
+        Some("shared-va-key".into()),
+        Some("coding"),
+    )
+    .unwrap();
+    app.set_model_preset_entry("agent", Some("shared-va-key".into()))
+        .unwrap();
+    let view = app.model_activation_view().unwrap();
+    assert_eq!(listed_ids(&view, "va:"), vec!["va:agent"]);
+    assert_eq!(api_key(&app, VA_CODING), Some("shared-va-key".into()));
+    assert_eq!(api_key(&app, VA_AGENT), Some("shared-va-key".into()));
+    assert!(save_activation(&app, &["va:coding"]).is_err());
+    save_activation(&app, &["va:agent"]).unwrap();
+
+    app.select_model_preset("glm-5.3", Some("bigmodel-key".into()), Some("bigmodel"))
+        .unwrap();
+    app.set_model_preset_entry("zai", Some("zai-key".into()))
+        .unwrap();
+    let view = app.model_activation_view().unwrap();
+    assert_eq!(listed_ids(&view, "glm:"), vec!["glm:zai"]);
+    assert_eq!(listed_ids(&view, "va:"), vec!["va:agent"]);
+    assert_eq!(api_key(&app, GLM_BIGMODEL), Some("bigmodel-key".into()));
+    assert_eq!(api_key(&app, GLM_ZAI), Some("zai-key".into()));
+
+    app.set_model_preset_entry("bigmodel", None).unwrap();
+    save_activation(&app, &["glm:bigmodel"]).unwrap();
+    app.set_model_preset_entry("zai", None).unwrap();
+    let hidden = app.model_activation_view().unwrap();
+    assert_eq!(listed_ids(&hidden, "glm:"), vec!["glm:zai"]);
+    assert!(!chosen_vendors(&hidden).contains(&"glm:bigmodel".to_owned()));
+    app.set_model_preset_entry("bigmodel", None).unwrap();
+    let restored = app.model_activation_view().unwrap();
+    assert_eq!(listed_ids(&restored, "glm:"), vec!["glm:bigmodel"]);
+    assert_eq!(chosen_vendors(&restored), vec!["glm:bigmodel"]);
+    assert_eq!(api_key(&app, GLM_ZAI), Some("zai-key".into()));
+    assert_eq!(api_key(&app, VA_CODING), Some("shared-va-key".into()));
+    assert_eq!(api_key(&app, VA_AGENT), Some("shared-va-key".into()));
+
+    app.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const VA_CODING: &str = "https://ark.cn-beijing.volces.com/api/coding/v3";
+const VA_AGENT: &str = "https://ark.cn-beijing.volces.com/api/plan/v3";
+const GLM_BIGMODEL: &str = "https://open.bigmodel.cn/api/coding/paas/v4";
+const GLM_ZAI: &str = "https://api.z.ai/api/coding/paas/v4";
+
+fn api_key(app: &crate::TrustedProjectApplication, endpoint: &str) -> Option<String> {
+    app.vendor_key(crate::ModelProtocol::OpenAiCompatible, endpoint)
+        .and_then(|keys| keys.value(0).map(str::to_owned))
+}
+
+fn save_activation(
+    app: &crate::TrustedProjectApplication,
+    vendors: &[&str],
+) -> Result<(), crate::ApplicationError> {
+    app.save_model_activation(ModelActivationSettings {
+        mode: ActivationMode::Auto,
+        interval_hours: 1,
+        vendors: vendors.iter().map(|id| (*id).to_owned()).collect(),
+    })
+}
+
+fn chosen_vendors(view: &serde_json::Value) -> Vec<String> {
+    view["settings"]["vendors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn listed_ids(view: &serde_json::Value, prefix: &str) -> Vec<String> {
+    view["vendors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .filter(|id| id.starts_with(prefix))
+        .map(str::to_owned)
+        .collect()
+}

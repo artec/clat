@@ -43,10 +43,11 @@ impl ActivationTickContext {
 }
 
 impl TrustedProjectApplication {
-    /// 返回「模型激活」设置页视图：当前策略 + 全部五小时限额厂商目标及其运行态摘要。
+    /// 返回「模型激活」设置页视图：当前策略 + 当前选定入口的五小时限额目标。
     pub fn model_activation_view(&self) -> Result<Value, ApplicationError> {
         let settings = self.control.model_activation();
-        let targets = discover_targets(self.config.as_ref(), &self.control, &settings.vendors);
+        let targets = discover_targets(self.config.as_ref(), &self.control);
+        let settings = visible_activation_settings(settings, &targets);
         let vendors = targets
             .into_iter()
             .map(|target| {
@@ -86,7 +87,7 @@ impl TrustedProjectApplication {
         let known = known_target_ids();
         let validated = settings.validate(&known).map_err(config_error)?;
         if validated.mode != ActivationMode::Off {
-            let targets = discover_targets(self.config.as_ref(), &self.control, &validated.vendors);
+            let targets = discover_targets(self.config.as_ref(), &self.control);
             let has_unconfigured = validated.vendors.iter().any(|id| {
                 !targets
                     .iter()
@@ -113,8 +114,9 @@ impl TrustedProjectApplication {
         let targets = if settings.mode == ActivationMode::Off || settings.vendors.is_empty() {
             Vec::new()
         } else {
-            discover_targets(self.config.as_ref(), &self.control, &settings.vendors)
+            discover_targets(self.config.as_ref(), &self.control)
         };
+        let settings = visible_activation_settings(settings, &targets);
         ActivationTickContext {
             settings,
             targets,
@@ -130,6 +132,17 @@ impl TrustedProjectApplication {
     pub(crate) fn shutdown_model_activation(&self) {
         self.host_storage.activation.shutdown();
     }
+}
+
+/// 视图和本轮检查只保留当前列出的入口。磁盘上的勾选不改，切回那个入口时还能回来。
+fn visible_activation_settings(
+    mut settings: ModelActivationSettings,
+    targets: &[ActivationTarget],
+) -> ModelActivationSettings {
+    settings
+        .vendors
+        .retain(|id| targets.iter().any(|target| target.id == *id));
+    settings
 }
 
 fn config_error(error: ActivationConfigError) -> ApplicationError {

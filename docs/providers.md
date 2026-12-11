@@ -744,8 +744,10 @@ sub-account's Access Key ID / Secret Access Key pair is available
 The signer reproduces
 Volcengine's own SDK signatures (pinned against SDK-captured vectors). With
 a readable quota source the vendor is registered in the five-hour
-activation catalog with one target per entry (`va:coding` and `va:agent`,
-light activation model `va-doubao-seed-2.1-lite`); the pair is stored
+activation catalog with one target id per entry (`va:coding` and `va:agent`,
+light activation model `va-doubao-seed-2.1-lite`). The activation list shows
+only the entry currently chosen in model settings; a key saved on the other
+entry stays in its slot. The pair is stored
 locally encrypted like the Tencent key, and the same removal flow deletes
 it.
 

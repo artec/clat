@@ -27,9 +27,7 @@ pub(crate) struct ActivationTarget {
 pub(crate) fn discover_targets(
     store: &dyn ConfigStore,
     control: &ControlStorage,
-    selected: &[String],
 ) -> Vec<ActivationTarget> {
-    let selected_set: HashSet<&str> = selected.iter().map(String::as_str).collect();
     let mut targets = Vec::new();
     for vendor in preset_vendors() {
         if !vendor_has_five_hour_limit(vendor) {
@@ -39,7 +37,7 @@ pub(crate) fn discover_targets(
             continue;
         };
         if let Some(pair) = dual_entry_pair(preset) {
-            append_dual_entry_targets(store, control, preset, &selected_set, &mut targets, pair);
+            append_dual_entry_targets(store, control, preset, &mut targets, pair);
         } else {
             targets.push(build_single_target(store, control, preset));
         }
@@ -114,48 +112,30 @@ fn dual_entry_pair(preset: &ModelPreset) -> Option<[(String, Option<String>, &'s
     }
 }
 
-/// 双入口厂商的两个目标出列语义：都未配置时只出首选入口（用户显式
-/// 选中第二入口才出）；任一已配置后，各入口按「已配置或被选中」出列。
+/// 双入口厂商只列出模型设置里当前选定的入口。另一入口已保存的钥匙留在
+/// 原槽，不因槽里有钥匙、或激活里曾经勾过，而再出现一行。
 fn append_dual_entry_targets(
     store: &dyn ConfigStore,
     control: &ControlStorage,
     preset: &'static ModelPreset,
-    selected: &HashSet<&str>,
     out: &mut Vec<ActivationTarget>,
     pair: [(String, Option<String>, &'static str); 2],
 ) {
-    let [
-        (first_id, first_entry, first_endpoint),
-        (second_id, second_entry, second_endpoint),
-    ] = pair;
-    let first = build_entry_target(
-        store,
-        control,
-        preset,
-        first_id.clone(),
-        first_entry,
-        first_endpoint,
-    );
-    let second = build_entry_target(
-        store,
-        control,
-        preset,
-        second_id.clone(),
-        second_entry,
-        second_endpoint,
-    );
-    if !(first.configured || second.configured) {
-        out.push(first);
-        if selected.contains(second_id.as_str()) {
-            out.push(second);
-        }
-        return;
-    }
-    if first.configured || selected.contains(first_id.as_str()) {
-        out.push(first);
-    }
-    if second.configured || selected.contains(second_id.as_str()) {
-        out.push(second);
+    let chosen = remembered_entry_word(control, preset);
+    let index = usize::from(pair[1].1.as_deref() == Some(chosen));
+    let (id, entry, endpoint) = pair.into_iter().nth(index).expect("dual entry pair");
+    out.push(build_entry_target(
+        store, control, preset, id, entry, endpoint,
+    ));
+}
+
+fn remembered_entry_word(control: &ControlStorage, preset: &ModelPreset) -> &'static str {
+    if GlmCodingEntry::from_endpoint(preset.endpoint).is_some() {
+        control.glm_entry().as_str()
+    } else if MiniMaxPlanEntry::from_endpoint(preset.endpoint).is_some() {
+        control.minimax_entry().as_str()
+    } else {
+        control.va_entry().as_str()
     }
 }
 
