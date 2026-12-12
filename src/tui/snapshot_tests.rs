@@ -6450,8 +6450,9 @@ fn p1_at_file_picker_replaces_only_mention_token_and_external_editor_roundtrips(
         "review @src/tui/markdown.rs#L1-L20 "
     );
 
-    // Alt+E 请求外呼外部编辑器，回填结果支持 Ctrl+Z 撤回。
-    harness.key_with_modifiers(KeyCode::Char('e'), KeyModifiers::ALT);
+    // Alt+E 默认键位已移除（eaa2dbcd：macOS 上 Alt/Cmd+E 到不了程序），
+    // 外呼编辑器只走 /editor 本地呈现命令；回填撤回仍是本测主语。
+    harness.app.handle_local_presentation_command("/editor");
     assert!(harness.app.p1.pending_external_editor);
     harness.app.p1.pending_external_editor = false;
     harness

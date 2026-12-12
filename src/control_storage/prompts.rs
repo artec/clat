@@ -198,8 +198,8 @@ mod tests {
             let two = write("builtin.reply_links:clat:reply-links");
             (one.join().unwrap(), two)
         });
-        let (won, lost) = if one.is_ok() {
-            (one.unwrap(), two.unwrap_err())
+        let (won, lost) = if let Ok(one) = one {
+            (one, two.unwrap_err())
         } else {
             (two.unwrap(), one.unwrap_err())
         };

@@ -949,7 +949,9 @@ mod tests {
             assert!(harness.app.workbench.is_some());
             assert!(!harness.app.workbench_docked());
             assert_eq!(harness.app.layout.dock.focus, PaneFocus::Main);
-            ctrl(&mut harness, 'b');
+            // Ctrl+B 默认键位已随可自定义键位体系移除（eaa2dbcd）；
+            // 停靠动作经 toggle_dock 入轨，焦点路由仍是本测主语。
+            harness.app.toggle_dock();
             assert!(harness.app.workbench_docked());
             assert_eq!(
                 harness.app.workbench.as_ref().unwrap().selected_row(),
