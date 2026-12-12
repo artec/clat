@@ -291,14 +291,18 @@ async function submitComposerCommand({ text, owner }) {
     dom['market-open'].click();
     return true;
   }
-  if (value && ['status', 'help', 'memory', 'goal', 'subagent_status', 'goal_run', 'task', 'task_run', 'capabilities', 'ui_consents'].includes(value.kind)) {
+  const content = ['memory', 'goal', 'subagent_status', 'task', 'capabilities', 'ui_consents', 'prompts'].includes(value?.kind);
+  if (content || ['status', 'help', 'goal_run', 'task_run'].includes(value?.kind)) {
     const notice = addNoticeLine(value.presentation
       ? CLATI18n.present(value.presentation, value.message)
       : value.message || CLATI18n.msg("web.command_completed", {}, "command completed"));
-    if (['memory', 'goal', 'subagent_status', 'task', 'capabilities', 'ui_consents'].includes(value.kind)) {
+    if (content) {
       notice.classList.add('content-notice');
-      CLATI18n.attribute(notice,'aria-label',()=>value.kind === 'ui_consents'
-        ? CLATI18n.msg('cua.consent_list') : value.kind.replaceAll('_', ' '));
+      CLATI18n.attribute(notice, 'aria-label', () => {
+        if (value.kind === 'prompts') return CLATI18n.msg('prompts.title');
+        if (value.kind === 'ui_consents') return CLATI18n.msg('cua.consent_list');
+        return value.kind.replaceAll('_', ' ');
+      });
     }
   } else if (value && value.kind === 'context') {
     addContextSnapshot(value.context);

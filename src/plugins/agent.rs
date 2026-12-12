@@ -193,8 +193,10 @@ impl AgentRuntime for DefaultAgentRuntime {
         .with_instructions(instructions)
         .with_runtime_context(request.runtime_context);
         let mut run = match &runtime.instructions {
-            Some(source) => run.with_dynamic_instructions(source.clone()),
-            None => run,
+            Some(source) if request.project_instructions => {
+                run.with_dynamic_instructions(source.clone())
+            }
+            _ => run,
         };
         run.execute_with_items(
             request.history_items,

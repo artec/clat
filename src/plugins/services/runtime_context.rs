@@ -345,6 +345,18 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["context A", "context B", "context Z"]
         );
+        let filtered =
+            registry.snapshot_with_policy(&["test.owner:a:second".to_owned()].into(), &[]);
+        assert_eq!(filtered.system, "first\n\nthird");
+        assert_eq!(
+            filtered
+                .context
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            ["context A", "context Z"]
+        );
+        assert_eq!(filtered.contributors.len(), 2);
         a.revoke().unwrap();
         b.revoke().unwrap();
         z.revoke().unwrap();

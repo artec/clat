@@ -5,6 +5,7 @@ use crate::application::run_execution::RunExecutionStart;
 
 pub(in crate::application) struct PendingRunContext {
     config: ModelConfig,
+    prompts: FrozenPrompts,
     skills: Arc<crate::skills::SkillCatalogSnapshot>,
     invoked_skill: Option<crate::skills::InvokedSkill>,
     memory: crate::memory::MemoryInjection,
@@ -16,14 +17,18 @@ impl TrustedProjectApplication {
         config: ModelConfig,
         message: &crate::message::PendingMessage,
     ) -> Result<PendingRunContext, ApplicationError> {
-        self.dynamic_instructions
-            .snapshot()
-            .map_err(ApplicationError::new)?;
+        let prompts = self.freeze_prompts()?;
+        if prompts.project_instructions {
+            self.dynamic_instructions
+                .snapshot()
+                .map_err(ApplicationError::new)?;
+        }
         let skills = self.skills_snapshot()?;
         let invoked_skill = self.take_invoked_skill(&skills)?;
         let memory = self.memory_for_message(message)?;
         Ok(PendingRunContext {
             config,
+            prompts,
             skills,
             invoked_skill,
             memory,
@@ -48,8 +53,8 @@ impl PendingRunContext {
             self.skills,
             self.invoked_skill,
             self.memory,
-            goal,
-            task,
+            (goal, task),
+            self.prompts,
         );
         let previous = app.sessions.last_request_header();
         let request_header = app.request_header_data(&self.config, &context, previous.as_ref());

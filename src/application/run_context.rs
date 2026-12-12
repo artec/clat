@@ -34,7 +34,8 @@ pub(super) struct RunContextSnapshot {
     pub(super) capabilities: Arc<crate::tool::capabilities::CapabilityView>,
     subagents_enabled: bool,
     pub(super) instructions: InstructionLayers,
-    before_goal: String,
+    pub(super) before_goal: String,
+    pub(super) project_instructions: bool,
     pub(super) runtime_context: RuntimeContext,
     prompt_contributors: Vec<crate::plugins::services::PromptWitness>,
     plan_header: Option<Value>,
@@ -54,14 +55,14 @@ impl TrustedProjectApplication {
         skills: Arc<crate::skills::SkillCatalogSnapshot>,
         invoked_skill: Option<crate::skills::InvokedSkill>,
         memory: crate::memory::MemoryInjection,
-        goal: crate::goal::GoalInjection,
-        task: Option<String>,
+        (goal, task): (crate::goal::GoalInjection, Option<String>),
+        prompts: FrozenPrompts,
     ) -> RunContextSnapshot {
         let subagents_enabled = self.subagents_enabled();
         let (plan_instructions, plan_header) = self.plan_context();
 
         ContextSources {
-            prompts: self.prompts.snapshot(),
+            prompts,
             permission: self
                 .permission_modes_enabled
                 .then(|| Arc::clone(&self.permission_mode)),
@@ -162,33 +163,24 @@ impl TrustedProjectApplication {
                 }),
             );
         }
-        let tools: Vec<Value> = context
-            .tool_definitions
-            .iter()
-            .map(|definition| {
-                json!({
-                    "name": definition.name,
-                    "description": definition.description,
-                    "inputSchema": definition.input_schema,
-                })
-            })
-            .collect();
-        if !tools.is_empty() {
-            header.insert("tools".into(), Value::Array(tools));
-        }
-        if !context.prompt_contributors.is_empty() {
-            header.insert(
-                "clatPromptContributors".into(),
-                json!(context.prompt_contributors),
-            );
-        }
+        context.record_contributions(&mut header);
         let mut header = Value::Object(header);
         set_system(&mut header, &context.instructions.with_goal);
-        crate::plugins::services::RuntimeSnapshot::inherit_witness(&mut header, previous_header);
+        if context.project_instructions
+            || previous_header.is_some_and(|h| h.get("clatInstructionContext").is_none())
+        {
+            crate::plugins::services::RuntimeSnapshot::inherit_witness(
+                &mut header,
+                previous_header,
+            );
+        }
         crate::session::recorder::RequestHeaderData {
             header,
             base_system: context.instructions.with_goal.clone(),
-            dynamic_instructions: self.dynamic_instructions.0.clone(),
+            dynamic_instructions: context
+                .project_instructions
+                .then(|| self.dynamic_instructions.0.clone())
+                .flatten(),
             tool_registry: Some(Arc::clone(&self.tools)),
             // SV 最小适配行（S6 例外）：跨 run 的受保护头恢复——新 run
             // 必须替换既有头，绝不追加第二个头。
@@ -306,6 +298,7 @@ impl ContextSources {
                 todo,
                 enabled: true,
             },
+            project_instructions: prompts.project_instructions,
             prompt_contributors: prompts.contributors,
             plan_header,
             memory_header: memory.header,
@@ -313,6 +306,30 @@ impl ContextSources {
             goal_header: goal.header,
             skills,
             invoked_skill,
+        }
+    }
+}
+impl RunContextSnapshot {
+    fn record_contributions(&self, header: &mut serde_json::Map<String, Value>) {
+        let tools: Vec<Value> = self
+            .tool_definitions
+            .iter()
+            .map(|definition| {
+                json!({
+                    "name": definition.name,
+                    "description": definition.description,
+                    "inputSchema": definition.input_schema,
+                })
+            })
+            .collect();
+        if !tools.is_empty() {
+            header.insert("tools".into(), Value::Array(tools));
+        }
+        if !self.prompt_contributors.is_empty() {
+            header.insert(
+                "clatPromptContributors".into(),
+                json!(self.prompt_contributors),
+            );
         }
     }
 }
@@ -483,7 +500,7 @@ impl TrustedProjectApplication {
         );
         let (plan_instructions, plan_header) = plan_layers(state, self.plan_mode.is_some());
         Ok(ContextSources {
-            prompts: self.prompts.snapshot(),
+            prompts: self.freeze_prompts()?,
             permission: target.mode.clone(),
             plan_instructions,
             plan_header,

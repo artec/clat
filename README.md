@@ -92,6 +92,10 @@ The optional Telegram frontend is a separate bot long poll. In Settings → Remo
   optional user-configured read-only LSP navigation (`definition`, `references`,
   `implementation`, `hover`) through CLAT-managed sandboxed stdio; and `/context`
   for a one-shot estimate of the model-facing context breakdown.
+- **[System prompts](docs/usage.md#system-prompts)** — inspect token costs,
+  toggle sections and add user or project snippets in Settings → Capabilities →
+  System prompts. Use `/prompt` in the terminal. Changes apply to the next run
+  without restarting the Host.
 - **Agent intelligence** — explicit local project/user memory with no
   model writes; one durable CAS goal per session with user-armed
   continuation; and depth-1 explorer/reviewer delegation confined to three
@@ -181,7 +185,7 @@ Start with the document that matches your task:
 | Configure a preset or custom model | [Model editor](docs/model-editor.md) |
 | Understand approvals, modes, and path boundaries | [Permissions](docs/permissions.md) |
 | Configure MCP servers | [MCP integration](docs/mcp.md) |
-| Search and retrieve public web pages, or use official DSH web search and fetch | [Native Web tools](docs/web.md) |
+| Search and retrieve public web pages, or use official DSH web search and fetch | [Pages and search](docs/web.md) |
 | Search session history and transfer DSH timeline archives | [History timeline](docs/history.md) |
 | Inspect Host-owned commands, output, cancellation and recovery | [Background jobs](docs/jobs.md) |
 | Set explicit grants, bounded Job follow-up, time rules and recovery | [Scheduled work](docs/schedules.md) |

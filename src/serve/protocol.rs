@@ -145,6 +145,8 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "web.settings.get",
     "web.settings.set",
     "interaction.catalog",
+    "prompt.settings.get",
+    "prompt.settings.save",
     "skill.manage.list",
     "skill.manage.get",
     "skill.manage.save",
@@ -257,6 +259,9 @@ pub(crate) enum ErrorCode {
     NotFound,
     Busy,
     NotPending,
+    PromptInvalid,
+    PromptConflict,
+    PromptLimit,
     Internal,
 }
 
@@ -269,6 +274,9 @@ impl ErrorCode {
             Self::NotFound => "not-found",
             Self::Busy => "busy",
             Self::NotPending => "not-pending",
+            Self::PromptInvalid => "prompt_settings_invalid",
+            Self::PromptConflict => "prompt_settings_conflict",
+            Self::PromptLimit => "prompt_settings_limit",
             Self::Internal => "internal",
         }
     }
@@ -283,6 +291,9 @@ impl ErrorCode {
             "not-found" => Self::NotFound,
             "busy" => Self::Busy,
             "not-pending" => Self::NotPending,
+            "prompt_settings_invalid" => Self::PromptInvalid,
+            "prompt_settings_conflict" => Self::PromptConflict,
+            "prompt_settings_limit" => Self::PromptLimit,
             _ => Self::Internal,
         }
     }
@@ -623,6 +634,9 @@ fn dispatch_project(
         return result;
     }
     match method {
+        "prompt.settings.get" | "prompt.settings.save" => {
+            super::prompts::dispatch(method, params, shared)
+        }
         // Skill settings follow the selected trusted project. MCP settings are
         // Host-wide and route separately through workspaces::HOST_METHODS.
         "skill.manage.list" | "skill.manage.get" | "skill.manage.save" | "skill.manage.remove" => {
@@ -1089,6 +1103,7 @@ fn command_reply(
         })),
         crate::CommandOutcome::ShowHelp { commands } => help_reply(commands),
         crate::CommandOutcome::ShowMcpStatus(status) => mcp_reply(status),
+        crate::CommandOutcome::ShowPrompts(parts) => Ok(super::prompts::command(parts)),
         crate::CommandOutcome::ShowContext(snapshot) => context_reply(snapshot),
         // SC-2：与 ShowHelp 同姿势——结构化 DTO 渲染为文本、以 status
         // kind 回给 PWA（workbench 的 /help 即此形态，零前端改动）。
@@ -2059,6 +2074,7 @@ fn context_reply(snapshot: crate::ContextEstimateSnapshot) -> Result<Value, RpcE
             "plan_policy": snapshot.plan_policy_estimate,
             "skill_catalog": snapshot.skill_catalog_estimate,
             "invoked_skill": snapshot.invoked_skill_estimate,
+            "task_policy": snapshot.task_policy_estimate,
             "goal_policy": snapshot.goal_policy_estimate,
             "memory": snapshot.memory_estimate,
             "memory_budget_bytes": snapshot.memory_budget_bytes,
@@ -2089,7 +2105,8 @@ fn context_reply(snapshot: crate::ContextEstimateSnapshot) -> Result<Value, RpcE
 fn project_mutation(method: &str) -> bool {
     matches!(
         method,
-        "skill.manage.save"
+        "prompt.settings.save"
+            | "skill.manage.save"
             | "skill.manage.remove"
             | "session.new"
             | "session.switch"

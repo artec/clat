@@ -26,31 +26,15 @@ impl TrustedProjectApplication {
 
     pub fn context_snapshot(&self) -> Result<super::ContextEstimateSnapshot, ApplicationError> {
         let (config, _) = self.model_state()?;
-        let instruction_snapshot = self
-            .dynamic_instructions
-            .snapshot()
-            .map_err(ApplicationError::new)?;
-        let skills = self.skills_snapshot()?;
-        // `/context` has no next user prompt yet, so it reports a zero actual
-        // memory injection rather than guessing which records a future query
-        // would retrieve. The fixed budget remains visible in the DTO.
-        let goal = self
-            .goal_port()
-            .injection()
-            .map_err(ApplicationError::new)?;
-        // SC-2: `/skill <name>` 武装的显式调用属于"下一次请求"，/context
-        // 如实计入其指令层（只读一瞥，不消费武装位）。
-        let (invoked_skill, invoked_diagnostic) = self.peek_invoked_skill(&skills);
-        let run_context = self.run_context_snapshot(
-            &config,
-            std::sync::Arc::clone(&skills),
-            invoked_skill,
-            crate::memory::MemoryInjection::default(),
-            goal,
-            self.task_port()
-                .injection()
-                .map_err(ApplicationError::new)?,
-        );
+        let prompts = self.freeze_prompts()?;
+        let instruction_snapshot = if prompts.project_instructions {
+            self.dynamic_instructions
+                .snapshot()
+                .map_err(ApplicationError::new)?
+        } else {
+            None
+        };
+        let (run_context, invoked_diagnostic) = self.inspect_context(&config, prompts)?;
         let system = &run_context.instructions.with_goal;
         let runtime = run_context
             .runtime_context
@@ -84,6 +68,43 @@ impl TrustedProjectApplication {
             .saturating_add(result.image_offloaded_count);
         Ok(result)
     }
+    pub(super) fn inspect_context(
+        &self,
+        config: &crate::model::ModelConfig,
+        prompts: crate::plugins::services::FrozenPrompts,
+    ) -> Result<
+        (
+            super::run_context::RunContextSnapshot,
+            Option<super::ContextSkillDiagnostic>,
+        ),
+        ApplicationError,
+    > {
+        let skills = self.skills_snapshot()?;
+        // `/context` has no next user prompt yet, so it reports a zero actual
+        // memory injection rather than guessing which records a future query
+        // would retrieve. The fixed budget remains visible in the DTO.
+        let goal = self
+            .goal_port()
+            .injection()
+            .map_err(ApplicationError::new)?;
+        // SC-2: `/skill <name>` 武装的显式调用属于"下一次请求"，/context
+        // 如实计入其指令层（只读一瞥，不消费武装位）。
+        let (invoked_skill, invoked_diagnostic) = self.peek_invoked_skill(&skills);
+        let run_context = self.run_context_snapshot(
+            config,
+            std::sync::Arc::clone(&skills),
+            invoked_skill,
+            crate::memory::MemoryInjection::default(),
+            (
+                goal,
+                self.task_port()
+                    .injection()
+                    .map_err(ApplicationError::new)?,
+            ),
+            prompts,
+        );
+        Ok((run_context, invoked_diagnostic))
+    }
 }
 
 fn estimate_snapshot(
@@ -103,6 +124,7 @@ fn estimate_snapshot(
     let plan_total = estimate_instructions(&run_context.instructions.with_plan);
     let skills_total = estimate_instructions(&run_context.instructions.with_skills);
     let invoked_total = estimate_instructions(&run_context.instructions.with_invoked);
+    let task_total = estimate_instructions(&run_context.before_goal);
     let goal_total = estimate_instructions(&run_context.instructions.with_goal);
     let final_system = run_context.instructions.with_goal.as_str();
     let (_, image_projection) = crate::model::preview_items_for_image_budget(
@@ -115,10 +137,7 @@ fn estimate_snapshot(
     let output_reserve = measured.output;
 
     super::ContextEstimateSnapshot {
-        estimator: format!(
-            "model::estimate_request_tokens conservative estimate ({})",
-            crate::media::IMAGE_TOKEN_ESTIMATOR_VERSION
-        ),
+        estimator: estimator(),
         unit: "tokens".into(),
         base_prompt_estimate: base_total,
         project_instructions_estimate,
@@ -128,7 +147,8 @@ fn estimate_snapshot(
         plan_policy_estimate: plan_total.saturating_sub(base_total),
         skill_catalog_estimate: skills_total.saturating_sub(plan_total),
         invoked_skill_estimate: invoked_total.saturating_sub(skills_total),
-        goal_policy_estimate: goal_total.saturating_sub(invoked_total),
+        task_policy_estimate: task_total.saturating_sub(invoked_total),
+        goal_policy_estimate: goal_total.saturating_sub(task_total),
         memory_estimate: run_context.memory_bytes as u64,
         memory_budget_bytes: crate::memory::MAX_INJECTION_BYTES as u64,
         tool_schemas_estimate: crate::model::estimate_request_tokens(None, &[], tools),
@@ -190,4 +210,11 @@ pub(super) fn model_history(
         .into_iter()
         .map(|(_, item)| item)
         .collect::<Vec<_>>())
+}
+
+pub(super) fn estimator() -> String {
+    format!(
+        "model::estimate_request_tokens conservative estimate ({})",
+        crate::media::IMAGE_TOKEN_ESTIMATOR_VERSION
+    )
 }

@@ -129,6 +129,7 @@ pub enum CommandOutcome {
     ShowSubagentStatus(crate::application::SubagentStatusDto),
     /// `/context`：一次性的前端中立上下文估算快照；不启动模型、不写会话。
     ShowContext(ContextEstimateSnapshot),
+    ShowPrompts(Vec<crate::i18n::UiMessage>),
     /// `/model`：延续是模型选择交互（前端开各自的选择器）。
     StartModelSelection,
     /// Open the host plugin management continuation; no activation authority.
@@ -185,6 +186,7 @@ impl fmt::Debug for CommandOutcome {
             Self::ShowMemory(_) => "ShowMemory(..)",
             Self::ShowGoal(_) => "ShowGoal(..)",
             Self::ShowSubagentStatus(_) => "ShowSubagentStatus(..)",
+            Self::ShowPrompts(_) => "ShowPrompts(..)",
             Self::ShowContext(_) => "ShowContext(..)",
             Self::StartPluginManagement => "StartPluginManagement",
             Self::StartModelSelection => "StartModelSelection",

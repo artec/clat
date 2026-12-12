@@ -858,11 +858,10 @@ for (const id of [
   'composer-permission-label', 'plan-mode-badge', 'inspector', 'inspector-toggle', 'inspector-close',
   'detail-run', 'detail-seq', 'detail-session', 'detail-model', 'detail-protocol',
   'detail-context', 'detail-budget', 'compact-session', 'capability-list', 'detail-mcp', 'mcp-servers',
-  'settings-open', 'settings-dialog', 'theme-options', 'reading-options', 'reading-settings-error', 'permission-options',
+  'settings-open', 'settings-dialog', 'theme-options', 'reading-options', 'reading-settings-error',
   'utility-naming-enabled', 'utility-summary-enabled', 'utility-suggestions-enabled', 'utility-followups-enabled',
   'utility-settings-error', 'utility-settings-saved',
-  'full-access-confirm-row', 'full-access-confirm', 'settings-error', 'settings-saved',
-  'permission-save', 'market-open', 'market-dialog', 'market-close', 'market-search',
+  'market-open', 'market-dialog', 'market-close', 'market-search',
   'market-status', 'market-list',
 ]) {
   dom[id] = document.getElementById(id);
@@ -918,7 +917,7 @@ async function rpc(method, params, options) {
   }
   if (Number.isSafeInteger(state.selectionGeneration) && [
     'session.new', 'session.switch', 'session.rename', 'session.compact', 'permission.set',
-    'draft.open', 'prompt.suggest', 'command.run', 'prompt.send', 'steer.send', 'run.cancel', 'model.overrides.set', 'turn.restore', 'session.organize',
+    'draft.open', 'prompt.settings.save', 'prompt.suggest', 'command.run', 'prompt.send', 'steer.send', 'run.cancel', 'model.overrides.set', 'turn.restore', 'session.organize',
     'input.submit', 'input.update', 'input.recall', 'input.delete', 'input.interject',
   ].includes(method)) {
     params = { ...params, expected_selection_generation: (params?.expected_selection_generation ?? state.selectionGeneration) };
@@ -1005,6 +1004,7 @@ async function openStream() {
 function setConnStatus(text, stateName) {
   CLATI18n.bind(dom['conn-status'], "textContent", () => text);
   dom['conn-status'].dataset.state = stateName;
+  dom['conn-status'].dispatchEvent(new Event('clat:connection-state'));
   dom['sidebar-footnote'].dataset.state = stateName;
   const alert=document.getElementById('context-connection');
   if(alert){alert.hidden=stateName==='live';CLATI18n.bind(alert,'textContent',()=>text);}
@@ -3235,7 +3235,6 @@ async function refreshWorkbench() {
 
     renderCapabilities(info.capabilities || []);
     renderMcp(info.mcp || {});
-    if(!dom['permission-options'].closest('[data-settings-panel]').dataset.unsaved) selectPermissionMode(permission.mode || 'workspace-write');
     updateRunDetail(Boolean(info.active_run));
     syncInteractionControls();
     renderSessions();
@@ -3854,26 +3853,6 @@ dom['inspector-toggle'].addEventListener('click', () => {
 });
 dom['inspector-close'].addEventListener('click', () => setInspector('closed'));
 
-function selectPermissionMode(mode) {
-  const radio = document.querySelector(`input[name="permission-mode"][value="${mode}"]`);
-  if (radio) radio.checked = true;
-  updateFullAccessConfirmation();
-}
-
-function selectedPermissionMode() {
-  const radio = document.querySelector('input[name="permission-mode"]:checked');
-  return radio ? radio.value : 'workspace-write';
-}
-
-function updateFullAccessConfirmation() {
-  const fullAccess = selectedPermissionMode() === 'danger-full-access' && state.workbench?.permission?.mode !== 'danger-full-access';
-  if (fullAccess) show(dom['full-access-confirm-row']);
-  else {
-    hide(dom['full-access-confirm-row']);
-    dom['full-access-confirm'].checked = false;
-  }
-}
-
 let currentSettingsCategory = 'appearance';
 function selectSettingsCategory(category) {
   if (category === 'wechat' || category === 'feishu' || category === 'telegram') {
@@ -3892,6 +3871,7 @@ function selectSettingsCategory(category) {
     else button.removeAttribute('aria-current');
   }
   settingsLayout?.select(category);
+  if (category === 'prompts' && pageIsOpen(dom['settings-dialog'])) dom['settings-dialog'].dispatchEvent(new Event('clat:prompts-enter'));
   if (category === 'acp') void acpSettingsRefresh?.();
   if (category === 'authorizations' && pageIsOpen(dom['settings-dialog'])) {
     dom['settings-dialog'].dispatchEvent(new Event('clat:authorizations-enter'));
@@ -3914,10 +3894,6 @@ function selectSettingsCategory(category) {
 function openSettings(category = currentSettingsCategory) {
   selectSettingsCategory(typeof category === 'string' ? category : currentSettingsCategory);
   closeModelPicker();
-  const mode = state.workbench && state.workbench.permission && state.workbench.permission.mode;
-  if (!dom['permission-options'].closest('[data-settings-panel]').dataset.unsaved) selectPermissionMode(mode || 'workspace-write');
-  CLATI18n.bind(dom['settings-error'], "textContent", () => '');
-  CLATI18n.bind(dom['settings-saved'], "textContent", () => '');
   if (!pageIsOpen(dom['settings-dialog'])) presentPage(dom['settings-dialog']);
   void refreshDesktopReadingSettings();
   window.dispatchEvent(new Event('clat-desktop-settings-open'));
@@ -4367,7 +4343,6 @@ dom['model-picker-manage'].addEventListener('click', () => openSettings('models'
 for (const button of document.querySelectorAll('[data-settings-category]')) {
   button.addEventListener('click', () => selectSettingsCategory(button.dataset.settingsCategory));
 }
-dom['permission-options'].addEventListener('change', updateFullAccessConfirmation);
 
 dom['theme-options'].addEventListener('change', () => {
   const radio = document.querySelector('input[name="theme"]:checked');
@@ -4387,31 +4362,6 @@ dom['reading-options'].addEventListener('change', (event) => {
   if (name === 'processView') conversationRounds.preference();
   applyPresentation();
   savePresentationPreference();
-});
-
-dom['permission-save'].addEventListener('click', async () => {
-  const mode = selectedPermissionMode();
-  CLATI18n.bind(dom['settings-error'], "textContent", () => '');
-  CLATI18n.bind(dom['settings-saved'], "textContent", () => '');
-  if(permissionEditTarget&&(permissionEditTarget.session!==state.sessionId||permissionEditTarget.generation!==state.selectionGeneration)){CLATI18n.bind(dom['settings-error'],'textContent',()=>pageText('permission_target_changed'));return;}
-  if (mode === 'danger-full-access' && state.workbench?.permission?.mode!=='danger-full-access' && !dom['full-access-confirm'].checked) {
-    CLATI18n.bind(dom['settings-error'], "textContent", () => CLATI18n.msg("web.confirm_the_full_access_warning_before_applying_it", {}, "Confirm the Full Access warning before applying it."));
-    return;
-  }
-  dom['permission-save'].disabled = true;dom['permission-save'].dataset.saving='true';
-  try {
-    const params = { mode };
-    if (mode === 'danger-full-access') params.confirm = mode;
-    const section=dom['permission-options'].closest('[data-settings-panel]'), token=settingsSaveToken(section);
-    await rpc('permission.set', params);
-    acknowledgeSettingsSave(section,token);
-    await refreshWorkbench();
-    CLATI18n.bind(dom['settings-saved'], "textContent", () => CLATI18n.msg("web.permission_mode_updated", {}, "Permission mode updated."));
-  } catch (error) {
-    CLATI18n.bind(dom['settings-error'], "textContent", () => error.message);
-  } finally {
-    dom['permission-save'].disabled = false;delete dom['permission-save'].dataset.saving;
-  }
 });
 
 for (const button of document.querySelectorAll('[data-prompt]')) {

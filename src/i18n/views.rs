@@ -219,6 +219,8 @@ impl crate::ContextEstimateSnapshot {
             .arg("runtime_context", self.runtime_context_estimate)
             .arg("plan", self.plan_policy_estimate)
             .arg("catalog", self.skill_catalog_estimate)
+            .arg("task", self.task_policy_estimate)
+            .arg("invoked", self.invoked_skill_estimate)
             .arg("goal", self.goal_policy_estimate)
             .arg("memory", self.memory_estimate)
             .arg("memory_budget", self.memory_budget_bytes)

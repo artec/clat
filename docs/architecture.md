@@ -116,7 +116,7 @@ configuration snapshot before ordinary Network permission review, then use
 the existing HTTP/DNS authority for public-address validation, connection pins
 and bounded decoding. Credentials remain in control storage; model selection
 does not select the Web backend. Frontends use the same secret-write-only
-configuration ports. See [Native Web tools](web.md).
+configuration ports. See [Pages and search](web.md).
 
 CLAT uses a Rust-native plugin kernel for compile-time components. Explicit
 catalogs choose and order built-in plugins; there is no dynamic Rust library or
@@ -771,36 +771,60 @@ snapshot, and capability guidance.
    append-only/log-only events do not invalidate a valid span. Invalidated
    spans degrade the summary rather than corrupting the Run or session.
 
-The system order is the CLAT base, optional reply
-formatting guidance, Wasm sections, MCP manifest sections, and explicitly
-marked adapter system sections. Each
-seat sorts by owner, source and section name, independent of connection order.
-Workflow guidance, Plan, skills, task and Goal follow. Goal continuation
-refreshes the Goal section at its existing round boundary.
+### Prompt assembly and inspection
 
-Before each model request the Application assembles one trailing `user` message
-from current permission guidance, the model serving this run, the run's selected
-local memories, DSH `PromptContext` evaluated at connection, and current scoped
-project files. A route that still matches a built-in preset contributes that
-preset's vendor and display name plus its request identifier. Any other route
-contributes the configured model identifier and a null vendor; the model is
-told not to infer a provider. The endpoint and credentials stay out of this
-snapshot.
-Its attribution states that it supersedes earlier runtime facts, including
-ones quoted by a summary. Permission checks still use the live policy. Scratch
-guidance is appended only to that request. The provider request, request
-measurement and audit use this same prepared snapshot.
+At run admission the core reads the [prompt settings](storage.md) and freezes
+the effective contributions. A project override wins over the user switch.
+The Host stores differences when a project sets a switch, and removing the
+override restores inheritance. An unmounted component remains unavailable.
+Changing guidance leaves tool schemas, permission checks and mounts intact.
 
-The protected V4 `system/message` carries system text. Optional
-`request/header.header.clatRuntimeContext` and `clatInstructionContext`
-witness the durable request tail and project sources. `clatPromptContributors`
-witnesses the mounted system sections. The recorder reuses the current header
-across unchanged requests and flushes a changed witness before dispatch.
-The snapshot is not part of model history. Compaction counts its request
-overhead once, omits it from the summarizer, and rebuilds it for later requests.
-DSH runtime-context and agent-instruction events remain in the stored journal
-and are skipped when CLAT reconstructs model input. See the DSH compatibility
-matrix for the session boundaries.
+The registry orders sections by category, owner, source and name. The four
+base sections cover identity, safety, context reporting and craftsmanship.
+Sections now use two line feeds at every boundary. The previous base text
+missed a line feed between safety and context reporting. Restoring it adds
+one byte when both sections are present and preserves all wording and order.
+A regression test removes just that byte and checks the original SHA-256.
+Presentation and checklist guidance precede user snippets, project snippets,
+Wasm, MCP manifests and adapter sections. Snippets sort by ID within a scope.
+Filtering an extension removes both its system and context contributions.
+Tool guidance, Plan, skills, task and Goal follow. Goal continuation refreshes
+the Goal section at its existing round boundary.
+
+The runtime prefix after the system message includes permission guidance,
+serving model, enabled plugin context and current scoped project instructions.
+The run freezes the project instruction switch, so later discovery of nested
+files respects that same switch. The volatile tail carries selected memory,
+live checklist data and any transient guidance. A matching built-in preset
+supplies vendor and display name alongside the request identifier. Other routes
+supply the configured model identifier and a null vendor. Credentials and the
+endpoint stay out of the snapshot. Runtime attribution supersedes stale facts
+in summaries. Permissions still use the live policy.
+
+The in-memory request header tracks the assembled system text. The V4 recorder
+stores that text in the protected `system/message` and omits the duplicate
+`system` field in the persisted header. `clatPromptContributors` records the
+effective system contributors and their digests. `clatRuntimeContext` and
+`clatInstructionContext` witness durable runtime facts and project sources.
+Disabling project instructions omits the project witness. A changed witness
+is flushed before dispatch. Compaction counts request overhead once, omits it
+from summarization and rebuilds it for later requests. DSH runtime-context and
+agent-instruction events remain stored and are skipped during reconstruction.
+
+Prompt settings and `/context` share the next-request assembly and estimator.
+The chart attributes separators and framing by incremental cost. Individual
+row estimates measure the raw sections independently, so rounding and JSON
+encoding can make their sum differ from the chart. The chart floors negative
+increments at zero and caps each segment at the remaining token and byte
+totals. The dynamic layer receives the remainder. Savings compare two full
+assemblies with the same available components. Tool schemas, history and output
+reserve are outside the prompt total.
+
+**Accounting correction.** Earlier versions charged task instructions to the
+Goal estimate, including in sessions without a goal. The estimator now takes
+a separate measurement before Goal injection. Attached terminals also retain
+the runtime estimate returned by the Host, and the Web and headless views
+include the armed skill estimate. These corrections affect reporting only.
 
 Tool-result pruning produces durable model-context replacements after the original result has been persisted. Compaction appends a
 summary marker and shadows older surface ranges without deleting original
@@ -2300,7 +2324,7 @@ run settlement clears the binding. Reading operation history cannot replay write
 
 `settings-layout.js` owns category grouping, shared SVG decoration, category-name
 filtering, content headers and in-memory per-category scroll positions. It also
-provides the row/card presentation used by terminal and Web settings. Controls keep
+provides the row/card presentation used by terminal and Pages and search. Controls keep
 their stable IDs, event owners and enclosing `data-settings-panel`; presentation
 does not clone forms, issue configuration RPCs or implement save/permission policy.
 Native desktop settings keep their existing dialog/control instance when composed

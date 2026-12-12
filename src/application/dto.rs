@@ -18,6 +18,7 @@ pub struct ContextEstimateSnapshot {
     /// Bytes of the explicitly invoked skill layer (`/skill <name>`), zero
     /// when no skill is armed for the next request (SC-2).
     pub invoked_skill_estimate: u64,
+    pub task_policy_estimate: u64,
     pub goal_policy_estimate: u64,
     /// Actual memory bytes injected for the inspected request (zero when
     /// `/context` has no future prompt to search with).

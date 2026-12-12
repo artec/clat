@@ -285,6 +285,7 @@ fn assert_estimate_identity(snapshot: &ContextEstimateSnapshot) {
         .saturating_add(snapshot.invoked_skill_estimate)
         .saturating_add(snapshot.plan_policy_estimate)
         .saturating_add(snapshot.skill_catalog_estimate)
+        .saturating_add(snapshot.task_policy_estimate)
         .saturating_add(snapshot.goal_policy_estimate)
         .saturating_add(snapshot.tool_schemas_estimate)
         .saturating_add(snapshot.history_estimate);
@@ -496,8 +497,8 @@ fn run_header_and_context_inspector_share_authoritative_instruction_layers() {
         skills,
         None,
         crate::memory::MemoryInjection::default(),
-        goal,
-        None,
+        (goal, None),
+        application.freeze_prompts().unwrap(),
     );
     application
         .subagent_service()
@@ -1038,8 +1039,8 @@ fn runtime_context_names_the_serving_model_and_does_not_guess_a_vendor() {
                 skills.clone(),
                 None,
                 crate::memory::MemoryInjection::default(),
-                crate::goal::GoalInjection::default(),
-                None,
+                (crate::goal::GoalInjection::default(), None),
+                application.freeze_prompts().unwrap(),
             )
             .runtime_context
             .snapshot(None)
@@ -1205,6 +1206,105 @@ fn todo_updates_keep_model_history_prefix_unchanged_and_project_into_request_tai
     assert!(turn2_after_update_tail.contains("SECOND_TODO_STEP"));
 
     drop(requests);
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
+}
+
+#[test]
+fn prompt_settings_change_only_next_run_and_its_journal_witness() {
+    let (storage, root) = roots("prompt-settings-freeze");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("AGENTS.md"), "PROJECT_PROMPT_SENTINEL").unwrap();
+    // Change the control file between the first and second model requests of one Run.
+    let probe = Arc::new(RuntimeRequestProbe {
+        rules: storage.join("prompts.json"),
+        replacement: br#"{"unit":{"name":"prompts","version":1},"user":{"disabled":["builtin.reply_links:clat:reply-links","builtin.project_instructions"],"custom":[{"id":"a","title":"A","enabled":true,"text":"NEXT_RUN_ONLY"}]},"projects":{}}"#,
+        requests: Mutex::new(Vec::new()),
+    });
+    let mut app = mount(
+        &Project::new(&root),
+        &storage,
+        TestBehavior::Scripted(probe.clone()),
+    );
+    configure_test_model(&app);
+    app.set_permission_mode(crate::PermissionMode::FullAccess)
+        .unwrap();
+    run_request(&mut app, "first").unwrap();
+    assert!(
+        app.sessions
+            .last_request_header()
+            .unwrap()
+            .get("clatInstructionContext")
+            .is_some()
+    );
+    run_request(&mut app, "second").unwrap();
+    let requests = probe.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for r in &requests[..2] {
+        assert!(r.system.contains("[macOS implementation]"));
+        assert!(r.prefix.contains("PROJECT_PROMPT_SENTINEL"));
+        assert!(!r.system.contains("NEXT_RUN_ONLY"));
+    }
+    let last = &requests[2];
+    assert!(last.system.contains("NEXT_RUN_ONLY"));
+    assert!(!last.system.contains("[macOS implementation]"));
+    assert!(!last.prefix.contains("PROJECT_PROMPT_SENTINEL"));
+    assert_eq!(
+        app.context_snapshot()
+            .unwrap()
+            .project_instructions_estimate,
+        0
+    );
+    let header = app.sessions.last_request_header().unwrap();
+    assert_eq!(app.sessions.last_system_head().unwrap().1, last.system);
+    assert!(header.get("clatInstructionContext").is_none());
+    assert!(
+        !header["clatRuntimeContext"]
+            .to_string()
+            .contains("PROJECT_PROMPT_SENTINEL")
+    );
+    let contributors = header["clatPromptContributors"].as_array().unwrap();
+    assert!(
+        contributors
+            .iter()
+            .any(|w| w["owner"] == "custom" && w["source"] == "user" && w["name"] == "a")
+    );
+    assert!(
+        !contributors
+            .iter()
+            .any(|w| w["owner"] == "builtin.reply_links")
+    );
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
+}
+
+#[test]
+fn prompt_settings_task_does_not_count_as_a_goal() {
+    let (storage, root) = roots("prompt-settings-task");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut app = mount(&Project::new(&root), &storage, TestBehavior::Panic);
+    configure_test_model(&app);
+    app.task_create(
+        "Verify the sample".into(),
+        vec![],
+        super::task_recovery_tests::budget(),
+    )
+    .unwrap();
+    assert_eq!(app.context_snapshot().unwrap().goal_policy_estimate, 0);
+    let resume = super::task_recovery_tests::task_request(&app);
+    app.task_service()
+        .unwrap()
+        .begin(&resume, &app.task_check().unwrap(), None)
+        .unwrap();
+    let snapshot = app.context_snapshot().unwrap();
+    assert!(snapshot.task_policy_estimate > 0);
+    assert_eq!(
+        snapshot.goal_policy_estimate, 0,
+        "a task is active without a goal"
+    );
+    let view = app.prompt_settings().unwrap();
+    assert!(view.entries.iter().any(|r| r.id == "task" && r.tokens > 0));
+    app.task_port().settle(0).unwrap();
     app.close().unwrap();
     crate::test_support::cleanup_tree(storage.parent().unwrap());
 }

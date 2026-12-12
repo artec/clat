@@ -87,6 +87,7 @@ Windows 当前通过 GitHub 面向开发者和进阶用户分发；安装包尚�
   三层 Markdown skills 的惰性有界加载，可选的用户级只读 LSP 导航
   （`definition`、`references`、`implementation`、`hover`，经 CLAT 管理的沙箱 stdio），
   以及 `/context` 一次性解释模型实际可见上下文的估算分项。
+- **[系统提示词](docs/usage.md#system-prompts)**——在「设置 → 能力 → 系统提示词」查看各段的 Token 估算、开关段落、管理用户或项目片段。终端可用 `/prompt` 查看和调整。保存后下一轮生效，无需重启 Host。
 - **Agent 智能**——不允许模型写入的显式 project/user 本地记忆；
   每会话一个带 CAS 的持久 goal 及仅由用户显式开启的持续续跑；可信项目默认
   可用的只读探索与审查委派，深度为 1，子 Agent 只拥有三个项目相对只读工具。
@@ -161,7 +162,7 @@ irm https://raw.githubusercontent.com/artec/clat/main/install.ps1 | iex
 | 配置预设或自定义模型 | [模型编辑器](docs/model-editor.md) |
 | 理解审批、权限档位与路径边界 | [权限](docs/permissions.md) |
 | 配置 MCP server | [MCP 集成](docs/mcp.md) |
-| 搜索与抓取公开网页，或使用 DSH 官方 web 搜索与抓取 | [原生联网工具](docs/web.md) |
+| 搜索与抓取公开网页，或使用 DSH 官方 web 搜索与抓取 | [网页搜索与抓取](docs/web.md) |
 | 搜索会话历史，与 DSH 交换轨迹归档 | [历史轨迹](docs/history.md) |
 | 查看 Host 所有的命令、输出、取消与恢复 | [后台任务](docs/jobs.md) |
 | 配置明确授权、有界 Job 续跑、时间规则与恢复 | [定时与续跑](docs/schedules.md) |

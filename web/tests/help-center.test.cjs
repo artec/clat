@@ -26,7 +26,7 @@ test('help topics satisfy structural, ordering and three-language invariants',()
   assert.equal(ids.size,topics.length,'topic ids must be unique');
 
   const validGroups=new Set(['conversation','tools','pages','settings']);
-  const settingsOrder=['appearance','terminal','projects','models','authorizations','utility','skills','permissions','computer-use','mcp','acp','web','wechat','feishu','telegram','git','desktop'];
+  const settingsOrder=['appearance','projects','terminal','git','models','authorizations','prompts','skills','computer-use','utility','mcp','acp','web','wechat','feishu','telegram','desktop'];
   const validTools=new Set(['file-browser','workspace-review','turn-review','task-review','workflow-details']);
   const validPages=new Set(['terminal-page','resources-dialog','jobs-dialog','history-dialog','market-dialog']);
 
@@ -52,7 +52,7 @@ test('help topics satisfy structural, ordering and three-language invariants',()
   }
 
   // 确认设置分类映射、授权中心三合一及旧配额链接别名兼容
-  for(const cat of ['appearance','terminal','projects','models','authorizations','utility','skills','permissions','computer-use','mcp','acp','web','remote','git','desktop']){
+  for(const cat of ['appearance','terminal','projects','models','authorizations','utility','skills','prompts','computer-use','mcp','acp','web','remote','git','desktop']){
     assert.ok(ids.has(context.settingsHelpTopic(cat)),`unmapped settings category ${cat}`);
   }
   assert.equal(context.settingsHelpTopic('authorizations'),'authorizations');

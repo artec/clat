@@ -60,6 +60,11 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "application/javascript",
     ),
     (
+        "/prompt-settings.js",
+        include_bytes!("../../web/prompt-settings.js"),
+        "application/javascript",
+    ),
+    (
         "/settings-layout.js",
         include_bytes!("../../web/settings-layout.js"),
         "application/javascript",
@@ -586,6 +591,7 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
 const PROJECT_MODULES: &[&str] = &[
     "/model-setup-form.js",
     "/model-setup.js",
+    "/prompt-settings.js",
     "/settings-layout.js",
     "/settings-models.js",
     "/view-context.js",

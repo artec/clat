@@ -34,10 +34,10 @@ function decorateSettingsPanel(section) {
     title.querySelectorAll('.section-kicker').forEach(node=>node.remove());
     line.append(title);header.prepend(line);
   }
-  let scope=header.querySelector('.page-scope')||section.querySelector(':scope > .page-scope:not(.current-permission)');
+  let scope=header.querySelector('.page-scope')||section.querySelector(':scope > .page-scope');
   scope ||= el('span','page-scope');
   CLATI18n.bind(scope,'textContent',()=>settingsScope(section.dataset.settingsPanel));line.append(scope);
-  for(const node of section.querySelectorAll(':scope > .page-scope:not(.current-permission)'))node.remove();
+  for(const node of section.querySelectorAll(':scope > .page-scope'))node.remove();
   const intro=section.querySelector(':scope > p.settings-note,:scope > p:not([class])');
   if(intro&&!header.querySelector(':scope > p'))header.append(intro);
   const description={terminal:'terminal_description',git:'git_description',desktop:'desktop_description'}[section.dataset.settingsPanel];
@@ -58,9 +58,9 @@ function installSettingsLayout() {
   header.append(search.element);
   const empty = el('p', 'settings-search-empty', () => settingsUi('no_categories')); empty.hidden = true; nav.append(empty);
   const groups = [
-    ['workbench', [['appearance','settings'],['terminal','terminal'],['projects','folder']]],
-    ['capabilities', [['models','chip'],['authorizations','key'],['utility','sparkles'],['skills','book-open'],['permissions','permission-write'],['computer-use','monitor-pointer']]],
-    ['integrations', [['mcp','mcp'],['acp','task-handoff'],['web','search'],['remote','remote'],['git','branch']]],
+    ['workbench', [['appearance','settings'],['projects','folder'],['terminal','terminal'],['git','branch']]],
+    ['capabilities', [['models','chip'],['authorizations','key'],['prompts','file'],['skills','book-open'],['computer-use','monitor-pointer'],['utility','sparkles']]],
+    ['integrations', [['mcp','mcp'],['acp','task-handoff'],['web','search'],['remote','remote']]],
     ['application', [['desktop','info']]],
   ];
   function filter() {

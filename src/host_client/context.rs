@@ -7,9 +7,11 @@ const INVALID: &str = "Host returned an invalid context estimate";
 const FIELDS: &[&str] = &[
     "base_prompt",
     "project_instructions",
+    "runtime_context",
     "plan_policy",
     "skill_catalog",
     "invoked_skill",
+    "task_policy",
     "goal_policy",
     "tool_schemas",
     "history",
@@ -31,6 +33,9 @@ pub(super) fn display_localized(value: &Value, locale: LocaleContext) -> Result<
         locale.render(&UiMessage::new("cli.context_heading").arg("unit", string(value, "unit")?)),
     ];
     for field in FIELDS {
+        if matches!(*field, "runtime_context" | "task_policy") && value.get(*field).is_none() {
+            continue;
+        }
         lines.push(
             locale.render(
                 &UiMessage::new("cli.context_number")
@@ -115,6 +120,11 @@ mod tests {
             &json!({"kind":"context", "context":value}),
         )
         .unwrap();
+        let mut extended = value.clone();
+        extended["runtime_context"] = json!(94171);
+        extended["task_policy"] = json!(94172);
+        let present = display(&extended).unwrap();
+        assert!(present.contains("94171") && present.contains("94172"));
         for locale in [
             crate::i18n::Locale::Simplified,
             crate::i18n::Locale::Traditional,

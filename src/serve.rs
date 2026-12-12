@@ -36,6 +36,7 @@ mod models;
 mod notifications;
 mod page_queries;
 mod plugins;
+mod prompts;
 pub(crate) mod protocol;
 mod questions;
 mod quota;

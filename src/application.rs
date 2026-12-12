@@ -55,6 +55,7 @@ mod development;
 mod discovery;
 mod execution_features;
 mod features;
+pub(crate) mod prompts;
 mod user_images;
 pub use development::{DevelopmentService, GitModel, OperationView};
 pub use features::{BuiltinAvailability, BuiltinAvailabilityMap};

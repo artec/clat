@@ -2,6 +2,51 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn prompt_rpc_shares_command_policy_and_rejects_invalid_or_stale_edits() {
+    let (handle, storage, project) = spawn_serve("prompt-rpc", TestBehavior::Success);
+    let call = |method: &str, body: serde_json::Value| {
+        post(handle.addr, TEST_TOKEN, method, &body.to_string()).1
+    };
+    let get = || call("prompt.settings.get", json!({})).unwrap();
+    let before = get();
+    let id = "builtin.reply_links:clat:reply-links";
+    let request = json!({"expectedRevision":before["revision"],"scope":"project","action":{"type":"set_enabled","id":id,"enabled":false}});
+    let saved = call("prompt.settings.save", request.clone()).unwrap();
+    assert_ne!(saved["revision"], before["revision"]);
+    assert!(
+        saved["summary"]["saved_by_disabled_tokens"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        call("prompt.settings.save", request).unwrap_err(),
+        ErrorCode::PromptConflict
+    );
+    let custom = |text: &str| {
+        call(
+            "prompt.settings.save",
+            json!({"expectedRevision":saved["revision"],"scope":"user","action":{"type":"upsert_custom","title":"test","text":text,"enabled":true}}),
+        )
+    };
+    assert_eq!(custom("  ").unwrap_err(), ErrorCode::PromptInvalid);
+    assert_eq!(
+        custom(&"x".repeat(16385)).unwrap_err(),
+        ErrorCode::PromptLimit
+    );
+    assert_eq!(get()["revision"], saved["revision"]);
+    let reply = call(
+        "command.run",
+        json!({"command":format!("/prompt enable {id} --project")}),
+    )
+    .unwrap();
+    assert_eq!(reply["kind"], "prompts");
+    assert!(reply["presentation"].as_array().unwrap().len() > 1);
+    assert_eq!(get()["summary"], before["summary"]);
+    cleanup(handle, &storage, &project);
+}
+
+#[test]
 fn workspace_directory_rpc_is_authenticated_and_preserves_existing_routes() {
     let (handle, storage, project) = spawn_serve("workspace-directory-rpc", TestBehavior::Success);
     let (denied, _) = post(handle.addr, "wrong-token", "workspace.directory", "{}");

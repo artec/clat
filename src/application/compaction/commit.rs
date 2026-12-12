@@ -165,21 +165,28 @@ impl TrustedProjectApplication {
         &self,
         config: &ModelConfig,
     ) -> Result<(String, Vec<ToolDefinition>, u64), ApplicationError> {
-        let snapshot = self
-            .dynamic_instructions
-            .snapshot()
-            .map_err(ApplicationError::new)?;
+        let prompts = self.freeze_prompts()?;
+        let snapshot = if prompts.project_instructions {
+            self.dynamic_instructions
+                .snapshot()
+                .map_err(ApplicationError::new)?
+        } else {
+            None
+        };
         let context = self.run_context_snapshot(
             config,
             self.skills_snapshot()?,
             None,
             crate::memory::MemoryInjection::default(),
-            self.goal_port()
-                .injection()
-                .map_err(ApplicationError::new)?,
-            self.task_port()
-                .injection()
-                .map_err(ApplicationError::new)?,
+            (
+                self.goal_port()
+                    .injection()
+                    .map_err(ApplicationError::new)?,
+                self.task_port()
+                    .injection()
+                    .map_err(ApplicationError::new)?,
+            ),
+            prompts,
         );
         let runtime_snapshot = context.runtime_context.snapshot(snapshot);
         let options = crate::ModelOptions {

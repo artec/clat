@@ -195,6 +195,7 @@ impl RoundExecution {
                 events: recorder_sink,
                 tool_access: worker.context.tool_access.clone(),
                 tool_definitions: Arc::clone(&worker.context.tool_definitions),
+                project_instructions: worker.durable_request_header.dynamic_instructions.is_some(),
                 system_instructions: Some(system),
                 runtime_context: worker.context.runtime_context.clone(),
                 request_tail: worker.deps.process_service.scratch_guidance(),

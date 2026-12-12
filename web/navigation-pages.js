@@ -1,6 +1,6 @@
 /* Page ownership is explicit. Only temporary overlays use native dialog APIs. */
 const navigationPages = new Map();
-let permissionEditTarget=null;
+
 const pageText = (key, args = {}) => CLATI18n.msg('pages.' + key, args);
 function pageIsOpen(node) { return Boolean(node && navigationPages.get(node.id)?.active); }
 function presentPage(node) { workbenchShell?.show(node.id); }
@@ -52,7 +52,7 @@ function setupSettingsSections() {
 }
 function settingsScope(category) {
   if (category === 'appearance' || category === 'terminal') return pageText('client_scope');
-  if (category === 'permissions') return settingsUi('session_effect');
+  if (category === 'prompts') return CLATI18n.msg('prompts.scope');
   if (category === 'projects' || category === 'git') return pageText('project_scope');
   if (category === 'desktop') return pageText('app_scope');
   return pageText('host_scope');
@@ -61,20 +61,19 @@ function setupSettingsDirtyProtection() {
   const settings=dom['settings-dialog'], initial=new WeakMap();
   const fields=section=>[...section.querySelectorAll('input,select,textarea')].filter(input=>input.type!=='password');
   const capture=section=>{if(!initial.has(section))initial.set(section,fields(section).map(input=>[input,input.value,input.checked]));};
-  settings.addEventListener('focusin',event=>{const section=event.target.closest('[data-settings-panel]');if(section&&!section.dataset.unsaved)capture(section);});
+  settings.addEventListener('focusin',event=>{const section=event.target.closest('[data-settings-panel]');if(section&&section.dataset.settingsPanel!=='prompts'&&!section.dataset.unsaved)capture(section);});
   settings.addEventListener('input',event=>{
     const section=event.target.closest('[data-settings-panel]');
-    if(!section||event.target.closest('.model-vendor')||['appearance','terminal','git','authorizations','remote','utility'].includes(section.dataset.settingsPanel))return;
-    if(section.dataset.settingsPanel==='permissions'&&!permissionEditTarget)permissionEditTarget={project:state.workbench?.project?.root,session:state.sessionId,generation:state.selectionGeneration};
+    if(!section||event.target.closest('.model-vendor')||['appearance','terminal','git','authorizations','remote','utility','prompts'].includes(section.dataset.settingsPanel))return;
     section.dataset.unsaved='true';
     let bar=section.querySelector('.settings-draft-bar');
     if(!bar){bar=el('div','settings-draft-bar');bar.append(el('span','',()=>pageText('unsaved')),pageAction('discard',()=>{
       for(const [input,value,checked]of initial.get(section)||[]){input.value=value;input.checked=checked;}
       for(const input of section.querySelectorAll('input[type=password]'))input.value='';
-      acknowledgeSettingsSave(section);if(section.dataset.settingsPanel==='permissions')selectPermissionMode(state.workbench?.permission?.mode||'workspace-write');updateFullAccessConfirmation();CLATI18n.render();
+      acknowledgeSettingsSave(section);CLATI18n.render();
     }));section.append(bar);}bar.hidden=false;
   });
-  settings.addEventListener('clat:settings-saved',event=>{const section=event.detail;initial.delete(section);if(section.dataset.settingsPanel==='permissions')permissionEditTarget=null;delete section.dataset.unsaved;section.querySelector('.settings-draft-bar')?.setAttribute('hidden','');});
+  settings.addEventListener('clat:settings-saved',event=>{const section=event.detail;initial.delete(section);delete section.dataset.unsaved;section.querySelector('.settings-draft-bar')?.setAttribute('hidden','');});
   return (section,token)=>{if(token!==undefined && token!==settingsSaveToken(section))return false;settings.dispatchEvent(new CustomEvent('clat:settings-saved',{detail:section}));return true;};
 }
 
@@ -97,8 +96,6 @@ function installNavigationPages() {
   }
   setupWebAbout(); setupProjectPicker(); installRemoteSettings(); installTaskNotifications();
   setupSettingsSections(); acknowledgeSettingsSave = setupSettingsDirtyProtection();
-  const scope = el('p', 'page-scope current-permission');
-  CLATI18n.bind(scope, 'textContent', () => pageText('effective_permission', {mode: state.workbench?.permission?.mode || 'workspace-write'}));
-  dom['permission-options'].before(scope);
+  installPromptSettings();
 
 }

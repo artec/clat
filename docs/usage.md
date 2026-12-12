@@ -91,7 +91,7 @@ request. An installed `clat` keeps the standard Host lifecycle above.
 | Start, inspect or stop the background host | `clat host start`, `clat host status`, `clat host stop` | background CLAT host |
 | Read or save the interface language | `clat language [LANG]` | terminal preferences |
 | Bind and pair the WeChat frontend | `clat wechat <COMMAND>` | local CLAT |
-| Web settings, history, jobs and schedules from a script | `clat web`, `clat history`, `clat jobs`, `clat schedule` | local CLAT |
+| Pages and search, history, jobs and schedules from a script | `clat web`, `clat history`, `clat jobs`, `clat schedule` | local CLAT |
 
 All local interfaces use the same Application core, session journal, tools,
 and permission semantics. They differ only in how input, events, and approval
@@ -688,6 +688,7 @@ model → safety → extensions → experiments → meta):
 | `/jobs ...` | list Host-owned background jobs, read output, stop or retry them (see [Background jobs](jobs.md)) |
 | `/schedule ...` | review and control explicitly authorized schedules (see [Scheduled work](schedules.md)) |
 | `/compact` | summarize older context in the background; original history remains on disk |
+| `/prompt` | inspect [system prompts](#system-prompts), toggle sections or restore inheritance |
 | `/context` | inspect a one-shot estimated model-context breakdown |
 | `/model` | choose a provider preset or manage named custom profiles |
 | `/perm`, `/permission [preset]` | show the permission list, or switch to `read-only`, `workspace-write`, or `danger-full-access` |
@@ -697,7 +698,7 @@ model → safety → extensions → experiments → meta):
 | `/skill`, `/skills` | list cataloged skills, or arm one for your next message |
 | `/plugin` | inspect built-in plugins, manage installed packages and browse the signed market in the host TUI; open Extensions in the PWA |
 | `/capabilities [JSON]` | query registered capabilities with optional JSON filters or a detail id; nothing executes |
-| `/web` | show or configure native web search/fetch settings (see [Native Web tools](web.md)) |
+| `/web` | show or configure page retrieval and search (see [Pages and search](web.md)) |
 | `/local-memory`, `/memory ...` | open a read-only memory dialog; add/edit/delete confirms in the status bar |
 | `/goal ...` | open the current goal dialog, or explicitly control a goal |
 | `/sub`, `/subagents on|off` | inspect or change read-only delegation for the current session |
@@ -1059,10 +1060,56 @@ built-in extension configuration and restart the Host to opt out. See
 Cargo discovery uses the Host's PATH first, followed by the configured
 `CARGO_HOME/bin` and the user's `.cargo/bin` when available.
 
+### System prompts
+
+In Web or Desktop, open **Settings → Capabilities → System prompts**.
+The page starts in **Current project**. Switch to **User defaults** for changes
+shared across projects. Totals and active labels always reflect the current
+project after overrides. Use **Restore inheritance** on a row to follow future
+user changes again. Resetting a scope clears its disabled list or overrides
+and keeps custom snippets and their own switches.
+
+Expand a row to inspect its original text and sources. Add, edit or delete
+a snippet in the scope that owns it. A project can also switch a user snippet
+on or off. Deleting a user snippet clears its overrides everywhere. Save before
+leaving the page or changing scopes. Navigation and reconnection clear the
+editor. If another client changes the settings before you save, CLAT reloads
+the latest revision and keeps your title, text and enabled switch. Save again
+to apply your draft or cancel to see the other client's changes.
+Keep secrets out of snippets. Enabled text goes to the selected model and
+can remain in session journals even after you delete the snippet.
+
+Run `/prompt` in the chat composer or terminal to see IDs, states and estimated
+costs. The command works in both standalone and Host-attached terminals.
+The chat composer displays the results of inspections and edits in the
+conversation. Enable and disable default to the current project. The following
+sequence disables reply-link guidance by default, enables it in this project,
+then removes that exception.
+
+```text
+/prompt disable builtin.reply_links:clat:reply-links --user
+/prompt enable builtin.reply_links:clat:reply-links --project
+/prompt reset builtin.reply_links:clat:reply-links
+```
+
+Saves apply to the next run and the next inspection. A run already in progress
+keeps its choices. Switching off `builtin.project_instructions` skips automatic
+project and nested instruction injection. Switching off checklist guidance
+leaves the checklist tool available. Tool access still follows session permissions
+in the composer or `/permission`. A disabled component must first be enabled in
+**Extensions → Built-in components**, followed by a Host restart.
+
+The chart covers prompt text and runtime context. Tool schemas appear separately.
+Savings compare this project with every available section enabled. The estimate
+includes active workflow rules and live checklist data. Memory retrieval depends
+on the next message, so inspection shows its budget and assumes no retrieval.
+
+### Context estimates
+
 `/context` takes one read-only snapshot of the next model-facing context and
 reports conservative estimates for base prompt, project instructions, other runtime context, plan
 policy, skill catalog, an armed `/skill` invocation (zero when none is armed),
-tool schemas, history/compaction view, output reserve,
+task and goal policies, tool schemas, history/compaction view, output reserve,
 and total, plus skill discovery diagnostics. For multimodal history it also
 reports the image count, normalized image bytes, visual-token estimate, and the
 explicit safety factor. Typed tool-result images are counted in provider
@@ -1213,7 +1260,7 @@ prevent continuation. Goal execution also bypasses a model profile's aggregate
 run-token cap. Token, elapsed-time, round and failure counters remain visible
 for accounting. A manual stop records usage without counting a failed round.
 In Web/Desktop, save an ordered backup-model queue under **Settings →
-Companion utility → Model handoff**. The list includes configured built-in models
+Capabilities → Smart assistance → Model handoff**. The list includes configured built-in models
 and saved profiles with an allowance source. Set the percentage threshold
 (default 10%) and optionally add a note. In **Plans and goals**, use the handoff
 button beside the Goal to apply a copy of the saved configuration. Each authorized
@@ -1223,7 +1270,7 @@ can open during execution and offers a pause action. The timer above the
 composer shows cumulative Goal execution time and stops when the Goal pauses.
 The goal row in Plans and goals shows whether handoff is enabled. When enabled,
 the composer also shows a shortcut beside the timer to open handoff controls.
-The Companion utility page shows the saved queue and percentage threshold.
+The Smart assistance page shows the saved queue and percentage threshold.
 
 CLAT checks the same allowance sources used by the sidebar, including linked
 Qwen, Bailian and Tencent consoles. For percentage-based plans it tells the
@@ -2249,7 +2296,7 @@ process-only override; it neither reads nor changes the persistent token.
 
 ### Companion utility and manual suggestions
 
-The Workbench settings panel exposes a host-wide companion utility policy.
+**Settings → Capabilities → Smart assistance** controls the host-wide companion utility policy.
 Switches for continuous naming, session summaries, manual suggestions, and automatic
 followups save automatically on change, and built-in presets automatically route
 utility requests to their light companion model when available.
@@ -2368,7 +2415,7 @@ closure revokes final publication, including diagnostic writes from late replies
 
 #### Model activation (5-hour quota windows)
 
-Under **Settings → Companion** (alongside **Model handoff**), **Model activation** lets
+Under **Settings → Capabilities → Smart assistance** (alongside **Model handoff**), **Model activation** lets
 the shared Host keep 5-hour quota windows started for selected built-in vendors that
 carry a 5-hour rolling/periodic window (currently GLM Coding Plan, Kimi Coding Plan,
 OpenCode Go, MiniMax M Plan and VA Coding Plan — MiniMax since 2026-12-04 through the
@@ -2754,10 +2801,18 @@ after about 1.2 seconds of inactivity. Modern clients use native scrollbar color
 does not move the content. Dragging keeps the scrollbar visible; high-contrast
 system modes retain visible scrollbars.
 
-Settings groups General and appearance / Projects under Workbench; Models /
-Companion / Permissions under Capabilities; Remote / Web under Integrations; and
-Updates and about under Application. Notification preferences are in General. The composer permission
-control opens the session permission selector; Manage model profiles opens Models.
+Settings lists the following categories in navigation order.
+
+| Group | Categories |
+| --- | --- |
+| Workspace | General & appearance, Projects, Terminal, Git |
+| Capabilities | Models, Authorizations, System prompts, Skills, Computer Use, Smart assistance |
+| Integrations | MCP Servers, External Agents, Pages and search, Remote |
+| Application | About & updates |
+
+Notification preferences are in General & appearance. The composer permission
+control opens the session permission selector. Manage model profiles opens Models.
+
 Conversations are grouped beneath their project names. Each project can be
 collapsed independently and has a new-conversation action. Recent sessions appear
 first. Show more reveals six more at a time. Collapsing a project resets its
@@ -3200,6 +3255,11 @@ authority; the families below summarize it and are not exhaustive:
 - workbench and sessions: `workbench.info`, `session.*` (list, info, new,
   switch, history, rename, organize, delete, compact, rewind),
   `conversation.stats`, `command.run`, `interaction.catalog`
+- `prompt.settings.get` returns the project view, estimates and revision.
+  `prompt.settings.save` accepts `expectedRevision`, `scope` (`user` or `project`)
+  and an `action` with type `set_enabled`, `reset_override`, `upsert_custom`,
+  `remove_custom` or `reset_scope`. It returns the updated view. Reload on
+  `prompt_settings_conflict` before editing again.
 - runs and input: `prompt.send`, `prompt.suggest`, `prompt.followups`,
   `steer.send`, `run.cancel`, `input.*`, `draft.open`,
   `approval.respond`, `question.respond`
@@ -4068,14 +4128,14 @@ secret in a property name or other structural data is refused at registration,
 with a fixed diagnostic. Correct the producer definition and explicitly reload;
 discovery cannot supply an altered schema for such a tool.
 
-## Native Web, history and background work
+## Pages and search, history and background work
 
-The workbench offers native Web settings, committed-session full-text search,
+The workbench offers Pages and search, committed-session full-text search,
 background Job inspection and explicitly authorized schedules. TUI equivalents
 are `/web`, `/history`, `/jobs`, and `/schedule`; CLI equivalents are `clat web`,
 `clat history`, `clat jobs`, and `clat schedule`. Query commands select the
 current already mounted project without implicitly trusting or mounting another.
-See [Web](web.md), [History timeline](history.md), [Background jobs](jobs.md), and
+See [Pages and search](web.md), [History timeline](history.md), [Background jobs](jobs.md), and
 [Scheduled work](schedules.md) for scope, permissions, quotas and recovery.
 
 
@@ -4133,7 +4193,7 @@ promise delivery after the browser closes.
 Extensions separates Installed from Discover, preserving existing consent,
 configuration, update and rollback flows. Public previews are distinguished from
 installable packages. The WeChat section of Remote settings lists paired and manually authorized users;
-complete revocation removes both grant sources. Web settings separates fetch mode
+complete revocation removes both grant sources. Pages and search separates fetch mode
 from search credentials. Configuration is not a successful connectivity check.
 Help uses the shared searchable list/detail layout. Each main page, workspace tool
 and settings category offers **Help for this page** in its top Tools menu; the
@@ -4318,7 +4378,7 @@ Git separates working changes from staged changes and provides comparison, stage
 discard/recovery, commits, branches, history and fetch/pull/push. A commit includes only
 the approved staged snapshot. Type a message to use it unchanged, or leave it empty and
 click Commit to generate a description and commit automatically. Generate Message fills
-the field without committing. The message-language selector and Settings → Git share
+the field without committing. The message-language selector and Settings → Workspace → Git share
 one project preference: System, English, Simplified Chinese or Traditional Chinese.
 System means the initiating client's OS/browser language, independently of UI language.
 Generation uses the configured utility profile, otherwise the project's current model;
@@ -4338,7 +4398,7 @@ stops automatic continuation. Changes to
 HEAD/index invalidate approval; the generated description remains available for review.
 Retries reconcile the original operation rather than producing another commit.
 
-Settings → Git saves the following preferences per project. Both switches
+Settings → Workspace → Git saves the following preferences per project. Both switches
 start off.
 
 - **Stage automatically when nothing is staged** skips the staging confirmation
@@ -4388,7 +4448,7 @@ column. The Shell theme's own prompt indent remains unchanged.
 The terminal page disables the outer shared-page scrollbar gutter; only the
 terminal's own viewport owns output scrolling.
 
-Settings → Terminal controls font, size, weight, line height, spacing, cursor and scrollback.
+Settings → Workspace → Terminal controls font, size, weight, line height, spacing, cursor and scrollback.
 The default text font is Menlo on macOS and Consolas on Windows, resolved on the
 viewing device. Missing system fonts visibly fall back to the system monospace
 family. No fonts are embedded; Nerd glyphs require an installed compatible font
@@ -4496,7 +4556,7 @@ explanation instead of an ordinary editable comparison.
 
 With working changes, both Commit and Generate message are clickable. When nothing is staged, clicking either asks to stage all current changes in the selected repository and continue with that action. Declining makes no changes. Conflicts must be resolved first. An unsuccessful or uncertain stage, repository switch or message edit stops the continuation. Existing staged selections are used as-is: unstaged content is never silently added. Generate message never commits.
 
-When the selected working tree is clean and has a configured upstream, the main button becomes **Push N ↑** for outgoing commits, or **Pull N ↓** when incoming commits must be integrated first. Counts use local tracking refs, without an automatic fetch. The commit button also pushes if you enable **Push after committing** in Settings → Git. Without an upstream, the existing Git actions remain available and no outgoing count is guessed.
+When the selected working tree is clean and has a configured upstream, the main button becomes **Push N ↑** for outgoing commits, or **Pull N ↓** when incoming commits must be integrated first. Counts use local tracking refs, without an automatic fetch. The commit button also pushes if you enable **Push after committing** in Settings → Workspace → Git. Without an upstream, the existing Git actions remain available and no outgoing count is guessed.
 
 Commits still include staged changes only. An empty message authorizes generation
 and commit, while Generate message only fills the draft. The existing project

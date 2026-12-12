@@ -15,6 +15,7 @@ pub(crate) mod json_file;
 mod library;
 mod models;
 pub(crate) mod projcache;
+pub(crate) mod prompts;
 mod remote;
 mod schedules;
 pub(crate) mod sentinel;
@@ -86,6 +87,7 @@ pub(crate) struct ControlStorage {
     root: PathBuf,
     dir: Dir,
     state: Mutex<ControlState>,
+    prompt_cache: Mutex<Option<prompts::PromptSettingsSnapshot>>,
     web_updates: Mutex<()>,
     console_updates: Mutex<()>,
     #[cfg(any(target_os = "macos", windows, test))]
@@ -148,6 +150,7 @@ impl ControlStorage {
             .map_err(control_error)?;
         let projcache_file = projcache::load(&storages_dir, &storages_root);
         let storage = Self {
+            prompt_cache: Mutex::new(None),
             web_updates: Mutex::new(()),
             console_updates: Mutex::new(()),
             #[cfg(any(target_os = "macos", windows, test))]

@@ -607,6 +607,7 @@ fn native_readonly_commands_open_a_local_dialog() {
         "/sub",
         "/mcp",
         "/context",
+        "/prompt",
     ] {
         app.submit_native(command.into());
         assert!(

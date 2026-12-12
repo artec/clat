@@ -1140,8 +1140,11 @@ fn ga1_rework_model_switch_invalidates_check_and_matches_actual_tool_visibility(
                 .unwrap()
                 .injection("inspection")
                 .unwrap(),
-            app.goal.as_ref().unwrap().injection().unwrap(),
-            Some("task".into()),
+            (
+                app.goal.as_ref().unwrap().injection().unwrap(),
+                Some("task".into()),
+            ),
+            app.freeze_prompts().unwrap(),
         );
         let available = context
             .tool_definitions

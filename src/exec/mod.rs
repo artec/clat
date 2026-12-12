@@ -585,111 +585,7 @@ fn run_headless_command(
             )
         }
     } else {
-        match application.dispatch_command(command) {
-            Ok(CommandOutcome::StartCompaction(handle)) => {
-                finish_command_compaction(handle, args, io, io_state)
-            }
-            Ok(CommandOutcome::StartVisionProbe(handle)) => {
-                finish_headless_probe(handle, args, io, io_state)
-            }
-            Ok(CommandOutcome::ShowHelp { commands }) => write_help_view(&commands, io, io_state),
-            Ok(CommandOutcome::ShowMcpStatus(status)) => write_mcp_view(status, io, io_state),
-            Ok(CommandOutcome::ShowMemory(view)) => {
-                write_content_view(view.localized_text(io.locale), io, io_state)
-            }
-            Ok(CommandOutcome::QueryHistory(request)) => match application
-                .history_reader()
-                .execute(request, &crate::CancelToken::new())
-            {
-                Ok(view) => write_content_view(
-                    serde_json::to_string_pretty(&view).unwrap_or_default(),
-                    io,
-                    io_state,
-                ),
-                Err(error) => ExecOutcome::Failure(error.presentation().into()),
-            },
-            Ok(CommandOutcome::ShowTask(text) | CommandOutcome::ShowCapabilities(text)) => {
-                write_content_view(text, io, io_state)
-            }
-            Ok(CommandOutcome::ShowUiConsents(view)) => write_content_view(
-                crate::i18n::views::render_parts(io.locale, &view.parts),
-                io,
-                io_state,
-            ),
-            Ok(CommandOutcome::ShowJobs(value)) => write_content_view(
-                crate::background_jobs::command::display(&value, io.locale),
-                io,
-                io_state,
-            ),
-            Ok(CommandOutcome::ShowSchedules(value)) => write_content_view(
-                crate::scheduler::command::display(&value, io.locale),
-                io,
-                io_state,
-            ),
-            Ok(CommandOutcome::StartTaskRun(_)) => {
-                ExecOutcome::Failure("task continuation was not routed to execution".into())
-            }
-            Ok(CommandOutcome::ShowGoal(view)) => {
-                write_content_view(view.localized_text(io.locale), io, io_state)
-            }
-            Ok(CommandOutcome::ShowSubagentStatus(view)) => {
-                write_content_view(view.localized_text(io.locale), io, io_state)
-            }
-            Ok(CommandOutcome::ShowSkills(view)) => {
-                write_content_view(view.localized_text(io.locale), io, io_state)
-            }
-            Ok(CommandOutcome::ShowContext(view)) => {
-                write_content_view(view.localized_text(io.locale), io, io_state)
-            }
-            Ok(CommandOutcome::Status(message)) => {
-                if !args.quiet {
-                    write_status(
-                        &io.error,
-                        io_state,
-                        format_args!("{}\n", message.render(io.locale)),
-                    );
-                }
-                ExecOutcome::Success {
-                    output: String::new(),
-                    turns: 0,
-                    usage: Usage::default(),
-                }
-            }
-            Ok(CommandOutcome::SessionReset) => {
-                if !args.quiet {
-                    write_status(
-                        &io.error,
-                        io_state,
-                        format_args!("{}\n", io.locale.text("tui.new_conversation")),
-                    );
-                }
-                ExecOutcome::Success {
-                    output: String::new(),
-                    turns: 0,
-                    usage: Usage::default(),
-                }
-            }
-            // headless 无应用生命周期概念：/quit 等价无操作（正常退出）。
-            Ok(CommandOutcome::QuitRequested) => ExecOutcome::Success {
-                output: String::new(),
-                turns: 0,
-                usage: Usage::default(),
-            },
-            Ok(
-                CommandOutcome::StartPluginManagement
-                | CommandOutcome::StartModelSelection
-                | CommandOutcome::StartSessionSelection { .. }
-                | CommandOutcome::StartPermissionModeSelection { .. }
-                | CommandOutcome::StartTitleEdit { .. }
-                | CommandOutcome::StartGoalRun { .. }
-                | CommandOutcome::StartPrompt { .. },
-            ) => ExecOutcome::UsageError(
-                UiMessage::new("cli.headless_interactive")
-                    .arg("command", command)
-                    .into(),
-            ),
-            Err(error) => ExecOutcome::Failure(error.presentation().into()),
-        }
+        dispatch_headless(&mut application, command, args, io, io_state)
     };
     // HL-04 同款：stdout 写失败不得伪装成功。
     let outcome = match (io_state.take_first_error(), outcome) {
@@ -710,6 +606,94 @@ fn run_headless_command(
         forwarder.join();
     }
     closed
+}
+
+fn headless_status(
+    message: Option<String>,
+    args: &ExecArgs,
+    io: &ExecIo,
+    io_state: &SharedIoState,
+) -> ExecOutcome {
+    if !args.quiet
+        && let Some(message) = message
+    {
+        write_status(&io.error, io_state, format_args!("{message}\n"));
+    }
+    ExecOutcome::Success {
+        output: String::new(),
+        turns: 0,
+        usage: Usage::default(),
+    }
+}
+
+fn dispatch_headless(
+    application: &mut TrustedProjectApplication,
+    command: &str,
+    args: &ExecArgs,
+    io: &ExecIo,
+    io_state: &SharedIoState,
+) -> ExecOutcome {
+    let write = |text| write_content_view(text, io, io_state);
+    match application.dispatch_command(command) {
+        Ok(CommandOutcome::StartCompaction(handle)) => {
+            finish_command_compaction(handle, args, io, io_state)
+        }
+        Ok(CommandOutcome::StartVisionProbe(handle)) => {
+            finish_headless_probe(handle, args, io, io_state)
+        }
+        Ok(CommandOutcome::Status(message)) => {
+            headless_status(Some(message.render(io.locale)), args, io, io_state)
+        }
+        Ok(CommandOutcome::SessionReset) => headless_status(
+            Some(io.locale.text("tui.new_conversation").into()),
+            args,
+            io,
+            io_state,
+        ),
+        Ok(CommandOutcome::QuitRequested) => headless_status(None, args, io, io_state),
+        Ok(
+            CommandOutcome::StartPluginManagement
+            | CommandOutcome::StartModelSelection
+            | CommandOutcome::StartSessionSelection { .. }
+            | CommandOutcome::StartPermissionModeSelection { .. }
+            | CommandOutcome::StartTitleEdit { .. }
+            | CommandOutcome::StartGoalRun { .. }
+            | CommandOutcome::StartPrompt { .. },
+        ) => ExecOutcome::UsageError(
+            UiMessage::new("cli.headless_interactive")
+                .arg("command", command)
+                .into(),
+        ),
+        Ok(CommandOutcome::ShowHelp { commands }) => write_help_view(&commands, io, io_state),
+        Ok(CommandOutcome::ShowMcpStatus(status)) => write_mcp_view(status, io, io_state),
+        Ok(CommandOutcome::ShowMemory(view)) => write(view.localized_text(io.locale)),
+        Ok(CommandOutcome::QueryHistory(request)) => match application
+            .history_reader()
+            .execute(request, &crate::CancelToken::new())
+        {
+            Ok(view) => write(serde_json::to_string_pretty(&view).unwrap_or_default()),
+            Err(error) => ExecOutcome::Failure(error.presentation().into()),
+        },
+        Ok(CommandOutcome::ShowTask(text) | CommandOutcome::ShowCapabilities(text)) => write(text),
+        Ok(
+            CommandOutcome::ShowUiConsents(crate::command::UiConsentsView { parts, .. })
+            | CommandOutcome::ShowPrompts(parts),
+        ) => write(crate::i18n::views::render_parts(io.locale, &parts)),
+        Ok(CommandOutcome::ShowJobs(value)) => {
+            write(crate::background_jobs::command::display(&value, io.locale))
+        }
+        Ok(CommandOutcome::ShowSchedules(value)) => {
+            write(crate::scheduler::command::display(&value, io.locale))
+        }
+        Ok(CommandOutcome::StartTaskRun(_)) => {
+            ExecOutcome::Failure("task continuation was not routed to execution".into())
+        }
+        Ok(CommandOutcome::ShowGoal(view)) => write(view.localized_text(io.locale)),
+        Ok(CommandOutcome::ShowSubagentStatus(view)) => write(view.localized_text(io.locale)),
+        Ok(CommandOutcome::ShowSkills(view)) => write(view.localized_text(io.locale)),
+        Ok(CommandOutcome::ShowContext(view)) => write(view.localized_text(io.locale)),
+        Err(error) => ExecOutcome::Failure(error.presentation().into()),
+    }
 }
 
 fn write_mcp_view(

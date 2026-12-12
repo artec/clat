@@ -122,13 +122,18 @@ impl TrustedProjectApplication {
             self.skills_snapshot()?,
             self.memory_for_message(&request.message)?,
         )?;
-        target
-            .instructions
-            .snapshot()
-            .map_err(ApplicationError::new)?;
+        if context.project_instructions {
+            target
+                .instructions
+                .snapshot()
+                .map_err(ApplicationError::new)?;
+        }
         let previous = target.sessions.last_request_header();
         let mut header = self.request_header_data(&request.config, &context, previous.as_ref());
-        header.dynamic_instructions = target.instructions.0.clone();
+        header.dynamic_instructions = context
+            .project_instructions
+            .then(|| target.instructions.0.clone())
+            .flatten();
         header.tool_registry = Some(target.runtime.tools.clone());
         header.system_head = target.sessions.last_system_head();
         self.asker_slot.install(request.asker.clone());

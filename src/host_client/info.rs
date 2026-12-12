@@ -8,6 +8,7 @@ impl HostClient {
         match command.trim() {
             "/help" => Some("/help"),
             "/mcp" => Some("/mcp"),
+            _ if command.split_whitespace().next() == Some("/prompt") => Some("/prompt"),
             "/context" => Some("/context"),
             "/skill" | "/skills" => Some("/skill"),
             "/local-memory" | "/memory" => Some("/local-memory"),
@@ -32,7 +33,10 @@ impl HostClient {
         let title = Self::info_dialog_command(command)?;
         Some((
             title,
-            if matches!(title, "/capabilities" | "/history" | "/jobs" | "/schedule") {
+            if matches!(
+                title,
+                "/prompt" | "/capabilities" | "/history" | "/jobs" | "/schedule"
+            ) {
                 command.trim()
             } else {
                 title
@@ -155,6 +159,11 @@ mod tests {
 
     #[test]
     fn native_info_hints_never_intercept_argument_commands() {
+        let edit = "/prompt disable builtin.project_instructions --user";
+        assert_eq!(
+            HostClient::info_dialog_request(edit),
+            Some(("/prompt", edit.into()))
+        );
         for command in [
             "/goal run",
             "/local-memory add text",

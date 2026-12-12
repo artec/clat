@@ -986,12 +986,7 @@ impl App {
                 self.info_dialog = Some(InfoDialog::new(InfoDialogKind::SubagentStatus));
             }
             CommandOutcome::StartPluginManagement => self.open_plugin_dialog(),
-            CommandOutcome::StartModelSelection => {
-                // Claude Code 风格：先选厂商（一级），再选该厂商的模型
-                //（二级）；Custom 入口经档案三态（B9：零档案直进新建
-                // 页、≥1 档案列表 + New…）。
-                self.open_command_model_picker();
-            }
+            CommandOutcome::StartModelSelection => self.open_command_model_picker(),
             CommandOutcome::StartSessionSelection { sessions } => {
                 let current = self.session_id.clone();
                 self.session_picker = Some(SessionPicker::new(sessions, current));
@@ -1017,6 +1012,10 @@ impl App {
             CommandOutcome::ShowCapabilities(text) => {
                 self.show_command_content("/capabilities", text)
             }
+            CommandOutcome::ShowPrompts(parts) => self.show_host_content(
+                "/prompt",
+                serde_json::json!({"kind":"prompts","message":"","presentation":parts}),
+            ),
             CommandOutcome::ShowUiConsents(view) => self.show_ui_consents(view.parts),
             CommandOutcome::StartTaskRun(task) => {
                 self.start_controlled_run(Some(task));

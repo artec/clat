@@ -581,7 +581,7 @@ pub(super) fn render_trust_dialog(
 fn context_rows(
     view: &ContextEstimateSnapshot,
     locale: LocaleContext,
-) -> [(&'static str, u64); 17] {
+) -> [(&'static str, u64); 18] {
     [
         (locale.text("web.base_prompt"), view.base_prompt_estimate),
         (
@@ -600,6 +600,10 @@ fn context_rows(
         (
             locale.text("tui.invoked_skill"),
             view.invoked_skill_estimate,
+        ),
+        (
+            locale.text("context.task_policy"),
+            view.task_policy_estimate,
         ),
         (locale.text("web.goal_policy"), view.goal_policy_estimate),
         (locale.text("web.tool_schemas"), view.tool_schemas_estimate),

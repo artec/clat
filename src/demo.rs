@@ -87,6 +87,7 @@ pub fn run_demo(
             events,
             tool_access,
             tool_definitions,
+            project_instructions: true,
             system_instructions: None,
             runtime_context: Default::default(),
             request_tail: None,

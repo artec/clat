@@ -155,8 +155,8 @@ function selectCommandCandidate(index) {
   if (entry.section === 'commands') {
     const dedicated = {
       model: () => { void openModelPicker({ keyboard: true }); },
-      perm: () => openSettings('permissions'),
-      permission: () => openSettings('permissions'),
+      perm: () => dom['composer-permission'].click(),
+      permission: () => dom['composer-permission'].click(),
       resume: () => dom['sessions-open'].click(),
       rename: () => dom['session-title'].click(),
       compact: () => { setInspector('open'); dom['compact-session'].focus(); },

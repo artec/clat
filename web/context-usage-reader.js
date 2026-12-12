@@ -13,6 +13,8 @@ function contextUsageReport(snapshot, format) {
       ...(Number.isFinite(snapshot.runtime_context) ? [metric('runtime_context')] : []),
       metric('plan_policy', () => `${estimate('plan_policy')} · ${injected('plan_policy')}`),
       metric('skill_catalog'),
+      ...(Number.isFinite(snapshot.invoked_skill) ? [metric('invoked_skill')] : []),
+      ...(Number.isFinite(snapshot.task_policy) ? [metric('task_policy')] : []),
       metric('goal_policy', () => `${estimate('goal_policy')} · ${injected('goal_policy')}`),
       metric('memory', () => `${CLATI18n.msg('tui.bytes_ratio', {
         value: amount('memory'), budget: amount('memory_budget_bytes'),

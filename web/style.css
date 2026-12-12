@@ -583,14 +583,9 @@ button:disabled { cursor: default; opacity: .45; }
 .reading-options .reading-choice { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 14px 0; }
 .reading-choice legend { padding: 0 5px; color: var(--text-soft); font-size: 13px; }
 .segmented { display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; border: 1px solid var(--line); border-radius: 9px; }
-.segmented input, .permission-options input { position: absolute; opacity: 0; pointer-events: none; }
+.segmented input { position: absolute; opacity: 0; pointer-events: none; }
 .segmented span { display: block; padding: 7px; border-radius: 6px; color: var(--text-muted); text-align: center; cursor: pointer; }
 .segmented input:checked + span { color: var(--text); background: var(--surface-raised); box-shadow: 0 1px 5px rgb(0 0 0 / 14%); }
-.permission-options { display: grid; gap: 8px; padding: 0; border: 0; }
-.permission-options label > span { display: block; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--radius-md); cursor: pointer; }
-.permission-options strong, .permission-options small { display: block; }
-.permission-options small { margin-top: 2px; color: var(--text-muted); }
-.permission-options input:checked + span { border-color: var(--signal); background: color-mix(in srgb, var(--signal) 7%, var(--surface-raised)); }
 .utility-options { display: grid; gap: 8px; padding: 0; border: 0; }
 .utility-options label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-raised); }
 .utility-options input { margin-top: 3px; accent-color: var(--signal); }

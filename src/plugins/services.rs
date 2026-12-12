@@ -376,10 +376,28 @@ pub(crate) trait PermissionPolicyFactory: Send + Sync {
 pub(crate) enum PromptOrder {
     Identity,
     Presentation,
+    UserCustom,
+    ProjectCustom,
     Wasm,
     McpManifest,
     Mcp,
 }
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct PromptEntry {
+    pub order: PromptOrder,
+    pub owner: String,
+    pub source: String,
+    pub name: String,
+    pub system: String,
+    pub context: String,
+}
+impl PromptEntry {
+    pub(crate) fn id(&self) -> String {
+        format!("{}:{}:{}", self.owner, self.source, self.name)
+    }
+}
+pub(crate) const PROJECT_INSTRUCTIONS: &str = "builtin.project_instructions";
 
 struct PromptContribution {
     lease: u64,
@@ -394,9 +412,16 @@ struct PromptContribution {
 
 #[derive(Default)]
 pub(crate) struct FrozenPrompts {
+    pub(crate) project_instructions: bool,
     pub(crate) system: String,
     pub(crate) context: Vec<runtime_context::PluginContextSection>,
     pub(crate) contributors: Vec<runtime_context::PromptWitness>,
+}
+
+impl FrozenPrompts {
+    pub(crate) fn fits_header(&self) -> bool {
+        self.contributors.len() <= runtime_context::MAX_PROMPT_CONTRIBUTORS
+    }
 }
 
 pub(crate) struct PromptRegistry {
@@ -433,29 +458,51 @@ impl PromptRegistry {
         }
     }
 
-    pub(crate) fn snapshot(&self) -> FrozenPrompts {
-        let items = self.contributors.read().expect("prompt registry");
-        let mut ordered = items.iter().collect::<Vec<_>>();
-        let order = |item: &PromptContribution| (item.order, item.owner);
-        ordered.sort_unstable_by(|left, right| {
-            order(left).cmp(&order(right)).then_with(|| {
-                (&left.source, &left.name, &left.system, &left.context).cmp(&(
-                    &right.source,
-                    &right.name,
-                    &right.system,
-                    &right.context,
-                ))
+    pub(crate) fn entries(&self) -> Vec<PromptEntry> {
+        let mut entries = self
+            .contributors
+            .read()
+            .expect("prompt registry")
+            .iter()
+            .map(|item| PromptEntry {
+                order: item.order,
+                owner: item.owner.as_str().into(),
+                source: item.source.clone(),
+                name: item.name.clone(),
+                system: item.system.clone(),
+                context: item.context.clone(),
             })
-        });
-        let mut frozen = FrozenPrompts::default();
-        for item in ordered {
+            .collect::<Vec<_>>();
+        entries.sort_unstable();
+        entries
+    }
+    pub(crate) fn snapshot(&self) -> FrozenPrompts {
+        self.snapshot_with_policy(&Default::default(), &[])
+    }
+    pub(crate) fn snapshot_with_policy(
+        &self,
+        disabled: &std::collections::BTreeSet<String>,
+        custom: &[PromptEntry],
+    ) -> FrozenPrompts {
+        let mut entries = self.entries();
+        entries.extend_from_slice(custom);
+        entries.sort_unstable();
+        Self::assemble(&entries, disabled)
+    }
+    pub(crate) fn assemble(
+        entries: &[PromptEntry],
+        disabled: &std::collections::BTreeSet<String>,
+    ) -> FrozenPrompts {
+        let mut frozen = FrozenPrompts {
+            project_instructions: !disabled.contains(PROJECT_INSTRUCTIONS),
+            ..Default::default()
+        };
+        for item in entries {
+            if disabled.contains(&item.id()) {
+                continue;
+            }
             let witness = |text| {
-                runtime_context::PromptWitness::new(
-                    item.owner.as_str(),
-                    &item.source,
-                    &item.name,
-                    text,
-                )
+                runtime_context::PromptWitness::new(&item.owner, &item.source, &item.name, text)
             };
             if !item.system.is_empty() {
                 if !frozen.system.is_empty() {
@@ -603,6 +650,7 @@ pub(crate) struct AgentRequest {
     /// remains available to the runtime for invocation, but request
     /// projection never reconstructs visibility from mutable sources.
     pub tool_definitions: Arc<[crate::tool::ToolDefinition]>,
+    pub project_instructions: bool,
     pub system_instructions: Option<String>,
     pub runtime_context: RuntimeContext,
     pub request_tail: Option<String>,

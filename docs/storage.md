@@ -39,6 +39,7 @@ Files appear lazily, so a fresh installation may contain only a subset.
 ├── mcp-managed.json             # Host-managed per-user/project MCP connections (0600)
 ├── lsp.json                     # optional, user-managed read-only LSP servers
 ├── skills/<name>/SKILL.md       # optional user-layer instruction bundles
+├── prompts.json                 # optional, Host-managed defaults, project overrides and snippets
 ├── builtin-plugins.json         # optional, user-managed static composition; restart to apply
 ├── plugins.json                 # optional, user-managed WASM components
 ├── plugin-grants.json           # hash- and directory-bound WASM write grants
@@ -80,6 +81,22 @@ user and override a same-id installed package. `plugin-store` is written only
 by `clat plugin` while holding the same storage-root lease as a running CLAT
 application. The other files are written through core storage helpers or, for
 `dsh-last-session`, a small fail-soft client preference writer.
+
+`prompts.json` (unit `prompts`, version 1) holds `user.disabled`, `user.custom`
+and `projects` keyed by canonical project root. Each project stores boolean
+`overrides` and its own `custom` array. Each snippet has an ID, title, original
+text and enabled flag. Titles allow 1–120 characters after trimming. Each scope
+allows 16 snippets, up to 16 KiB of UTF-8 per body and 64 KiB combined.
+The entire file including JSON encoding is limited to 256 KiB.
+
+A missing file enables all mounted contributions. Run admission, compaction
+outside a run, context inspection and prompt settings use the same core reader.
+The Host serializes saves from the UI and `/prompt` under the storage lease.
+It checks a SHA-256 revision covering file presence and bytes across all projects
+before atomic replacement. Stale writes fail. A symbolic link, corrupt file or
+unsupported version stops the operation and leaves the file intact. Treat local
+prompt text and project paths as private.
+
 `builtin-plugins.json` is also user-managed. It is a versioned, bounded activation
 policy read once per Host lifetime; edit it only while CLAT is stopped. Invalid
 input is retained unchanged and refuses startup rather than being salvaged into

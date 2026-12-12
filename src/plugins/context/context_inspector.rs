@@ -47,6 +47,22 @@ impl Plugin for ContextInspectorPlugin {
                 .revoke()
                 .map_err(|error| DisposeError::new(error.to_string()))
         });
+        let lease = commands
+            .register(
+                context.owner(),
+                CommandSpec {
+                    names: vec!["prompt".into()],
+                    description: crate::i18n::UiMessage::new("command.prompt.description")
+                        .english(),
+                    takes_args: true,
+                    group: crate::command::CommandGroup::Context,
+                    order: 6,
+                    listed: true,
+                    handler: Arc::new(crate::application::prompts::PromptCommand),
+                },
+            )
+            .map_err(|e| PluginError::new(e.to_string()))?;
+        context.defer(move || lease.revoke().map_err(|e| DisposeError::new(e.to_string())));
         Ok(())
     }
 }

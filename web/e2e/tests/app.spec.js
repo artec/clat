@@ -374,7 +374,7 @@ test('WEB-3 retains answers interactive cards errors and retry signals in event 
 test('settings categories and composer controls open their destinations', async ({ page }, testInfo) => {
   await openWorkbench(page, hostInfo('success'));
   await page.click('#nav-settings');
-  for (const category of ['appearance', 'projects', 'models', 'utility', 'permissions', 'remote']) {
+  for (const category of ['appearance', 'projects', 'models', 'utility', 'prompts', 'remote']) {
     await page.click(`[data-settings-category="${category}"]`);
     await expect(page.locator(`[data-settings-panel="${category}"]`)).toBeVisible();
   }
@@ -389,9 +389,8 @@ test('settings categories and composer controls open their destinations', async 
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Back to list' }).click();
-  await page.click('[data-settings-category="permissions"]');
-  await expect(page.locator('[data-settings-panel="permissions"]')).toBeVisible();
-
+  await page.click('[data-settings-category="prompts"]');
+  await expect(page.locator('.prompt-overview')).toBeVisible(LIVE);
 });
 
 test('session actions support right click keyboard and more button', async ({ page, context }, testInfo) => {
@@ -924,18 +923,17 @@ test('project tabs keep drafts and permission state isolated', async ({ page, co
     await expect(page.locator('#workspace-error')).not.toHaveText('', LIVE);
     await page.check('#workspace-trust');
     await page.click('#workspace-open');
+    await expect(page.locator("#project-root")).toHaveText(fs.realpathSync(directory), LIVE);
     const secondUrl=page.url();
     const other = await context.newPage();
     await other.goto(secondUrl);
     await expect(other.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
-    await other.click('#nav-settings');
-    await other.click('[data-settings-category="permissions"]');
-    await other.locator('label').filter({ has: other.locator('input[name="permission-mode"][value="read-only"]') }).click();
-    await other.click('#permission-save');
-    await expect(other.locator('#settings-saved')).toHaveAttribute('data-i18n-key', 'web.permission_mode_updated', LIVE);
+    await other.locator('#composer-permission:visible').click();
+    await other.locator('.composer-permission-option[data-mode=read-only]:visible').click();
+    await expect(other.locator('#composer-permission')).toHaveAttribute('data-mode','read-only', LIVE);
     await page.click('[data-project-route=default]');
     await expect(page.locator('#prompt')).toHaveValue('Keep this draft in the first project');
-    await expect(page.locator('input[name="permission-mode"][value="workspace-write"]')).toBeChecked();
+    await expect(page.locator('#composer-permission')).toHaveAttribute('data-mode','workspace-write');
     await other.close();
     await page.click('#nav-workbench');
     await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live');
@@ -1675,6 +1673,10 @@ test('context is readable and the plan-mode marker appears and clears', async ({
   await page.click('#send');
   const context = page.locator('.context-notice').last();
   await expect(context).toBeVisible(LIVE);
+  for (const field of ['task_policy', 'invoked_skill', 'runtime_context']) {
+    const label = await page.evaluate(key => CLATI18n.t('context.' + key), field);
+    await expect(context).toContainText(label);
+  }
   // B 档：/context 报告按数据形正则断言（分量带数值即行为）；分节
   // 标题措辞不钉死（原 17 条标签清单已按呈现清理）。
   await expect(context).toContainText(/Goal policy: \d+ tokens · (injected|not injected)/);
@@ -1698,8 +1700,8 @@ test('context is readable and the plan-mode marker appears and clears', async ({
   await page.reload();
   await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'live', LIVE);
   await expect(badge).toBeVisible(LIVE);
-  // The second no-argument /plan toggles off, including after a cold reload.
-  await page.fill('#prompt', '/plan');
+  // The explicit off command exits Plan Mode, including after a cold reload.
+  await page.fill('#prompt', '/plan off');
   await page.click('#send');
   await expect(badge).toBeHidden(LIVE);
 });
@@ -1880,29 +1882,17 @@ test('permission controls reflect explicitly confirmed full access and restore p
   const pill = page.locator('#composer-permission');
   const badge = page.locator('#header-permission');
 
-  await page.click('#nav-settings');
-  await page.click('[data-settings-category="permissions"]');
-  await expect(page.locator('#settings-dialog')).toBeVisible(LIVE);
-  // The dialog is a live view: an async workbench refresh re-renders the
-  // radios from host state and can land between our clicks. Retry the whole
-  // select→confirm→save unit until the save actually lands.
-  const grantFullAccess = async () => {
-    await page.click('#permission-options label:has(input[value="workspace-write"])', { timeout: 3000 });
-    await page.click('#permission-options label:has(input[value="danger-full-access"])', { timeout: 3000 });
-    await page.check('#full-access-confirm', { timeout: 3000 });
-    await page.click('#permission-save', { timeout: 3000 });
-  };
-  await expect(grantFullAccess).toPass({ timeout: 30_000 });
-
+  await pill.click();
+  await page.click('.composer-permission-option[data-mode=read-only]');
+  await expect(pill).toHaveAttribute('data-mode','read-only');
+  await page.click('.composer-permission-option[data-mode=danger-full-access]');
+  await expect(page.locator('.permission-apply')).toBeDisabled();
+  await expect(pill).toHaveAttribute('data-mode','read-only');
+  await page.check('.composer-permission-confirm input');
+  await page.click('.permission-apply');
   await expect(pill).toHaveAttribute('data-mode','danger-full-access');
   await expect(badge).toHaveAttribute('data-mode','danger-full-access');
-
-  // Restore the host's default mode through the same core policy path.
-  const restoreWrite = async () => {
-    await page.click('#permission-options label:has(input[value="workspace-write"])', { timeout: 3000 });
-    await page.click('#permission-save', { timeout: 3000 });
-  };
-  await expect(restoreWrite).toPass({ timeout: 30_000 });
+  await page.click('.composer-permission-option[data-mode=workspace-write]');
   await expect(pill).toHaveAttribute('data-mode','workspace-write');
   await expect(badge).toHaveAttribute('data-mode','workspace-write');
 });

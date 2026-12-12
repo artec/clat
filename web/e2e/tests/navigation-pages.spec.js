@@ -332,7 +332,17 @@ test('run now executes its authorized conversation without changing the regular 
 });
 
 test('a permission draft cannot be applied to a conversation selected after the edit began',async({page})=>{
- await openWorkbench(page,hostInfo('workbench'));await createWorkbenchConversation(page,'Permission owner A');await page.click('#nav-settings');await page.click('[data-settings-category=permissions]');await page.locator('label').filter({has:page.locator('input[name=permission-mode][value=read-only]')}).click();
- await page.click('#nav-workbench');await createWorkbenchConversation(page,'Permission owner B');const before=await page.evaluate(async()=>(await rpc('workbench.info',{})).permission.mode);
- await page.click('#nav-settings');await page.click('[data-settings-category=permissions]');await page.click('#permission-save');expect(await page.evaluate(async()=>(await rpc('workbench.info',{})).permission.mode)).toBe(before);await expect(page.locator('[data-settings-panel=permissions]')).toHaveAttribute('data-unsaved','true');
+ await openWorkbench(page,hostInfo('workbench'));
+ await createWorkbenchConversation(page,'Permission owner A');
+ await page.click('#composer-permission');
+ await page.click('.composer-permission-option[data-mode=danger-full-access]');
+ await page.check('.composer-permission-confirm input');
+ await page.keyboard.press('Escape');
+ await createWorkbenchConversation(page,'Permission owner B');
+ const before=await page.evaluate(async()=>(await rpc('workbench.info',{})).permission.mode);
+ await page.click('#composer-permission');
+ await page.click('.composer-permission-option[data-mode=danger-full-access]');
+ await expect(page.locator('.composer-permission-confirm input')).not.toBeChecked();
+ await expect(page.locator('.permission-apply')).toBeDisabled();
+ expect(await page.evaluate(async()=>(await rpc('workbench.info',{})).permission.mode)).toBe(before);
 });

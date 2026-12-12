@@ -545,6 +545,7 @@ mod tests {
             "/schedule",
             "/compact",
             "/context",
+            "/prompt",
             "/model",
             "/perm, /permission",
             "/plan",

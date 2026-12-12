@@ -1,6 +1,6 @@
 # Web search and fetch
 
-## Native Web tools
+## Pages and search
 
 CLAT includes `web_search` and `web_fetch` in the Rust binary. They work with
 any configured conversation model; no MCP process or user-side runtime is
@@ -8,7 +8,7 @@ required. Existing Web plugins remain independently configurable.
 
 ### Configure
 
-Open **Settings → Web** in the workbench. Save a dedicated DeepSeek API key,
+Open **Settings → Integrations → Pages and search** in the workbench. Save a dedicated DeepSeek API key,
 or explicitly choose to use the saved DeepSeek model key for the official
 Web API. Reads return configuration status, never credential bytes. DeepSeek
 Search and DeepSeek Fetch may incur charges from the provider.
