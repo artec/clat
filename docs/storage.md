@@ -495,8 +495,13 @@ Project paths are canonical real paths. On mount, reconciliation:
   deterministically;
 - synchronizes global workspace ids with the table.
 
-Each project remembers its own active session. Switching projects therefore
-restores the conversation last selected in that project.
+Each project remembers the last session selected through its default route.
+Additional Host session routes coexist without overwriting that pointer.
+A fresh reservation and its route ID live only in memory. Accepted messages
+use the same project bucket, per-session journal and admission receipts as
+the default route. After restart, reopen a conversation by its project and
+durable session ID. Releasing a route preserves its journal. Release attached
+sessions before switching the default selection to them or archiving them.
 
 ### Session deletion (archived domain only)
 

@@ -107,6 +107,7 @@ mod language_intelligence_tests;
 #[cfg(test)]
 mod memory_tests;
 mod model_settings;
+mod parallel;
 mod plugin_control;
 mod rewind;
 pub use model_settings::{
@@ -382,6 +383,8 @@ pub struct TrustedProjectApplication {
     asker_slot: Arc<crate::interaction::AskUserSlot>,
     /// Shared host control-plane owner; released after this project's fields.
     host_storage: Arc<host_storage::HostStorage>,
+    provider_plugins: Option<Vec<Arc<dyn crate::plugin::Plugin>>>,
+    binding: Option<parallel::Binding>,
     #[cfg(any(test, feature = "test-support"))]
     fail_next_run_spawn: bool,
     #[cfg(test)]

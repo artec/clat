@@ -44,10 +44,24 @@ fn fixture_with_behavior(
     label: &str,
     behavior: TestBehavior,
 ) -> (Arc<WorkspaceHost>, std::path::PathBuf, std::path::PathBuf) {
+    fixture_with_policy(label, behavior, false)
+}
+
+fn fixture_with_policy(
+    label: &str,
+    behavior: TestBehavior,
+    modes: bool,
+) -> (Arc<WorkspaceHost>, std::path::PathBuf, std::path::PathBuf) {
     let (storage, project) = crate::test_support::roots(label);
     std::fs::create_dir_all(&project).unwrap();
-    let app = crate::BootstrapApplication::open(Project::new(&project), storage.clone())
-        .unwrap()
+    let bootstrap =
+        crate::BootstrapApplication::open(Project::new(&project), storage.clone()).unwrap();
+    let bootstrap = if modes {
+        bootstrap.with_permission_modes()
+    } else {
+        bootstrap
+    };
+    let app = bootstrap
         .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin { behavior }))
         .unwrap();
     crate::test_support::configure_test_model(&app);
@@ -1058,6 +1072,412 @@ fn completion_sound_is_suppressed_while_any_host_client_is_foreground() {
     drop(route);
     host.close().unwrap();
     drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn parallel_session_open_does_not_replace_foreground() {
+    let (host, storage, project) = fixture("parallel-open");
+    let root = host.route("default").unwrap();
+    let call = |method, params| super::super::protocol::dispatch(method, &params, &root);
+    let before = call("session.info", json!({})).unwrap();
+    let a = call("session.open", json!({"fresh":true}));
+    let b = call("session.open", json!({"fresh":true}));
+    let after = call("session.info", json!({})).unwrap();
+    drop(root);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+    assert_eq!(before, after);
+    assert_ne!(a.unwrap()["api_prefix"], b.unwrap()["api_prefix"]);
+}
+
+#[track_caller]
+fn session_frame(
+    rx: &std::sync::mpsc::Receiver<super::super::state::SseFrame>,
+    event: &str,
+) -> Value {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let frame = rx
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|error| panic!("waiting for {event}: {error}"));
+        if frame.event == event {
+            let data: Value = serde_json::from_str(&frame.data).unwrap();
+            return data["ctl"].clone();
+        }
+    }
+}
+
+#[test]
+fn parallel_session_approval_survives_sibling_teardown_and_reconnect() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) =
+        fixture_with_policy("parallel-approvals", TestBehavior::WriteFile, true);
+    let root = host.route("default").unwrap();
+    let open = || {
+        let v = dispatch("session.open", &json!({"fresh":true}), &root).unwrap();
+        root.sessions
+            .resolve(v["route_id"].as_str().unwrap())
+            .unwrap()
+    };
+    let a = open();
+    let b = open();
+    let (_, arx, _) = a.register_replay_subscriber();
+    let (subscriber, brx, _) = b.register_replay_subscriber();
+    for s in [&a, &b] {
+        dispatch("permission.set", &json!({"mode":"read-only"}), s).unwrap();
+    }
+    dispatch(
+        "prompt.send",
+        &json!({"text":"one","clientMessageId":"a"}),
+        &a,
+    )
+    .unwrap();
+    assert!(
+        dispatch(
+            "prompt.send",
+            &json!({"text":"other","clientMessageId":"a2"}),
+            &a
+        )
+        .is_err()
+    );
+    let first = session_frame(&arx, "approval.requested");
+    let refused = dispatch(
+        "prompt.send",
+        &json!({"text":"two","clientMessageId":"b"}),
+        &b,
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, super::super::protocol::ErrorCode::Busy);
+    assert!(b.app.lock().unwrap().current_session_id().is_none());
+    dispatch(
+        "prompt.send",
+        &json!({"text":"two","clientMessageId":"b","confirmSharedDirectory":true}),
+        &b,
+    )
+    .unwrap();
+    let second = session_frame(&brx, "approval.requested");
+    b.remove_subscriber(subscriber);
+    assert_eq!(b.subscriber_count(), 0);
+    assert!(!b.interaction_disconnected());
+    assert_ne!(first["rpc_id"], second["rpc_id"]);
+    let deny = |frame: &Value| json!({"rpcId":frame["rpc_id"],"decision":"deny"});
+    assert!(dispatch("approval.respond", &deny(&first), &b).is_err());
+    assert!(dispatch("session.new", &json!({}), &b).is_err());
+    assert!(dispatch("run.cancel", &json!({}), &b).is_err());
+    dispatch("approval.respond", &deny(&first), &a).unwrap();
+    session_frame(&arx, "prompt.settled");
+    let info = dispatch("session.info", &json!({}), &b).unwrap();
+    assert!(!info["active_run"].is_null());
+    let (_, late, prefix) = b.register_replay_subscriber();
+    assert!(prefix.is_some());
+    assert_eq!(session_frame(&late, "approval.requested"), second);
+    assert!(
+        host.dispatch(
+            "host.takeover",
+            &json!({"expected_instance_id":host.instance,"replacement_product_version":"999.0.0"})
+        )
+        .is_err()
+    );
+    let cancel = json!({"expectedTurn":info["active_run"]["turn_target"]});
+    dispatch("run.cancel", &cancel, &b).unwrap();
+    session_frame(&late, "prompt.settled");
+    assert!(dispatch("run.cancel", &cancel, &b).is_err());
+    assert!(dispatch("approval.respond", &deny(&second), &b).is_err());
+    assert!(dispatch("session.info", &json!({}), &root).unwrap()["session_id"].is_null());
+    drop((a, b, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn parallel_session_resume_preserves_receipts_and_invalidates_route() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("parallel-resume");
+    let root = host.route("default").unwrap();
+    let opened = dispatch("session.open", &json!({"fresh":true}), &root).unwrap();
+    let route = opened["route_id"].as_str().unwrap();
+    let resolve = |method, path: &str| {
+        root.sessions
+            .resolve_http(method, &format!("{route}/api/{path}"))
+    };
+    assert!(resolve("GET", "notifications").is_none());
+    assert!(resolve("POST", "history.archive.import").is_none());
+    assert!(resolve("GET", "events").is_some());
+    let (child, path) = resolve("POST", "prompt.send").unwrap();
+    assert_eq!(path, "/api/prompt.send");
+    let (subscriber, rx, _) = child.register_replay_subscriber();
+    let prompt = json!({"text":"keep my history","clientMessageId":"session-retry"});
+    dispatch("prompt.send", &prompt, &child).unwrap();
+    session_frame(&rx, "prompt.settled");
+    let id = child.app.lock().unwrap().current_session_id().unwrap();
+    let target = json!({"id":id.as_str()});
+    assert_eq!(
+        dispatch("session.open", &target, &root).unwrap()["route_id"],
+        route
+    );
+    assert!(
+        root.app
+            .lock()
+            .unwrap()
+            .organize_session(id.as_str(), None, Some(true), true)
+            .is_err()
+    );
+    assert!(root.app.lock().unwrap().switch_session(id).is_err());
+    let release = || dispatch("session.release", &json!({"route_id":route}), &root);
+    assert!(release().is_err());
+    child.remove_subscriber(subscriber);
+    drop(child);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(error) = release() {
+        assert!(Instant::now() < deadline, "release: {error:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(root.sessions.resolve(route).is_err());
+    let reopened = dispatch("session.open", &target, &root).unwrap();
+    let next = root
+        .sessions
+        .resolve(reopened["route_id"].as_str().unwrap())
+        .unwrap();
+    assert_ne!(reopened["route_id"], route);
+    assert_eq!(
+        dispatch("prompt.send", &prompt, &next).unwrap()["duplicate"],
+        true
+    );
+    assert!(
+        dispatch(
+            "prompt.send",
+            &json!({"text":"changed","clientMessageId":"session-retry"}),
+            &next
+        )
+        .is_err()
+    );
+    assert!(
+        dispatch("session.history", &json!({}), &next)
+            .unwrap()
+            .to_string()
+            .contains("keep my history")
+    );
+    assert!(root.app.lock().unwrap().current_session_id().is_none());
+    drop((next, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn parallel_session_question_and_input_follow_their_own_route() {
+    use super::super::protocol::dispatch;
+    let asker = Arc::new(crate::test_support::ScriptedAsker {
+        selected: "stable".into(),
+        asked: Mutex::new(vec![]),
+    });
+    let (host, storage, project) =
+        fixture_with_behavior("parallel-question", TestBehavior::AskUser(asker));
+    let root = host.route("default").unwrap();
+    let opened = dispatch("session.open", &json!({"fresh":true}), &root).unwrap();
+    let child = root
+        .sessions
+        .resolve(opened["route_id"].as_str().unwrap())
+        .unwrap();
+    let (_, notices, _) = host.notifications.subscribe();
+    let (_, rx, _) = root.register_replay_subscriber();
+    let (_, other, _) = child.register_replay_subscriber();
+    let ask = |target, key: &str| {
+        let params = json!({"text":key,"operationId":key,"clientMessageId":key,"confirmSharedDirectory":true});
+        dispatch("input.submit", &params, target).unwrap();
+        let notice = notices.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(notice.kind, "question");
+        assert_eq!(
+            notice.session_id,
+            target
+                .app
+                .lock()
+                .unwrap()
+                .current_session_id()
+                .map(|s| s.to_string())
+        );
+        json!({"rpcId":notice.id.rsplit(':').next().unwrap(),"answer":{"kind":"declined"}})
+    };
+    let a = ask(&root, "alpha");
+    let b = ask(&child, "beta");
+    assert_eq!(host.pending_notifications().len(), 2);
+    assert!(dispatch("question.respond", &b, &root).is_err());
+    assert!(
+        dispatch(
+            "input.submit",
+            &json!({"text":"late","operationId":"late","clientMessageId":"late"}),
+            &child
+        )
+        .is_err()
+    );
+    dispatch("question.respond", &b, &child).unwrap();
+    session_frame(&other, "prompt.settled");
+    assert!(dispatch("question.respond", &b, &child).is_err());
+    assert_eq!(host.pending_notifications().len(), 1);
+    dispatch("question.respond", &a, &root).unwrap();
+    session_frame(&rx, "prompt.settled");
+    drop((root, child));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn parallel_session_release_keeps_host_activation_and_spawn_failure_is_retryable() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("parallel-release");
+    let root = host.route("default").unwrap();
+    let activation = root
+        .app
+        .lock()
+        .unwrap()
+        .prepare_model_activation_tick()
+        .coordinator()
+        .cancel_token();
+    let opened = dispatch("session.open", &json!({"fresh":true}), &root).unwrap();
+    let child = root
+        .sessions
+        .resolve(opened["route_id"].as_str().unwrap())
+        .unwrap();
+    child.app.lock().unwrap().fail_next_run_spawn_for_test();
+    let prompt = json!({"text":"retry me","clientMessageId":"spawn"});
+    assert!(dispatch("prompt.send", &prompt, &child).is_err());
+    assert!(child.app.lock().unwrap().current_session_id().is_none());
+    assert!(child.active_run_info().is_null());
+    let (subscriber, rx, _) = child.register_replay_subscriber();
+    dispatch("prompt.send", &prompt, &child).unwrap();
+    session_frame(&rx, "prompt.settled");
+    child.remove_subscriber(subscriber);
+    drop(child);
+    let (_, _observer, _) = host.notifications.subscribe();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(e) = dispatch(
+        "session.release",
+        &json!({"route_id":opened["route_id"]}),
+        &root,
+    ) {
+        assert!(Instant::now() < deadline, "release: {e:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let cancelled = activation.is_cancelled();
+    drop(root);
+    host.close().unwrap();
+    assert!(activation.is_cancelled());
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+    assert!(
+        !cancelled,
+        "releasing one view must preserve Host activation"
+    );
+}
+
+#[test]
+fn parallel_session_approval_rejects_cancel_or_expiry_before_waiter_cleanup() {
+    let (host, storage, project) = fixture("parallel-expired");
+    let root = host.route("default").unwrap();
+    for expired in [false, true] {
+        let token = crate::CancelToken::new();
+        let deadline = if expired {
+            Instant::now()
+        } else {
+            token.cancel();
+            Instant::now() + Duration::from_secs(60)
+        };
+        let (decision_tx, decision_rx) = std::sync::mpsc::channel();
+        root.pending.lock().unwrap().insert(
+            "stale".into(),
+            super::super::state::PendingApproval {
+                decision_tx,
+                requested_data: "{}".into(),
+                lifetime: Some((token, deadline)),
+            },
+        );
+        let response = json!({"rpcId":"stale","decision":"allow"});
+        assert!(super::super::protocol::dispatch("approval.respond", &response, &root).is_err());
+        assert!(decision_rx.try_recv().is_err());
+    }
+    drop(root);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn parallel_session_cold_restart_restores_default_without_losing_sibling() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("parallel-cold");
+    let root = host.route("default").unwrap();
+    let send = |route: &Arc<ServeShared>, text: &str| {
+        let (sub, rx, _) = route.register_replay_subscriber();
+        dispatch(
+            "prompt.send",
+            &json!({"text":text,"clientMessageId":text}),
+            route,
+        )
+        .unwrap();
+        session_frame(&rx, "prompt.settled");
+        route.remove_subscriber(sub);
+        route.app.lock().unwrap().current_session_id().unwrap()
+    };
+    let default_id = send(&root, "foreground");
+    let opened = dispatch("session.open", &json!({"fresh":true}), &root).unwrap();
+    let old = opened["route_id"].as_str().unwrap();
+    let sibling = root.sessions.resolve(old).unwrap();
+    let sibling_id = send(&sibling, "parallel-history");
+    let list = dispatch("session.routes", &json!({}), &root).unwrap();
+    assert_eq!(list["routes"][0]["session_id"], sibling_id.as_str());
+    assert!(!list.to_string().contains("parallel-history"));
+    drop((sibling, root));
+    host.close().unwrap();
+    drop(host);
+    let bootstrap = crate::test_support::reopen_after_close(|| {
+        crate::BootstrapApplication::open(Project::new(&project), storage.clone())
+    });
+    let app = bootstrap
+        .into_trusted_with_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Success,
+        }))
+        .unwrap();
+    let next = WorkspaceHost::new(
+        app,
+        "fixture".into(),
+        0,
+        32,
+        "cold-build".into(),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let root = next.route("default").unwrap();
+    assert_eq!(
+        root.app.lock().unwrap().current_session_id(),
+        Some(default_id)
+    );
+    assert!(root.sessions.resolve(old).is_err());
+    let view = dispatch("session.open", &json!({"id":sibling_id.as_str()}), &root).unwrap();
+    let attached = root
+        .sessions
+        .resolve(view["route_id"].as_str().unwrap())
+        .unwrap();
+    let retry = dispatch(
+        "prompt.send",
+        &json!({"text":"parallel-history","clientMessageId":"parallel-history"}),
+        &attached,
+    )
+    .unwrap();
+    assert_eq!(retry["duplicate"], true);
+    assert!(attached.active_run_info().is_null());
+    drop((attached, root));
+    next.close().unwrap();
+    drop(next);
     crate::test_support::cleanup_tree(&storage);
     crate::test_support::cleanup_tree(&project);
 }

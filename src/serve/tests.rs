@@ -356,9 +356,13 @@ fn count_keyed_user_messages(storage_root: &Path, client_message_id: &str) -> us
 
 /// 只握手不读（慢消费者腿）：订阅已在服务端注册，客户端零消费。
 fn sse_connect_raw(addr: SocketAddr) -> TcpStream {
+    sse_scoped(addr, "")
+}
+
+fn sse_scoped(addr: SocketAddr, prefix: &str) -> TcpStream {
     let mut stream = connect(addr);
     let request = format!(
-        "GET /api/events HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {TEST_TOKEN}\r\nConnection: close\r\n\r\n"
+        "GET {prefix}/api/events HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {TEST_TOKEN}\r\nConnection: close\r\n\r\n"
     );
     stream
         .write_all(request.as_bytes())
@@ -383,15 +387,22 @@ impl SseClient {
     /// 连接并等到 `subscribed`（订阅六步完成；活跃 run 场景下其后还
     /// 会有缓冲重发，由调用方继续断言）。
     fn connect(addr: SocketAddr) -> Self {
-        let mut client = Self::pending(addr);
+        Self::scoped(addr, "")
+    }
+
+    fn scoped(addr: SocketAddr, prefix: &str) -> Self {
+        let mut client = Self::from_stream(sse_scoped(addr, prefix));
         client.wait_for("subscribed", WAIT);
         client.subscribed_seen = true;
         client
     }
 
     fn pending(addr: SocketAddr) -> Self {
+        Self::from_stream(sse_connect_raw(addr))
+    }
+    fn from_stream(stream: TcpStream) -> Self {
         Self {
-            stream: sse_connect_raw(addr),
+            stream,
             subscribed_seen: false,
             pending: String::new(),
             scanned: 0,
@@ -5686,5 +5697,63 @@ fn desktop_terminal_drive_delivers_owner_bytes_and_closes_an_observer() {
     assert_eq!(opcode, 0x8, "an observer drive closes");
     drop(owner);
     drop(other);
+    cleanup(handle, &storage, &project);
+}
+
+#[test]
+fn parallel_session_routes_isolate_approval_and_cancel() {
+    let (handle, storage, project) = spawn_serve("parallel-routes", TestBehavior::WriteFile);
+    post(
+        handle.addr,
+        TEST_TOKEN,
+        "permission.set",
+        r#"{"mode":"read-only"}"#,
+    )
+    .1
+    .unwrap();
+    let addr = handle.addr;
+    let mut first = SseClient::connect(addr);
+    prompt_send(addr, "first");
+    let a = approval_rpc_id(&first.wait_for("approval.requested", WAIT));
+    let route = post(addr, TEST_TOKEN, "session.open", r#"{"fresh":true}"#)
+        .1
+        .unwrap();
+    let prefix = route["api_prefix"].as_str().unwrap();
+    let call = |method: &str, body: &str| {
+        post(addr, TEST_TOKEN, &format!("{prefix}/api/{method}"), body).1
+    };
+    call("permission.set", r#"{"mode":"read-only"}"#).unwrap();
+    let mut second = SseClient::scoped(addr, prefix);
+    call(
+        "prompt.send",
+        r#"{"text":"second","clientMessageId":"second","confirmSharedDirectory":true}"#,
+    )
+    .unwrap();
+    let b = approval_rpc_id(&second.wait_for("approval.requested", WAIT));
+    let info = call("session.info", "{}").unwrap();
+    let foreground = post(addr, TEST_TOKEN, "session.info", "{}").1.unwrap();
+    assert_ne!(info["session_id"], foreground["session_id"]);
+    assert_ne!(a, b);
+    let deny = |id: &str| serde_json::json!({"rpcId":id,"decision":"deny"}).to_string();
+    assert!(call("approval.respond", &deny(&a)).is_err());
+    assert!(call("run.cancel", "{}").is_err());
+    assert!(call("session.new", "{}").is_err());
+    assert!(call("prompt.send", r#"{"text":"duplicate"}"#).is_err());
+    post(addr, TEST_TOKEN, "approval.respond", &deny(&a))
+        .1
+        .unwrap();
+    first.wait_settled();
+    assert!(!call("session.info", "{}").unwrap()["active_run"].is_null());
+    let mut reconnect = SseClient::scoped(addr, prefix);
+    assert_eq!(
+        approval_rpc_id(&reconnect.wait_for("approval.requested", WAIT)),
+        b
+    );
+    let cancel = serde_json::json!({"expectedTurn": info["active_run"]["turn_target"]});
+    call("run.cancel", &cancel.to_string()).unwrap();
+    second.wait_settled();
+    assert!(call("approval.respond", &deny(&b)).is_err());
+    assert!(call("run.cancel", &cancel.to_string()).is_err());
+    drop((first, second, reconnect));
     cleanup(handle, &storage, &project);
 }

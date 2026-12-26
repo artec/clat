@@ -92,6 +92,7 @@ impl WorkspaceHost {
             .expect("host projects")
             .routes
             .values()
+            .flat_map(|s| std::iter::once(s.clone()).chain(s.sessions.snapshot()))
             .flat_map(|shared| shared.pending_notifications())
             .collect()
     }
@@ -131,7 +132,7 @@ impl WorkspaceHost {
             "build_fingerprint": build_fingerprint,
             "build_kind": if crate::host_client::build_identity::official_release() {"official"} else {"development"},
             "native_client_compatibility": 1,
-            "capabilities": ["desktop-workbench-v1", "host.runtime_status", "computer-use-activity-v1"],
+            "capabilities": ["desktop-workbench-v1", "host.runtime_status", "computer-use-activity-v1","session-routes-v1"],
             "builtin_availability": availability});
         let app = application
             .attach(project)
@@ -477,12 +478,20 @@ impl WorkspaceHost {
             .iter()
             .map(|shared| shared.rpc_mutations.lock().expect("project RPC mutation"))
             .collect::<Vec<_>>();
+        let children = routes
+            .iter()
+            .flat_map(|s| s.sessions.snapshot())
+            .collect::<Vec<_>>();
+        let _child_mutations = children
+            .iter()
+            .map(|s| s.rpc_mutations.lock().expect("session mutation"))
+            .collect::<Vec<_>>();
         if routes.iter().any(|shared| busy(shared)) {
             return Err(RpcError::busy(
                 "host has active work; finish or cancel it before restarting",
             ));
         }
-        for shared in &routes {
+        for shared in routes.iter().chain(&children) {
             shared.mark_shutting_down();
         }
         self.shutdown.store(true, Ordering::SeqCst);
@@ -663,14 +672,25 @@ impl WorkspaceHost {
             .collect::<Vec<_>>();
         for shared in &routes {
             shared.mark_shutting_down();
-            shared.cancel_active_run();
+            shared.sessions.wait_for_mount();
             shared.app.lock().expect("application lock").close_acp();
+        }
+        let children = routes
+            .iter()
+            .flat_map(|s| s.sessions.snapshot())
+            .collect::<Vec<_>>();
+        for shared in children.iter().chain(&routes) {
+            if shared.session_route.is_some() {
+                shared.mark_shutting_down();
+            }
+            shared.cancel_active_run();
             shared.clear_subscribers();
         }
-        for shared in &routes {
+        for shared in children.iter().chain(&routes) {
             shared.drain_connections();
             shared.drain_workers();
         }
+        drop(children);
         drop(routes);
         let mut projects = self.projects.lock().expect("host projects");
         projects.routes.clear();

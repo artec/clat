@@ -38,8 +38,12 @@ grant. Ordinary interactive runs keep their existing behavior. Third-party tool
 content and diagnostics remain original text; UI language does not change the
 instruction submitted to the model.
 
-Only one Agent Run executes per project. User runs and queued human input have
-priority. A scheduled Run uses the normal model, permission, tool, context,
+The scheduler starts one automatic Run at a time per project. It defers
+while a project Run holds the directory, the target session has a separate
+route, or Host capacity is exhausted. Release an idle route to let its
+scheduled work proceed. A manual Run in another session may overlap an
+already running automatic task with explicit shared-directory confirmation.
+Human input on the default route retains priority. A scheduled Run uses the normal model, permission, tool, context,
 recorder and cleanup pipeline, with dependencies bound to its original session.
 It does not select that session or consume the draft shown by another client.
 Automatic approval/question cards are shown in Scheduled work, labeled with the

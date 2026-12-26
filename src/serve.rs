@@ -45,6 +45,7 @@ mod remote;
 mod remote_prompt;
 mod remote_steering;
 mod schedules;
+mod session_routes;
 pub(crate) mod shapes;
 mod skills;
 mod sse;
@@ -1009,6 +1010,20 @@ fn route_project_request(
     } else {
         shared
     };
+    if let Some(tail) = request.path.strip_prefix("/session/") {
+        if let Some((route, path)) = shared.sessions.resolve_http(&request.method, tail) {
+            request.path = path;
+            return Some(route);
+        }
+        let _ = write_json(
+            stream,
+            404,
+            protocol::rpc_result_json(&Err(protocol::RpcError::not_found(
+                "inactive session route",
+            ))),
+        );
+        return None;
+    }
     Some(shared)
 }
 

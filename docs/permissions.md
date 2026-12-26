@@ -11,6 +11,14 @@ CLAT separates three questions that are easy to conflate:
 Every side-effecting tool call passes through the same core permission pipeline.
 The TUI and PWA present decisions; they do not own the policy.
 
+Parallel sessions keep separate approval requests and permission modes.
+Sharing a directory exposes each Run to the other Run's file changes.
+The Host requires explicit per-submission consent for overlap, even in
+read-only mode because a tool can request elevation. This consent grants
+no tool permission, bypasses no file freshness check and provides no stable
+snapshot. Automatic tasks cannot supply this confirmation. Use separate
+trusted worktrees for independent working copies.
+
 ## Permission modes
 
 Interactive local clients use three session-scoped modes:

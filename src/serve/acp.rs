@@ -275,6 +275,9 @@ fn try_start(shared: &Arc<ServeShared>) -> Option<Running> {
         }
         Err(error) => {
             shared.release_run_claim();
+            if error.admission_receipt().is_none() && error.is_session_contention() {
+                return None;
+            }
             if error.admission_receipt().is_some() {
                 let _ = app.settle_acp(&id, true);
             } else {

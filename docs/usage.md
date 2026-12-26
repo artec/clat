@@ -2644,9 +2644,9 @@ the next time that background starts.
 Create a pairing code and, in the bot private chat, send the standalone
 message `/pair <code>`. Group chats, channels, and every non-text message
 are discarded with no reply. After pairing, `/new`, `/status`, `/stop`,
-`/help`, and the approval messages match the WeChat commands above. One
-project still has one active run, so a message from another channel cannot
-steer the run that is already going.
+`/help`, and the approval messages match the WeChat commands above. These
+channels share the default project route. A message from another channel
+cannot steer an existing run or target a separate session route.
 
 Workbench Help walks through the same setup as **Create a Telegram bot**
 (`#/help?topic=telegram`).
@@ -3382,8 +3382,8 @@ holding the RPC request open.
 `{"field":"output_limit","state":"inherit|set|clear","value":...}`;
 `value` is required only for `set`, and credentials are never accepted.
 During an active run, `thinking_level` can be saved for the next run. Other
-overrides return `busy`. Only one run is active at a time, so `prompt.send`
-returns `busy` if another run is active.
+overrides return `busy`. A second `prompt.send` on a busy route returns `busy`
+unless it repeats an already committed request.
 
 A client-keyed `prompt.send` acceptance and its `prompt.settled` frame carry a
 Committed receipt. `steer.send` returns Reserved while queued, the live
@@ -3410,14 +3410,61 @@ frame. Application notices and approval requests use separate frame kinds;
 clients should ignore unknown notices.
 
 There is no resume cursor: reconnecting replays the active session. Slow
-consumers are disconnected rather than blocking the agent. If every subscriber
-disconnects while an approval is pending, or no answer arrives within ten
-minutes, the call is denied. Across several tabs, observation is per tab and
+consumers are disconnected to keep the agent running. On the default
+interactive route, the last subscriber disconnecting denies a pending
+approval. Unanswered requests expire after ten minutes. Across several tabs, observation is per tab and
 approval is first-answer-wins.
 
 Ctrl-C cancels an active run, closes the Application, flushes the journal, and
 stops the listener. A clean shutdown exits 0; accept-loop or persistence
 failures exit non-zero for supervisors.
+
+### Parallel session routes
+
+Check `host.describe` for `session-routes-v1`. Clients without this capability
+continue to use the default project API and its single event stream. For a
+capable Host, send these RPCs to the **project** prefix, for example
+`/workspace/default/api/session.open`.
+
+| Method | Request | Result |
+|---|---|---|
+| `session.open` | `{"fresh":true}` or `{"id":"…"}` | Reserve a new conversation or attach an existing unarchived one. An already attached session reuses its route. The default selection stays on its own route. |
+| `session.routes` | `{}` | List additional route summaries, including approval and question flags, without message bodies. Use the default `session.info` for the foreground. |
+| `session.release` | `{"route_id":"…"}` | Retire an idle route after closing its streams and resolving pending work and drafts. History remains available. |
+
+Use the returned `api_prefix` on the same authenticated Host, e.g.
+`/workspace/default/session/<route_id>/api/events`. Each prefix has a separate
+SSE stream. A fresh route initially has a null `session_id`. The first accepted
+message creates the conversation. Route IDs expire on release or Host restart.
+Reconnect using the current Host instance and reload the route list. Rust
+clients can use `HostClient::open_session_route` and `with_session_route`.
+
+Use a stable `clientMessageId` on scoped `prompt.send` and `steer.send`. Retry
+the same payload on the same conversation. For `run.cancel`, steering,
+interjection, interruption and submission during an active turn, pass
+`expectedTurn` from that route's `active_run.turn_target`. Approval and
+question replies use the original route and request ID. Pending interactions
+on attached routes survive a disconnect until cancellation or the original
+ten-minute deadline. Disconnecting never grants permission. Scoped routes also
+support session info, history, compaction, permission mode, drafts, attachments
+and input queue operations. Project settings, session switching, terminal and
+remote control operations stay on the project route.
+
+By default, a Host permits 16 simultaneous Runs and 4 per project. Set
+`CLAT_HOST_RUN_LIMIT` and `CLAT_PROJECT_RUN_LIMIT` before startup to integers
+from 1 through 64. Invalid values use the defaults. The same limits independently
+bound extra resident routes. Waiting for a reply holds a Run slot. A busy
+response with `session.runtime_limit` calls for finishing work or releasing
+idle views. When a second Run would share the project directory, ask for
+explicit confirmation of that risk before sending `confirmSharedDirectory: true`
+on the individual prompt or immediate input submission. Queued work cannot
+inherit consent. See [permissions](permissions.md).
+
+Scoped reconnect replay retains at most 8 MiB of frame data or 8,192 frames
+per active Run. On overflow the Host sends the current history snapshot
+and a `session_resync` notice. Discard cached partial output, refresh
+`session.info` and reconcile history again at settlement. Existing live
+streams continue to receive events.
 
 ## DeepSeek Harness client (`clat dsh`)
 
@@ -3554,8 +3601,9 @@ function page and side workspace stay in memory. Existing project links still
 offer a separate tab. Projects share the host's model configuration and
 credentials, but keep separate sessions, permissions, drafts and event streams.
 Switching does not stop a run or transfer a submitted operation to the new
-project. Late replies reconcile with the project that issued them. Each project
-still allows one Agent Run; different projects can run independently.
+project. Late replies reconcile with the project that issued them. The existing browser view
+uses the default session of each project. Additional sessions are available
+through the [Host API](#parallel-session-routes).
 Back/forward navigation and project query links select the corresponding view.
 Refreshing reconnects to that route and restores the saved unsent text and
 images for that project's session.

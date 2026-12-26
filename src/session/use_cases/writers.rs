@@ -14,7 +14,7 @@ impl SessionService {
         let view = target.install_armed(armed);
         Ok((target, view))
     }
-    fn detached_selection(&self) -> Arc<Self> {
+    pub(crate) fn detached_selection(&self) -> Arc<Self> {
         Arc::new(Self {
             background_lane: self.background_lane.clone(),
             writers: self.writers.clone(),

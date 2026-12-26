@@ -75,6 +75,7 @@ impl AtlinkDualApprover {
         pending.insert(
             perm_id.to_owned(),
             PendingApproval {
+                lifetime: None,
                 decision_tx,
                 requested_data: data.clone(),
             },

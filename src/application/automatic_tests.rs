@@ -490,3 +490,35 @@ fn automatic_paused_or_deleted_reservation_releases_busy_without_executing() {
 
 #[path = "publication_tests.rs"]
 mod publication_tests;
+
+#[test]
+fn parallel_session_automatic_waits_for_owner_and_recovers_a_pending_claim() {
+    let (storage, root) = roots("automatic-session-ownership");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut app = mount(&Project::new(&root), &storage, TestBehavior::Success);
+    configure_test_model(&app);
+    run(&mut app, "origin").unwrap();
+    let origin = app.current_session_id().unwrap();
+    let rule = app.schedule_create(draft(&origin, 1000)).unwrap();
+    let rule = authorize(&app, &rule);
+    app.new_session().unwrap();
+    let pin = || app.prepare_session_mount(Some(origin.clone())).unwrap();
+    let attached = pin();
+    assert!(app.automatic_candidate(2000).unwrap().is_none());
+    drop(attached);
+    let pending = app.automatic_candidate(2000).unwrap().unwrap();
+    assert_eq!(pending.rule.id, rule.id);
+    let attached = pin();
+    assert!(app.automatic_candidate(2000).unwrap().is_none());
+    drop(attached);
+    let running = app.reserve_worker(false).unwrap();
+    assert!(app.automatic_candidate(2000).unwrap().is_none());
+    drop(running);
+    assert_eq!(
+        app.automatic_candidate(2000).unwrap().unwrap().delivery.id,
+        pending.delivery.id
+    );
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&root);
+}

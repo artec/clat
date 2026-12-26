@@ -61,6 +61,17 @@ pub(super) fn dispatch(
         }
         return Ok(value);
     }
+    let consent = if method == "input.submit"
+        && queue.is_empty()
+        && params
+            .get("confirmSharedDirectory")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        params.get("clientMessageId").and_then(Value::as_str)
+    } else {
+        None
+    };
     let value = match method {
         "input.submit" => submit(params, shared)?,
         "input.update" | "input.recall" | "input.delete" | "input.interject"
@@ -70,7 +81,7 @@ pub(super) fn dispatch(
     queue.remember(operation.to_owned(), digest, value.clone());
     shared.notify_queue_changed();
     if method != "input.interject" {
-        dispatch_ready(shared);
+        dispatch_with_consent(shared, consent);
     }
     Ok(value)
 }
@@ -120,6 +131,9 @@ fn submit(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result<Valu
             return Err(failed("input id conflict"));
         }
         return Ok(json!({"outcome":"received"}));
+    }
+    if shared.session_route.is_some() && target.is_none() && !shared.active_run_info().is_null() {
+        return Err(turn_changed());
     }
     let expected_round = target
         .as_deref()
@@ -301,6 +315,10 @@ pub(super) fn settled(shared: &Arc<ServeShared>) {
 }
 
 pub(super) fn dispatch_ready(shared: &Arc<ServeShared>) {
+    dispatch_with_consent(shared, None)
+}
+
+fn dispatch_with_consent(shared: &Arc<ServeShared>, consent: Option<&str>) {
     if shared.is_shutting_down()
         || !shared.active_run_info().is_null()
         || !shared.active_compaction_info().is_null()
@@ -329,7 +347,7 @@ pub(super) fn dispatch_ready(shared: &Arc<ServeShared>) {
         .app
         .lock()
         .expect("application")
-        .start_pending_input(request);
+        .start_pending_with_consent(request, consent);
     match result {
         Ok(Some(handle)) => {
             shared.publish_run_boundary(&handle);

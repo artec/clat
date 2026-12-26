@@ -352,7 +352,15 @@ impl TrustedProjectApplication {
 
     pub fn start_pending_input(
         &mut self,
+        request: ApplicationRunRequest,
+    ) -> Result<Option<RunHandle>, ApplicationError> {
+        self.start_pending_with_consent(request, None)
+    }
+
+    pub(crate) fn start_pending_with_consent(
+        &mut self,
         mut request: ApplicationRunRequest,
+        consent: Option<&str>,
     ) -> Result<Option<RunHandle>, ApplicationError> {
         if self.active_run.as_ref().is_some_and(|h| !h.is_finished()) {
             return Ok(None);
@@ -363,7 +371,7 @@ impl TrustedProjectApplication {
         let id = message.client_message_id.clone().expect("input id");
         let digest = message.request_digest();
         request.message = message;
-        let result = self.start_run(request);
+        let result = self.start_with_directory_consent(request, consent == Some(id.as_str()));
         let committed = result.is_ok()
             || result
                 .as_ref()

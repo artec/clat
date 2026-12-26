@@ -16,6 +16,14 @@ impl TrustedProjectApplication {
         &mut self,
         request: ApplicationRunRequest,
     ) -> Result<RunHandle, ApplicationError> {
+        self.start_with_directory_consent(request, false)
+    }
+
+    pub(crate) fn start_with_directory_consent(
+        &mut self,
+        request: ApplicationRunRequest,
+        confirmed: bool,
+    ) -> Result<RunHandle, ApplicationError> {
         self.ensure_user_images(&request.message)?;
         if !self.input_queue().accepts_initial(&request.message) {
             return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
@@ -32,7 +40,7 @@ impl TrustedProjectApplication {
             .deadline()
             .map_or_else(CancelToken::new, CancelToken::with_deadline);
         let catalog = run_catalog(cancel.clone(), Arc::clone(&request.approver));
-        self.start_run_with_catalog(request, catalog, None)
+        self.start_run_with_catalog(request, catalog, None, confirmed)
             .map_err(|error| {
                 error.with_rollback_if_unclassified(client_message_id, "run-start-pre-commit")
             })
@@ -63,7 +71,7 @@ impl TrustedProjectApplication {
         request.message = message;
         let visible_prompt = round.display_text.clone().unwrap_or_default();
         let catalog = run_catalog(CancelToken::new(), Arc::clone(&request.approver));
-        match self.start_run_with_catalog(request, catalog, Some(round)) {
+        match self.start_run_with_catalog(request, catalog, Some(round), false) {
             Ok(handle) => Ok((handle, visible_prompt)),
             Err(error) => {
                 self.disarm_goal();
@@ -77,21 +85,15 @@ impl TrustedProjectApplication {
         request: ApplicationRunRequest,
         run_plugins: Vec<Arc<dyn Plugin>>,
         goal_round: Option<crate::goal::GoalRound>,
+        confirmed: bool,
     ) -> Result<RunHandle, ApplicationError> {
         self.ensure_execution_allowed()?;
         self.prepare_execution_slot()?;
-        // 模型配置检查在前：无模型时立即失败，不为 MCP 白等。
-        let (config, credentials) = if goal_round.is_some() {
-            self.goal_execution_route()?
-        } else {
-            self.model_state()?
-        };
-        if !config.is_configured() {
-            return Err(ApplicationError::new(
-                "model is not configured; configure a model and endpoint first",
-            ));
+        if let Some(id) = self.selection.as_ref() {
+            self.check_session_owner(id)?;
         }
-        self.freeze_run_tools()?;
+        let permit = self.reserve_worker(confirmed)?;
+        let (config, credentials) = self.configured_run_route(goal_round.is_some())?;
         let pending_context = self.prepare_run_context(config.clone(), &request.message)?;
         let ApplicationRunRequest {
             message: request_message,
@@ -111,6 +113,7 @@ impl TrustedProjectApplication {
         let waiting_execution = RunExecutionEngine::spawn(
             self,
             RunExecutionSpec {
+                permit,
                 target: None,
                 summary_locale: request_message.summary_locale,
                 run_plugins,
@@ -149,6 +152,25 @@ impl TrustedProjectApplication {
         self.active_remote_route = None;
         self.active_run = Some(handle.clone());
         Ok(handle)
+    }
+
+    fn configured_run_route(
+        &mut self,
+        goal: bool,
+    ) -> Result<(crate::ModelConfig, crate::ProviderCredentials), ApplicationError> {
+        // 模型配置检查在前：无模型时立即失败，不为 MCP 白等。
+        let (config, credentials) = if goal {
+            self.goal_execution_route()?
+        } else {
+            self.model_state()?
+        };
+        if !config.is_configured() {
+            return Err(ApplicationError::new(
+                "model is not configured; configure a model and endpoint first",
+            ));
+        }
+        self.freeze_run_tools()?;
+        Ok((config, credentials))
     }
 
     fn freeze_run_tools(&self) -> Result<(), ApplicationError> {
@@ -648,6 +670,7 @@ mod acceptance_cleanup_tests {
                 },
                 catalog,
                 None,
+                false,
             )
             .unwrap();
         let failure = rx

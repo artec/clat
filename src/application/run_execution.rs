@@ -38,6 +38,7 @@ use worker::RunWorker;
 /// The complete input needed to create a waiting run worker. Admission data is
 /// deliberately absent: spawning must happen before any durable user fact.
 pub(super) struct RunExecutionSpec {
+    pub(super) permit: super::parallel::Permit,
     pub(super) summary_locale: Option<crate::i18n::Locale>,
     pub(super) target: Option<Arc<super::target_services::TargetServices>>,
     pub(super) run_plugins: Vec<Arc<dyn Plugin>>,
@@ -211,6 +212,7 @@ struct RunHostDeps {
 /// Stable dependencies owned by the worker for its entire lifetime. Keeping
 /// the scope and every run-local slot together makes cleanup knowledge local.
 struct RunWorkerDeps {
+    _permit: super::parallel::Permit,
     workflow: Arc<WorkflowState>,
     config_store: Arc<dyn crate::plugins::services::ConfigStore>,
     control: Arc<crate::control_storage::ControlStorage>,
@@ -659,6 +661,7 @@ impl RunWorkerDeps {
             },
         );
         let mut deps = RunWorkerDeps {
+            _permit: spec.permit,
             workflow: app.workflow.clone(),
             config_store: app.config.clone(),
             control: app.control.clone(),

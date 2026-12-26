@@ -82,7 +82,6 @@ impl Entry {
     }
 }
 struct RegistryState {
-    binding: Option<SessionId>,
     closed: bool,
     entries: BTreeMap<String, Arc<Entry>>,
 }
@@ -96,8 +95,9 @@ pub(crate) struct JobRegistry {
     pub(super) project: ProjectKey,
     capacity: Arc<JobCapacity>,
     recovery_error: Mutex<Option<JobError>>,
-    state: Mutex<RegistryState>,
-    pub(super) admission: Mutex<()>,
+    binding: Mutex<Option<SessionId>>,
+    state: Arc<Mutex<RegistryState>>,
+    pub(super) admission: Arc<Mutex<()>>,
     pub(super) notice: Mutex<Option<JobNotice>>,
 }
 impl JobRegistry {
@@ -119,15 +119,36 @@ impl JobRegistry {
             project,
             capacity,
             recovery_error: Mutex::new(None),
-            state: Mutex::new(RegistryState {
-                binding: None,
+            binding: Default::default(),
+            state: Arc::new(Mutex::new(RegistryState {
                 closed: false,
                 entries: BTreeMap::new(),
-            }),
-            admission: Mutex::new(()),
+            })),
+            admission: Default::default(),
             notice: Mutex::new(None),
         }
     }
+    /// A session owns its binding and process, but never recovers or closes
+    /// jobs that are already live in the parent workspace.
+    pub(super) fn for_session(
+        &self,
+        sessions: Arc<SessionService>,
+        process: Arc<ProcessService>,
+    ) -> Self {
+        let mut view = Self::new(
+            sessions,
+            process,
+            self.project.clone(),
+            self.capacity.clone(),
+        );
+        view.state = self.state.clone();
+        view.admission = self.admission.clone();
+        if let Err(error) = self.ready() {
+            view.recovery_failed(error);
+        }
+        view
+    }
+
     pub(crate) fn recovery_failed(&self, error: JobError) {
         *self.recovery_error.lock().unwrap() = Some(error);
     }
@@ -143,13 +164,13 @@ impl JobRegistry {
         Ok(self.list())
     }
     pub(super) fn binding(&self) -> Option<SessionId> {
-        self.state.lock().unwrap().binding.clone()
+        self.binding.lock().unwrap().clone()
     }
     pub(crate) fn bind(&self, id: SessionId) {
-        self.state.lock().unwrap().binding = Some(id);
+        *self.binding.lock().unwrap() = Some(id);
     }
     pub(crate) fn unbind(&self) {
-        self.state.lock().unwrap().binding = None;
+        *self.binding.lock().unwrap() = None;
     }
     pub(crate) fn set_notice(&self, notice: JobNotice) {
         *self.notice.lock().unwrap() = Some(notice);
@@ -210,10 +231,7 @@ impl JobRegistry {
         if state.closed {
             return Err(JobError::new("closed"));
         }
-        let session = state
-            .binding
-            .clone()
-            .ok_or_else(|| JobError::new("unbound"))?;
+        let session = self.binding().ok_or_else(|| JobError::new("unbound"))?;
         if &session != expected {
             return Err(JobError::new("unbound"));
         }

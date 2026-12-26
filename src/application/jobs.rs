@@ -7,7 +7,10 @@ impl TrustedProjectApplication {
         JobsReader(self.jobs.clone())
     }
     pub fn has_background_jobs(&self) -> bool {
-        self.jobs.as_ref().is_some_and(|jobs| jobs.has_active())
+        self.jobs.as_ref().is_some_and(|jobs| match &self.binding {
+            Some(s) => jobs.has_session_work(s.key.id.as_str()),
+            None => jobs.has_active(),
+        })
     }
 }
 impl JobsReader {

@@ -60,7 +60,7 @@ impl UserAsker for ServeAsker {
             return AskAnswer::Declined;
         };
         if cancel.is_cancelled()
-            || (shared.subscriber_count() == 0 && !shared.is_automatic_run())
+            || shared.interaction_disconnected()
             || serde_json::to_vec(&question).map_or(true, |bytes| bytes.len() > MAX_TEXT_BYTES)
         {
             return AskAnswer::Declined;
@@ -139,9 +139,7 @@ fn wait_for_answer(
             Err(mpsc::RecvTimeoutError::Disconnected) => break AskAnswer::Declined,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if cancel.is_cancelled()
-            || (shared.subscriber_count() == 0 && !shared.is_automatic_run())
-            || Instant::now() >= deadline
+        if cancel.is_cancelled() || shared.interaction_disconnected() || Instant::now() >= deadline
         {
             let mut pending = shared.questions.0.lock().expect("questions lock");
             if pending.remove(id).is_some() {

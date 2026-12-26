@@ -30,6 +30,7 @@ pub(super) struct CompositionInput {
     pub(super) storage_root: PathBuf,
     pub(super) control: Arc<ControlStorage>,
     pub(super) history_index: Arc<crate::session_query::QueryIndex>,
+    pub(super) parent_jobs: Option<Arc<crate::background_jobs::JobRegistry>>,
     pub(super) job_capacity: Arc<crate::background_jobs::JobCapacity>,
     pub(super) scheduler: Arc<crate::scheduler::HostScheduler>,
     pub(super) sessions: Arc<SessionService>,
@@ -350,6 +351,7 @@ fn project_catalog(input: &mut CompositionInput) -> Vec<Arc<dyn Plugin>> {
         Arc::new(crate::plugins::ExecToolsPlugin),
         Arc::new(crate::background_jobs::plugin::JobPlugin {
             project: input.project.clone(),
+            parent: input.parent_jobs.clone(),
             capacity: input.job_capacity.clone(),
         }),
         Arc::new(crate::plugins::NativeInteractionToolsPlugin {

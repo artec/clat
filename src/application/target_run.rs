@@ -33,15 +33,17 @@ impl TrustedProjectApplication {
     ) -> Result<RunHandle, ApplicationError> {
         self.ensure_user_images(&request.message)?;
         let deadline = std::time::Instant::now() + request.timeout;
+        self.check_session_owner(&request.session)?;
         self.validate_target_run(&request)?;
         self.prepare_execution_slot()?;
+        let permit = self.reserve_worker(false)?;
         let target = super::target_services::TargetServices::new(
             self,
             &request.session,
             request.web_budget.clone(),
             request.meter.clone(),
         )?;
-        match self.start_target_bound(request, target.clone(), deadline) {
+        match self.start_target_bound(request, target.clone(), deadline, permit) {
             Ok(handle) => {
                 self.active_remote_route = None;
                 self.active_run = Some(handle.clone());
@@ -96,6 +98,7 @@ impl TrustedProjectApplication {
         request: TargetRunRequest,
         target: Arc<super::target_services::TargetServices>,
         deadline: std::time::Instant,
+        permit: parallel::Permit,
     ) -> Result<RunHandle, ApplicationError> {
         let client = request.message.client_message_id.as_ref().unwrap();
         if let Some((_, admitted)) = self
@@ -144,6 +147,7 @@ impl TrustedProjectApplication {
         let waiting = RunExecutionEngine::spawn(
             self,
             RunExecutionSpec {
+                permit,
                 summary_locale: None,
                 target: Some(target.clone()),
                 run_plugins: crate::plugins::run_catalog(cancel, request.approver.clone()),

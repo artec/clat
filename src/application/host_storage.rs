@@ -12,6 +12,7 @@ type Subscribers = Mutex<Vec<mpsc::Sender<ApplicationEvent>>>;
 type ModelConsumer = (Option<Weak<dyn MonitorService>>, Weak<Subscribers>);
 
 pub(super) struct HostStorage {
+    pub(super) parallel: Arc<super::parallel::Capacity>,
     pub(super) control: Arc<ControlStorage>,
     pub(super) history: Arc<crate::session_query::QueryIndex>,
     pub(super) job_capacity: Arc<crate::background_jobs::JobCapacity>,
@@ -50,6 +51,7 @@ impl HostStorage {
             .map_err(|error| ApplicationError::new(error.to_string()))?;
         let control = Arc::new(control);
         Ok(Arc::new(Self {
+            parallel: Default::default(),
             acp: Default::default(),
             scheduler: Arc::new(crate::scheduler::HostScheduler::new(control.clone())),
             control,

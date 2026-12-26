@@ -232,6 +232,12 @@ fn start(shared: &Arc<ServeShared>) -> Result<Option<Running>, crate::Applicatio
                 started,
             }))
         }
+        // A concurrent manual admission won after the poll. Preserve the
+        // unconsumed reservation so a later tick can retry it.
+        Err(error) if error.admission_receipt().is_none() && error.is_session_contention() => {
+            shared.release_run_claim();
+            Ok(None)
+        }
         Err(error) => {
             let failure = Err(crate::ApplicationRunFailure {
                 receipt: error.admission_receipt().cloned().map(Box::new),

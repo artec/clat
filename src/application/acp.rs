@@ -281,7 +281,11 @@ impl TrustedProjectApplication {
                     .any(|session| session.id.as_str() == origin && !session.archived)
             {
                 self.settle_acp(&id, false)?;
-            } else if self.model_state()?.0.is_configured() {
+            } else if self
+                .check_session_owner(&SessionId::new(origin.clone()))
+                .is_ok()
+                && self.model_state()?.0.is_configured()
+            {
                 return Ok(Some((id, origin)));
             }
         }

@@ -13,6 +13,7 @@ const DESCRIPTOR: PluginDescriptor = PluginDescriptor {
 pub(crate) struct JobPlugin {
     pub project: crate::Project,
     pub capacity: Arc<JobCapacity>,
+    pub parent: Option<Arc<JobRegistry>>,
 }
 impl Plugin for JobPlugin {
     fn descriptor(&self) -> &'static PluginDescriptor {
@@ -20,15 +21,22 @@ impl Plugin for JobPlugin {
     }
     fn mount(&self, context: &mut PluginContext<'_>) -> Result<(), PluginError> {
         let root = self.project.root().canonicalize().map_err(pe)?;
-        let registry = Arc::new(JobRegistry::new(
-            context.require(SESSION_SERVICE).map_err(pe)?,
-            context.require(PROCESS_SERVICE).map_err(pe)?,
-            ProjectKey::from_cwd(&root.to_string_lossy()),
-            self.capacity.clone(),
-        ));
-        if let Err(error) = registry.recover() {
-            registry.recovery_failed(error);
-        }
+        let sessions = context.require(SESSION_SERVICE).map_err(pe)?;
+        let process = context.require(PROCESS_SERVICE).map_err(pe)?;
+        let registry = if let Some(parent) = &self.parent {
+            Arc::new(parent.for_session(sessions, process))
+        } else {
+            let jobs = Arc::new(JobRegistry::new(
+                sessions,
+                process,
+                ProjectKey::from_cwd(&root.to_string_lossy()),
+                self.capacity.clone(),
+            ));
+            if let Err(error) = jobs.recover() {
+                jobs.recovery_failed(error);
+            }
+            jobs
+        };
         let tools = context.require(TOOL_SERVICE).map_err(pe)?;
         for operation in [
             tools::Operation::Start,
@@ -48,12 +56,14 @@ impl Plugin for JobPlugin {
                 .map_err(pe)?;
             context.defer(move || lease.revoke().map_err(|e| DisposeError::new(e.to_string())));
         }
-        let close = registry.clone();
-        context.defer(move || {
-            close
-                .close()
-                .map_err(|e| DisposeError::new(e.presentation().english()))
-        });
+        if self.parent.is_none() {
+            let close = registry.clone();
+            context.defer(move || {
+                close
+                    .close()
+                    .map_err(|e| DisposeError::new(e.presentation().english()))
+            });
+        }
         context.provide(JOB_SERVICE, registry).map_err(pe)
     }
 }

@@ -77,6 +77,35 @@ impl TrustedProjectApplication {
         provider_plugins: Option<Vec<Arc<dyn Plugin>>>,
         permission_modes: bool,
     ) -> Result<Self, ApplicationError> {
+        Self::mount_domain(
+            project,
+            storage,
+            authorize,
+            provider_plugins,
+            permission_modes,
+            None,
+        )
+    }
+
+    pub(super) fn mount_scoped(scope: parallel::SessionMount) -> Result<Self, ApplicationError> {
+        Self::mount_domain(
+            scope.project.clone(),
+            scope.storage.clone(),
+            false,
+            scope.providers.clone(),
+            scope.modes,
+            Some(scope),
+        )
+    }
+
+    fn mount_domain(
+        project: Project,
+        storage: Arc<host_storage::HostStorage>,
+        authorize: bool,
+        provider_plugins: Option<Vec<Arc<dyn Plugin>>>,
+        permission_modes: bool,
+        scope: Option<parallel::SessionMount>,
+    ) -> Result<Self, ApplicationError> {
         storage.trust_project(&project, authorize)?;
         let storage_root = storage.root().to_path_buf();
         let project = project
@@ -85,9 +114,12 @@ impl TrustedProjectApplication {
         let session_root = storage.session_root();
         let control = Arc::clone(&storage.control);
         // 4. Session service + Trusted Project scope.
-        let session_service = Arc::new(
-            SessionService::new(session_root, JsonlCompression::Zstd).map_err(session_error)?,
-        );
+        let session_service = match &scope {
+            Some(s) => s.sessions.clone(),
+            None => Arc::new(
+                SessionService::new(session_root, JsonlCompression::Zstd).map_err(session_error)?,
+            ),
+        };
         // ask-user 与 plugin-host 是 run 期间反复装/卸的项目级插槽；
         // Application 持有 typed clone，Composition 负责把它们接入插件树。
         let asker_slot = crate::interaction::AskUserSlot::shared();
@@ -109,7 +141,8 @@ impl TrustedProjectApplication {
                 job_capacity: Arc::clone(&storage.job_capacity),
                 scheduler: Arc::clone(&storage.scheduler),
                 sessions: Arc::clone(&session_service),
-                provider_plugins,
+                provider_plugins: provider_plugins.clone(),
+                parent_jobs: scope.as_ref().and_then(|s| s.jobs.clone()),
                 permission_modes,
                 permission_mode: Arc::clone(&permission_mode),
                 asker_slot: Arc::clone(&asker_slot),
@@ -129,7 +162,8 @@ impl TrustedProjectApplication {
             subscribers,
             permission_modes,
         );
-        application.restore_mounted_project()?;
+        application.provider_plugins = provider_plugins;
+        application.initialize_domain(scope)?;
         application
             .host_storage
             .register_models(&application.monitor, &application.subscribers);
@@ -153,15 +187,12 @@ impl TrustedProjectApplication {
         subscribers: Arc<Mutex<Vec<mpsc::Sender<ApplicationEvent>>>>,
         permission_modes: bool,
     ) -> Self {
-        let canonical_root = development::canonical_root(&project);
-        let control = Arc::clone(&storage.control);
-        let language_startup_notice = Arc::new(Mutex::new(ports.language_startup_diagnostic));
         Self {
             development: ports.development,
             project: project.clone(),
             composition,
             sessions: ports.sessions,
-            control,
+            control: storage.control.clone(),
             draft_images: crate::application::DraftImages(ports.draft_images),
             config: ports.config,
             web: ports.web,
@@ -203,8 +234,8 @@ impl TrustedProjectApplication {
             steer_receptions: Arc::new(Default::default()),
             title_worker: None,
             subscribers,
-            language_startup_notice,
-            canonical_root,
+            language_startup_notice: Arc::new(Mutex::new(ports.language_startup_diagnostic)),
+            canonical_root: development::canonical_root(&project),
             workspace_id: None,
             selection: None,
             fresh_session_open: true,
@@ -220,6 +251,8 @@ impl TrustedProjectApplication {
             asker_slot,
             plugin_host,
             host_storage: storage,
+            binding: None,
+            provider_plugins: None,
             #[cfg(any(test, feature = "test-support"))]
             fail_next_run_spawn: false,
             #[cfg(test)]
@@ -227,10 +260,31 @@ impl TrustedProjectApplication {
         }
     }
 
+    fn initialize_domain(
+        &mut self,
+        scope: Option<parallel::SessionMount>,
+    ) -> Result<(), ApplicationError> {
+        if let Some(scope) = scope {
+            let key = scope.binding.key.clone();
+            self.binding = Some(scope.binding);
+            if scope.resume {
+                self.ensure_registered()?;
+                let view = self.sessions.resume_windowed(&key).map_err(session_error)?;
+                self.selection = Some(key.id);
+                self.emitted_request_header = self.sessions.last_request_header();
+                self.restore_instruction_sources();
+                self.restore_todo_from(&view);
+                self.installed_session_features();
+            }
+        } else {
+            self.load_workspace_selection()?;
+        }
+        self.restore_mounted_project()
+    }
+
     fn restore_mounted_project(&mut self) -> Result<(), ApplicationError> {
         // 5. 进入工作区（§4.4）：realpath 命中注册表 → 恢复该工作区自己
         //    的当前会话；未命中 = 待注册（首条耐久会话落盘时惰性建区）。
-        self.load_workspace_selection()?;
         if let Some(diagnostic) = self
             .memory
             .as_ref()
@@ -258,7 +312,9 @@ impl TrustedProjectApplication {
         // `preset=None 且 endpoint 非空` 的存量态自动转为第一个档案；
         // 预设态永不迁移；注册表非空时幂等跳过（用户删光档案后活动态
         // 已被回退为出厂默认——endpoint 为空，同样不触发）。
-        self.ensure_custom_profile_migration()?;
+        if self.binding.is_none() {
+            self.ensure_custom_profile_migration()?;
+        }
 
         Ok(())
     }
@@ -984,6 +1040,9 @@ impl TrustedProjectApplication {
         &mut self,
         session: Option<&SessionId>,
     ) -> Result<(), ApplicationError> {
+        if self.binding.is_some() {
+            return Ok(());
+        }
         let Some(workspace_id) = self.workspace_id.clone() else {
             if session.is_some() {
                 return Err(ApplicationError::new(
@@ -1241,11 +1300,53 @@ impl TrustedProjectApplication {
         self.switch_session_with_history_limit(id, Some(max_messages))
     }
 
+    fn active_history_window(
+        &self,
+        id: SessionId,
+        max_messages: Option<usize>,
+    ) -> Result<crate::application::HistoryWindow<SessionSnapshot>, ApplicationError> {
+        let (transcript, replay, replay_has_more, usage) = match max_messages {
+            Some(max_messages) => {
+                let (page, usage) = self
+                    .sessions
+                    .history_active_with_usage(None, max_messages)
+                    .map_err(session_error)?;
+                (Vec::new(), page.events, page.has_more, usage)
+            }
+            None => {
+                let (replay, usage) = self
+                    .sessions
+                    .replay_active_with_usage()
+                    .map_err(session_error)?;
+                (
+                    self.sessions.transcript_lines().map_err(session_error)?,
+                    replay,
+                    false,
+                    usage,
+                )
+            }
+        };
+        Ok(crate::application::HistoryWindow {
+            snapshot: SessionSnapshot {
+                id,
+                session_title: self.effective_session_title(),
+                transcript,
+                replay,
+                session_usage: usage.session,
+                usage_routes: usage.routes,
+                last_request_usage: usage.last_request,
+                input_history: self.sessions.recent_inputs(500).map_err(session_error)?,
+            },
+            has_more: replay_has_more,
+        })
+    }
+
     fn switch_session_with_history_limit(
         &mut self,
         id: SessionId,
         max_messages: Option<usize>,
     ) -> Result<crate::application::HistoryWindow<SessionSnapshot>, ApplicationError> {
+        self.check_session_owner(&id)?;
         self.reject_pending_input_session_switch()?;
         let staged = self
             .sessions
@@ -1263,40 +1364,7 @@ impl TrustedProjectApplication {
                 }
             })?;
         if self.sessions.active_id().as_ref() == Some(&id) {
-            let (transcript, replay, replay_has_more, usage) = match max_messages {
-                Some(max_messages) => {
-                    let (page, usage) = self
-                        .sessions
-                        .history_active_with_usage(None, max_messages)
-                        .map_err(session_error)?;
-                    (Vec::new(), page.events, page.has_more, usage)
-                }
-                None => {
-                    let (replay, usage) = self
-                        .sessions
-                        .replay_active_with_usage()
-                        .map_err(session_error)?;
-                    (
-                        self.sessions.transcript_lines().map_err(session_error)?,
-                        replay,
-                        false,
-                        usage,
-                    )
-                }
-            };
-            return Ok(crate::application::HistoryWindow {
-                snapshot: SessionSnapshot {
-                    id,
-                    session_title: self.effective_session_title(),
-                    transcript,
-                    replay,
-                    session_usage: usage.session,
-                    usage_routes: usage.routes,
-                    last_request_usage: usage.last_request,
-                    input_history: self.sessions.recent_inputs(500).map_err(session_error)?,
-                },
-                has_more: replay_has_more,
-            });
+            return self.active_history_window(id, max_messages);
         }
         // Finish every fallible storage operation before committing the
         // workspace pointer. A lost CAS closes this empty, unpublished
@@ -1764,7 +1832,9 @@ impl TrustedProjectApplication {
     }
 
     fn close_inner(&mut self) -> Result<(), ApplicationError> {
-        self.close_acp();
+        if self.binding.is_none() {
+            self.close_acp();
+        }
         self.steer_receptions.close();
         self.transient_inputs.queue.release_all_reception_holds();
         if let Some(utility) = &self.utility {
@@ -1796,7 +1866,8 @@ impl TrustedProjectApplication {
         {
             errors.push(error.to_string());
         }
-        if let Some(jobs) = &self.jobs
+        if self.binding.is_none()
+            && let Some(jobs) = &self.jobs
             && let Err(error) = jobs.close()
         {
             errors.push(error.presentation().english());

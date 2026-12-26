@@ -99,10 +99,22 @@ impl TrustedProjectApplication {
     fn attach_run_session(&mut self) -> Result<Option<SessionId>, ApplicationError> {
         match self.selection.clone() {
             None => {
+                // A rejected import may already have opened the reserved journal.
+                if let Some(binding) = &self.binding
+                    && self.sessions.active_id().as_ref() == Some(&binding.key.id)
+                {
+                    return Ok(Some(binding.key.id.clone()));
+                }
                 self.sessions.quiesce_active().map_err(session_error)?;
                 let summary = self
                     .sessions
-                    .new_session(&self.project_key())
+                    .new_session_with_id(
+                        &self.project_key(),
+                        self.binding
+                            .as_ref()
+                            .map(|s| s.key.id.clone())
+                            .unwrap_or_else(SessionId::generate),
+                    )
                     .map_err(session_error)?;
                 Ok(Some(summary.id))
             }

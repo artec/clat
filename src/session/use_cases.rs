@@ -453,7 +453,7 @@ impl SessionService {
     pub(crate) fn new_session(&self, project: &ProjectKey) -> Result<SessionSummary, SessionError> {
         self.new_session_with_id(project, SessionId::generate())
     }
-    fn new_session_with_id(
+    pub(crate) fn new_session_with_id(
         &self,
         project: &ProjectKey,
         id: SessionId,

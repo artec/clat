@@ -454,13 +454,31 @@ and text replies on `https://api.telegram.org`. An active run records its
 remote channel, user and chat so that another source cannot steer, stop, or
 revoke it merely by selecting its session. WeChat, Feishu, and Telegram are
 the production channels. Feishu is private-chat text on
-`https://open.feishu.cn`. Telegram is private-chat text. One project still
-has one active run.
+`https://open.feishu.cn`. Telegram is private-chat text. Remote channels share the project's
+original single-selection route. They cannot address an attached session by
+changing the foreground selection.
 
 ## Agent run lifecycle
 
-The single-agent runtime is the daily-driver baseline. One trusted project can
-have at most one active run.
+Each session runs one primary agent at a time. A trusted project has one
+default selection and can also host individually addressed sessions through
+the optional `session-routes-v1` capability. Each attached session keeps its
+own application composition, run slots, input queue, permission mode, draft
+store and event stream. The project and its sessions share the storage lease,
+journal writer table, job registry, trust, model settings and Host capacity.
+The default selection remains the only writer of the workspace resume pointer.
+
+The application reserves a full project and session key before mounting a
+view. A separate permit follows the worker through setup, approval waits,
+execution and teardown. The capacity mutex protects counters and bindings
+only. A project RPC mutation lock serializes the start of a route transition
+with takeover. The transition guard remains held during mount or retirement
+after the RPC lock is released. A scoped RPC uses only its own mutation lock.
+Takeover checks project locks before child locks and rejects open transitions.
+Forced shutdown closes admission, waits for mounts and drains child workers
+before releasing the project. Replay overflow on a scoped stream requires
+resynchronization from the durable snapshot. Session journals and v1 frame
+envelopes are unchanged. See [the Host API](usage.md#parallel-session-routes).
 
 ```text
 user prompt

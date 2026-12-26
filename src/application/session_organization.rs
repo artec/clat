@@ -34,6 +34,7 @@ impl TrustedProjectApplication {
     /// 才有存储失败时，错误带上「选择已变更」——Host 已经切换，各客户端
     /// 据此重同步，即使本次调用报告的是失败。
     pub fn delete_session(&mut self, id: &str, confirmed: bool) -> Result<bool, ApplicationError> {
+        self.check_session_owner(&SessionId::new(id))?;
         self.reject_session_switch_while_busy()?;
         if !confirmed {
             return Err(ApplicationError::new(
@@ -154,6 +155,7 @@ impl TrustedProjectApplication {
         archived: Option<bool>,
         stop_activity: bool,
     ) -> Result<(), ApplicationError> {
+        self.check_session_owner(&SessionId::new(id))?;
         self.check_session_organization_activity(id, archived)?;
         if !self.list_sessions()?.iter().any(|s| s.id.as_str() == id) {
             return Err(ApplicationError::not_found(

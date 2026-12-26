@@ -22,6 +22,35 @@ pub struct HostSharedInput {
 }
 
 impl HostClient {
+    /// Use on a workspace client after negotiating session-routes-v1.
+    /// None reserves a fresh session without materializing a journal.
+    pub fn open_session_route(&self, id: Option<&SessionId>) -> Result<Self, String> {
+        let params = id.map_or_else(|| json!({"fresh":true}), |id| json!({"id":id.as_str()}));
+        let result = self.call("session.open", &params)?;
+        self.with_session_route(result["route_id"].as_str().ok_or("missing session route")?)
+    }
+
+    pub fn with_session_route(&self, id: &str) -> Result<Self, String> {
+        if self.prefix.contains("/session/")
+            || !uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
+        {
+            return Err("invalid session route".into());
+        }
+        let mut client = self.clone();
+        let base = if self.prefix.is_empty() {
+            "/workspace/default"
+        } else {
+            &self.prefix
+        };
+        client.prefix = format!("{base}/session/{id}");
+        client.clipboard = Default::default();
+        Ok(client)
+    }
+
+    pub fn session_route_id(&self) -> Option<&str> {
+        self.prefix.split_once("/session/").map(|(_, id)| id)
+    }
+
     pub fn submit_shared_input(
         &self,
         input: &HostSharedInput,
@@ -179,6 +208,18 @@ mod tests {
             validate_share_preview(decode_share_preview(wrong).unwrap(), &reference, Some(2))
                 .is_err()
         );
+    }
+    #[test]
+    fn parallel_session_client_scopes_only_valid_routes() {
+        let root = HostClient::fixture_for_frontend_tests(&std::env::temp_dir());
+        let id = uuid::Uuid::new_v4().to_string();
+        assert!(root.with_session_route("../default").is_err());
+        let a = root.with_session_route(&id).unwrap();
+        assert_eq!(a.prefix, format!("/workspace/default/session/{id}"));
+        assert_eq!(a.session_route_id(), Some(id.as_str()));
+        assert!(a.with_session_route(&id).is_err());
+        assert!(root.session_route_id().is_none());
+        assert!(!std::sync::Arc::ptr_eq(&a.clipboard, &root.clipboard));
     }
     #[test]
     fn shared_input_request_preserves_user_and_operation_identity() {

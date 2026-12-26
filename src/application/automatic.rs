@@ -13,7 +13,8 @@ pub(crate) struct AutomaticRequest {
 }
 impl TrustedProjectApplication {
     pub(super) fn manual_work_blocks_automatic(&self) -> bool {
-        !self.transient_inputs.queue.is_empty()
+        !self.automatic_capacity_available()
+            || !self.transient_inputs.queue.is_empty()
             || self.active_run.as_ref().is_some_and(|r| !r.is_finished())
             || self
                 .active_compaction
@@ -36,7 +37,9 @@ impl TrustedProjectApplication {
         if let Some(claim) = self
             .scheduler_service()?
             .pending_claim(&project, |rule| {
-                self.jobs.is_some() || !matches!(rule.spec.trigger, Trigger::Job { .. })
+                self.check_session_owner(&SessionId::new(rule.scope.session.clone()))
+                    .is_ok()
+                    && (self.jobs.is_some() || !matches!(rule.spec.trigger, Trigger::Job { .. }))
             })
             .map_err(schedule_error)?
         {
@@ -117,6 +120,7 @@ impl TrustedProjectApplication {
         Ok(None)
     }
     fn automatic_ready(&self, rule: &crate::scheduler::Rule) -> Result<(), ApplicationError> {
+        self.check_session_owner(&SessionId::new(rule.scope.session.clone()))?;
         let result = self
             .schedule_scope(&rule.scope.session)
             .and_then(|_| self.resolve_automatic_model(rule).map(|_| ()));

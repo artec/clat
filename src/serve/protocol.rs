@@ -170,6 +170,9 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "subagent.list",
     "subagent.cancel",
     "workflow.action",
+    "session.open",
+    "session.routes",
+    "session.release",
     "session.list",
     "session.info",
     "session.new",
@@ -518,6 +521,7 @@ pub(crate) fn dispatch(
     params: &Value,
     shared: &Arc<ServeShared>,
 ) -> Result<Value, RpcError> {
+    super::session_routes::validate(shared, method, params)?;
     if super::workspaces::HOST_METHODS.contains(&method) {
         let host = shared
             .host
@@ -555,6 +559,12 @@ pub(crate) fn dispatch(
     {
         return dispatch_project(method, params, &host.route("default")?);
     }
+    if matches!(
+        method,
+        "session.open" | "session.routes" | "session.release"
+    ) {
+        return super::session_routes::dispatch(method, params, shared);
+    }
     dispatch_guarded_project(method, params, shared)
 }
 
@@ -575,6 +585,15 @@ fn dispatch_guarded_project(
         && expected.as_u64() != Some(shared.selection_generation())
     {
         return replay_after_selection_change(method, params, shared);
+    }
+    if shared.session_route.is_some()
+        && matches!(method, "steer.send" | "input.interrupt")
+        && params["expectedTurn"]
+            .as_str()
+            .and_then(|turn| shared.matching_input_round(turn))
+            .is_none()
+    {
+        return Err(RpcError::not_pending("session turn changed"));
     }
     if method.starts_with("acp.") {
         return super::acp::dispatch(shared, method, params);
@@ -1310,15 +1329,13 @@ fn prompt_send(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result
             let paths = reserve_prompt_uploads(shared, scope_id, &upload_ids)?;
             message.resolve_staged_attachments(paths);
         }
-        app.start_run(ApplicationRunRequest {
-            message,
-            asker: Some(Arc::new(super::questions::ServeAsker::new(shared))),
-            approver: Arc::new(approver::ServeApprover::new(Arc::clone(shared))),
-            events: Box::new(FanoutSink {
-                shared: Arc::clone(shared),
-            }),
-            completion: completion_tx,
-        })
+        app.start_with_directory_consent(
+            submission_request(shared, message, completion_tx),
+            params
+                .get("confirmSharedDirectory")
+                .and_then(Value::as_bool)
+                == Some(true),
+        )
         .inspect(|handle| shared.publish_run_boundary(handle))
     };
     match started {
@@ -1339,6 +1356,22 @@ fn prompt_send(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result
             draft_scope_id.as_deref(),
             &upload_ids,
         )),
+    }
+}
+
+fn submission_request(
+    shared: &Arc<ServeShared>,
+    message: crate::message::PendingMessage,
+    completion_tx: mpsc::Sender<Result<ApplicationRunDone, ApplicationRunFailure>>,
+) -> ApplicationRunRequest {
+    ApplicationRunRequest {
+        message,
+        asker: Some(Arc::new(super::questions::ServeAsker::new(shared))),
+        approver: Arc::new(approver::ServeApprover::new(Arc::clone(shared))),
+        events: Box::new(FanoutSink {
+            shared: Arc::clone(shared),
+        }),
+        completion: completion_tx,
     }
 }
 
@@ -1385,6 +1418,9 @@ fn prompt_start_error(
         } else {
             shared.drafts.rollback_uploads(scope_id, uploads);
         }
+    }
+    if error.is_session_contention() {
+        return app_error(error);
     }
     let presentation = error.presentation();
     let reply = RpcError::internal(format!("could not start run: {error}")).with_receipt(receipt);
@@ -1922,9 +1958,13 @@ pub(super) fn with_app<T>(
 
 pub(super) fn app_error(error: ApplicationError) -> RpcError {
     let receipt = error.admission_receipt().cloned().map(Box::new);
-    RpcError::internal(error.to_string())
-        .with_presentation(error.presentation())
-        .with_receipt(receipt)
+    let presentation = error.presentation();
+    let rpc = if error.is_session_contention() {
+        RpcError::busy(error.to_string())
+    } else {
+        RpcError::internal(error.to_string())
+    };
+    rpc.with_presentation(presentation).with_receipt(receipt)
 }
 
 /// Map the Application's classification without interpreting its diagnostic.

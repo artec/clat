@@ -31,10 +31,7 @@ fn push_quit_fact(items: &mut Vec<Value>, kind: &str, running: bool) {
 }
 
 fn services_running(app: &TrustedProjectApplication) -> bool {
-    app.has_development_work()
-        || app.has_background_jobs()
-        || app.has_automatic_work()
-        || app.has_active_acp()
+    app.has_development_work() || app.has_background_jobs() || app.has_project_service_work()
 }
 
 /// SSE 空闲心跳间隔（§5.1）。
@@ -57,9 +54,8 @@ struct Subscriber {
     tx: SyncSender<SseFrame>,
 }
 
-/// active run 的服务侧账目：受理 id、起点与**全量 RunEvent 帧缓冲**
-///（§7.2-5 订阅重发源；run 终态即随 active_run 清空释放，内存由
-/// B1 花费护栏间接封顶——§7.3 的显式权衡）。
+/// The original v1 stream keeps its full prefix. Negotiated session
+/// routes can explicitly resync from durable history on overflow.
 pub(crate) struct ActiveRun {
     model: Option<crate::RunModelSnapshot>,
     pub(super) automatic: bool,
@@ -68,12 +64,48 @@ pub(crate) struct ActiveRun {
     pub(super) started_at: Instant,
     round: u64,
     buffer: Vec<SseFrame>,
+    replay_bytes: Option<usize>,
     replay_before_seq: Option<u64>,
     pub(super) session_id: Option<String>,
     pub(super) notifications: Vec<HostNotification>,
 }
 
 impl ActiveRun {
+    fn remember(&mut self, frame: &SseFrame, scoped: bool) {
+        let Some(bytes) = &mut self.replay_bytes else {
+            return;
+        };
+        *bytes = bytes.saturating_add(frame.data.len());
+        if scoped && (*bytes > 8 * 1024 * 1024 || self.buffer.len() >= 8192) {
+            self.buffer = Vec::new();
+            self.replay_bytes = None;
+            self.replay_before_seq = None;
+        } else {
+            self.buffer.push(frame.clone());
+        }
+    }
+
+    fn prefix(&self) -> RunReplayPrefix {
+        if self.replay_bytes.is_none() {
+            let data = super::shapes::ctl_data(&json!({
+                "kind":"session_resync",
+                "payload":{"reason":"replay_limit","prompt_rpc_id":self.rpc_id,
+                           "turn_target": self.turn_target()}
+            }));
+            return RunReplayPrefix {
+                frames: vec![SseFrame {
+                    event: "notice",
+                    data,
+                }],
+                before_seq: None,
+            };
+        }
+        RunReplayPrefix {
+            frames: self.buffer.clone(),
+            before_seq: self.replay_before_seq,
+        }
+    }
+
     fn turn_target(&self) -> String {
         format!("{}:{}", self.rpc_id, self.round)
     }
@@ -102,11 +134,15 @@ pub(crate) struct PendingSteeringReceipt {
 }
 
 pub(crate) struct PendingApproval {
+    // ATLink arbitrates its remote deadline separately.
+    pub(super) lifetime: Option<(crate::CancelToken, Instant)>,
     pub decision_tx: std::sync::mpsc::Sender<PermissionDecision>,
     pub requested_data: String,
 }
 
 pub(crate) struct ServeShared {
+    pub(super) sessions: super::session_routes::Routes,
+    pub(super) session_route: Option<String>,
     pub(crate) rpc_mutations: Mutex<()>,
     pub(crate) host: Mutex<std::sync::Weak<super::workspaces::WorkspaceHost>>,
     pub app: Arc<Mutex<TrustedProjectApplication>>,
@@ -182,6 +218,8 @@ impl ServeShared {
             .root()
             .to_path_buf();
         Self {
+            sessions: Default::default(),
+            session_route: None,
             rpc_mutations: Mutex::new(()),
             notification_scope: Mutex::new("default".into()),
             notification_root,
@@ -297,6 +335,12 @@ impl ServeShared {
             .active_run
             .is_some();
         running
+            || self.sessions.transitioning()
+            || self
+                .sessions
+                .snapshot()
+                .iter()
+                .any(|s| s.has_running_work())
             || !self.active_compaction_info().is_null()
             || self.active_uploads.load(Ordering::Acquire) != 0
             || self.active_attachment_downloads.load(Ordering::Acquire) != 0
@@ -315,6 +359,12 @@ impl ServeShared {
         }
         drop(app);
         self.push_hold_items(&mut items);
+        for child in self.sessions.snapshot() {
+            // Jobs, terminals and ACP are already accounted for by the project.
+            child.push_run_items(&mut items);
+            child.push_transfer_items(&mut items);
+            child.push_hold_items(&mut items);
+        }
         json!({"project": project, "items": items})
     }
 
@@ -375,6 +425,9 @@ impl ServeShared {
         }
     }
     pub(crate) fn is_idle_for_reclaim(&self) -> bool {
+        if self.sessions.transitioning() || !self.sessions.is_empty() {
+            return false;
+        }
         let inner = self.inner.lock().expect("serve inner lock");
         let idle = inner.active_run.is_none() && inner.subscribers.is_empty();
         drop(inner);
@@ -416,7 +469,13 @@ impl ServeShared {
         let inner = self.inner.lock().expect("serve inner lock");
         let idle = inner.active_run.is_none();
         drop(inner);
-        idle && self.active_compaction_info().is_null()
+        idle && !self.sessions.transitioning()
+            && self
+                .sessions
+                .snapshot()
+                .iter()
+                .all(|s| s.is_idle_for_takeover())
+            && self.active_compaction_info().is_null()
             && self.pending.lock().expect("approvals").is_empty()
             && self.questions.0.lock().expect("questions").is_empty()
             && self
@@ -541,10 +600,7 @@ impl ServeShared {
             .active_run
             .as_ref()
             .filter(|run| !run.automatic)
-            .map(|run| RunReplayPrefix {
-                frames: run.buffer.clone(),
-                before_seq: run.replay_before_seq,
-            });
+            .map(ActiveRun::prefix);
         for approval in pending.values() {
             if tx
                 .try_send(SseFrame {
@@ -575,7 +631,9 @@ impl ServeShared {
             let Some(run) = inner.active_run.as_mut() else {
                 return;
             };
-            run.replay_before_seq = handle.replay_before_seq();
+            if run.replay_bytes.is_some() {
+                run.replay_before_seq = handle.replay_before_seq();
+            }
             run.model = Some(handle.model_snapshot().clone());
             run.session_id = handle.session_id().map(|id| id.as_str().to_owned());
             let Some(session_id) = run.session_id.clone() else {
@@ -607,13 +665,19 @@ impl ServeShared {
             .clear();
     }
 
-    pub(crate) fn subscriber_count(&self) -> usize {
-        let project = self
-            .inner
+    pub(super) fn interaction_disconnected(&self) -> bool {
+        self.session_route.is_none() && self.subscriber_count() == 0 && !self.is_automatic_run()
+    }
+
+    pub(super) fn local_subscriber_count(&self) -> usize {
+        self.inner
             .lock()
             .expect("serve inner lock")
             .subscribers
-            .len();
+            .len()
+    }
+    pub(crate) fn subscriber_count(&self) -> usize {
+        let project = self.local_subscriber_count();
         let desktop = self
             .host
             .lock()
@@ -668,11 +732,11 @@ impl ServeShared {
                     "payload": { "turn_target": run.turn_target(), "prompt_rpc_id": run.rpc_id },
                 })),
             };
-            run.buffer.push(boundary.clone());
+            run.remember(&boundary, self.session_route.is_some());
             Self::deliver(&mut inner, boundary);
         }
         if let Some(run) = inner.active_run.as_mut() {
-            run.buffer.push(frame.clone());
+            run.remember(&frame, self.session_route.is_some());
         }
         Self::deliver(&mut inner, frame);
         drop(inner);
@@ -735,6 +799,7 @@ impl ServeShared {
             started_at: Instant::now(),
             round: 0,
             buffer: Vec::new(),
+            replay_bytes: Some(0),
             replay_before_seq: None,
             session_id: None,
             notifications: Vec::new(),
@@ -1105,10 +1170,14 @@ impl ServeShared {
     }
 
     pub(crate) fn drain_workers(&self) {
-        self.app
-            .lock()
-            .expect("application lock")
-            .shutdown_model_activation();
+        // Model activation is Host-wide. Retiring an attached session must
+        // not trip the shared coordinator's permanent cancellation token.
+        if self.session_route.is_none() {
+            self.app
+                .lock()
+                .expect("application lock")
+                .shutdown_model_activation();
+        }
         super::feishu_link::stop(self);
         super::telegram_link::stop(self);
         super::atlink::link::stop(self);
@@ -1188,4 +1257,39 @@ fn acquire_permit<T>(
             Err(observed) => current = observed,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn parallel_session_replay_overflow_requests_fresh_snapshot() {
+    let mut run = ActiveRun {
+        model: None,
+        automatic: false,
+        rpc_id: "pending".into(),
+        started_ms: 0,
+        started_at: Instant::now(),
+        round: 1,
+        buffer: vec![],
+        replay_bytes: Some(0),
+        replay_before_seq: Some(77),
+        session_id: None,
+        notifications: vec![],
+    };
+    let frame = SseFrame {
+        event: "event",
+        data: "payload".into(),
+    };
+    run.remember(&frame, true);
+    assert_eq!(run.prefix().before_seq, Some(77));
+    for _ in 0..8192 {
+        run.remember(&frame, true);
+    }
+    run.remember(&frame, true);
+    let prefix = run.prefix();
+    assert!(prefix.before_seq.is_none());
+    assert_eq!(prefix.frames.len(), 1);
+    assert_eq!(prefix.frames[0].event, "notice");
+    let value: Value = serde_json::from_str(&prefix.frames[0].data).unwrap();
+    assert_eq!(value["ctl"]["kind"], "session_resync");
+    assert_eq!(value["ctl"]["payload"]["turn_target"], "pending:1");
 }

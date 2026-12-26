@@ -57,11 +57,13 @@ impl PermissionApprover for ServeApprover {
             }
         }
         let data = super::shapes::ctl_data(&ctl);
+        let deadline = Instant::now() + APPROVAL_TIMEOUT;
         {
             let mut pending = self.shared.pending.lock().expect("serve pending lock");
             pending.insert(
                 rpc_id.clone(),
                 super::state::PendingApproval {
+                    lifetime: Some((cancel.clone(), deadline)),
                     decision_tx,
                     requested_data: data.clone(),
                 },
@@ -76,7 +78,6 @@ impl PermissionApprover for ServeApprover {
         if self.external.is_none() {
             self.shared.publication_action(&rpc_id, None)
         }
-        let deadline = Instant::now() + APPROVAL_TIMEOUT;
         let decision = wait_for_decision(&self.shared, &rpc_id, &decision_rx, cancel, deadline);
         {
             let mut pending = self.shared.pending.lock().expect("serve pending lock");
@@ -102,9 +103,9 @@ impl PermissionApprover for ServeApprover {
     }
 }
 
-/// 四路等待：a) oneshot 首答即赢；b) run 取消 → Deny；c) 订阅者全断
-/// → Deny（loopback PWA 关页即离场，拒一次工具调用、run 继续——
-/// 保守正确）；d) 超时 → Deny。
+/// Default interactive routes deny on last disconnect. Attached sessions
+/// can reconnect until the same approval deadline. Cancellation wins over
+/// an unanswered prompt on either route.
 fn wait_for_decision(
     shared: &Arc<ServeShared>,
     rpc_id: &str,
@@ -126,7 +127,7 @@ fn wait_for_decision(
                         reason: "run cancelled".into(),
                     };
                 }
-                if shared.subscriber_count() == 0 && !shared.is_automatic_run() {
+                if shared.interaction_disconnected() {
                     return PermissionDecision::Deny {
                         reason: "client disconnected".into(),
                     };
@@ -182,7 +183,10 @@ pub(crate) fn respond(
         .remove(rpc_id);
     match pending {
         Some(approval) => {
-            if approval.decision_tx.send(decision).is_err() {
+            if approval.lifetime.is_some_and(|(cancel, deadline)| {
+                cancel.is_cancelled() || Instant::now() >= deadline
+            }) || approval.decision_tx.send(decision).is_err()
+            {
                 // approver 已按取消/断线/超时返回——正是 not-pending 语义。
                 return Err(RpcError::not_pending(format!(
                     "approval {rpc_id} is no longer pending"
