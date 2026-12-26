@@ -8,6 +8,10 @@ use std::collections::{HashMap, HashSet};
 struct Registry {
     attached: HashSet<SessionKey>,
     workers: HashMap<ProjectKey, usize>,
+    // None covers Host-wide plugin maintenance. Some covers one directory.
+    maintenance: HashSet<Option<ProjectKey>>,
+    #[cfg(test)]
+    test_project_limit: Option<usize>,
 }
 
 pub(super) struct Capacity {
@@ -39,7 +43,7 @@ fn error(key: &'static str) -> ApplicationError {
 
 /// Lives until the last worker resource is released, including unwind and
 /// failures between spawn and the durable admission witness.
-pub(super) struct Permit {
+pub(crate) struct Permit {
     owner: Arc<Capacity>,
     project: ProjectKey,
 }
@@ -74,7 +78,47 @@ impl Drop for Binding {
     }
 }
 
+pub(super) struct Maintenance(Arc<Capacity>, Option<ProjectKey>);
+impl Drop for Maintenance {
+    fn drop(&mut self) {
+        self.0
+            .registry
+            .lock()
+            .expect("session registry")
+            .maintenance
+            .remove(&self.1);
+    }
+}
+
 impl Capacity {
+    fn project_limit(&self, _state: &Registry) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = _state.test_project_limit {
+            return limit;
+        }
+        self.project_limit
+    }
+
+    pub(super) fn maintenance(
+        self: &Arc<Self>,
+        project: Option<ProjectKey>,
+    ) -> Result<Maintenance, ApplicationError> {
+        let mut state = self.registry.lock().expect("session registry");
+        let busy = match project.as_ref() {
+            None => !state.workers.is_empty() || !state.maintenance.is_empty(),
+            Some(key) => {
+                state.workers.contains_key(key)
+                    || state.maintenance.contains(&None)
+                    || state.maintenance.contains(&project)
+            }
+        };
+        if busy {
+            return Err(error("session.runtime_maintenance"));
+        }
+        state.maintenance.insert(project.clone());
+        Ok(Maintenance(self.clone(), project))
+    }
+
     fn attach(self: &Arc<Self>, key: SessionKey) -> Result<Binding, ApplicationError> {
         let mut state = self.registry.lock().expect("session registry");
         if state.attached.contains(&key) {
@@ -86,7 +130,7 @@ impl Capacity {
                 .iter()
                 .filter(|s| s.project == key.project)
                 .count()
-                >= self.project_limit
+                >= self.project_limit(&state)
         {
             return Err(error("session.runtime_limit"));
         }
@@ -104,7 +148,11 @@ impl Capacity {
     ) -> Result<Permit, ApplicationError> {
         let mut state = self.registry.lock().expect("session registry");
         let n = state.workers.get(&project).copied().unwrap_or(0);
-        if n >= self.project_limit || state.workers.values().sum::<usize>() >= self.host_limit {
+        if state.maintenance.contains(&None) || state.maintenance.contains(&Some(project.clone())) {
+            return Err(error("session.runtime_maintenance"));
+        }
+        let limit = self.project_limit(&state);
+        if n >= limit || state.workers.values().sum::<usize>() >= self.host_limit {
             return Err(error("session.runtime_limit"));
         }
         // Read-only mode can still ask to elevate. Never infer safety from
@@ -141,7 +189,10 @@ impl ApplicationError {
     pub(crate) fn is_session_contention(&self) -> bool {
         matches!(
             self.presentation().key.as_str(),
-            "session.runtime_attached" | "session.shared_directory" | "session.runtime_limit"
+            "session.runtime_maintenance"
+                | "session.runtime_attached"
+                | "session.shared_directory"
+                | "session.runtime_limit"
         )
     }
 }
@@ -187,11 +238,29 @@ impl TrustedProjectApplication {
         self.binding.is_none() && (self.has_automatic_work() || self.has_active_acp())
     }
 
+    /// 返回附着会话固定的逻辑会话 ID（只读，供通知路由无锁匹配）。
+    pub(crate) fn bound_session_id(&self) -> Option<&str> {
+        self.binding.as_ref().map(|binding| binding.key.id.as_str())
+    }
+
     pub(super) fn automatic_capacity_available(&self) -> bool {
         let capacity = &self.host_storage.parallel;
         let state = capacity.registry.lock().expect("session registry");
-        !state.workers.contains_key(&self.project_key())
+        let key = self.project_key();
+        !state.workers.contains_key(&key)
+            && !state.maintenance.contains(&None)
+            && !state.maintenance.contains(&Some(key))
             && state.workers.values().sum::<usize>() < capacity.host_limit
+    }
+
+    #[cfg(test)]
+    pub(crate) fn limit_project_for_test(&self, n: usize) {
+        self.host_storage
+            .parallel
+            .registry
+            .lock()
+            .unwrap()
+            .test_project_limit = Some(n);
     }
 
     pub(super) fn reserve_worker(&self, confirmed: bool) -> Result<Permit, ApplicationError> {
@@ -243,7 +312,17 @@ mod tests {
         let _other = capacity.attach(key(b.clone())).unwrap();
         drop(binding);
         let _new = capacity.attach(key(a.clone())).unwrap();
+        let global = capacity.maintenance(None).unwrap();
+        assert!(capacity.reserve(a.clone(), true).is_err());
+        assert!(capacity.reserve(b.clone(), false).is_err());
+        drop(global);
+        let restore = capacity.maintenance(Some(a.clone())).unwrap();
+        assert!(capacity.maintenance(None).is_err());
+        assert!(capacity.reserve(a.clone(), true).is_err());
+        assert!(capacity.reserve(b.clone(), false).is_ok());
+        drop(restore);
         let first = capacity.reserve(a.clone(), false).unwrap();
+        assert!(capacity.maintenance(None).is_err());
         assert!(capacity.reserve(a.clone(), false).is_err());
         let second = capacity.reserve(a.clone(), true).unwrap();
         assert!(capacity.reserve(a.clone(), true).is_err());

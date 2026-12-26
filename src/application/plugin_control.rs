@@ -216,7 +216,9 @@ impl HostApplication {
         for app in self.projects.values() {
             reject_busy_plugin_project(&app.lock().expect("application lock"))?;
         }
-        Ok(())
+        // Preserve the project-level diagnostic. The commit path independently
+        // holds the exclusive guard throughout revocation and reload.
+        self.storage.parallel.maintenance(None).map(drop)
     }
 
     pub fn plugin_commit(
@@ -302,6 +304,7 @@ impl HostApplication {
                 ));
             }
         }
+        let _maintenance = self.storage.parallel.maintenance(None)?;
         let stop_errors = apps
             .iter_mut()
             .filter_map(|app| {

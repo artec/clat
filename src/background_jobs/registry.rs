@@ -98,7 +98,8 @@ pub(crate) struct JobRegistry {
     binding: Mutex<Option<SessionId>>,
     state: Arc<Mutex<RegistryState>>,
     pub(super) admission: Arc<Mutex<()>>,
-    pub(super) notice: Mutex<Option<JobNotice>>,
+    pub(super) notice: Arc<Mutex<Option<JobNotice>>>,
+    project_notice: Option<Arc<Mutex<Option<JobNotice>>>>,
 }
 impl JobRegistry {
     pub(crate) fn new(
@@ -125,7 +126,8 @@ impl JobRegistry {
                 entries: BTreeMap::new(),
             })),
             admission: Default::default(),
-            notice: Mutex::new(None),
+            notice: Default::default(),
+            project_notice: None,
         }
     }
     /// A session owns its binding and process, but never recovers or closes
@@ -142,6 +144,7 @@ impl JobRegistry {
             self.capacity.clone(),
         );
         view.state = self.state.clone();
+        view.project_notice = Some(self.notice.clone());
         view.admission = self.admission.clone();
         if let Err(error) = self.ready() {
             view.recovery_failed(error);
@@ -317,7 +320,21 @@ impl JobRegistry {
             more,
         })
     }
+    fn check_agent_owner(&self, id: &str) -> Result<(), JobError> {
+        let session = self.binding().ok_or_else(|| JobError::new("unbound"))?;
+        if self.entry(id)?.view().session != session.as_str() {
+            return Err(JobError::new("not_found"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn agent_kill(&self, id: &str) -> Result<JobView, JobError> {
+        self.check_agent_owner(id)?;
+        self.kill(id)
+    }
+
     pub(crate) fn agent_output(&self, id: &str) -> Result<JobOutput, JobError> {
+        self.check_agent_owner(id)?;
         let result = self.read_output(id, None)?;
         let entry = self.entry(id)?;
         *entry.agent_offset.lock().unwrap() = result.next_offset;
@@ -325,9 +342,19 @@ impl JobRegistry {
     }
     pub(super) fn publish(&self, entry: &Entry) {
         let view = entry.view().clone();
-        if let Some(notice) = self.notice.lock().unwrap().clone()
-            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notice(view))).is_err()
+        for sink in self
+            .project_notice
+            .iter()
+            .chain(std::iter::once(&self.notice))
         {
+            let Some(notice) = sink.lock().unwrap().clone() else {
+                continue;
+            };
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notice(view.clone())))
+                .is_ok()
+            {
+                continue;
+            }
             entry
                 .view
                 .lock()

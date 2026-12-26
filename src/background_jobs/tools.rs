@@ -32,9 +32,13 @@ impl JobTool {
             }
             Operation::List => {
                 keys(args, &[])?;
-                Ok(model_view::list(
-                    self.registry.try_list().map_err(|e| e.tool())?,
-                ))
+                let session = self
+                    .registry
+                    .binding()
+                    .ok_or_else(|| JobError::new("unbound").tool())?;
+                let mut jobs = self.registry.try_list().map_err(|e| e.tool())?;
+                jobs.retain(|job| job.session == session.as_str());
+                Ok(model_view::list(jobs))
             }
             Operation::Output => {
                 keys(args, &["job_id"])?;
@@ -46,7 +50,7 @@ impl JobTool {
             Operation::Kill => {
                 keys(args, &["job_id"])?;
                 self.registry
-                    .kill(id(args)?)
+                    .agent_kill(id(args)?)
                     .map(|o| json!({"job":model_view::job(&o),"stop_requested":true}))
                     .map_err(|e| e.tool())
             }
@@ -65,21 +69,21 @@ impl Tool for JobTool {
             ),
             Operation::Output => (
                 "job_output",
-                "Read bounded redacted output and the actual state of a job in this project. Has an Agent-only output cursor; user reads do not consume it. Lost output is explicit. A stop request is not a terminal observation.",
+                "Read bounded redacted output and the actual state of a job started by this session. Has an Agent-only output cursor; user reads do not consume it. Lost output is explicit. A stop request is not a terminal observation.",
                 json!({"job_id":{"type":"string"}}),
                 vec!["job_id"],
                 ToolEffect::Read,
             ),
             Operation::List => (
                 "job_list",
-                "List bounded native jobs of this project, including original session and actual terminal observations. Does not adopt or restart external jobs.",
+                "List bounded native jobs of this session, including actual terminal observations. Does not adopt or restart external jobs.",
                 json!({}),
                 vec![],
                 ToolEffect::Read,
             ),
             Operation::Kill => (
                 "job_kill",
-                "Request cancellation of a job in this project through normal execution permission. Poll its actual state until it is terminal; this call never claims that a request already stopped the process.",
+                "Request cancellation of a job started by this session through normal execution permission. Poll its actual state until it is terminal; this call never claims that a request already stopped the process.",
                 json!({"job_id":{"type":"string"}}),
                 vec!["job_id"],
                 ToolEffect::Execute,

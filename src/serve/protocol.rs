@@ -522,6 +522,20 @@ pub(crate) fn dispatch(
     shared: &Arc<ServeShared>,
 ) -> Result<Value, RpcError> {
     super::session_routes::validate(shared, method, params)?;
+    if shared.session_route.is_some()
+        && method == "run.cancel"
+        && let Some(target) = params["expectedTurn"]
+            .as_str()
+            .filter(|s| s.ends_with(":0"))
+    {
+        let object = params
+            .as_object()
+            .ok_or_else(|| RpcError::bad_request("params must be an object"))?;
+        if optional_str(object, "session_id")?.is_some() || !shared.cancel_startup(target) {
+            return Err(changed_turn());
+        }
+        return Ok(json!({}));
+    }
     if super::workspaces::HOST_METHODS.contains(&method) {
         let host = shared
             .host
@@ -587,7 +601,7 @@ fn dispatch_guarded_project(
         return replay_after_selection_change(method, params, shared);
     }
     if shared.session_route.is_some()
-        && matches!(method, "steer.send" | "input.interrupt")
+        && method == "input.interrupt"
         && params["expectedTurn"]
             .as_str()
             .and_then(|turn| shared.matching_input_round(turn))
@@ -735,6 +749,11 @@ fn dispatch_project(
     }
 }
 
+fn changed_turn() -> RpcError {
+    let message = crate::i18n::UiMessage::new("input.turn_changed");
+    RpcError::not_pending(message.english()).with_presentation(message)
+}
+
 fn cancel_run(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result<Value, RpcError> {
     let session = optional_str(params, "session_id")?;
     let expected = optional_str(params, "expectedTurn")?;
@@ -742,8 +761,7 @@ fn cancel_run(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result<
         if let Some(target) = &expected
             && shared.matching_input_round(target).is_none()
         {
-            let message = crate::i18n::UiMessage::new("input.turn_changed");
-            return Err(RpcError::not_pending(message.english()).with_presentation(message));
+            return Err(changed_turn());
         }
         // Unscoped Stop remains idempotent even when no run is active.
         if let Some(session) = &session {
@@ -1219,6 +1237,9 @@ fn start_prompt_run(
         }
         Err(error) => {
             shared.release_run_claim();
+            if error.is_session_contention() {
+                return Err(app_error(error));
+            }
             Err(RpcError::internal(format!(
                 "plan prompt failed to start: {error}"
             )))
@@ -1275,6 +1296,9 @@ fn start_goal_run(
         }
         Err(error) => {
             shared.release_run_claim();
+            if error.is_session_contention() {
+                return Err(app_error(error));
+            }
             Err(RpcError::internal(format!(
                 "could not start goal run: {error}"
             )))
@@ -1329,12 +1353,14 @@ fn prompt_send(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result
             let paths = reserve_prompt_uploads(shared, scope_id, &upload_ids)?;
             message.resolve_staged_attachments(paths);
         }
-        app.start_with_directory_consent(
+        app.start_reserved_run(
             submission_request(shared, message, completion_tx),
             params
                 .get("confirmSharedDirectory")
                 .and_then(Value::as_bool)
                 == Some(true),
+            None,
+            shared.startup_token(),
         )
         .inspect(|handle| shared.publish_run_boundary(handle))
     };
@@ -1424,7 +1450,10 @@ fn prompt_start_error(
     }
     let presentation = error.presentation();
     let reply = RpcError::internal(format!("could not start run: {error}")).with_receipt(receipt);
-    if presentation.key == "input.share_host_frame_too_large" {
+    if matches!(
+        presentation.key.as_str(),
+        "input.share_host_frame_too_large" | "session.start_cancelled"
+    ) {
         return reply.with_presentation(presentation);
     }
     reply
@@ -1450,6 +1479,38 @@ fn reserve_prompt_uploads(
         })
 }
 
+fn prepare_steering(
+    shared: &Arc<ServeShared>,
+    params: &Map<String, Value>,
+    message: &mut crate::message::PendingMessage,
+    scope: Option<&str>,
+    uploads: &[String],
+) -> Result<(), RpcError> {
+    if shared.session_route.is_some()
+        && params
+            .get("expectedTurn")
+            .and_then(Value::as_str)
+            .and_then(|turn| shared.matching_input_round(turn))
+            .is_none()
+    {
+        return Err(changed_turn());
+    }
+    with_app(shared, |app| app.ensure_user_images(message))?;
+    if let Some(id) = scope {
+        let paths = shared
+            .drafts
+            .reserve_uploads(
+                id,
+                shared.selection_generation(),
+                shared.token_generation(),
+                uploads,
+            )
+            .map_err(RpcError::bad_request)?;
+        message.resolve_staged_attachments(paths);
+    }
+    Ok(())
+}
+
 /// `steer.send` 的附件版与 prompt 采用同一 opaque draft 协议，但 commit
 /// 点不同：core 在 `Application::steer` 内先把 source 导入会话私有 blob，
 /// 但 raw upload 必须保留到下一请求边界 claim 并 flush：若 run 在此前
@@ -1467,19 +1528,13 @@ fn steer_send(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result<
     if let Some(outcome) = steering_retry(shared, &message, &request_digest) {
         return outcome;
     }
-    with_app(shared, |app| app.ensure_user_images(&message))?;
-    if let Some(scope_id) = draft_scope_id.as_deref() {
-        let paths = shared
-            .drafts
-            .reserve_uploads(
-                scope_id,
-                shared.selection_generation(),
-                shared.token_generation(),
-                &upload_ids,
-            )
-            .map_err(RpcError::bad_request)?;
-        message.resolve_staged_attachments(paths);
-    }
+    prepare_steering(
+        shared,
+        params,
+        &mut message,
+        draft_scope_id.as_deref(),
+        &upload_ids,
+    )?;
     let outcome = with_app(shared, |app| {
         append_shares(shared, app, share_generation, &mut message, &shares)?;
         Ok::<_, crate::application::ApplicationError>(app.steer(message))

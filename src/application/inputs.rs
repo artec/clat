@@ -354,13 +354,14 @@ impl TrustedProjectApplication {
         &mut self,
         request: ApplicationRunRequest,
     ) -> Result<Option<RunHandle>, ApplicationError> {
-        self.start_pending_with_consent(request, None)
+        self.start_pending_reserved(request, None, crate::CancelToken::new())
     }
 
-    pub(crate) fn start_pending_with_consent(
+    pub(crate) fn start_pending_reserved(
         &mut self,
         mut request: ApplicationRunRequest,
-        consent: Option<&str>,
+        reserved: Option<(String, super::ReadyRun)>,
+        startup: crate::CancelToken,
     ) -> Result<Option<RunHandle>, ApplicationError> {
         if self.active_run.as_ref().is_some_and(|h| !h.is_finished()) {
             return Ok(None);
@@ -371,7 +372,8 @@ impl TrustedProjectApplication {
         let id = message.client_message_id.clone().expect("input id");
         let digest = message.request_digest();
         request.message = message;
-        let result = self.start_with_directory_consent(request, consent == Some(id.as_str()));
+        let ready = reserved.and_then(|(owner, permit)| (owner == id).then_some(permit));
+        let result = self.start_reserved_run(request, false, ready, startup);
         let committed = result.is_ok()
             || result
                 .as_ref()

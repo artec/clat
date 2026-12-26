@@ -677,7 +677,7 @@ impl WorkspaceHost {
         }
         let children = routes
             .iter()
-            .flat_map(|s| s.sessions.snapshot())
+            .flat_map(|s| s.sessions.take_all())
             .collect::<Vec<_>>();
         for shared in children.iter().chain(&routes) {
             if shared.session_route.is_some() {
@@ -686,18 +686,33 @@ impl WorkspaceHost {
             shared.cancel_active_run();
             shared.clear_subscribers();
         }
-        for shared in children.iter().chain(&routes) {
+        // 先排空全部连接线程（包括承载子路由 HTTP 的默认路由连接），再排空子/父 worker，防止迟到登记逃逸。
+        for shared in routes.iter().chain(&children) {
             shared.drain_connections();
+        }
+        for shared in children.iter().chain(&routes) {
             shared.drain_workers();
         }
-        drop(children);
+        let mut errors = Vec::new();
+        for child in children {
+            if let Err(error) = child.app.lock().expect("session").close_explicit() {
+                errors.push(error.to_string());
+            }
+        }
         drop(routes);
-        let mut projects = self.projects.lock().expect("host projects");
-        projects.routes.clear();
-        projects
-            .application
-            .close()
-            .map_err(|error| error.to_string())
+        let close = {
+            let mut projects = self.projects.lock().expect("host projects");
+            projects.routes.clear();
+            projects.application.take_for_close()
+        };
+        if let Err(error) = close.and_then(|close| close()) {
+            errors.push(error.to_string());
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 }
 

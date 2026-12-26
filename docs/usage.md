@@ -3439,11 +3439,30 @@ message creates the conversation. Route IDs expire on release or Host restart.
 Reconnect using the current Host instance and reload the route list. Rust
 clients can use `HostClient::open_session_route` and `with_session_route`.
 
+The `project_only_plugins` field lists exclusions for attached sessions. Use
+the default project route for MCP, installed WASM tools, language servers,
+development, scheduling, quota monitoring and automatic session naming.
+Plugin and MCP changes return `session.runtime_maintenance` when an attached
+Run is active. Restoring files also requires an idle directory. If release
+reports a flush error, refresh the list and inspect the session history
+before retrying work. The retired route is no longer usable.
+
+The legacy `/api/notifications` stream omits attached-session notifications,
+including pending approvals at reconnect. Subscribe to
+`/api/notifications/session-routes-v1` or call
+`HostClient::session_notification_events` to include them. Use the original
+Host, workspace and optional `route_id`, and verify the session identity.
+A stale route never authorizes switching the default selection.
+
 Use a stable `clientMessageId` on scoped `prompt.send` and `steer.send`. Retry
 the same payload on the same conversation. For `run.cancel`, steering,
 interjection, interruption and submission during an active turn, pass
 `expectedTurn` from that route's `active_run.turn_target`. Approval and
-question replies use the original route and request ID. Pending interactions
+question replies use the original route and request ID. During startup,
+a target ending in `:0` accepts only cancellation. Read it from
+`session.routes` even if the application is busy and its identity or sequence
+is temporarily unavailable. After the first turn begins, use the new target.
+An identical steering retry can recover its receipt after the turn changes. Pending interactions
 on attached routes survive a disconnect until cancellation or the original
 ten-minute deadline. Disconnecting never grants permission. Scoped routes also
 support session info, history, compaction, permission mode, drafts, attachments
@@ -3458,7 +3477,12 @@ response with `session.runtime_limit` calls for finishing work or releasing
 idle views. When a second Run would share the project directory, ask for
 explicit confirmation of that risk before sending `confirmSharedDirectory: true`
 on the individual prompt or immediate input submission. Queued work cannot
-inherit consent. See [permissions](permissions.md).
+inherit consent. An immediate refusal leaves the draft and operation ID
+available for a confirmed retry. If an already queued follow-up encounters
+a directory conflict, it stays queued. To authorize that item when it is
+next, resubmit its original content and placement with the same
+`clientMessageId`, a new `operationId`, no `expectedTurn` and explicit
+confirmation. See [permissions](permissions.md).
 
 Scoped reconnect replay retains at most 8 MiB of frame data or 8,192 frames
 per active Run. On overflow the Host sends the current history snapshot

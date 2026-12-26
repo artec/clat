@@ -658,3 +658,47 @@ fn native_job_cleanup_failure_is_explicit_and_retry_reclaims_scratch() {
         "a second explicit close must retry the failed scratch cleanup"
     );
 }
+
+#[test]
+fn mc_audit_job_owner_and_project_delivery() {
+    let f = Fixture::new();
+    let other = Arc::new(
+        f.registry
+            .for_session(f.sessions.detached_selection(), f.source.clone()),
+    );
+    let other_id = SessionId::generate();
+    other.bind(other_id.clone());
+    let (send, receive) = std::sync::mpsc::channel();
+    f.registry.set_notice(Arc::new(move |job| {
+        let _ = send.send(job.id);
+    }));
+    let entry = other.prepare_entry("sample".into(), &other_id).unwrap();
+    let id = entry.view().id.clone();
+    entry
+        .finished
+        .store(true, std::sync::atomic::Ordering::Release);
+    entry.output.lock().unwrap().append(b"owner output");
+    other.insert(entry.clone());
+    other.publish(&entry);
+    let tool = |operation| tools::JobTool {
+        registry: f.registry.clone(),
+        process: f.source.clone(),
+        operation,
+    };
+    let invoke = |op| tool(op).invoke(&json!({"job_id":id}), &Project::new("."), &f.cancel);
+    assert!(invoke(tools::Operation::Output).is_err());
+    assert!(invoke(tools::Operation::Kill).is_err());
+    assert!(!entry.cancel.is_cancelled());
+    assert_eq!(receive.try_recv().unwrap(), id);
+    assert_eq!(other.agent_output(&id).unwrap().text, "owner output");
+    assert_eq!(
+        other.read_output(&id, Some(0)).unwrap().text,
+        "owner output"
+    );
+    assert!(other.agent_output(&id).unwrap().text.is_empty());
+    let listing = tool(tools::Operation::List)
+        .invoke(&json!({}), &Project::new("."), &f.cancel)
+        .unwrap();
+    assert_eq!(listing["total"], 0);
+    assert_eq!(f.registry.try_list().unwrap().len(), 1);
+}

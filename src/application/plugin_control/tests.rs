@@ -276,7 +276,27 @@ fn plugin_reload_reopens_frozen_contributions_in_every_project_and_uninstalls_of
             .unwrap();
         assert!(!output.is_null(), "offline installed plugin must execute");
     }
+    let scoped = first
+        .lock()
+        .unwrap()
+        .prepare_session_mount(None)
+        .unwrap()
+        .mount()
+        .unwrap();
+    let check_scoped = || {
+        assert!(!scoped.prompts.snapshot().system.contains("PLG-2 offline"));
+        assert!(
+            scoped
+                .tools
+                .definitions()
+                .iter()
+                .all(|tool| !tool.name.contains("plg2"))
+        );
+    };
+    check_scoped();
     host.plugin_remove(&id, true).unwrap();
+    check_scoped();
+    scoped.close().unwrap();
     assert!(
         host.plugin_list().unwrap()["installed"]
             .as_array()

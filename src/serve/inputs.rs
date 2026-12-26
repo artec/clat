@@ -61,19 +61,9 @@ pub(super) fn dispatch(
         }
         return Ok(value);
     }
-    let consent = if method == "input.submit"
-        && queue.is_empty()
-        && params
-            .get("confirmSharedDirectory")
-            .and_then(Value::as_bool)
-            == Some(true)
-    {
-        params.get("clientMessageId").and_then(Value::as_str)
-    } else {
-        None
-    };
+    let mut reserved = None;
     let value = match method {
-        "input.submit" => submit(params, shared)?,
+        "input.submit" => submit(params, shared, &mut reserved)?,
         "input.update" | "input.recall" | "input.delete" | "input.interject"
         | "input.interrupt" => mutate(method, params, shared)?,
         _ => return Err(failed("unknown input operation")),
@@ -81,12 +71,35 @@ pub(super) fn dispatch(
     queue.remember(operation.to_owned(), digest, value.clone());
     shared.notify_queue_changed();
     if method != "input.interject" {
-        dispatch_with_consent(shared, consent);
+        dispatch_reserved(shared, reserved);
     }
     Ok(value)
 }
 
-fn submit(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result<Value, RpcError> {
+fn parse_submission(
+    params: &Map<String, Value>,
+    id: &str,
+) -> Result<(crate::message::PendingMessage, InputDraft), RpcError> {
+    let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+    let draft = media::draft(params)?;
+    let mut message = crate::message::PendingMessage::from_front_end(
+        text,
+        Some(id.to_owned()),
+        draft.uploads.iter().map(std::path::PathBuf::from).collect(),
+    );
+    message.summary_locale = super::protocol::message_input::summary_locale(params)?;
+    message.bind_session_share_identity(&draft.session_shares);
+    if text.trim().is_empty() && draft.uploads.is_empty() && draft.session_shares.is_empty() {
+        return Err(failed("empty input"));
+    }
+    Ok((message, draft))
+}
+
+fn submit(
+    params: &Map<String, Value>,
+    shared: &Arc<ServeShared>,
+    reserved: &mut Option<(String, crate::application::ReadyRun)>,
+) -> Result<Value, RpcError> {
     if !shared.active_compaction_info().is_null() {
         return Err(failed("compaction is active"));
     }
@@ -99,30 +112,30 @@ fn submit(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result<Valu
         .transpose()
         .map_err(|_| failed("invalid input placement"))?
         .unwrap_or_default();
-    let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+    let (message, draft) = parse_submission(params, id)?;
+    let reception_locale = message.summary_locale;
     let skip_reception = params
         .get("skipReception")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let draft = media::draft(params)?;
-    let mut message = crate::message::PendingMessage::from_front_end(
-        text,
-        Some(id.to_owned()),
-        draft.uploads.iter().map(std::path::PathBuf::from).collect(),
-    );
-    message.summary_locale = super::protocol::message_input::summary_locale(params)?;
-    let reception_locale = message.summary_locale;
-    message.bind_session_share_identity(&draft.session_shares);
-    if text.trim().is_empty() && draft.uploads.is_empty() && draft.session_shares.is_empty() {
-        return Err(failed("empty input"));
-    }
-    let app = shared.app.lock().expect("application");
+    let confirmed = params
+        .get("confirmSharedDirectory")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let mut app = shared.app.lock().expect("application");
     if app.input_queue().existing(id).is_some() {
         if !app
             .input_queue()
             .matches_submission(id, &message, placement, &draft)
         {
             return Err(failed("input id conflict"));
+        }
+        if confirmed
+            && target.is_none()
+            && shared.active_run_info().is_null()
+            && app.input_queue().next_ordinary_id().as_deref() == Some(id)
+        {
+            *reserved = Some((id.to_owned(), app.prepare_admission(false, true)?));
         }
         return Ok(json!({"outcome":"queued"}));
     }
@@ -139,6 +152,11 @@ fn submit(params: &Map<String, Value>, shared: &Arc<ServeShared>) -> Result<Valu
         .as_deref()
         .map(|target| shared.matching_input_round(target).ok_or_else(turn_changed))
         .transpose()?;
+    // A refused initial submission must leave no queue entry, upload
+    // reservation or operation receipt. Hold its slot until actual activation.
+    if app.input_queue().is_empty() && shared.active_run_info().is_null() {
+        *reserved = Some((id.to_owned(), app.prepare_admission(false, confirmed)?));
+    }
     enqueue(
         shared,
         &app,
@@ -315,10 +333,13 @@ pub(super) fn settled(shared: &Arc<ServeShared>) {
 }
 
 pub(super) fn dispatch_ready(shared: &Arc<ServeShared>) {
-    dispatch_with_consent(shared, None)
+    dispatch_reserved(shared, None)
 }
 
-fn dispatch_with_consent(shared: &Arc<ServeShared>, consent: Option<&str>) {
+fn dispatch_reserved(
+    shared: &Arc<ServeShared>,
+    reserved: Option<(String, crate::application::ReadyRun)>,
+) {
     if shared.is_shutting_down()
         || !shared.active_run_info().is_null()
         || !shared.active_compaction_info().is_null()
@@ -343,11 +364,7 @@ fn dispatch_with_consent(shared: &Arc<ServeShared>, consent: Option<&str>) {
         }),
         completion,
     };
-    let result = shared
-        .app
-        .lock()
-        .expect("application")
-        .start_pending_with_consent(request, consent);
+    let result = start_queued(shared, request, reserved);
     match result {
         Ok(Some(handle)) => {
             shared.publish_run_boundary(&handle);
@@ -359,6 +376,33 @@ fn dispatch_with_consent(shared: &Arc<ServeShared>, consent: Option<&str>) {
             shared.broadcast(super::state::SseFrame { event:"notice", data:super::shapes::ctl_data(&json!({"kind":"input_error","payload":{"message":error.to_string(),"presentation":error.presentation()}})) });
         }
     }
+}
+
+fn start_queued(
+    shared: &ServeShared,
+    request: crate::ApplicationRunRequest,
+    reserved: Option<(String, crate::application::ReadyRun)>,
+) -> Result<Option<crate::RunHandle>, crate::ApplicationError> {
+    let mut app = shared.app.lock().expect("application");
+    // A queued follow-up may now contend with a sibling. Check before claim()
+    // so a transient refusal cannot pause the queue or consume a handoff.
+    let ready = match reserved {
+        Some(ready) => ready,
+        None => {
+            let Some(id) = app.input_queue().next_ordinary_id() else {
+                return Ok(None);
+            };
+            let ready = app.prepare_admission(false, false).inspect_err(|error| {
+                if !error.is_session_contention() {
+                    app.input_queue().pause();
+                    app.input_queue()
+                        .settled(crate::input::InputSettlement::Failed);
+                }
+            })?;
+            (id, ready)
+        }
+    };
+    app.start_pending_reserved(request, Some(ready), shared.startup_token())
 }
 
 fn string<'a>(params: &'a Map<String, Value>, key: &str) -> Result<&'a str, RpcError> {

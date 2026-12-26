@@ -2994,6 +2994,8 @@
   "web.line_suggestion_unavailable_value": "建議無法使用：{value1}",
   "web.line_switch_failed_value": "切換失敗：{value1}",
   "session.runtime_attached": "對話已在另一個執行環境中開啟。請返回該對話。",
+  "session.start_cancelled": "任務已在啟動前取消。",
+  "session.runtime_maintenance": "任務或維護操作正在進行，請在結束後重試。",
   "session.runtime_limit": "已達到並行上限。請結束其他工作或關閉閒置對話後重試。",
   "session.shared_directory": "此目錄中已有工作執行中。請選擇獨立工作區，或確認共用目錄。",
   "session.switch_run_active": "任務執行時無法切換對話",

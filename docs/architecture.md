@@ -467,16 +467,26 @@ own application composition, run slots, input queue, permission mode, draft
 store and event stream. The project and its sessions share the storage lease,
 journal writer table, job registry, trust, model settings and Host capacity.
 The default selection remains the only writer of the workspace resume pointer.
+The Host owns one history index. Each attached view registers history tools
+against that index with its own session reader. Only the project composition
+mounts external MCP and WASM adapters, language servers, quota monitoring,
+development services, scheduling and automatic titling. Their callbacks
+cannot safely use another session's permission or sampling slots. Attached
+views omit these contributions and advertise the exclusions in route summaries.
+A Host-wide maintenance guard excludes worker admission during plugin and MCP
+revocation, publication and reload. File restore uses a project-specific guard.
 
 The application reserves a full project and session key before mounting a
-view. A separate permit follows the worker through setup, approval waits,
-execution and teardown. The capacity mutex protects counters and bindings
-only. A project RPC mutation lock serializes the start of a route transition
-with takeover. The transition guard remains held during mount or retirement
-after the RPC lock is released. A scoped RPC uses only its own mutation lock.
-Takeover checks project locks before child locks and rejects open transitions.
-Forced shutdown closes admission, waits for mounts and drains child workers
-before releasing the project. Replay overflow on a scoped stream requires
+view. Model validation and tool freezing precede worker reservation. A single
+permit covers admission, approval waits, execution and cleanup. Completion
+becomes visible after the permit is returned. The capacity mutex protects
+only counters, bindings and maintenance flags. Project transitions serialize
+mounts and detachment with takeover. Retirement rejects live connections,
+subscriptions, drafts and pending work, then removes the route and drains
+outside the route map and transition locks. Shutdown waits for mounts and
+retirements, drains workers and explicitly closes each child before closing
+projects outside the Host directory lock. Both release and shutdown report
+session flush failures. Replay overflow on a scoped stream requires
 resynchronization from the durable snapshot. Session journals and v1 frame
 envelopes are unchanged. See [the Host API](usage.md#parallel-session-routes).
 

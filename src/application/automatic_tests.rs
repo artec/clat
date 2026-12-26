@@ -511,6 +511,9 @@ fn parallel_session_automatic_waits_for_owner_and_recovers_a_pending_claim() {
     let attached = pin();
     assert!(app.automatic_candidate(2000).unwrap().is_none());
     drop(attached);
+    let maintenance = app.host_storage.parallel.maintenance(None).unwrap();
+    assert!(app.automatic_candidate(2000).unwrap().is_none());
+    drop(maintenance);
     let running = app.reserve_worker(false).unwrap();
     assert!(app.automatic_candidate(2000).unwrap().is_none());
     drop(running);

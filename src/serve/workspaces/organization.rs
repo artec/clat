@@ -71,6 +71,7 @@ impl WorkspaceHost {
                     .clone()
                     .expect("updated project is registered"),
                 project_root: row.root.clone().into(),
+                route_id: None,
                 session_id: None,
                 completion: None,
                 sound_suppressed: false,
@@ -124,6 +125,7 @@ impl WorkspaceHost {
                 kind: "workspace.updated".into(),
                 workspace_id: row.project_id.clone().unwrap_or_default(),
                 project_root: row.root.clone().into(),
+                route_id: None,
                 session_id: None,
                 completion: None,
                 sound_suppressed: false,

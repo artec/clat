@@ -2994,6 +2994,8 @@
   "web.line_suggestion_unavailable_value": "suggestion unavailable: {value1}",
   "web.line_switch_failed_value": "switch failed: {value1}",
   "session.runtime_attached": "This session is already open. Return to its existing view.",
+  "session.start_cancelled": "Run cancelled before it started.",
+  "session.runtime_maintenance": "A task or maintenance operation is in progress. Try again when it finishes.",
   "session.runtime_limit": "Concurrency limit reached. Finish a task or close an idle session and try again.",
   "session.shared_directory": "Another task is using this directory. Choose a separate worktree or confirm sharing the directory.",
   "session.switch_run_active": "Cannot switch sessions while a run is active",

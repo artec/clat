@@ -166,6 +166,7 @@ impl TrustedProjectApplication {
         if !config.is_configured() {
             return Err(ApplicationError::new("model is not configured"));
         }
+        let ready = self.prepare_admission(false, false)?;
         self.task_service()?
             .begin(&resume, &check, config.effective_run_token_budget())
             .map_err(ApplicationError::new)?;
@@ -181,7 +182,8 @@ impl TrustedProjectApplication {
         let mut message = crate::message::PendingMessage::text(prompt.clone());
         message.summary_locale = request.message.summary_locale;
         request.message = message;
-        let result = self.start_run(request);
+        let result =
+            self.start_reserved_run(request, false, Some(ready), crate::CancelToken::new());
         match result {
             Ok(handle) => Ok((handle, prompt)),
             Err(mut error) => {

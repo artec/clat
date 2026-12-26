@@ -2291,9 +2291,20 @@ fn upload_image(
     display_name: &str,
     body: &[u8],
 ) -> (u16, serde_json::Value) {
+    upload_scoped_image(addr, "", scope_id, content_type, display_name, body)
+}
+
+fn upload_scoped_image(
+    addr: SocketAddr,
+    prefix: &str,
+    scope_id: &str,
+    content_type: &str,
+    display_name: &str,
+    body: &[u8],
+) -> (u16, serde_json::Value) {
     let mut stream = connect(addr);
     let head = format!(
-        "POST /api/drafts/{scope_id}/images HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {TEST_TOKEN}\r\nContent-Type: {content_type}\r\nX-CLAT-Display-Name: {display_name}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {prefix}/api/drafts/{scope_id}/images HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {TEST_TOKEN}\r\nContent-Type: {content_type}\r\nX-CLAT-Display-Name: {display_name}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).unwrap();
@@ -2307,7 +2318,7 @@ fn upload_image(
     )
 }
 
-fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn png_bytes(width: u32, height: u32) -> Vec<u8> {
     let image = image::RgbaImage::from_pixel(width, height, image::Rgba([8, 15, 42, 255]));
     let mut bytes = Vec::new();
     image::DynamicImage::ImageRgba8(image)
@@ -5712,6 +5723,15 @@ fn parallel_session_routes_isolate_approval_and_cancel() {
     .1
     .unwrap();
     let addr = handle.addr;
+    let idle = post(addr, TEST_TOKEN, "session.open", r#"{"fresh":true}"#)
+        .1
+        .unwrap();
+    let list = post(addr, TEST_TOKEN, "session.routes", "{}").1.unwrap();
+    assert_eq!(list["routes"][0]["route_id"], idle["route_id"]);
+    let release = serde_json::json!({"route_id":idle["route_id"]});
+    post(addr, TEST_TOKEN, "session.release", &release.to_string())
+        .1
+        .unwrap();
     let mut first = SseClient::connect(addr);
     prompt_send(addr, "first");
     let a = approval_rpc_id(&first.wait_for("approval.requested", WAIT));
@@ -5755,5 +5775,100 @@ fn parallel_session_routes_isolate_approval_and_cancel() {
     assert!(call("approval.respond", &deny(&b)).is_err());
     assert!(call("run.cancel", &cancel.to_string()).is_err());
     drop((first, second, reconnect));
+    cleanup(handle, &storage, &project);
+}
+
+pub(super) struct ScopedReplayOverflow {
+    pub(super) reached: std::sync::mpsc::Sender<()>,
+    pub(super) release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl crate::test_support::TestModelScript for ScopedReplayOverflow {
+    fn stream(
+        &self,
+        _: crate::model::ModelRequest<'_>,
+        events: &mut dyn crate::model::ModelEventSink,
+    ) -> Result<crate::model::ModelResponse, crate::model::ModelError> {
+        for _ in 0..68 {
+            events.emit(crate::model::ModelEvent::TextDelta {
+                delta: "x".repeat(128 * 1024),
+            });
+        }
+        self.reached.send(()).unwrap();
+        self.release.lock().unwrap().recv_timeout(WAIT).unwrap();
+        Ok(crate::test_support::response(
+            "done",
+            crate::model::FinishReason::Completed,
+        ))
+    }
+}
+
+#[test]
+fn parallel_session_http_image_fence_and_replay_resync() {
+    use serde_json::json;
+    let (reached, wait) = std::sync::mpsc::channel();
+    let (resume, release) = std::sync::mpsc::channel();
+    let script = ScopedReplayOverflow {
+        reached,
+        release: Mutex::new(release),
+    };
+    let (handle, storage, project) =
+        spawn_serve("parallel-replay", TestBehavior::Scripted(Arc::new(script)));
+    let addr = handle.addr;
+    let open = || {
+        post(addr, TEST_TOKEN, "session.open", r#"{"fresh":true}"#)
+            .1
+            .unwrap()
+    };
+    let a = open();
+    let b = open();
+    let prefix = a["api_prefix"].as_str().unwrap();
+    let call = |method: &str, body| {
+        post(addr, TEST_TOKEN, &format!("{prefix}/api/{method}"), body)
+            .1
+            .unwrap()
+    };
+    let draft = call("draft.open", r#"{"clientDraftId":"route-draft"}"#);
+    let scope = draft["draftScopeId"].as_str().unwrap();
+    let (status, result) = upload_scoped_image(
+        addr,
+        prefix,
+        scope,
+        "image/png",
+        "local.png",
+        &png_bytes(4, 5),
+    );
+    assert_eq!(status, 200);
+    let body = json!({"clientMessageId":"route-image","text":"image","draftScopeId":scope,
+                      "attachments":[result["value"]["uploadId"]]});
+    let accepted = call("prompt.send", &body.to_string());
+    wait.recv_timeout(WAIT).unwrap();
+    let mut client = SseClient::scoped(addr, prefix);
+    let notice = ctl_of(&client.wait_for("notice", WAIT));
+    resume.send(()).unwrap();
+    assert_eq!(notice["kind"], "session_resync");
+    assert_eq!(
+        notice["payload"]["prompt_rpc_id"],
+        accepted["prompt_rpc_id"]
+    );
+    client.wait_settled();
+    let attachment = accepted["receipt"]["attachment_ids"][0].as_str().unwrap();
+    for (path, allowed) in [
+        (prefix, true),
+        (b["api_prefix"].as_str().unwrap(), false),
+        ("", false),
+    ] {
+        let raw = get_raw_response(
+            addr,
+            &format!("{path}/api/attachments/{attachment}"),
+            TEST_TOKEN,
+        );
+        let (status, _, image) = parse_raw_response_bytes(&raw);
+        assert_eq!(status == 200, allowed);
+        if allowed {
+            assert_eq!(image::load_from_memory(image).unwrap().dimensions(), (4, 5));
+        }
+    }
+    drop(client);
     cleanup(handle, &storage, &project);
 }

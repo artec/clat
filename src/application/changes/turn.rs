@@ -56,6 +56,10 @@ impl TrustedProjectApplication {
             ));
         }
         self.reject_session_switch_while_busy()?;
+        let _maintenance = self
+            .host_storage
+            .parallel
+            .maintenance(Some(self.project_key()))?;
         if self.permission_modes_enabled
             && self.permission_mode() == crate::PermissionMode::ReadOnly
         {

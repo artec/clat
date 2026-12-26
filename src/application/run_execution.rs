@@ -212,7 +212,7 @@ struct RunHostDeps {
 /// Stable dependencies owned by the worker for its entire lifetime. Keeping
 /// the scope and every run-local slot together makes cleanup knowledge local.
 struct RunWorkerDeps {
-    _permit: super::parallel::Permit,
+    permit: Option<super::parallel::Permit>,
     workflow: Arc<WorkflowState>,
     config_store: Arc<dyn crate::plugins::services::ConfigStore>,
     control: Arc<crate::control_storage::ControlStorage>,
@@ -661,7 +661,7 @@ impl RunWorkerDeps {
             },
         );
         let mut deps = RunWorkerDeps {
-            _permit: spec.permit,
+            permit: Some(spec.permit),
             workflow: app.workflow.clone(),
             config_store: app.config.clone(),
             control: app.control.clone(),

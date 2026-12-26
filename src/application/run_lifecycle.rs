@@ -11,18 +11,46 @@ use super::*;
 use super::run_execution::{RunExecutionEngine, RunExecutionSpec, RunHandle};
 use super::threads::MCP_STARTUP_RUN_WAIT;
 
+/// Single-use reservation, returned automatically on every pre-commit failure.
+pub(crate) struct ReadyRun {
+    config: crate::ModelConfig,
+    credentials: crate::ProviderCredentials,
+    permit: parallel::Permit,
+}
+
 impl TrustedProjectApplication {
+    pub(crate) fn prepare_admission(
+        &mut self,
+        goal: bool,
+        confirmed: bool,
+    ) -> Result<ReadyRun, ApplicationError> {
+        self.ensure_execution_allowed()?;
+        self.prepare_execution_slot()?;
+        if let Some(id) = self.selection.as_ref() {
+            self.check_session_owner(id)?;
+        }
+        let (config, credentials) = self.configured_run_route(goal)?;
+        let permit = self.reserve_worker(confirmed)?;
+        Ok(ReadyRun {
+            config,
+            credentials,
+            permit,
+        })
+    }
+
     pub fn start_run(
         &mut self,
         request: ApplicationRunRequest,
     ) -> Result<RunHandle, ApplicationError> {
-        self.start_with_directory_consent(request, false)
+        self.start_reserved_run(request, false, None, CancelToken::new())
     }
 
-    pub(crate) fn start_with_directory_consent(
+    pub(crate) fn start_reserved_run(
         &mut self,
         request: ApplicationRunRequest,
         confirmed: bool,
+        reserved: Option<ReadyRun>,
+        startup: CancelToken,
     ) -> Result<RunHandle, ApplicationError> {
         self.ensure_user_images(&request.message)?;
         if !self.input_queue().accepts_initial(&request.message) {
@@ -33,14 +61,24 @@ impl TrustedProjectApplication {
         // An ordinary human prompt competes with any previously armed goal.
         // Preserve durable phase, remove only process-local continuation
         // authority, matching DSH goal-round-driver's competing prompt fence.
-        self.disarm_goal();
         let client_message_id = request.message.client_message_id.clone();
         let cancel = self
             .task_port()
             .deadline()
-            .map_or_else(CancelToken::new, CancelToken::with_deadline);
+            .map(|end| startup.child_with_deadline(end))
+            .unwrap_or(startup);
         let catalog = run_catalog(cancel.clone(), Arc::clone(&request.approver));
-        self.start_run_with_catalog(request, catalog, None, confirmed)
+        reserved
+            .map_or_else(|| self.prepare_admission(false, confirmed), Ok)
+            .and_then(|ready| {
+                if cancel.is_cancelled() {
+                    return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
+                        "session.start_cancelled",
+                    )));
+                }
+                self.disarm_goal();
+                self.start_run_with_catalog(request, catalog, None, ready)
+            })
             .map_err(|error| {
                 error.with_rollback_if_unclassified(client_message_id, "run-start-pre-commit")
             })
@@ -61,6 +99,7 @@ impl TrustedProjectApplication {
                 "goal continuation rounds do not accept attachments",
             ));
         }
+        let ready = self.prepare_admission(true, false)?;
         let round = self
             .goal_service()?
             .next_round()
@@ -71,7 +110,7 @@ impl TrustedProjectApplication {
         request.message = message;
         let visible_prompt = round.display_text.clone().unwrap_or_default();
         let catalog = run_catalog(CancelToken::new(), Arc::clone(&request.approver));
-        match self.start_run_with_catalog(request, catalog, Some(round), false) {
+        match self.start_run_with_catalog(request, catalog, Some(round), ready) {
             Ok(handle) => Ok((handle, visible_prompt)),
             Err(error) => {
                 self.disarm_goal();
@@ -85,15 +124,13 @@ impl TrustedProjectApplication {
         request: ApplicationRunRequest,
         run_plugins: Vec<Arc<dyn Plugin>>,
         goal_round: Option<crate::goal::GoalRound>,
-        confirmed: bool,
+        ready: ReadyRun,
     ) -> Result<RunHandle, ApplicationError> {
-        self.ensure_execution_allowed()?;
-        self.prepare_execution_slot()?;
-        if let Some(id) = self.selection.as_ref() {
-            self.check_session_owner(id)?;
-        }
-        let permit = self.reserve_worker(confirmed)?;
-        let (config, credentials) = self.configured_run_route(goal_round.is_some())?;
+        let ReadyRun {
+            permit,
+            config,
+            credentials,
+        } = ready;
         let pending_context = self.prepare_run_context(config.clone(), &request.message)?;
         let ApplicationRunRequest {
             message: request_message,
@@ -659,6 +696,7 @@ mod acceptance_cleanup_tests {
         }));
         let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (completion, rx) = mpsc::channel();
+        let ready = app.prepare_admission(false, false).unwrap();
         let handle = app
             .start_run_with_catalog(
                 ApplicationRunRequest {
@@ -670,7 +708,7 @@ mod acceptance_cleanup_tests {
                 },
                 catalog,
                 None,
-                false,
+                ready,
             )
             .unwrap();
         let failure = rx

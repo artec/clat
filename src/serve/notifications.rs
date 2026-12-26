@@ -8,10 +8,15 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+struct Subscriber {
+    sessions: bool,
+    tx: mpsc::SyncSender<HostNotification>,
+}
+
 #[derive(Default)]
 pub(super) struct Notifications {
     next: AtomicU64,
-    subscribers: Mutex<BTreeMap<u64, mpsc::SyncSender<HostNotification>>>,
+    subscribers: Mutex<BTreeMap<u64, Subscriber>>,
 }
 
 impl Notifications {
@@ -27,11 +32,15 @@ impl Notifications {
         self.subscribers
             .lock()
             .expect("notification subscribers")
-            .retain(|_, tx| tx.try_send(notification.clone()).is_ok());
+            .retain(|_, sub| {
+                (!sub.sessions && notification.route_id.is_some())
+                    || sub.tx.try_send(notification.clone()).is_ok()
+            });
     }
 
     pub(super) fn subscribe(
         &self,
+        sessions: bool,
     ) -> (
         u64,
         mpsc::Receiver<HostNotification>,
@@ -41,7 +50,13 @@ impl Notifications {
         let (tx, rx) = mpsc::sync_channel(256);
         let mut subscribers = self.subscribers.lock().expect("notification subscribers");
         if subscribers.len() < 16 {
-            subscribers.insert(id, tx.clone());
+            subscribers.insert(
+                id,
+                Subscriber {
+                    sessions,
+                    tx: tx.clone(),
+                },
+            );
         }
         (id, rx, tx)
     }
@@ -52,13 +67,14 @@ impl Notifications {
 /// the receiver exists, losing the one event that clears its activity icon.
 fn subscribed_stream(
     notifications: &Notifications,
+    sessions: bool,
     write_head: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<(
     u64,
     mpsc::Receiver<HostNotification>,
     mpsc::SyncSender<HostNotification>,
 )> {
-    let (id, queue, initial) = notifications.subscribe();
+    let (id, queue, initial) = notifications.subscribe(sessions);
     if let Err(error) = write_head() {
         notifications
             .subscribers
@@ -70,18 +86,18 @@ fn subscribed_stream(
     Ok((id, queue, initial))
 }
 
-pub(super) fn handle(stream: &mut TcpStream, shared: &Arc<ServeShared>) {
+pub(super) fn handle(stream: &mut TcpStream, shared: &Arc<ServeShared>, sessions: bool) {
     let Some(host) = shared.host.lock().expect("host link").upgrade() else {
         return;
     };
-    let Ok((id, queue, initial)) =
-        subscribed_stream(&host.notifications, || super::http::write_sse_head(stream))
-    else {
+    let Ok((id, queue, initial)) = subscribed_stream(&host.notifications, sessions, || {
+        super::http::write_sse_head(stream)
+    }) else {
         return;
     };
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
     for notice in host.pending_notifications() {
-        if initial.try_send(notice).is_err() {
+        if (sessions || notice.route_id.is_none()) && initial.try_send(notice).is_err() {
             break;
         }
     }
@@ -117,6 +133,7 @@ impl ServeShared {
             kind: kind.into(),
             workspace_id: scope,
             project_root: self.notification_root.clone(),
+            route_id: self.session_route.clone(),
             session_id,
             completion: None,
             sound_suppressed: false,
@@ -136,6 +153,12 @@ impl ServeShared {
             return;
         };
         let mut notice = self.notification("job_finished", id, Some(job.session.clone()));
+        // 无锁匹配附着会话的固定逻辑 ID，避免通知转发线程被无关子路由的 app 锁阻塞。
+        notice.route_id = self.sessions.snapshot().into_iter().find_map(|child| {
+            (child.bound_session_id.as_deref() == Some(job.session.as_str()))
+                .then(|| child.session_route.clone())
+                .flatten()
+        });
         let outcome = match job.state.as_str() {
             "completed" => NotificationOutcome::Succeeded,
             "failed" => NotificationOutcome::Failed,
@@ -244,6 +267,7 @@ mod subscription_tests {
             kind: "workspace.activity".into(),
             workspace_id: "default".into(),
             project_root: "/tmp/example".into(),
+            route_id: None,
             session_id: Some("source-session".into()),
             completion: None,
             sound_suppressed: false,
@@ -251,9 +275,27 @@ mod subscription_tests {
     }
 
     #[test]
+    fn mc_audit_legacy_notifications_do_not_receive_scoped_events() {
+        let notifications = Notifications::default();
+        let (_, legacy, _) = notifications.subscribe(false);
+        let (_, scoped, _) = notifications.subscribe(true);
+        let mut notice = sample_notice();
+        notice.route_id = Some("session-route".into());
+        notifications.publish(notice);
+        notifications.publish(sample_notice());
+        assert!(legacy.try_recv().unwrap().route_id.is_none());
+        assert!(legacy.try_recv().is_err());
+        assert_eq!(
+            scoped.try_recv().unwrap().route_id.as_deref(),
+            Some("session-route")
+        );
+        assert!(scoped.try_recv().unwrap().route_id.is_none());
+    }
+
+    #[test]
     fn completion_during_sse_handshake_cannot_be_lost() {
         let notifications = Notifications::default();
-        let (_, queue, initial) = subscribed_stream(&notifications, || {
+        let (_, queue, initial) = subscribed_stream(&notifications, false, || {
             assert!(
                 notifications.has_subscribers(),
                 "receiver must exist before HTTP success"
@@ -273,7 +315,7 @@ mod subscription_tests {
     #[test]
     fn failed_sse_head_unsubscribes_without_leaking_a_receiver() {
         let notifications = Notifications::default();
-        let failure = subscribed_stream(&notifications, || {
+        let failure = subscribed_stream(&notifications, false, || {
             assert!(notifications.has_subscribers());
             Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,

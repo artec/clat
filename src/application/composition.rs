@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 
 pub(super) struct CompositionInput {
+    pub(super) scoped: bool,
     pub(super) lease: Arc<Mutex<crate::session::root_lease::StorageRootLease>>,
     pub(super) workflow: Arc<super::WorkflowState>,
     pub(super) project: Project,
@@ -106,6 +107,10 @@ impl TrustedProjectComposition {
             .ok()
             .flatten()
     }
+    pub(super) fn is_closed(&self) -> bool {
+        self.manager.is_none()
+    }
+
     pub(super) fn enabled(&self, id: &str) -> bool {
         self.manager.is_some()
             && self
@@ -223,10 +228,19 @@ impl TrustedProjectComposition {
         mut input: CompositionInput,
     ) -> Result<(Self, ProjectPorts), ApplicationError> {
         let mut catalog = project_catalog(&mut input);
+        let mut config = input.control.builtin_plugins();
+        if input.scoped {
+            // Only the project owns external transports and processes. Their
+            // callbacks capture its permission, sampling and tool slots. Never
+            // lend those callbacks to an independent session.
+            config
+                .disabled
+                .extend(PROJECT_ONLY.iter().map(|s| s.to_string()));
+        }
         let selection = crate::plugin::selection::Selection::resolve(
             &catalog,
             &project_service_contract(),
-            &input.control.builtin_plugins(),
+            &config,
         )
         .map_err(ApplicationError::presented)?;
         selection.apply(&mut catalog);
@@ -293,6 +307,17 @@ impl MountedRunScope {
             .map_err(|error| ApplicationError::new(error.to_string()))
     }
 }
+
+pub(crate) const PROJECT_ONLY: &[&str] = &[
+    "builtin.mcp_adapter",
+    "builtin.wasm_adapter",
+    "builtin.provider_monitor",
+    "builtin.development",
+    "builtin.scheduler",
+    "builtin.language_intelligence",
+    "builtin.rust_support",
+    "builtin.session_title",
+];
 
 fn project_catalog(input: &mut CompositionInput) -> Vec<Arc<dyn Plugin>> {
     let permission_source = input.permission_source();

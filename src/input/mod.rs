@@ -412,6 +412,18 @@ impl InputQueue {
         Ok(())
     }
 
+    pub(crate) fn next_ordinary_id(&self) -> Option<String> {
+        let state = self.0.state.lock().ok()?;
+        if state.paused {
+            return None;
+        }
+        state
+            .handoff
+            .clone()
+            .or_else(|| state.initial.clone())
+            .or_else(|| state.entries.front().map(|e| e.view.id.clone()))
+    }
+
     pub(crate) fn claim(&self, ordinary: bool) -> Option<PendingMessage> {
         let mut state = self.0.state.lock().ok()?;
         if !ordinary {

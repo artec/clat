@@ -122,6 +122,8 @@ mod run_admission;
 mod run_context;
 mod run_execution;
 mod run_lifecycle;
+pub(crate) use composition::PROJECT_ONLY;
+pub(crate) use run_lifecycle::ReadyRun;
 #[cfg(test)]
 mod skills_tests;
 mod steer_reception;

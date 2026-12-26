@@ -153,6 +153,12 @@ impl HostApplication {
     /// Stop project producers while retaining the root lease. Outstanding
     /// transport handles must be drained first; failure leaves the host intact.
     pub fn close(&mut self) -> Result<(), ApplicationError> {
+        self.take_for_close()?()
+    }
+
+    pub(crate) fn take_for_close(
+        &mut self,
+    ) -> Result<impl FnOnce() -> Result<(), ApplicationError> + use<>, ApplicationError> {
         if self
             .projects
             .values()
@@ -163,20 +169,25 @@ impl HostApplication {
             ));
         }
         self.plugin_reviews.clear();
-        let mut errors = Vec::new();
-        for (_, project) in std::mem::take(&mut self.projects) {
-            let application = Arc::try_unwrap(project)
-                .map_err(|_| ApplicationError::new("project ownership changed during host close"))?
-                .into_inner()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Err(error) = application.close() {
-                errors.push(error.to_string());
+        let projects = std::mem::take(&mut self.projects);
+        Ok(move || {
+            let mut errors = Vec::new();
+            for project in projects.into_values() {
+                let application = Arc::try_unwrap(project)
+                    .map_err(|_| {
+                        ApplicationError::new("project ownership changed during host close")
+                    })?
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Err(error) = application.close() {
+                    errors.push(error.to_string());
+                }
             }
-        }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(ApplicationError::new(errors.join("; ")))
-        }
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(ApplicationError::new(errors.join("; ")))
+            }
+        })
     }
 }

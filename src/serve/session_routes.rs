@@ -12,22 +12,21 @@ pub(super) struct Routes {
     // Only protects mounting and retiring routes. Run admission, cancellation
     // and SSE never wait for another session's plugin setup or worker join.
     transition: Mutex<()>,
+    // Shutdown joins all retirements without serializing unrelated mounts.
+    retiring: std::sync::RwLock<()>,
 }
 
 impl Routes {
     pub(super) fn transitioning(&self) -> bool {
-        self.transition.try_lock().is_err()
+        self.transition.try_lock().is_err() || self.retiring.try_write().is_err()
     }
 
     pub(super) fn wait_for_mount(&self) {
-        drop(self.transition.lock().expect("session mount"));
+        let _mount = self.transition.lock().expect("session mount");
+        drop(self.retiring.write().expect("session retirement"));
     }
 
-    pub(super) fn resolve_http(
-        &self,
-        method: &str,
-        tail: &str,
-    ) -> Option<(Arc<ServeShared>, String)> {
+    fn parse_http_path<'a>(method: &str, tail: &'a str) -> Option<(&'a str, String)> {
         let (id, path) = tail.split_once('/')?;
         let path = format!("/{path}");
         let allowed = match method {
@@ -41,10 +40,36 @@ impl Routes {
             }
             _ => false,
         };
-        if !allowed {
-            return None;
-        }
+        allowed.then_some((id, path))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn resolve_http(
+        &self,
+        method: &str,
+        tail: &str,
+    ) -> Option<(Arc<ServeShared>, String)> {
+        let (id, path) = Self::parse_http_path(method, tail)?;
         Some((self.resolve(id).ok()?, path))
+    }
+
+    /// 在单次路由表锁内原子解析并获取连接许可，准确区分 404 失效与 409 连接满额。
+    pub(super) fn admit_http(
+        &self,
+        method: &str,
+        tail: &str,
+    ) -> Result<(Arc<ServeShared>, String, super::state::ConnectionPermit), (u16, RpcError)> {
+        let not_found = || (404, RpcError::not_found("inactive session route"));
+        let (id, path) = Self::parse_http_path(method, tail).ok_or_else(not_found)?;
+        let entries = self.entries.lock().expect("session routes");
+        let route = entries.get(id).cloned().ok_or_else(not_found)?;
+        if route.is_shutting_down() {
+            return Err(not_found());
+        }
+        let permit = route
+            .try_connection_permit()
+            .ok_or_else(|| (409, RpcError::busy("session unavailable")))?;
+        Ok((route, path, permit))
     }
 
     pub(super) fn snapshot(&self) -> Vec<Arc<ServeShared>> {
@@ -69,28 +94,57 @@ impl Routes {
             .ok_or_else(|| RpcError::not_found("inactive session route"))
     }
 
-    fn release(&self, id: &str) -> Result<Value, RpcError> {
-        let mut entries = self.entries.lock().expect("session routes");
-        let route = entries
-            .get(id)
-            .ok_or_else(|| RpcError::not_found("inactive session route"))?;
-        if Arc::strong_count(route) != 1
-            || route.local_subscriber_count() != 0
-            || !route.is_idle_for_takeover()
-        {
+    pub(super) fn take_all(&self) -> Vec<Arc<ServeShared>> {
+        std::mem::take(&mut *self.entries.lock().expect("session routes"))
+            .into_values()
+            .collect()
+    }
+
+    fn detach(&self, id: &str) -> Result<Arc<ServeShared>, RpcError> {
+        let route = self.resolve(id)?;
+        let _mutation = route.rpc_mutations.lock().expect("session mutation");
+        if route.local_subscriber_count() != 0 || !route.is_idle_for_takeover() {
             return Err(RpcError::busy("session route in use"));
         }
-        let route = entries.remove(id).expect("checked session route");
-        drop(entries);
+        // Serialize HTTP admission with retirement, independently of the
+        // mutation lock (startup cancellation must also reach this route).
+        let mut entries = self.entries.lock().expect("session routes");
+        if route.has_connections() {
+            return Err(RpcError::busy("session route in use"));
+        }
         route.mark_shutting_down();
-        route.drain_workers();
-        Ok(json!({"released":true}))
+        entries
+            .remove(id)
+            .ok_or_else(|| RpcError::not_found("inactive session route"))
     }
+}
+
+pub(super) fn route_http(
+    stream: &mut std::net::TcpStream,
+    request: &mut super::http::HttpRequestHead,
+    shared: Arc<ServeShared>,
+) -> Option<(Arc<ServeShared>, Option<super::state::ConnectionPermit>)> {
+    if let Some(tail) = request.path.strip_prefix("/session/") {
+        return match shared.sessions.admit_http(&request.method, tail) {
+            Ok((route, path, permit)) => {
+                request.path = path;
+                Some((route, Some(permit)))
+            }
+            Err((status, error)) => {
+                let _ = super::write_json(stream, status, protocol::rpc_result_json(&Err(error)));
+                None
+            }
+        };
+    }
+    Some((shared, None))
 }
 
 pub(super) fn validate(shared: &ServeShared, method: &str, params: &Value) -> Result<(), RpcError> {
     if shared.session_route.is_none() {
         return Ok(());
+    }
+    if shared.is_shutting_down() {
+        return Err(RpcError::not_found("inactive session route"));
     }
     if matches!(method, "prompt.send" | "steer.send")
         && params
@@ -150,9 +204,13 @@ pub(super) fn dispatch(
         return Err(RpcError::busy("host stopping"));
     }
     if method == "session.release" {
-        return parent
+        let child = parent
             .sessions
-            .release(&protocol::required_str(object, "route_id")?);
+            .detach(&protocol::required_str(object, "route_id")?)?;
+        let _retiring = parent.sessions.retiring.read().expect("session retirement");
+        drop(_transition);
+        close_route(&child)?;
+        return Ok(json!({"released":true}));
     }
     let id = match (params.get("id"), params.get("fresh")) {
         (Some(Value::String(s)), None) if !s.is_empty() => Some(crate::SessionId::new(s.clone())),
@@ -182,33 +240,60 @@ pub(super) fn dispatch(
     mount_route(parent, mount.mount().map_err(protocol::app_error)?)
 }
 
-fn mount_route(
+pub(super) fn mount_route(
     parent: &Arc<ServeShared>,
     app: crate::TrustedProjectApplication,
 ) -> Result<Value, RpcError> {
+    let bound_session_id = app.bound_session_id().map(str::to_owned);
     let mut child = ServeShared::new(Arc::new(Mutex::new(app)), parent.token.clone(), parent.port);
     let token = uuid::Uuid::new_v4().to_string();
     child.session_route = Some(token.clone());
+    child.bound_session_id = bound_session_id;
     child.queue_frames = parent.queue_frames;
     child.host = Mutex::new(parent.host.lock().expect("host").clone());
     child.notification_scope =
         Mutex::new(parent.notification_scope.lock().expect("workspace").clone());
     let child = Arc::new(child);
-    child.spawn_notice_forwarder();
     let mut entries = parent.sessions.entries.lock().expect("session routes");
     if parent.is_shutting_down() {
+        drop(entries);
         child.mark_shutting_down();
+        close_route(&child)?;
         return Err(RpcError::busy("host stopping"));
     }
     entries.insert(token, child.clone());
     drop(entries);
+    child.spawn_notice_forwarder();
     Ok(describe(&child))
 }
 
+fn close_route(child: &ServeShared) -> Result<(), RpcError> {
+    child.drain_workers();
+    child
+        .app
+        .lock()
+        .expect("session")
+        .close_explicit()
+        .map_err(protocol::app_error)
+}
+
 fn describe(shared: &ServeShared) -> Value {
-    let app = shared.app.lock().expect("session");
-    let id = app.current_session_id().map(|id| id.to_string());
-    let seq = app.committed_seq();
+    // Admission can own Application for the duration of tool setup. Still
+    // expose its cancellation target to a concurrent route-list refresh.
+    let active = shared.active_run_info();
+    let starting = active["turn_target"]
+        .as_str()
+        .is_some_and(|t| t.ends_with(":0"));
+    let app = if starting {
+        shared.app.try_lock().ok()
+    } else {
+        Some(shared.app.lock().expect("session"))
+    };
+    let id = app
+        .as_ref()
+        .and_then(|a| a.current_session_id())
+        .map(|id| id.to_string());
+    let seq = app.as_ref().map(|app| app.committed_seq());
     drop(app);
     let approvals = !shared.pending.lock().expect("approval").is_empty();
     let questions = !shared.questions.0.lock().expect("question").is_empty();
@@ -217,8 +302,9 @@ fn describe(shared: &ServeShared) -> Value {
     json!({
         "route_id":route,"api_prefix":format!("/workspace/{workspace}/session/{route}"),
         "session_id":id,
+        "project_only_plugins":crate::application::PROJECT_ONLY,
         "last_seq":seq,
-        "active_run":shared.active_run_info(),
+        "active_run":active,
         "approval_pending":approvals,
         "question_pending":questions
     })

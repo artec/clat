@@ -1168,3 +1168,32 @@ fn ga1_rework_model_switch_invalidates_check_and_matches_actual_tool_visibility(
     app.close().unwrap();
     crate::test_support::cleanup_tree(root.parent().unwrap());
 }
+
+#[test]
+fn mc_audit_task_contention_preserves_checked_revision_and_budget() {
+    let (storage, project) = roots("mc-task-admission");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut app = mount(&project, &storage, TestBehavior::Success);
+    configure_test_model(&app);
+    app.task_create("review".into(), vec!["verified".into()], budget())
+        .unwrap();
+    let before = app.task_state().unwrap().unwrap();
+    let permit = app.reserve_worker(false).unwrap();
+    let (completion, _rx) = mpsc::channel();
+    let result = app.start_task_run(
+        task_request(&app),
+        ApplicationRunRequest {
+            message: crate::message::PendingMessage::text("ignored"),
+            asker: None,
+            approver: Arc::new(CountingApprover(Arc::new(AtomicUsize::new(0)))),
+            events: Box::new(SharedEvents(Arc::new(Mutex::new(Vec::new())))),
+            completion,
+        },
+    );
+    assert!(result.is_err_and(|error| error.is_session_contention()));
+    assert_eq!(json!(before), json!(app.task_state().unwrap().unwrap()));
+    drop(permit);
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}

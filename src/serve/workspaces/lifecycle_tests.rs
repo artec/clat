@@ -509,7 +509,7 @@ fn host_menu_idle_quit_allows_a_draft_but_fences_running_work_and_the_instance()
 #[test]
 fn host_notification_observer_does_not_pin_idle_project_domains() {
     let (host, storage, project) = fixture("desktop-observer-reclaim");
-    let (_, _queue, _initial) = host.notifications.subscribe();
+    let (_, _queue, _initial) = host.notifications.subscribe(true);
     assert_eq!(
         host.route("default").unwrap().subscriber_count(),
         1,
@@ -563,7 +563,7 @@ fn background_job_settlement_publishes_host_activity_invalidation_without_pollin
         "fixture-build-identity".into(),
         Arc::new(AtomicBool::new(false)),
     );
-    let (_, queue, initial) = host.notifications.subscribe();
+    let (_, queue, initial) = host.notifications.subscribe(true);
     drop(initial);
     let route = host.route("default").unwrap();
     super::super::protocol::dispatch(
@@ -638,7 +638,7 @@ fn completion_notification_carries_the_admitted_session_without_transcript() {
         ),
     ] {
         let (host, storage, project) = fixture_with_behavior(name, behavior);
-        let (_, queue, initial) = host.notifications.subscribe();
+        let (_, queue, initial) = host.notifications.subscribe(true);
         drop(initial);
         let route = host.route("default").unwrap();
         super::super::protocol::dispatch(
@@ -689,7 +689,7 @@ fn background_observer_receives_approval_and_question_and_run_continues() {
         ("desktop-question", TestBehavior::AskUser(asker), "question"),
     ] {
         let (host, storage, project) = fixture_with_behavior(label, behavior);
-        let (_, queue, initial) = host.notifications.subscribe();
+        let (_, queue, initial) = host.notifications.subscribe(true);
         drop(initial);
         let route = host.route("default").unwrap();
         let outcome = (|| -> Result<(), String> {
@@ -792,7 +792,7 @@ fn human_terminal_pins_project_and_agent_stop_does_not_terminate_it() {
 fn project_organization_rpc_preserves_routes_and_emits_transient_invalidation() {
     let (host, storage, project) = fixture("workspace-organization-rpc");
     let before = host.dispatch("workspace.list", &json!({})).unwrap();
-    let (_, notices, _) = host.notifications.subscribe();
+    let (_, notices, _) = host.notifications.subscribe(true);
     let value = host
         .dispatch(
             "workspace.update",
@@ -865,7 +865,7 @@ fn worktree_host_restore_reopens_the_same_conversation() {
     ]);
 
     let source = host.route("default").unwrap();
-    let (_, completions, _) = host.notifications.subscribe();
+    let (_, completions, _) = host.notifications.subscribe(true);
     dispatch(
         "prompt.send",
         &json!({"text":"keep this conversation"}),
@@ -1025,7 +1025,7 @@ fn worktree_remove_waits_for_a_transient_route_holder() {
 fn completion_sound_is_suppressed_while_any_host_client_is_foreground() {
     let (host, storage, project) = fixture("completion-foreground");
     let route = host.route("default").unwrap();
-    let (_, queue, initial) = host.notifications.subscribe();
+    let (_, queue, initial) = host.notifications.subscribe(true);
     drop(initial);
     let (subscriber, frames, _) = route.register_subscriber();
     let desktop = uuid::Uuid::new_v4();
@@ -1232,12 +1232,8 @@ fn parallel_session_resume_preserves_receipts_and_invalidates_route() {
     let release = || dispatch("session.release", &json!({"route_id":route}), &root);
     assert!(release().is_err());
     child.remove_subscriber(subscriber);
+    release().unwrap();
     drop(child);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while let Err(error) = release() {
-        assert!(Instant::now() < deadline, "release: {error:?}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
     assert!(root.sessions.resolve(route).is_err());
     let reopened = dispatch("session.open", &target, &root).unwrap();
     let next = root
@@ -1286,7 +1282,7 @@ fn parallel_session_question_and_input_follow_their_own_route() {
         .sessions
         .resolve(opened["route_id"].as_str().unwrap())
         .unwrap();
-    let (_, notices, _) = host.notifications.subscribe();
+    let (_, notices, _) = host.notifications.subscribe(true);
     let (_, rx, _) = root.register_replay_subscriber();
     let (_, other, _) = child.register_replay_subscriber();
     let ask = |target, key: &str| {
@@ -1307,7 +1303,11 @@ fn parallel_session_question_and_input_follow_their_own_route() {
     };
     let a = ask(&root, "alpha");
     let b = ask(&child, "beta");
-    assert_eq!(host.pending_notifications().len(), 2);
+    let pending = host.pending_notifications();
+    assert_eq!(pending.len(), 2);
+    let values = serde_json::to_value(&pending).unwrap();
+    assert_eq!(values[1]["route_id"], json!(child.session_route));
+    assert!(values[0].get("route_id").is_none());
     assert!(dispatch("question.respond", &b, &root).is_err());
     assert!(
         dispatch(
@@ -1357,16 +1357,13 @@ fn parallel_session_release_keeps_host_activation_and_spawn_failure_is_retryable
     session_frame(&rx, "prompt.settled");
     child.remove_subscriber(subscriber);
     drop(child);
-    let (_, _observer, _) = host.notifications.subscribe();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while let Err(e) = dispatch(
+    let (_, _observer, _) = host.notifications.subscribe(true);
+    dispatch(
         "session.release",
         &json!({"route_id":opened["route_id"]}),
         &root,
-    ) {
-        assert!(Instant::now() < deadline, "release: {e:?}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    )
+    .unwrap();
     let cancelled = activation.is_cancelled();
     drop(root);
     host.close().unwrap();
@@ -1478,6 +1475,795 @@ fn parallel_session_cold_restart_restores_default_without_losing_sibling() {
     drop((attached, root));
     next.close().unwrap();
     drop(next);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+fn audit_view(root: &Arc<ServeShared>) -> Arc<ServeShared> {
+    let v = super::super::protocol::dispatch("session.open", &json!({"fresh":true}), root).unwrap();
+    root.sessions
+        .resolve(v["route_id"].as_str().unwrap())
+        .unwrap()
+}
+
+#[test]
+fn mc_audit_scoped_view_excludes_project_processes() {
+    let (host, storage, project) = fixture("audit-scoped-plugins");
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let enabled = |id: &str| child.app.lock().unwrap().builtin_available(id);
+    for id in [
+        "builtin.mcp_adapter",
+        "builtin.wasm_adapter",
+        "builtin.development",
+        "builtin.provider_monitor",
+        "builtin.language_intelligence",
+        "builtin.scheduler",
+        "builtin.session_title",
+    ] {
+        assert!(!enabled(id), "{id}");
+    }
+    assert!(enabled("builtin.jobs"));
+    drop((child, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_input_conflict_can_retry_with_same_identity() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) =
+        fixture_with_policy("audit-confirm", TestBehavior::WriteFile, true);
+    let root = host.route("default").unwrap();
+    let a = audit_view(&root);
+    let b = audit_view(&root);
+    let (_, arx, _) = a.register_replay_subscriber();
+    let (_, brx, _) = b.register_replay_subscriber();
+    for view in [&a, &b] {
+        dispatch("permission.set", &json!({"mode":"read-only"}), view).unwrap();
+    }
+    dispatch(
+        "prompt.send",
+        &json!({"text":"a","clientMessageId":"first"}),
+        &a,
+    )
+    .unwrap();
+    let first = session_frame(&arx, "approval.requested");
+    let mut body = json!({"text":"b","clientMessageId":"second","operationId":"same"});
+    let rejected = dispatch("input.submit", &body, &b).unwrap_err();
+    assert_eq!(rejected.code, super::super::protocol::ErrorCode::Busy);
+    let queue = b.app.lock().unwrap().pending_inputs();
+    assert!(queue.items.is_empty() && !queue.paused);
+    body["confirmSharedDirectory"] = json!(true);
+    dispatch("input.submit", &body, &b).unwrap();
+    let second = session_frame(&brx, "approval.requested");
+    dispatch(
+        "approval.respond",
+        &json!({"rpcId":first["rpc_id"],"decision":"deny"}),
+        &a,
+    )
+    .unwrap();
+    session_frame(&arx, "prompt.settled");
+    dispatch(
+        "approval.respond",
+        &json!({"rpcId":second["rpc_id"],"decision":"allow"}),
+        &b,
+    )
+    .unwrap();
+    session_frame(&brx, "prompt.settled");
+    assert_eq!(
+        std::fs::read_to_string(project.join("generated.txt")).unwrap(),
+        "from headless test"
+    );
+    drop((a, b, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_child_blocks_plugin_and_mcp_mutation() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) =
+        fixture_with_policy("audit-plugin", TestBehavior::WriteFile, true);
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let (_, rx, _) = child.register_replay_subscriber();
+    dispatch("permission.set", &json!({"mode":"read-only"}), &child).unwrap();
+    dispatch(
+        "prompt.send",
+        &json!({"text":"a","clientMessageId":"one"}),
+        &child,
+    )
+    .unwrap();
+    let request = session_frame(&rx, "approval.requested");
+    let restore = root
+        .app
+        .lock()
+        .unwrap()
+        .restore_turn_files(1, "stale", true)
+        .unwrap_err();
+    assert!(restore.is_session_contention());
+    let command = dispatch(
+        "command.run",
+        &json!({"command":"/plan investigate"}),
+        &root,
+    )
+    .unwrap_err();
+    assert_eq!(
+        command.code,
+        super::super::protocol::ErrorCode::Busy,
+        "{command:?}"
+    );
+    assert_eq!(
+        command.presentation.unwrap().key,
+        "session.shared_directory"
+    );
+    {
+        let mut projects = host.projects.lock().unwrap();
+        let app = &mut projects.application;
+        let plugin = app.plugin_remove("missing.audit", false).unwrap_err();
+        let mcp = app
+            .mcp_manage_save(
+                project.to_str().unwrap(),
+                "project",
+                "audit",
+                "bad",
+                false,
+                None,
+            )
+            .unwrap_err();
+        drop(projects);
+        assert!(
+            plugin.is_session_contention() && mcp.is_session_contention(),
+            "{plugin}, {mcp}"
+        );
+    }
+    dispatch(
+        "approval.respond",
+        &json!({"rpcId":request["rpc_id"],"decision":"deny"}),
+        &child,
+    )
+    .unwrap();
+    session_frame(&rx, "prompt.settled");
+    drop((child, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_close_surfaces_child_flush_failure() {
+    for release in [true, false] {
+        use super::super::protocol::dispatch;
+        let (host, storage, project) = fixture("audit-close");
+        let root = host.route("default").unwrap();
+        let child = audit_view(&root);
+        let (subscriber, rx, _) = child.register_replay_subscriber();
+        dispatch(
+            "prompt.send",
+            &json!({"text":"persist","clientMessageId":"persist"}),
+            &child,
+        )
+        .unwrap();
+        session_frame(&rx, "prompt.settled");
+        child.remove_subscriber(subscriber);
+        child
+            .app
+            .lock()
+            .unwrap()
+            .inject_next_session_quiesce_failure();
+        let id = child.session_route.clone().unwrap();
+        drop(child);
+        if release {
+            let error = dispatch("session.release", &json!({"route_id":id}), &root).unwrap_err();
+            assert!(error.message.contains("quiesce"), "{error:?}");
+        }
+        drop(root);
+        let closed = host.close();
+        if release {
+            closed.unwrap();
+        } else {
+            assert!(closed.unwrap_err().contains("quiesce"));
+        }
+        drop(host);
+        crate::test_support::cleanup_tree(&storage);
+        crate::test_support::cleanup_tree(&project);
+    }
+}
+
+#[test]
+fn mc_audit_steer_retry_survives_closed_turn() {
+    use super::super::protocol::dispatch;
+    let gate = Arc::new(crate::test_support::SteerGate::default());
+    let (host, storage, project) =
+        fixture_with_behavior("audit-steer", TestBehavior::Steer(gate.clone()));
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let (sub, rx, _) = child.register_replay_subscriber();
+    dispatch(
+        "prompt.send",
+        &json!({"text":"start","clientMessageId":"initial"}),
+        &child,
+    )
+    .unwrap();
+    gate.wait_entered();
+    let mut params = json!({"text":"also run the tests","clientMessageId":"one","expectedTurn":child.active_run_info()["turn_target"]});
+    let first = dispatch("steer.send", &params, &child);
+    gate.release();
+    let first = first.unwrap();
+    session_frame(&rx, "prompt.settled");
+    assert!(gate.saw_steering.load(Ordering::Acquire));
+    let retry = dispatch("steer.send", &params, &child).unwrap();
+    assert!(retry["receipt"].is_object());
+    assert_eq!(
+        first["receipt"]["client_message_id"],
+        retry["receipt"]["client_message_id"]
+    );
+    params["text"] = json!("changed");
+    assert_eq!(
+        dispatch("steer.send", &params, &child).unwrap_err().code,
+        super::super::protocol::ErrorCode::BadRequest
+    );
+    params["clientMessageId"] = json!("unseen");
+    assert_eq!(
+        dispatch("steer.send", &params, &child).unwrap_err().code,
+        super::super::protocol::ErrorCode::NotPending
+    );
+    child.remove_subscriber(sub);
+    let id = child.session_route.clone().unwrap();
+    dispatch("session.release", &json!({"route_id":id}), &root).unwrap();
+    assert!(dispatch("prompt.send", &params, &child).is_err());
+    drop((child, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_two_slots_reject_third_then_allow_after_settlement() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) =
+        fixture_with_policy("audit-limit", TestBehavior::WriteFile, true);
+    let root = host.route("default").unwrap();
+    root.app.lock().unwrap().limit_project_for_test(2);
+    let a = root.clone();
+    let b = audit_view(&root);
+    let c = audit_view(&root);
+    let start = |view: &Arc<ServeShared>, id: &str| {
+        dispatch("permission.set", &json!({"mode":"read-only"}), view).unwrap();
+        let (_, rx, _) = view.register_replay_subscriber();
+        dispatch(
+            "prompt.send",
+            &json!({"text":id,"clientMessageId":id,"confirmSharedDirectory":true}),
+            view,
+        )
+        .unwrap();
+        let pending = session_frame(&rx, "approval.requested");
+        (rx, pending)
+    };
+    let (arx, first) = start(&a, "first");
+    let (brx, second) = start(&b, "second");
+    let mut body = stage_audit_image(&root, &c, 7);
+    body["operationId"] = json!("retry");
+    body["clientMessageId"] = json!("third");
+    let err = dispatch("input.submit", &body, &c).unwrap_err();
+    assert_eq!(err.presentation.unwrap().key, "session.runtime_limit");
+    assert!(c.app.lock().unwrap().pending_inputs().items.is_empty());
+    let reply = |view, info: &Value, decision: &str| {
+        dispatch(
+            "approval.respond",
+            &json!({"rpcId":info["rpc_id"],"decision":decision}),
+            view,
+        )
+        .unwrap()
+    };
+    reply(&b, &second, "deny");
+    session_frame(&brx, "prompt.settled");
+    let (_, crx, _) = c.register_replay_subscriber();
+    dispatch("permission.set", &json!({"mode":"read-only"}), &c).unwrap();
+    dispatch("input.submit", &body, &c).unwrap();
+    let third = session_frame(&crx, "approval.requested");
+    let retry = c.app.lock().unwrap().committed_admission("third").unwrap();
+    assert_eq!(retry.receipt.attachment_ids.len(), 1);
+    reply(&c, &third, "deny");
+    session_frame(&crx, "prompt.settled");
+    reply(&a, &first, "allow");
+    session_frame(&arx, "prompt.settled");
+    assert!(project.join("generated.txt").exists());
+    drop((a, b, c, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_startup_cancel_is_exact_before_admission() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("audit-startup");
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let (entered, reached) = std::sync::mpsc::channel();
+    let (resume, release) = std::sync::mpsc::channel();
+    child.inject_prompt_pre_admission_channels(entered, release);
+    let target = child.clone();
+    let prompt = std::thread::spawn(move || {
+        dispatch(
+            "prompt.send",
+            &json!({"text":"early","clientMessageId":"early"}),
+            &target,
+        )
+    });
+    reached.recv_timeout(crate::test_support::HANG).unwrap();
+    let turn = {
+        let _held = child.app.lock().unwrap();
+        let routes = dispatch("session.routes", &json!({}), &root).unwrap();
+        routes["routes"][0]["active_run"]["turn_target"].clone()
+    };
+    let cancel = if turn.is_string() {
+        assert!(dispatch("run.cancel", &json!({"expectedTurn":"foreign:0"}), &child).is_err());
+        dispatch("run.cancel", &json!({"expectedTurn":turn}), &child).is_ok()
+    } else {
+        false
+    };
+    resume.send(()).unwrap();
+    let result = prompt.join().unwrap();
+    assert!(cancel && result.is_err(), "{turn:?} {result:?}");
+    assert!(child.active_run_info().is_null());
+    assert!(child.app.lock().unwrap().current_session_id().is_none());
+    dispatch(
+        "prompt.send",
+        &json!({"text":"early","clientMessageId":"early"}),
+        &child,
+    )
+    .unwrap();
+    assert!(dispatch("run.cancel", &json!({"expectedTurn":turn}), &child).is_err());
+    drop((root, child));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_queued_followup_needs_its_own_directory_consent() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) =
+        fixture_with_policy("audit-followup", TestBehavior::WriteFile, true);
+    let root = host.route("default").unwrap();
+    let a = audit_view(&root);
+    let b = audit_view(&root);
+    let (_, arx, _) = a.register_replay_subscriber();
+    let (_, brx, _) = b.register_replay_subscriber();
+    let start = |view, id| {
+        dispatch("permission.set", &json!({"mode":"read-only"}), view).unwrap();
+        dispatch(
+            "prompt.send",
+            &json!({"text":"write","clientMessageId":id,"confirmSharedDirectory":true}),
+            view,
+        )
+        .unwrap();
+    };
+    start(&a, "a");
+    let first = session_frame(&arx, "approval.requested");
+    start(&b, "b");
+    let second = session_frame(&brx, "approval.requested");
+    let mut followup = json!({"operationId":"in","clientMessageId":"next","text":"next","placement":"next-turn","expectedTurn":b.active_run_info()["turn_target"]});
+    dispatch("input.submit", &followup, &b).unwrap();
+    assert!(
+        root.quit_facts()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["kind"] == "input")
+    );
+    let deny = |view, id: &Value| {
+        dispatch(
+            "approval.respond",
+            &json!({"rpcId":id,"decision":"deny"}),
+            view,
+        )
+        .unwrap();
+    };
+    deny(&b, &second["rpc_id"]);
+    session_frame(&brx, "prompt.settled");
+    let pending = dispatch("input.pending", &json!({}), &b).unwrap();
+    assert_eq!(pending["paused"], false);
+    assert_eq!(pending["items"][0]["id"], "next");
+    assert!(b.active_run_info().is_null());
+    followup.as_object_mut().unwrap().remove("expectedTurn");
+    followup["operationId"] = json!("retry");
+    followup["confirmSharedDirectory"] = json!(true);
+    dispatch("input.submit", &followup, &b).unwrap();
+    let next = session_frame(&brx, "approval.requested");
+    deny(&b, &next["rpc_id"]);
+    deny(&a, &first["rpc_id"]);
+    session_frame(&arx, "prompt.settled");
+    session_frame(&brx, "prompt.settled");
+    drop((a, b, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+fn stage_audit_image(root: &ServeShared, view: &Arc<ServeShared>, size: u32) -> Value {
+    use super::super::protocol::dispatch;
+    use std::io::Write;
+    let draft = dispatch("draft.open", &json!({"clientDraftId":"same-draft"}), view).unwrap();
+    let scope = draft["draftScopeId"].as_str().unwrap();
+    let bytes = super::super::tests::png_bytes(size, size);
+    let path = format!(
+        "{}/api/drafts/{scope}/images",
+        view.session_route.as_deref().unwrap()
+    );
+    let (resolved, _) = root.sessions.resolve_http("POST", &path).unwrap();
+    assert!(Arc::ptr_eq(view, &resolved));
+    let mut writer = resolved
+        .drafts
+        .require()
+        .unwrap()
+        .begin_upload(
+            scope,
+            view.selection_generation(),
+            view.token_generation(),
+            bytes.len() as u64,
+            "image/png",
+            Some("same.png"),
+        )
+        .unwrap();
+    writer.write_all(&bytes).unwrap();
+    let upload = writer.finish().unwrap();
+    json!({"text":"image","clientMessageId":"same","draftScopeId":scope,"attachments":[upload.upload_id],"confirmSharedDirectory":true})
+}
+
+#[test]
+fn mc_audit_images_and_draft_authority_are_per_route() {
+    use super::super::protocol::dispatch;
+    let gate = Arc::new(crate::test_support::SteerGate::default());
+    let (host, storage, project) =
+        fixture_with_behavior("audit-images", TestBehavior::Steer(gate.clone()));
+    let root = host.route("default").unwrap();
+    let a = audit_view(&root);
+    let b = audit_view(&root);
+    let (_, arx, _) = a.register_replay_subscriber();
+    let (_, brx, _) = b.register_replay_subscriber();
+    let one = stage_audit_image(&root, &a, 3);
+    let two = stage_audit_image(&root, &b, 5);
+    assert!(dispatch("prompt.send", &one, &b).is_err());
+    let first = dispatch("prompt.send", &one, &a).unwrap();
+    let second = dispatch("prompt.send", &two, &b);
+    gate.release();
+    let second = second.unwrap();
+    session_frame(&arx, "prompt.settled");
+    session_frame(&brx, "prompt.settled");
+    for (owner, other, receipt) in [(&a, &b, first), (&b, &a, second)] {
+        let id = receipt["receipt"]["attachment_ids"][0].as_str().unwrap();
+        let path = format!(
+            "{}/api/attachments/{id}",
+            owner.session_route.as_deref().unwrap()
+        );
+        let (route, _) = root.sessions.resolve_http("GET", &path).unwrap();
+        assert!(
+            route
+                .app
+                .lock()
+                .unwrap()
+                .open_current_attachment(id)
+                .is_ok()
+        );
+        assert!(
+            other
+                .app
+                .lock()
+                .unwrap()
+                .open_current_attachment(id)
+                .is_err()
+        );
+    }
+    drop((root, a, b));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_shutdown_between_mount_and_publication_closes_unpublished_app() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("audit-mount-shutdown");
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let (sub, rx, _) = child.register_replay_subscriber();
+    dispatch(
+        "prompt.send",
+        &json!({"text":"persist","clientMessageId":"seed"}),
+        &child,
+    )
+    .unwrap();
+    session_frame(&rx, "prompt.settled");
+    child.remove_subscriber(sub);
+    let id = child.app.lock().unwrap().current_session_id().unwrap();
+    dispatch(
+        "session.release",
+        &json!({"route_id":child.session_route}),
+        &root,
+    )
+    .unwrap();
+    drop(child);
+    let mount = root
+        .app
+        .lock()
+        .unwrap()
+        .prepare_session_mount(Some(id.clone()))
+        .unwrap();
+    let app = mount.mount().unwrap();
+    app.inject_next_session_quiesce_failure();
+    root.mark_shutting_down();
+    let failure = super::super::session_routes::mount_route(&root, app).unwrap_err();
+    assert!(failure.message.contains("quiesce"), "{failure:?}");
+    assert!(root.sessions.is_empty());
+    assert!(
+        root.app
+            .lock()
+            .unwrap()
+            .prepare_session_mount(Some(id))
+            .is_ok()
+    );
+    drop(root);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_scoped_model_stream_overflow_encodes_one_resync_on_reconnect() {
+    use super::super::protocol::{dispatch, encode_sse_frame, parse_sse_frames};
+    let (reached, wait) = std::sync::mpsc::channel();
+    let (resume, release) = std::sync::mpsc::channel();
+    let script = super::super::tests::ScopedReplayOverflow {
+        reached,
+        release: Mutex::new(release),
+    };
+    let (host, storage, project) = fixture_with_behavior(
+        "audit-large-stream",
+        TestBehavior::Scripted(Arc::new(script)),
+    );
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let accepted = dispatch(
+        "prompt.send",
+        &json!({"text":"stream","clientMessageId":"overflow"}),
+        &child,
+    )
+    .unwrap();
+    wait.recv_timeout(crate::test_support::HANG).unwrap();
+    let (sub, rx, prefix) = child.register_replay_subscriber();
+    resume.send(()).unwrap();
+    let frames = prefix.unwrap().frames;
+    assert_eq!(frames.len(), 1);
+    let raw = encode_sse_frame(frames[0].event, 1, &frames[0].data);
+    let wire = parse_sse_frames(&raw);
+    assert_eq!(wire[0].event.as_deref(), Some("notice"));
+    let data: Value = serde_json::from_str(&wire[0].data).unwrap();
+    assert_eq!(data["ctl"]["kind"], "session_resync");
+    assert_eq!(
+        data["ctl"]["payload"]["prompt_rpc_id"],
+        accepted["prompt_rpc_id"]
+    );
+    session_frame(&rx, "prompt.settled");
+    child.remove_subscriber(sub);
+    drop((child, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_close_drains_project_connections_before_child_workers() {
+    let (host, storage, project) = fixture("audit-close-order");
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let worker_done = Arc::new(AtomicBool::new(false));
+    let conn_child = child.clone();
+    let conn_done = worker_done.clone();
+    let shutdown = root.shutdown_flag();
+    // 模拟在途 HTTP 连接在关停窗口向子路由登记后台 worker，验证关停先排空连接再排空子 worker。
+    let conn = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !shutdown.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // 等待超过子路由 notice 转发线程的 200ms 轮询步长，确保修复前 child.drain_workers 已先退出。
+        std::thread::sleep(Duration::from_millis(260));
+        let worker = std::thread::spawn(move || {
+            // 超过父路由其余后台线程的收尾窗口，确保只有显式 join 子 worker 才会等到完成。
+            std::thread::sleep(Duration::from_millis(500));
+            conn_done.store(true, Ordering::Release);
+        });
+        conn_child.register_worker(worker);
+    });
+    root.register_connection(conn);
+    drop((child, root));
+    host.close().unwrap();
+    assert!(
+        worker_done.load(Ordering::Acquire),
+        "host.close must drain project connections before child workers"
+    );
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_job_notification_resolves_route_without_locking_child_app() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("audit-job-notice-lock");
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let (sub, rx, _) = child.register_replay_subscriber();
+    dispatch(
+        "prompt.send",
+        &json!({"text":"seed","clientMessageId":"seed"}),
+        &child,
+    )
+    .unwrap();
+    session_frame(&rx, "prompt.settled");
+    let session = child
+        .app
+        .lock()
+        .unwrap()
+        .current_session_id()
+        .unwrap()
+        .to_string();
+    let expected_route = child.session_route.clone();
+    let (_, notices, _) = host.notifications.subscribe(true);
+    let job = crate::background_jobs::JobView {
+        reference: crate::task::JobReference {
+            provider: "native".into(),
+            scope: "scope".into(),
+            id: "job-1".into(),
+            result_ref: "ref".into(),
+            last_observation: "completed".into(),
+        },
+        id: "job-1".into(),
+        project: project.to_string_lossy().into_owned(),
+        session,
+        label: "sample".into(),
+        state: "completed".into(),
+        started_at: 1,
+        finished_at: Some(2),
+        observation: None,
+        persistence_error: None,
+        cleanup_error: None,
+        notification_id: Some("n-1".into()),
+        notification_error: None,
+    };
+    let held = child.app.lock().unwrap();
+    let publish_root = root.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let publisher = std::thread::spawn(move || {
+        publish_root.publish_job_notification(&job);
+        let _ = done_tx.send(());
+    });
+    let finished = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
+    drop(held);
+    publisher.join().unwrap();
+    assert!(
+        finished,
+        "publish_job_notification must not block on an unrelated child.app lock"
+    );
+    let mut found = None;
+    while let Ok(notice) = notices.try_recv() {
+        if notice.kind == "job_finished" {
+            found = Some(notice);
+        }
+    }
+    assert_eq!(found.unwrap().route_id, expected_route);
+    child.remove_subscriber(sub);
+    drop((child, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_startup_cancel_handles_null_and_invalid_session_id() {
+    use super::super::protocol::{ErrorCode, dispatch};
+    let (host, storage, project) = fixture("audit-startup-null-sid");
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let (entered, reached) = std::sync::mpsc::channel();
+    let (resume, release) = std::sync::mpsc::channel();
+    child.inject_prompt_pre_admission_channels(entered, release);
+    let target = child.clone();
+    let prompt = std::thread::spawn(move || {
+        dispatch(
+            "prompt.send",
+            &json!({"text":"early","clientMessageId":"early"}),
+            &target,
+        )
+    });
+    reached.recv_timeout(crate::test_support::HANG).unwrap();
+    let turn = child.active_run_info()["turn_target"].clone();
+    assert_eq!(
+        dispatch(
+            "run.cancel",
+            &json!({"expectedTurn":turn,"session_id":123}),
+            &child
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::BadRequest
+    );
+    assert_eq!(
+        dispatch(
+            "run.cancel",
+            &json!({"expectedTurn":turn,"session_id":"other"}),
+            &child
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::NotPending
+    );
+    let cancelled = dispatch(
+        "run.cancel",
+        &json!({"expectedTurn":turn,"session_id":null}),
+        &child,
+    );
+    resume.send(()).unwrap();
+    let prompt_result = prompt.join().unwrap();
+    assert!(
+        cancelled.is_ok(),
+        "session_id: null must be accepted: {cancelled:?}"
+    );
+    assert!(prompt_result.is_err());
+    drop((root, child));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn mc_audit_route_http_distinguishes_inactive_404_from_connection_limit_409() {
+    use super::super::protocol::ErrorCode;
+    let (host, storage, project) = fixture("audit-route-http");
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let route_id = child.session_route.clone().unwrap();
+    let tail = format!("{route_id}/api/session.info");
+    let mut permits = Vec::new();
+    for _ in 0..super::super::state::MAX_ACTIVE_CONNECTIONS {
+        let (_, path, permit) = root.sessions.admit_http("POST", &tail).unwrap();
+        assert_eq!(path, "/api/session.info");
+        permits.push(permit);
+    }
+    let (status, busy) = root.sessions.admit_http("POST", &tail).err().unwrap();
+    assert_eq!((status, busy.code), (409, ErrorCode::Busy));
+    drop(permits);
+    // 路由标记关停但尚未移出路由表时，应按 404 失效路由拒绝，而非误报 409。
+    child.mark_shutting_down();
+    let (status, inactive) = root.sessions.admit_http("POST", &tail).err().unwrap();
+    assert_eq!((status, inactive.code), (404, ErrorCode::NotFound));
+    let (status, unknown) = root
+        .sessions
+        .admit_http("POST", "missing/api/session.info")
+        .err()
+        .unwrap();
+    assert_eq!((status, unknown.code), (404, ErrorCode::NotFound));
+    drop((child, root));
+    host.close().unwrap();
+    drop(host);
     crate::test_support::cleanup_tree(&storage);
     crate::test_support::cleanup_tree(&project);
 }

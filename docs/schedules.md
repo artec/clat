@@ -41,9 +41,11 @@ instruction submitted to the model.
 The scheduler starts one automatic Run at a time per project. It defers
 while a project Run holds the directory, the target session has a separate
 route, or Host capacity is exhausted. Release an idle route to let its
-scheduled work proceed. A manual Run in another session may overlap an
-already running automatic task with explicit shared-directory confirmation.
-Human input on the default route retains priority. A scheduled Run uses the normal model, permission, tool, context,
+scheduled work proceed. To overlap a manual Run with an automatic task
+already using the default route, attach a different session using
+`session.open` and explicitly confirm shared-directory access for that Run.
+The default route itself accepts only one active Run. When idle, it gives
+human input priority. A scheduled Run uses the normal model, permission, tool, context,
 recorder and cleanup pipeline, with dependencies bound to its original session.
 It does not select that session or consume the draft shown by another client.
 Automatic approval/question cards are shown in Scheduled work, labeled with the

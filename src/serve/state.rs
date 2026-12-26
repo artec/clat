@@ -63,6 +63,7 @@ pub(crate) struct ActiveRun {
     pub started_ms: i64,
     pub(super) started_at: Instant,
     round: u64,
+    startup: crate::CancelToken,
     buffer: Vec<SseFrame>,
     replay_bytes: Option<usize>,
     replay_before_seq: Option<u64>,
@@ -143,6 +144,7 @@ pub(crate) struct PendingApproval {
 pub(crate) struct ServeShared {
     pub(super) sessions: super::session_routes::Routes,
     pub(super) session_route: Option<String>,
+    pub(super) bound_session_id: Option<String>,
     pub(crate) rpc_mutations: Mutex<()>,
     pub(crate) host: Mutex<std::sync::Weak<super::workspaces::WorkspaceHost>>,
     pub app: Arc<Mutex<TrustedProjectApplication>>,
@@ -220,6 +222,7 @@ impl ServeShared {
         Self {
             sessions: Default::default(),
             session_route: None,
+            bound_session_id: None,
             rpc_mutations: Mutex::new(()),
             notification_scope: Mutex::new("default".into()),
             notification_root,
@@ -359,7 +362,20 @@ impl ServeShared {
         }
         drop(app);
         self.push_hold_items(&mut items);
+        if self.sessions.transitioning() {
+            push_quit_fact(&mut items, "conversation", true);
+        }
         for child in self.sessions.snapshot() {
+            if !child
+                .app
+                .lock()
+                .expect("session")
+                .pending_inputs()
+                .items
+                .is_empty()
+            {
+                push_quit_fact(&mut items, "input", false);
+            }
             // Jobs, terminals and ACP are already accounted for by the project.
             child.push_run_items(&mut items);
             child.push_transfer_items(&mut items);
@@ -550,6 +566,10 @@ impl ServeShared {
                 Err(observed) => current = observed,
             }
         }
+    }
+
+    pub(super) fn has_connections(&self) -> bool {
+        self.active_connections.load(Ordering::Acquire) != 0
     }
 
     pub(crate) fn try_connection_permit(self: &Arc<Self>) -> Option<ConnectionPermit> {
@@ -798,6 +818,7 @@ impl ServeShared {
             started_ms,
             started_at: Instant::now(),
             round: 0,
+            startup: Default::default(),
             buffer: Vec::new(),
             replay_bytes: Some(0),
             replay_before_seq: None,
@@ -936,11 +957,36 @@ impl ServeShared {
                 "prompt_rpc_id": run.rpc_id,
                 "started": run.started_ms,
                 "model": run.model,
-                "turn_target": (run.round != 0).then(|| run.turn_target()),
+                "turn_target": (run.round != 0 || self.session_route.is_some()).then(|| run.turn_target()),
                 "replay_before_seq": run.replay_before_seq,
             }),
             None => Value::Null,
         }
+    }
+
+    pub(super) fn startup_token(&self) -> crate::CancelToken {
+        self.inner
+            .lock()
+            .expect("serve inner lock")
+            .active_run
+            .as_ref()
+            .expect("run claimed")
+            .startup
+            .clone()
+    }
+
+    // Admission may own both the application and RPC mutation locks. Check
+    // identity and signal the exact worker under the turn boundary lock.
+    pub(super) fn cancel_startup(&self, target: &str) -> bool {
+        let inner = self.inner.lock().expect("serve inner lock");
+        let Some(run) = inner.active_run.as_ref() else {
+            return false;
+        };
+        if run.round != 0 || run.automatic || run.turn_target() != target {
+            return false;
+        }
+        run.startup.cancel();
+        true
     }
 
     pub(super) fn matching_input_round(&self, target: &str) -> Option<u64> {
@@ -1036,7 +1082,9 @@ impl ServeShared {
                             let Some(shared) = shared.upgrade() else {
                                 return;
                             };
-                            if let ApplicationEvent::BackgroundJobChanged { job } = &event {
+                            if shared.session_route.is_none()
+                                && let ApplicationEvent::BackgroundJobChanged { job } = &event
+                            {
                                 shared.publish_job_notification(job);
                             }
                             let queue_changed = matches!(
@@ -1269,6 +1317,7 @@ fn parallel_session_replay_overflow_requests_fresh_snapshot() {
         started_ms: 0,
         started_at: Instant::now(),
         round: 1,
+        startup: Default::default(),
         buffer: vec![],
         replay_bytes: Some(0),
         replay_before_seq: Some(77),

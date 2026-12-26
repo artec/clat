@@ -754,6 +754,11 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<state::ServeShared>) {
     let Some(shared) = route_project_request(&mut stream, &mut request, shared) else {
         return;
     };
+    let Some((shared, _session_connection)) =
+        session_routes::route_http(&mut stream, &mut request, shared)
+    else {
+        return;
+    };
     if request.method == "POST" && history_archives::handles(&request.path) {
         history_archives::handle(&mut stream, &mut request, &shared);
         return;
@@ -833,7 +838,10 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<state::ServeShared>) {
             path if path.starts_with("/api/terminal/") => {
                 route_terminal(&mut stream, path, &request, &shared)
             }
-            "/api/notifications" => notifications::handle(&mut stream, &shared),
+            "/api/notifications" => notifications::handle(&mut stream, &shared, false),
+            "/api/notifications/session-routes-v1" => {
+                notifications::handle(&mut stream, &shared, true)
+            }
             path => {
                 let _ = write_json(
                     &mut stream,
@@ -1010,20 +1018,7 @@ fn route_project_request(
     } else {
         shared
     };
-    if let Some(tail) = request.path.strip_prefix("/session/") {
-        if let Some((route, path)) = shared.sessions.resolve_http(&request.method, tail) {
-            request.path = path;
-            return Some(route);
-        }
-        let _ = write_json(
-            stream,
-            404,
-            protocol::rpc_result_json(&Err(protocol::RpcError::not_found(
-                "inactive session route",
-            ))),
-        );
-        return None;
-    }
+
     Some(shared)
 }
 

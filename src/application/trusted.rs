@@ -132,6 +132,7 @@ impl TrustedProjectApplication {
         let subscribers = Arc::new(Mutex::new(Vec::new()));
         let (composition, ports) = super::composition::TrustedProjectComposition::mount(
             super::composition::CompositionInput {
+                scoped: scope.is_some(),
                 lease: storage.lease.clone(),
                 workflow: Arc::new(super::WorkflowState::default()),
                 project: project.clone(),
@@ -1828,10 +1829,13 @@ impl TrustedProjectApplication {
     }
 
     pub fn close(mut self) -> Result<(), ApplicationError> {
-        self.close_inner()
+        self.close_explicit()
     }
 
-    fn close_inner(&mut self) -> Result<(), ApplicationError> {
+    pub(crate) fn close_explicit(&mut self) -> Result<(), ApplicationError> {
+        if self.composition.is_closed() {
+            return Ok(());
+        }
         if self.binding.is_none() {
             self.close_acp();
         }
@@ -1886,6 +1890,7 @@ impl TrustedProjectApplication {
         if let Err(error) = self.composition.close() {
             errors.push(error.to_string());
         }
+        self.binding.take();
         if errors.is_empty() {
             Ok(())
         } else {
@@ -1922,6 +1927,6 @@ pub(super) fn glm_mcp_pack_from_control(
 
 impl Drop for TrustedProjectApplication {
     fn drop(&mut self) {
-        let _ = self.close_inner();
+        let _ = self.close_explicit();
     }
 }
