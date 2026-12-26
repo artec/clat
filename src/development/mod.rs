@@ -71,6 +71,13 @@ impl DevelopmentService {
     }
 
     /// Only trusted client ports expose this service. No Agent tool accepts a human flag.
+    pub(crate) fn finish_managed(self: &Arc<Self>, value: &Value) -> Result<Value, String> {
+        let _producer = self.lifetime.producer()?;
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("host_closed".into());
+        }
+        self.git.request("git.worktree.finish", value, None)
+    }
     pub fn request(
         self: &Arc<Self>,
         method: &str,
@@ -80,6 +87,9 @@ impl DevelopmentService {
         let _producer = self.lifetime.producer()?;
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("host_closed".into());
+        }
+        if method == "git.worktree.finish" {
+            return Err("invalid_request".into());
         }
         if method.starts_with("editor.") {
             return self.editor_request(method, &value);

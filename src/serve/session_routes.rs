@@ -155,10 +155,10 @@ pub(super) fn validate(shared: &ServeShared, method: &str, params: &Value) -> Re
         return Err(RpcError::bad_request("missing clientMessageId"));
     }
     match method {
-        "session.info" | "session.history" | "session.compact" | "draft.open"
-        | "permission.set" | "prompt.send" | "input.pending" | "input.image" | "input.submit"
-        | "input.update" | "input.recall" | "input.delete" | "approval.respond"
-        | "question.respond" => Ok(()),
+        "workbench.info" | "session.info" | "session.history" | "session.compact"
+        | "draft.open" | "permission.set" | "prompt.send" | "input.pending" | "input.image"
+        | "input.submit" | "input.update" | "input.recall" | "input.delete"
+        | "approval.respond" | "question.respond" => Ok(()),
         "steer.send" | "run.cancel" | "input.interject" | "input.interrupt"
             if params
                 .get("expectedTurn")
@@ -177,6 +177,15 @@ pub(super) fn dispatch(
     method: &str,
     params: &Value,
     parent: &Arc<ServeShared>,
+) -> Result<Value, RpcError> {
+    mount_or_release(method, params, parent, None)
+}
+
+fn mount_or_release(
+    method: &str,
+    params: &Value,
+    parent: &Arc<ServeShared>,
+    reserved: Option<crate::SessionId>,
 ) -> Result<Value, RpcError> {
     let object = params
         .as_object()
@@ -211,6 +220,23 @@ pub(super) fn dispatch(
         drop(_transition);
         close_route(&child)?;
         return Ok(json!({"released":true}));
+    }
+    if let Some(id) = reserved {
+        if let Some(route) = parent
+            .sessions
+            .snapshot()
+            .into_iter()
+            .find(|s| s.bound_session_id.as_deref() == Some(id.as_str()))
+        {
+            return Ok(describe(&route));
+        }
+        let mount = parent
+            .app
+            .lock()
+            .expect("project")
+            .prepare_reserved_mount(id)
+            .map_err(protocol::app_error)?;
+        return mount_route(parent, mount.mount().map_err(protocol::app_error)?);
     }
     let id = match (params.get("id"), params.get("fresh")) {
         (Some(Value::String(s)), None) if !s.is_empty() => Some(crate::SessionId::new(s.clone())),
@@ -301,11 +327,86 @@ fn describe(shared: &ServeShared) -> Value {
     let route = shared.session_route.as_deref().expect("scoped session");
     json!({
         "route_id":route,"api_prefix":format!("/workspace/{workspace}/session/{route}"),
-        "session_id":id,
+        "session_id":id,"bound_id":shared.bound_session_id,
         "project_only_plugins":crate::application::PROJECT_ONLY,
         "last_seq":seq,
         "active_run":active,
         "approval_pending":approvals,
         "question_pending":questions
     })
+}
+
+pub(super) fn managed(
+    method: &str,
+    params: &Value,
+    parent: &Arc<ServeShared>,
+) -> Result<Value, RpcError> {
+    let object = params
+        .as_object()
+        .ok_or_else(|| RpcError::bad_request("invalid params"))?;
+    if method == "session.worktree_boundary" {
+        let id = crate::SessionId::new(protocol::required_str(object, "id")?);
+        let boundary = parent.app.lock().expect("source").managed_boundary(&id)?;
+        return Ok(json!({"boundary":boundary}));
+    }
+    let operation = protocol::required_str(object, "operationId")?;
+    let task = parent
+        .app
+        .lock()
+        .expect("source")
+        .managed_task(&operation, false)?;
+    let cwd = std::path::Path::new(
+        task["cwd"]
+            .as_str()
+            .ok_or_else(|| RpcError::bad_request("invalid task"))?,
+    );
+    let host = parent
+        .host
+        .lock()
+        .expect("host")
+        .upgrade()
+        .ok_or_else(|| RpcError::busy("host stopping"))?;
+    let target = host
+        .route_for_root(cwd)
+        .ok_or_else(|| RpcError::not_found("mount worktree first"))?;
+    let _permit = target
+        .try_connection_permit()
+        .ok_or_else(|| RpcError::busy("workspace busy"))?;
+    if target.app.lock().expect("target").project().root() != cwd || target.is_shutting_down() {
+        return Err(RpcError::busy("worktree changed"));
+    }
+    if parent
+        .app
+        .lock()
+        .expect("source")
+        .managed_task(&operation, true)?
+        != task
+    {
+        return Err(RpcError::busy("worktree changed"));
+    }
+    let id = crate::SessionId::new(
+        task["child"]
+            .as_str()
+            .ok_or_else(|| RpcError::bad_request("invalid task"))?
+            .to_owned(),
+    );
+    let mut view = mount_or_release("session.open", params, &target, Some(id))?;
+    if let Some(prompt) = params.get("prompt") {
+        let route = target
+            .sessions
+            .resolve(view["route_id"].as_str().expect("route"))?;
+        if prompt["clientMessageId"] != task["clientMessageId"]
+            || parent
+                .app
+                .lock()
+                .expect("source")
+                .managed_task(&operation, false)?
+                != task
+        {
+            return Err(RpcError::bad_request("task changed"));
+        }
+        view["admission"] = protocol::dispatch("prompt.send", prompt, &route)?;
+    }
+    view["task"] = task;
+    Ok(view)
 }

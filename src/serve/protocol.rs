@@ -44,6 +44,8 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "git.worktree.preview",
     "git.worktree.apply",
     "git.worktree.operation",
+    "git.worktree.review",
+    "git.worktree.finish",
     "git.commit.files",
     "git.snapshot",
     "git.backups",
@@ -170,6 +172,8 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "subagent.list",
     "subagent.cancel",
     "workflow.action",
+    "session.worktree",
+    "session.worktree_boundary",
     "session.open",
     "session.routes",
     "session.release",
@@ -572,6 +576,9 @@ pub(crate) fn dispatch(
         && let Some(host) = shared.host.lock().expect("host link").upgrade()
     {
         return dispatch_project(method, params, &host.route("default")?);
+    }
+    if matches!(method, "session.worktree" | "session.worktree_boundary") {
+        return super::session_routes::managed(method, params, shared);
     }
     if matches!(
         method,
@@ -1816,7 +1823,16 @@ fn workbench_info(shared: &Arc<ServeShared>) -> Result<Value, RpcError> {
     );
     value["pending_inputs"] = pending_inputs;
     value["selection_generation"] = json!(shared.selection_generation());
-    value["suggestions_enabled"] = json!(suggestions_enabled);
+    value["suggestions_enabled"] = json!(suggestions_enabled && shared.session_route.is_none());
+    if shared.session_route.is_some() {
+        let targeted = json!({"expectedTurn":"target","clientMessageId":"message"});
+        value["methods"] = json!(
+            RPC_METHODS
+                .iter()
+                .filter(|m| super::session_routes::validate(shared, m, &targeted).is_ok())
+                .collect::<Vec<_>>()
+        );
+    }
     Ok(value)
 }
 

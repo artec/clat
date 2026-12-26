@@ -10,6 +10,27 @@ pub(super) fn dispatch(
     if shared.is_shutting_down() {
         return Err(error("host_closed"));
     }
+    if method == "git.worktree.finish" {
+        let path = value["path"].as_str().ok_or_else(|| error("path_denied"))?;
+        let host = shared
+            .host
+            .lock()
+            .expect("host link")
+            .upgrade()
+            .ok_or_else(|| error("host_closed"))?;
+        return host.with_managed_result(
+            std::path::Path::new(path),
+            value["action"] == "cleanup",
+            || {
+                shared
+                    .app
+                    .lock()
+                    .expect("source")
+                    .finish_managed(value)
+                    .map_err(|e| error(&e))
+            },
+        );
+    }
     let (service, model) = {
         let app = shared.app.lock().expect("application");
         let service = app.development()?;

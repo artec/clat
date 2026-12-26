@@ -3704,6 +3704,29 @@ fn worktree_fork_materializes_completed_turns_without_inheriting_authority() {
         .unwrap();
     journal.flush().unwrap();
 
+    let expected = service.completed_boundary(&source).unwrap();
+    let pinned = SessionKey {
+        id: SessionId::generate(),
+        project: child.project.clone(),
+    };
+    assert!(
+        service
+            .continue_worktree(&source, pinned.clone(), "stale")
+            .is_err()
+    );
+    assert!(service.backend.header_snapshot(&pinned).is_err());
+    service
+        .continue_worktree(&source, pinned.clone(), &expected)
+        .unwrap();
+    service
+        .continue_worktree(&source, pinned.clone(), &expected)
+        .unwrap();
+    assert!(
+        service
+            .continue_worktree(&source, pinned, "different")
+            .is_err()
+    );
+
     service
         .fork_worktree_session(&source, child.clone())
         .unwrap();

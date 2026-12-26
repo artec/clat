@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
 mod carry;
+mod managed;
 mod operation;
 mod repository;
 
@@ -34,16 +35,31 @@ impl GitService {
         let repo = Repository::open(&self.project)?;
         let lock = command::repo_lock(&repo.source)?;
         let _guard = lock.lock().map_err(|_| "git_busy")?;
-        let repo = Repository::open(&repo.source)?;
+        let current = Repository::open(&self.project)?;
+        if current.common != repo.common || current.source.root() != repo.source.root() {
+            return Err("git_changed".into());
+        }
+        let repo = current;
         let store = store::Store::new(
             self.store
                 .root_ancestor()
                 .join("worktrees")
                 .join(digest(repo.common.as_os_str().as_encoded_bytes())),
         );
+        if matches!(method, "git.worktree.review" | "git.worktree.finish")
+            || (method == "git.worktree.preview" && value["action"] == "managed")
+            || (method == "git.worktree.apply" && value["intent"]["action"] == "managed")
+            || (method == "git.worktree.operation" && value["managed"] == true)
+        {
+            return managed::request(&repo, &self.project, &store, method, value);
+        }
         let mut registry: Registry = store.load_existing(STATE_FILE)?;
         match method {
-            "git.worktree.list" => repo.list(&registry),
+            "git.worktree.list" => {
+                let mut result = repo.list(&registry)?;
+                managed::list(&repo, &self.project, &store, &mut result)?;
+                Ok(result)
+            }
             "git.worktree.operation" => registry.operation(&identity(value, "operationId")?),
             "git.worktree.preview" => Ok(serde_json::to_value(repo.preview(
                 &registry,

@@ -154,7 +154,11 @@ impl Repository {
         ))
     }
 
-    fn check_branch_availability(&self, branch: &str, existing: bool) -> Result<(), String> {
+    pub(super) fn check_branch_availability(
+        &self,
+        branch: &str,
+        existing: bool,
+    ) -> Result<(), String> {
         if let Some(tree) = self
             .trees
             .iter()
@@ -426,13 +430,24 @@ impl Repository {
         self.write_identity(&preview.path, id)
     }
 
+    pub(super) fn create_detached(&self, path: &Path, head: &str) -> Result<(), String> {
+        let preview = Preview::new("managed", path.to_owned(), head.into(), None, false);
+        self.create_tree(&preview)
+    }
+
     fn create_tree(&self, preview: &Preview) -> Result<(), String> {
-        let branch = preview.branch.as_deref().ok_or("worktree_branch")?;
+        let branch = match (preview.action.as_str(), preview.branch.as_deref()) {
+            ("managed", None) => preview.head.as_str(),
+            (_, Some(branch)) => branch,
+            _ => return Err("worktree_branch".into()),
+        };
         let mut args: Vec<OsString> = ["worktree", "add", "--no-checkout"]
             .into_iter()
             .map(Into::into)
             .collect();
-        if preview.new_branch {
+        if preview.action == "managed" {
+            args.push("--detach".into());
+        } else if preview.new_branch {
             args.extend(["--no-track".into(), "-b".into(), branch.into()]);
         }
         args.extend([

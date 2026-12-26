@@ -204,6 +204,22 @@ impl TrustedProjectApplication {
     ) -> Result<SessionMount, ApplicationError> {
         let resume = id.is_some();
         let id = id.unwrap_or_else(SessionId::generate);
+        self.prepare_named_mount(id, resume)
+    }
+
+    pub(crate) fn prepare_reserved_mount(
+        &self,
+        id: SessionId,
+    ) -> Result<SessionMount, ApplicationError> {
+        let resume = self.list_sessions()?.iter().any(|s| s.id == id);
+        self.prepare_named_mount(id, resume)
+    }
+
+    fn prepare_named_mount(
+        &self,
+        id: SessionId,
+        resume: bool,
+    ) -> Result<SessionMount, ApplicationError> {
         if self.binding.is_some()
             || self.selection.as_ref() == Some(&id)
             || self

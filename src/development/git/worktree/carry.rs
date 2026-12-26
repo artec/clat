@@ -75,6 +75,25 @@ impl Snapshot {
         })
     }
 
+    pub(super) fn hashes(&self) -> BTreeMap<PathBuf, String> {
+        self.changes
+            .iter()
+            .map(|c| {
+                let hash = c
+                    .content
+                    .as_ref()
+                    .map(|(bytes, mode)| {
+                        let mut h = Sha256::new();
+                        h.update(bytes);
+                        hash_permissions(&mut h, mode);
+                        format!("{:x}", h.finalize())
+                    })
+                    .unwrap_or_else(|| "deleted".into());
+                (c.path.clone(), hash)
+            })
+            .collect()
+    }
+
     pub(super) fn paths(&self) -> Vec<&Path> {
         self.changes
             .iter()
@@ -207,11 +226,11 @@ fn changed_paths(source: &Project) -> Result<BTreeSet<PathBuf>, String> {
     Ok(paths)
 }
 
-fn project_dir(project: &Project) -> Result<Dir, String> {
+pub(super) fn project_dir(project: &Project) -> Result<Dir, String> {
     Dir::open_ambient_dir(project.root(), cap_std::ambient_authority()).map_err(io)
 }
 
-fn open_parent(root: &Dir, path: &Path, create: bool) -> std::io::Result<Dir> {
+pub(super) fn open_parent(root: &Dir, path: &Path, create: bool) -> std::io::Result<Dir> {
     let mut dir = root.try_clone()?;
     for part in path.parent().into_iter().flat_map(Path::components) {
         let name = part.as_os_str();
@@ -234,7 +253,10 @@ fn open_parent(root: &Dir, path: &Path, create: bool) -> std::io::Result<Dir> {
     Ok(dir)
 }
 
-fn read_regular(root: &Dir, path: &Path) -> Result<Option<(Vec<u8>, Permissions)>, String> {
+pub(super) fn read_regular(
+    root: &Dir,
+    path: &Path,
+) -> Result<Option<(Vec<u8>, Permissions)>, String> {
     let read = || -> std::io::Result<_> {
         let parent = open_parent(root, path, false)?;
         let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;

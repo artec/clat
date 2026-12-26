@@ -94,6 +94,8 @@ impl GitService {
             "git.worktree.list"
             | "git.worktree.preview"
             | "git.worktree.apply"
+            | "git.worktree.review"
+            | "git.worktree.finish"
             | "git.worktree.operation" => self.worktree_request(method, value),
             "git.snapshot" => self.snapshot(),
             "git.backups" => self.backups(),

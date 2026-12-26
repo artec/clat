@@ -90,3 +90,81 @@ impl TrustedProjectApplication {
             })
     }
 }
+
+impl TrustedProjectApplication {
+    pub(crate) fn managed_boundary(&self, id: &SessionId) -> Result<String, ApplicationError> {
+        if !self
+            .list_sessions()?
+            .iter()
+            .any(|s| s.id == *id && !s.archived)
+        {
+            return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
+                "worktree.fork_invalid",
+            )));
+        }
+        self.sessions
+            .completed_boundary(&self.session_key(id))
+            .map_err(crate::application::error::session_error)
+    }
+
+    /// Resolve from the private operation book, never from a client-supplied
+    /// child, cwd or repository selector. The lookup rechecks both file IDs.
+    pub(crate) fn managed_task(
+        &self,
+        operation: &str,
+        prepare: bool,
+    ) -> Result<serde_json::Value, ApplicationError> {
+        let invalid =
+            || ApplicationError::presented(crate::i18n::UiMessage::new("worktree.fork_invalid"));
+        let record = self
+            .development()?
+            .request(
+                "git.worktree.operation",
+                serde_json::json!({"managed":true,"operationId":operation}),
+                None,
+            )
+            .map_err(|_| invalid())?;
+        let task = &record["result"];
+        let root = Path::new(task["cwd"].as_str().ok_or_else(invalid)?);
+        if !self.control.is_project_trusted(&self.canonical_root)
+            || !self.control.is_project_trusted(root)
+        {
+            return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
+                "host.project_untrusted",
+            )));
+        }
+        if prepare && let Some(source) = task["sourceSession"].as_str() {
+            let source = SessionId::new(source.to_owned());
+            let id = SessionId::new(task["child"].as_str().ok_or_else(invalid)?.to_owned());
+            let target = SessionKey {
+                project: ProjectKey::from_cwd(root.to_str().ok_or_else(invalid)?),
+                id,
+            };
+            self.sessions
+                .continue_worktree(
+                    &self.session_key(&source),
+                    target,
+                    task["sourceBoundary"].as_str().ok_or_else(invalid)?,
+                )
+                .map_err(crate::application::error::session_error)?;
+        }
+        Ok(task.clone())
+    }
+
+    pub(crate) fn finish_managed(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let _maintenance = self
+            .host_storage
+            .parallel
+            .maintenance(None)
+            .map_err(|_| "git_busy")?;
+        if self.worktree_handoff_busy() || !self.control.is_project_trusted(&self.canonical_root) {
+            return Err("git_busy".into());
+        }
+        self.development()
+            .map_err(|_| "host_closed")?
+            .finish_managed(value)
+    }
+}

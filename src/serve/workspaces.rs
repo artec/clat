@@ -621,6 +621,29 @@ impl WorkspaceHost {
         }
     }
 
+    pub(super) fn with_managed_result(
+        &self,
+        path: &Path,
+        cleanup: bool,
+        apply: impl FnOnce() -> Result<Value, RpcError>,
+    ) -> Result<Value, RpcError> {
+        let projects = self.projects.lock().expect("host projects");
+        // Never implicitly unload a workspace for a managed cleanup. Keep
+        // workspace.open excluded until the result has been persisted.
+        if let Some((id, exact)) = mounted_worktree_route(&projects, path) {
+            let target = &projects.routes[&id];
+            if cleanup
+                || !exact
+                || target.sessions.transitioning()
+                || !target.sessions.is_empty()
+                || target.app.lock().expect("target").worktree_handoff_busy()
+            {
+                return Err(worktree_mounted("worktree project is mounted"));
+            }
+        }
+        apply()
+    }
+
     pub(super) fn with_worktree_removal(
         self: &Arc<Self>,
         path: &Path,

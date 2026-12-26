@@ -17,8 +17,7 @@ fn init_repo(project: &Project) {
     git(project, ["config", "core.autocrlf", "false"]).unwrap();
 }
 
-#[test]
-fn worktree_clean_create_remove_restore_keeps_source_and_is_idempotent() {
+fn managed_fixture() -> (TestRoot, PathBuf, Project, Arc<GitService>) {
     let root = std::env::temp_dir().join(format!("clat-worktree-{}", uuid::Uuid::new_v4()));
     let _cleanup = TestRoot(root.clone());
     let source = root.join("source");
@@ -48,6 +47,12 @@ fn worktree_clean_create_remove_restore_keeps_source_and_is_idempotent() {
         project.clone(),
         store::Store::new(root.join("private/development/test")),
     ));
+    (_cleanup, source, project, service)
+}
+
+#[test]
+fn worktree_clean_create_remove_restore_keeps_source_and_is_idempotent() {
+    let (_cleanup, source, project, service) = managed_fixture();
     let create = confirmed(
         &service,
         "create",
@@ -234,4 +239,64 @@ fn worktree_carry_keeps_staged_unstaged_and_untracked_files_separate() {
         std::fs::read_to_string(source.join("file.txt")).unwrap(),
         "working\n"
     );
+}
+
+fn managed_intent(id: &str, carry: bool) -> Value {
+    json!({"action":"managed","operationId":id,"clientMessageId":format!("send-{id}"),"carry":carry})
+}
+
+#[test]
+fn mc_managed_detached_reopen_isolation_and_replaced_directory() {
+    let (_cleanup, source, project, service) = managed_fixture();
+    let id = uuid::Uuid::new_v4().to_string();
+    let args = confirmed(&service, &id, managed_intent(&id, false));
+    let first = request(&service, "apply", args.clone()).unwrap();
+    let path = PathBuf::from(first["path"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(path.join("file.txt")).unwrap(),
+        "before\n"
+    );
+    assert!(git(&Project::new(&path), ["symbolic-ref", "-q", "HEAD"]).is_err());
+    let reopened = Arc::new(GitService::new(project.clone(), service.store.clone()));
+    assert_eq!(request(&reopened, "apply", args.clone()).unwrap(), first);
+    let other = uuid::Uuid::new_v4().to_string();
+    let second = request(
+        &service,
+        "apply",
+        confirmed(&service, &other, managed_intent(&other, true)),
+    )
+    .unwrap();
+    assert_eq!(second["head"], first["head"]);
+    assert_ne!(second["path"], first["path"]);
+    assert_ne!(second["child"], first["child"]);
+    let sibling = Path::new(second["path"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(sibling.join("file.txt")).unwrap(),
+        "dirty\n"
+    );
+    std::fs::write(path.join("file.txt"), "first only").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(source.join("file.txt")).unwrap(),
+        "dirty\n"
+    );
+    assert!(request(&service, "preview", json!({"action":"remove","path":path})).is_err());
+    let moved = path.with_extension("old");
+    std::fs::rename(&path, &moved).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    std::fs::copy(moved.join(".git"), path.join(".git")).unwrap();
+    assert!(request(&service, "apply", args).is_err());
+}
+
+#[test]
+fn mc_managed_preview_invalidates_on_dirty_change_without_creation() {
+    let (_cleanup, source, _, service) = managed_fixture();
+    let id = uuid::Uuid::new_v4().to_string();
+    let intent = managed_intent(&id, false);
+    let preview = request(&service, "preview", intent.clone()).unwrap();
+    let target = Path::new(preview["path"].as_str().unwrap());
+    assert!(!target.exists());
+    std::fs::write(source.join("file.txt"), "drift").unwrap();
+    let args = json!({"operationId":id,"intent":intent,"confirmation":preview["confirmation"]});
+    assert_eq!(request(&service, "apply", args).unwrap_err(), "git_changed");
+    assert!(!target.exists());
 }

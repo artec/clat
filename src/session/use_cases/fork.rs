@@ -6,7 +6,36 @@ use std::collections::{BTreeMap, HashSet};
 
 const LINEAGE_FILE: &str = "clat-worktree-fork.json";
 
+fn boundary(events: &[SessionEvent]) -> Result<String, SessionError> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(events).map_err(|e| SessionError::Corruption(e.to_string()))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
 impl SessionService {
+    pub(crate) fn completed_boundary(&self, source: &SessionKey) -> Result<String, SessionError> {
+        let (_, events) = self.backend.read_committed(source)?;
+        boundary(&fork_prefix(events)?)
+    }
+
+    pub(crate) fn continue_worktree(
+        &self,
+        source: &SessionKey,
+        target: SessionKey,
+        expected: &str,
+    ) -> Result<(), SessionError> {
+        if source.project == target.project || source.id == target.id || expected.is_empty() {
+            return Err(SessionError::Conflict(target.id.to_string()));
+        }
+        let lineage=serde_json::json!({"sourcePath":source.project.header_cwd,"sourceSession":source.id,"boundary":expected}).to_string();
+        self.materialize_completed_fork(
+            source,
+            target,
+            Some((LINEAGE_FILE, lineage)),
+            Some(expected),
+        )
+    }
+
     pub(crate) fn fork_worktree_session(
         &self,
         source: &SessionKey,
@@ -19,7 +48,7 @@ impl SessionService {
             "sourcePath":source.project.header_cwd, "sourceSession":source.id,
         })
         .to_string();
-        self.materialize_completed_fork(source, target, Some((LINEAGE_FILE, lineage)))
+        self.materialize_completed_fork(source, target, Some((LINEAGE_FILE, lineage)), None)
     }
 
     /// Copy the completed-turn prefix into a new session in the same workspace.
@@ -35,7 +64,7 @@ impl SessionService {
         if self.backend.header_snapshot(&target).is_ok() {
             return Err(SessionError::Conflict(target.id.to_string()));
         }
-        self.materialize_completed_fork(source, target, None)
+        self.materialize_completed_fork(source, target, None, None)
     }
 
     fn materialize_completed_fork(
@@ -43,6 +72,7 @@ impl SessionService {
         source: &SessionKey,
         target: SessionKey,
         lineage: Option<(&str, String)>,
+        expected: Option<&str>,
     ) -> Result<(), SessionError> {
         if let Some((file, expected)) = &lineage {
             match self.backend.header_snapshot(&target) {
@@ -62,6 +92,11 @@ impl SessionService {
             ));
         }
         let events = fork_prefix(events)?;
+        if let Some(expected) = expected
+            && boundary(&events)? != expected
+        {
+            return Err(SessionError::Conflict(target.id.to_string()));
+        }
         let header = SessionHeader::new(
             target.id.clone(),
             target.project.header_cwd.clone(),
