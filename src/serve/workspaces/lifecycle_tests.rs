@@ -982,8 +982,16 @@ fn worktree_remove_waits_for_a_transient_route_holder() {
         );
     }
     release_tx.send(()).unwrap();
+    // Windows runner 带杀毒扫描时 git worktree 删除远慢于 Linux（全套
+    // 测试 639s vs 155s），释放后的完成窗按平台放宽；上面 800ms 不许
+    // 早回的反向窗口保持不变（run 52094750225 Windows 腿 Timeout 红）。
+    let settle = if cfg!(windows) {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(5)
+    };
     done_rx
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(settle)
         .unwrap()
         .expect("remove must wait until a transient holder releases the idle worktree");
     pending.join().unwrap();
@@ -2491,26 +2499,44 @@ fn assert_managed_delivery(
     assert_replaced_tree_denied(child, task);
 }
 
+/// Windows 句柄滞留（错误 32 共享冲突 / 5 拒绝访问：Defender 扫描、
+/// 子进程 cwd 释放滞后）会让刚被托管会话碰过的目录在毫秒级内无法
+/// 改名/删除；Linux 的 unlink-while-open 语义没有这一档。对这两类
+/// 错误做有界重试，其余错误原样返回（2026-12-27 run 52094750225
+/// Windows 腿两例同源红）。
+fn retry_windows_file_lock<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..60 {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(32) | Some(5)) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    op()
+}
+
 fn assert_replaced_tree_denied(child: &Arc<ServeShared>, task: &Value) {
     use super::super::protocol::dispatch;
     let seq = child.app.lock().unwrap().committed_seq();
     let path = Path::new(task["path"].as_str().unwrap());
     let moved = path.with_extension("moved");
-    std::fs::rename(path, &moved).unwrap();
-    std::fs::create_dir(path).unwrap();
+    retry_windows_file_lock(|| std::fs::rename(path, &moved)).unwrap();
+    retry_windows_file_lock(|| std::fs::create_dir(path)).unwrap();
     let cwd = Path::new(task["cwd"].as_str().unwrap());
     if path != cwd {
-        std::fs::create_dir(cwd).unwrap();
+        retry_windows_file_lock(|| std::fs::create_dir(cwd)).unwrap();
     }
-    std::fs::copy(moved.join(".git"), path.join(".git")).unwrap();
+    retry_windows_file_lock(|| std::fs::copy(moved.join(".git"), path.join(".git"))).unwrap();
     let next = json!({"text":"do not send","clientMessageId":"second"});
     let denied = dispatch("prompt.send", &next, child);
     if path != cwd {
-        std::fs::remove_dir(cwd).unwrap();
+        retry_windows_file_lock(|| std::fs::remove_dir(cwd)).unwrap();
     }
-    std::fs::remove_file(path.join(".git")).unwrap();
-    std::fs::remove_dir(path).unwrap();
-    std::fs::rename(moved, path).unwrap();
+    retry_windows_file_lock(|| std::fs::remove_file(path.join(".git"))).unwrap();
+    retry_windows_file_lock(|| std::fs::remove_dir(path)).unwrap();
+    retry_windows_file_lock(|| std::fs::rename(&moved, path)).unwrap();
     assert_eq!(
         denied.unwrap_err().presentation.unwrap().key,
         "worktree.fork_invalid"
