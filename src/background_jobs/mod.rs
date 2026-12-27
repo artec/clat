@@ -1,4 +1,5 @@
 //! Native non-interactive jobs belong to the Host, never to a frontend or Run.
+mod cache;
 mod record;
 pub(crate) use record::validate;
 pub(crate) mod command;

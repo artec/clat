@@ -3661,7 +3661,7 @@ async function refreshSessions() {
   const stream = state.stream;
   const selection = state.selectionGeneration;
   try {
-    const value = await rpc('session.list', {});
+    const value = await rpc('session.list', {sidebar:true});
     if (request !== state.sessionsRequest || stream !== state.stream || selection !== state.selectionGeneration) return;
     state.sessions = value.sessions || [];
     state.sessionsLoaded = true;

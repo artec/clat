@@ -20,6 +20,9 @@ impl JobCapacity {
             counts: Mutex::new((0, 0)),
         }
     }
+    pub(super) fn storage_root(&self) -> &std::path::Path {
+        std::path::Path::new(&self.root)
+    }
     pub(super) fn scope(&self, project: &ProjectKey) -> String {
         use sha2::{Digest, Sha256};
         format!(
@@ -93,7 +96,7 @@ pub(crate) struct JobRegistry {
     pub(super) sessions: Arc<SessionService>,
     pub(super) process: Arc<ProcessService>,
     pub(super) project: ProjectKey,
-    capacity: Arc<JobCapacity>,
+    pub(super) capacity: Arc<JobCapacity>,
     recovery_error: Mutex<Option<JobError>>,
     binding: Mutex<Option<SessionId>>,
     state: Arc<Mutex<RegistryState>>,

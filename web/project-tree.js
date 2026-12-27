@@ -113,10 +113,10 @@
         if (tree && Date.now() < Number(tree.dataset.reorderSuppressUntil || 0)) return;
         const branch = toggleBranch();
         if (row.route_id === context.route) this.host.render();
-        if (!row.route_id && !branch.opening) {
-          branch.opening = true;
-          if (row.project_id) void this.preview(row, branch);
+        if (!row.route_id) {
+          if (branch.expanded && row.project_id && !branch.preview) void this.preview(row, branch);
           this.host.render();
+          return;
         }
         void this.host.open(row).catch(error => this.failure(error)).finally(() => {
           if (branch.opening) { branch.opening = false; this.host.render(); }
@@ -185,7 +185,8 @@
       this.host.organization.syncFolder(group.toggle, row, value.expanded);
       group.title.setAttribute('aria-expanded', String(value.expanded));
       group.title.setAttribute('aria-current', String(active));
-      group.title.setAttribute('aria-busy', String(Boolean(value.opening)));
+      const pending = this.pending?.root === row.root && !this.pending?.session;
+      group.title.setAttribute('aria-busy', String(Boolean(value.opening || value.loading || value.previewLoading || pending)));
       group.body.hidden = !value.expanded;
       group.group.dataset.projectId = row.project_id || '';
       group.group.classList.toggle('pinned', !!row.pinned);
@@ -317,7 +318,7 @@
       const busy = (summary?.running ?? (row.run_active || row.compacting))
         || view?.navigation().locked || this.state(row).loading;
       const pending = this.pending;
-      const waiting = pending?.root === row.root && pending?.session && pending.token === this.host.navigationToken();
+      const waiting = pending?.root === row.root && pending?.session;
       for (const item of group.list.children) {
         if (waiting && pending.session === item.dataset.sessionId) item.setAttribute('aria-busy', 'true');
         else item.removeAttribute('aria-busy');
@@ -379,12 +380,14 @@
     }
     async preview(row, branch) {
       // Never let a late preview displace a mounted list, even an empty one.
+      if (branch.previewLoading) return;
+      branch.previewLoading = true;
       try {
         const {sessions} = await this.host.previewSessions(row.project_id);
         if (this.branches.get(this.key(row)) !== branch || branch.items || !sessions?.length) return;
         branch.preview = sessions;
-        this.host.render();
       } catch { /* Older Hosts and missing previews fall back to session.list. */ }
+      finally { branch.previewLoading = false; this.host.render(); }
     }
     async load(row, retry = false) {
       const value = this.state(row);

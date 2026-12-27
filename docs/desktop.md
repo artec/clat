@@ -93,6 +93,11 @@ technical details even when they are collapsed. The transcript stays in place.
 The conversation sidebar groups projects under a Projects heading. Its add
 button opens the desktop project picker (or project settings in the browser),
 and its archive toggle shows archived conversations across the project list.
+Expanding an unmounted project reads its session preview without opening the
+project runtime. Selecting a conversation mounts the project with that session
+directly, so the previously selected conversation need not be restored first.
+The sidebar reads metadata for registered sessions in that project. Loading
+indicators remain visible while the project or selected conversation opens.
 Archiving the open conversation starts a fresh one. From an archived row's
 menu, **Delete archived conversation…** permanently removes that conversation
 after two confirmations (the second names its title); only archived

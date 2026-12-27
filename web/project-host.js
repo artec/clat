@@ -331,9 +331,9 @@ function installTransientScrollbars() {
 
   // A selection made in the preview joins the in-flight mount. Its navigation
   // token supersedes the project click without starting a second workspace.
-  function mountProject(root) {
+  function mountProject(root, session = null) {
     if (!mounting.has(root)) {
-      const request = hostRpc('workspace.open',{root,trust:false}).then(mounted=>{
+      const request = hostRpc('workspace.open',{root,trust:false,...(session ? {session} : {})}).then(mounted=>{
         // Keep the preview on this same branch until workspace.directory and
         // the mounted session.list settle, even if the next view starts first.
         const row = directory.find(item=>item.root === root);
@@ -370,7 +370,7 @@ function installTransientScrollbars() {
     }
     activate(route, hash, push, old?.draftRoute);
     const selected = host.active;
-    await refresh();
+    void refresh().catch(() => {});
     if (request === navigation && !nativeLocked) return selected;
   }
 
@@ -381,7 +381,7 @@ function installTransientScrollbars() {
 
   async function readSessions(row) {
     row = workspaceRow(row);
-    return hostRpc('session.list', {}, '/workspace/' + row.route_id);
+    return hostRpc('session.list', {sidebar:true}, '/workspace/' + row.route_id);
   }
 
   async function setSessionPinned(row, id, pinned) {
@@ -401,7 +401,7 @@ function installTransientScrollbars() {
     if (blocked()) return;
     if (!row.route_id && row.root) {
       const token = ++navigation;
-      const mounted = await mountProject(row.root);
+      const mounted = await mountProject(row.root, !fresh ? session : null);
       if (token !== navigation || blocked()) return;
       row = {...row,route_id:mounted.id};
     }
@@ -419,7 +419,7 @@ function installTransientScrollbars() {
       }
       const match = !fresh && session && routes?.routes.find(r=>r.session_id === session || r.bound_id === session);
       let next = match;
-      if (!next && supported && session && !fresh && (isolated || !primary)) {
+      if (!next && session && !fresh && (isolated || !primary)) {
         const info = await hostRpc('session.info',{},prefix);
         if (token !== navigation || blocked()) return;
         if (info.session_id === session) return open(row,chat);

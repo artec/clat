@@ -8,6 +8,11 @@ pub(super) fn dispatch(
     shared: &Arc<ServeShared>,
 ) -> Option<Result<Value, RpcError>> {
     Some(match method {
+        "session.list" if params.get("sidebar").and_then(Value::as_bool) == Some(true) => {
+            with_app(shared, |app| app.sidebar_sessions()).map_err(app_error).map(|rows| {
+                json!({"sessions": rows.iter().map(super::super::shapes::session_summary_json).collect::<Vec<_>>()})
+            })
+        }
         "session.list" => list(shared),
         "session.info" => Ok(info(shared)),
         "session.new" => select(None, shared),

@@ -62,6 +62,28 @@ impl HostApplication {
         self.attach_inner(project, false)
     }
 
+    pub(crate) fn attach_for_session(
+        &mut self,
+        project: Project,
+        session: crate::SessionId,
+    ) -> Result<Arc<Mutex<TrustedProjectApplication>>, ApplicationError> {
+        let root = project
+            .root()
+            .canonicalize()
+            .map_err(|error| ApplicationError::new(format!("cannot resolve project: {error}")))?;
+        if let Some(application) = self.projects.get(&root) {
+            return Ok(Arc::clone(application));
+        }
+        let application = TrustedProjectApplication::mount_in_host_for_session(
+            Project::new(&root),
+            Arc::clone(&self.storage),
+            session,
+        )?;
+        let application = Arc::new(Mutex::new(application));
+        self.projects.insert(root, Arc::clone(&application));
+        Ok(application)
+    }
+
     /// Explicit user consent, subject to the same core trust gate as bootstrap.
     pub fn authorize_and_attach(
         &mut self,

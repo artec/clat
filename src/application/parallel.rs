@@ -211,7 +211,10 @@ impl TrustedProjectApplication {
         &self,
         id: SessionId,
     ) -> Result<SessionMount, ApplicationError> {
-        let resume = self.list_sessions()?.iter().any(|s| s.id == id);
+        let resume = self
+            .sessions
+            .session_exists(&self.session_key(&id))
+            .map_err(super::session_error)?;
         self.prepare_named_mount(id, resume)
     }
 
@@ -230,10 +233,11 @@ impl TrustedProjectApplication {
             return Err(error("session.runtime_attached"));
         }
         if resume
-            && !self
-                .list_sessions()?
-                .iter()
-                .any(|s| s.id == id && !s.archived)
+            && (!self
+                .sessions
+                .session_exists(&self.session_key(&id))
+                .map_err(super::session_error)?
+                || self.selection_is_archived(&id)?)
         {
             return Err(error("pages.conversation_unavailable"));
         }

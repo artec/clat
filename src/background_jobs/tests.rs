@@ -702,3 +702,168 @@ fn mc_audit_job_owner_and_project_delivery() {
     assert_eq!(listing["total"], 0);
     assert_eq!(f.registry.try_list().unwrap().len(), 1);
 }
+
+#[test]
+fn native_job_recovery_uses_revision_cache_and_invalidates_on_log_change() {
+    let f = Fixture::new();
+    let job = f.start(f.args(0, 0, 0));
+    assert_eq!(f.settled(&job.id).state, "completed");
+
+    // 第二个会话写入普通消息，无后台任务。
+    f.registry.unbind();
+    f.sessions.quiesce_active().unwrap();
+    let other_id = f.sessions.new_session(&f.registry.project).unwrap().id;
+    f.sessions
+        .journal()
+        .unwrap()
+        .append_atomic_durable(&[NewSessionEvent::new(
+            "user/message",
+            payloads::user_message("plain session"),
+        )
+        .append(vec![])])
+        .unwrap();
+    f.sessions.quiesce_active().unwrap();
+
+    // 只读 read_unmounted_jobs 绝不写盘创建缓存目录。
+    let cache_dir = f.root.join("background-jobs");
+    let unmounted = read_unmounted_jobs(
+        &f.sessions.query_reader(),
+        &f.registry.project,
+        &f.registry.capacity,
+    )
+    .unwrap();
+    assert_eq!(unmounted.len(), 1);
+    assert_eq!(unmounted[0].id, job.id);
+    assert!(
+        !cache_dir.exists(),
+        "read_unmounted_jobs must stay read-only"
+    );
+
+    let fresh_registry = || {
+        JobRegistry::new(
+            f.sessions.clone(),
+            f.source.clone(),
+            f.registry.project.clone(),
+            Arc::new(JobCapacity::new(&f.root)),
+        )
+    };
+
+    // 首次冷恢复：扫描全部 2 个会话并落盘衍生缓存。
+    let before_cold = f.sessions.stream_probe();
+    let r1 = fresh_registry();
+    r1.recover().unwrap();
+    assert_eq!(f.sessions.stream_probe() - before_cold, 2);
+    assert_eq!(r1.list().len(), 1);
+    assert!(
+        cache_dir
+            .join(format!("{}.json", f.registry.project.bucket))
+            .is_file()
+    );
+
+    // 二次热恢复：LogRevision 未变，零流式扫描直接命中缓存。
+    let before_warm = f.sessions.stream_probe();
+    let r2 = fresh_registry();
+    r2.recover().unwrap();
+    assert_eq!(
+        f.sessions.stream_probe() - before_warm,
+        0,
+        "unchanged sessions must hit the revision-keyed cache without re-streaming logs"
+    );
+    assert_eq!(r2.list().len(), 1);
+    assert_eq!(r2.list()[0].id, job.id);
+
+    // 模拟崩溃前在第二个会话落盘一条未完结任务：LogRevision 变化须触发增量扫描与终态落盘。
+    f.sessions
+        .resume(&key(&f.registry.project, other_id.as_str()))
+        .unwrap();
+    f.registry.bind(other_id.clone());
+    let pending = f
+        .registry
+        .prepare_entry("crashed job".into(), &other_id)
+        .unwrap();
+    f.registry
+        .persist(&pending, crate::session::catalog::JobPhase::Registered)
+        .unwrap();
+    let pending_id = pending.view().id.clone();
+    drop(pending);
+    f.registry.unbind();
+    f.sessions.quiesce_active().unwrap();
+
+    let before_delta = f.sessions.stream_probe();
+    let r3 = fresh_registry();
+    r3.recover().unwrap();
+    // 只有第二个会话失效重扫（含 commit_background 校验），第一个会话继续命中缓存。
+    let r3_rows = r3.list();
+    assert_eq!(r3_rows.len(), 2);
+    assert_eq!(
+        r3_rows.iter().find(|v| v.id == pending_id).unwrap().state,
+        "interrupted"
+    );
+    assert!(f.sessions.stream_probe() > before_delta);
+
+    // 终态落盘后再次恢复：缓存已绑定最新 LogRevision，再次零扫描命中。
+    let before_warm2 = f.sessions.stream_probe();
+    let r4 = fresh_registry();
+    r4.recover().unwrap();
+    assert_eq!(f.sessions.stream_probe() - before_warm2, 0);
+    assert_eq!(r4.list().len(), 2);
+}
+
+#[test]
+fn native_job_recovery_ignores_corrupt_or_forged_cache_and_fails_on_corrupt_log() {
+    let f = Fixture::new();
+    let job = f.start(f.args(0, 0, 0));
+    assert_eq!(f.settled(&job.id).state, "completed");
+    f.registry.unbind();
+    f.sessions.quiesce_active().unwrap();
+
+    let fresh_registry = || {
+        JobRegistry::new(
+            f.sessions.clone(),
+            f.source.clone(),
+            f.registry.project.clone(),
+            Arc::new(JobCapacity::new(&f.root)),
+        )
+    };
+    fresh_registry().recover().unwrap();
+    let cache_path = f
+        .root
+        .join("background-jobs")
+        .join(format!("{}.json", f.registry.project.bucket));
+
+    // 1. 损坏缓存文件：fail-soft 回退日志扫描并自愈缓存。
+    std::fs::write(&cache_path, b"{not valid json").unwrap();
+    let r_corrupt_cache = fresh_registry();
+    r_corrupt_cache.recover().unwrap();
+    assert_eq!(r_corrupt_cache.list().len(), 1);
+    assert_eq!(r_corrupt_cache.list()[0].id, job.id);
+
+    // 2. 篡改缓存注入未完结项（finished_at: null）：必须被缓存读路径拒绝，不能凭空向日志写 settled。
+    let mut raw: Value = serde_json::from_slice(&std::fs::read(&cache_path).unwrap()).unwrap();
+    raw["sessions"][f.id.as_str()]["rows"][0]["finished_at"] = Value::Null;
+    raw["sessions"][f.id.as_str()]["rows"][0]["state"] = json!("registered");
+    std::fs::write(&cache_path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let before_forged = f.sessions.stream_probe();
+    let r_forged = fresh_registry();
+    r_forged.recover().unwrap();
+    assert!(
+        f.sessions.stream_probe() > before_forged,
+        "forged unfinished cache row must be rejected and re-read from authoritative log"
+    );
+    assert_eq!(r_forged.list()[0].state, "completed");
+
+    // 3. 损坏权威日志文件：LogRevision 变化触发重扫并 fail-closed 报错。
+    let log_path = crate::session::path_layout::session_dir(
+        &f.root.join("sessions"),
+        f.registry.project.header_cwd.as_deref(),
+        &f.id,
+    )
+    .join("session.v4.jsonl.zstd");
+    let mut bytes = std::fs::read(&log_path).unwrap();
+    bytes.extend_from_slice(b"corrupt trailing bytes");
+    std::fs::write(&log_path, bytes).unwrap();
+    assert!(
+        fresh_registry().recover().is_err(),
+        "corrupted session log must fail recovery instead of returning stale cache"
+    );
+}

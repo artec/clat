@@ -471,6 +471,25 @@ fn service(tag: &str) -> (SessionService, std::path::PathBuf) {
     )
 }
 
+#[test]
+fn sidebar_reads_registered_sessions_without_scanning_other_projects() {
+    let (service, root) = service("sidebar-known");
+    let project = project();
+    let session = service.new_session(&project).unwrap();
+    run_turn(&service, "sidebar fixture").unwrap();
+    service.sync_active().unwrap();
+    service.quiesce_active().unwrap();
+    // An unrelated invalid entry makes the full storage scan fail.
+    std::fs::write(root.join("unrelated.jsonl"), b"invalid").unwrap();
+    assert!(service.list_sessions(&project).is_err());
+    let rows = service
+        .list_known_sessions(&project, &[session.id.as_str().to_owned()])
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, session.id);
+    crate::test_support::cleanup_tree(&root);
+}
+
 /// MM-I9 / attachment reachability: durable tool results may carry more
 /// than one image. Descriptor authority and provider-facing paths are two
 /// parallel projections of the same ordered content, so resolving the

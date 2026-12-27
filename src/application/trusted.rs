@@ -84,7 +84,16 @@ impl TrustedProjectApplication {
             provider_plugins,
             permission_modes,
             None,
+            None,
         )
+    }
+
+    pub(super) fn mount_in_host_for_session(
+        project: Project,
+        storage: Arc<host_storage::HostStorage>,
+        session: SessionId,
+    ) -> Result<Self, ApplicationError> {
+        Self::mount_domain(project, storage, false, None, true, None, Some(session))
     }
 
     pub(super) fn mount_scoped(scope: parallel::SessionMount) -> Result<Self, ApplicationError> {
@@ -95,6 +104,7 @@ impl TrustedProjectApplication {
             scope.providers.clone(),
             scope.modes,
             Some(scope),
+            None,
         )
     }
 
@@ -105,6 +115,7 @@ impl TrustedProjectApplication {
         provider_plugins: Option<Vec<Arc<dyn Plugin>>>,
         permission_modes: bool,
         scope: Option<parallel::SessionMount>,
+        initial_session: Option<SessionId>,
     ) -> Result<Self, ApplicationError> {
         storage.trust_project(&project, authorize)?;
         let storage_root = storage.root().to_path_buf();
@@ -164,7 +175,7 @@ impl TrustedProjectApplication {
             permission_modes,
         );
         application.provider_plugins = provider_plugins;
-        application.initialize_domain(scope)?;
+        application.initialize_domain(scope, initial_session)?;
         application
             .host_storage
             .register_models(&application.monitor, &application.subscribers);
@@ -264,6 +275,7 @@ impl TrustedProjectApplication {
     fn initialize_domain(
         &mut self,
         scope: Option<parallel::SessionMount>,
+        initial_session: Option<SessionId>,
     ) -> Result<(), ApplicationError> {
         if let Some(scope) = scope {
             let key = scope.binding.key.clone();
@@ -278,7 +290,7 @@ impl TrustedProjectApplication {
                 self.installed_session_features();
             }
         } else {
-            self.load_workspace_selection()?;
+            self.load_workspace_selection(initial_session)?;
         }
         self.restore_mounted_project()
     }
@@ -345,7 +357,10 @@ impl TrustedProjectApplication {
     /// 不可恢复的指针（日志缺失/损坏）不改控制面——内存回退 Fresh，
     /// 诊断经 startup_diagnostic 由前端取走；下一次成功命令替换指针
     /// （与旧世界的语义一致）。
-    fn load_workspace_selection(&mut self) -> Result<(), ApplicationError> {
+    fn load_workspace_selection(
+        &mut self,
+        initial_session: Option<SessionId>,
+    ) -> Result<(), ApplicationError> {
         // 挂载期抢救诊断（撕裂残件改名等）一次性并入。
         let salvage = self.control.take_salvage_diagnostics();
         let path = self.canonical_root.to_string_lossy().into_owned();
@@ -357,9 +372,20 @@ impl TrustedProjectApplication {
         if !salvage.is_empty() && self.startup_diagnostic.is_none() {
             self.startup_diagnostic = Some(salvage.join("; "));
         }
-        let pointer = entered
-            .and_then(|(_, record)| record.active_session_id)
-            .map(SessionId::new);
+        if let Some(id) = &initial_session
+            && !entered
+                .as_ref()
+                .is_some_and(|(_, record)| record.session_ids.contains(&id.as_str().to_owned()))
+        {
+            return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
+                "pages.conversation_unavailable",
+            )));
+        }
+        let pointer = initial_session.clone().or_else(|| {
+            entered
+                .and_then(|(_, record)| record.active_session_id)
+                .map(SessionId::new)
+        });
         match pointer {
             Some(id) => {
                 let key = self.session_key(&id);
@@ -394,6 +420,14 @@ impl TrustedProjectApplication {
             None => {
                 self.selection = None;
             }
+        }
+        if let Some(id) = initial_session {
+            if self.selection.as_ref() != Some(&id) {
+                return Err(ApplicationError::presented(crate::i18n::UiMessage::new(
+                    "pages.conversation_unavailable",
+                )));
+            }
+            self.persist_selection(Some(&id))?;
         }
         Ok(())
     }

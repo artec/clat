@@ -1064,6 +1064,53 @@ impl JsonlBackend {
             .map(|scan| scan.header)
     }
 
+    /// 面向后台任务恢复的只读流式扫描：跳过无用的整文件 SHA-256 与非 job 负载的
+    /// `serde_json::Value` 树构造，同时保留完整的 zstd 帧校验、JSON 语法校验、
+    /// `seq` 连续性校验及 `LogRevision` 稳定性检查。
+    pub(crate) fn visit_job_events(
+        &self,
+        key: &SessionKey,
+        visitor: &mut dyn FnMut(&SessionEvent) -> Result<(), String>,
+    ) -> Result<(SessionHeader, LogRevision), SessionError> {
+        #[cfg(test)]
+        self.stream_probe
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        validate_key_witness(key)?;
+        let dir = self.root_dir.open_session(key).map_err(io)?;
+        let resolved = self
+            .resolve_log_in_dir(key, &dir)?
+            .ok_or_else(|| SessionError::NotFound(key.id.to_string()))?;
+        ensure_supported_generation(key, &resolved)?;
+        if resolved.version != crate::session::compat::SESSION_FORMAT_VERSION {
+            let scan = self.stream_events(key, 0, visitor)?;
+            return Ok((scan.header, scan.revision));
+        }
+        let file = open_read_no_follow(&dir, &resolved.name).map_err(io)?;
+        let before = LogRevision::of_metadata(&file.metadata().map_err(io)?);
+        let (header, file) = match self.compression {
+            JsonlCompression::None => {
+                let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+                let header = stream_v4_job_lines(&mut reader, false, key, visitor)?;
+                (header, reader.into_inner())
+            }
+            JsonlCompression::Zstd => {
+                let decoder = zstd::stream::read::Decoder::new(file).map_err(io)?;
+                let mut reader = std::io::BufReader::with_capacity(64 * 1024, decoder);
+                let header = stream_v4_job_lines(&mut reader, true, key, visitor)?;
+                (header, reader.into_inner().finish().into_inner())
+            }
+        };
+        ensure_generation_matches(&header, &resolved)?;
+        let after = matching_handle_and_path_revision(&file, &dir, &resolved.name).map_err(io)?;
+        if before != after {
+            return Err(SessionError::Io(format!(
+                "session log {:?} changed while streaming",
+                resolved.path
+            )));
+        }
+        Ok((header, after))
+    }
+
     /// Bounded read-only identity admission used by resume staging.
     pub(crate) fn header_snapshot(&self, key: &SessionKey) -> Result<SessionHeader, SessionError> {
         validate_key_witness(key)?;
@@ -1740,20 +1787,11 @@ fn append_failure_message(failure: AppendFailure) -> String {
     }
 }
 
-fn stream_plain_lines(
+fn read_validated_stream_header(
     reader: &mut dyn BufRead,
     compressed: bool,
     key: &SessionKey,
-    from_seq: u64,
-    visitor: &mut dyn FnMut(&SessionEvent) -> Result<(), String>,
-) -> Result<
-    (
-        SessionHeader,
-        crate::session::recovery::RecoveryTracker,
-        Option<String>,
-    ),
-    SessionError,
-> {
+) -> Result<SessionHeader, SessionError> {
     let Some((header_line, header_newline)) = read_capped_line(reader, HEADER_READ_CAP as usize)?
     else {
         return Err(SessionError::Corruption("empty session log".into()));
@@ -1786,6 +1824,88 @@ fn stream_plain_lines(
     }
     crate::session::admission::admit_header(&header)
         .map_err(|error| SessionError::UnsupportedFormat(error.to_string()))?;
+    Ok(header)
+}
+
+#[derive(serde::Deserialize)]
+struct V4EventPeek<'a> {
+    #[serde(rename = "type", borrow)]
+    event_type: std::borrow::Cow<'a, str>,
+    seq: u64,
+    time: i64,
+}
+
+fn stream_v4_job_lines(
+    reader: &mut dyn BufRead,
+    compressed: bool,
+    key: &SessionKey,
+    visitor: &mut dyn FnMut(&SessionEvent) -> Result<(), String>,
+) -> Result<SessionHeader, SessionError> {
+    let header = read_validated_stream_header(reader, compressed, key)?;
+    let mut expected_seq = 0u64;
+    while let Some((line, newline)) = read_capped_line(reader, STREAM_RECORD_BYTE_CAP)? {
+        if !newline {
+            return Err(if compressed {
+                SessionError::Corruption(
+                    "torn JSONL record inside complete zstd stream (hard corruption)".into(),
+                )
+            } else {
+                SessionError::Io("torn raw final JSONL record".into())
+            });
+        }
+        if line.is_empty() {
+            return Err(SessionError::Corruption(
+                "empty committed JSONL record".into(),
+            ));
+        }
+        let peek: V4EventPeek<'_> = serde_json::from_slice(&line).map_err(|_| {
+            SessionError::Corruption("corrupt session log: unparsable committed event".into())
+        })?;
+        if peek.seq > 9_007_199_254_740_991
+            || !(-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&peek.time)
+        {
+            return Err(SessionError::Corruption(
+                "malformed v4 session event: seq or time out of safe integer range".into(),
+            ));
+        }
+        if peek.seq != expected_seq {
+            return Err(SessionError::Corruption(format!(
+                "seq gap in committed stream: expected {expected_seq}, got {}",
+                peek.seq
+            )));
+        }
+        expected_seq += 1;
+        if crate::session::catalog::event_spec(&peek.event_type)
+            .and_then(|spec| spec.job_phase)
+            .is_some()
+        {
+            let events =
+                jsonl::decode_record_line(&line, header.version).map_err(map_scan_error)?;
+            crate::session::admission::admit_events_for_version(&events, header.version)
+                .map_err(|error| SessionError::Corruption(error.to_string()))?;
+            for event in events {
+                visitor(&event).map_err(SessionError::Corruption)?;
+            }
+        }
+    }
+    Ok(header)
+}
+
+fn stream_plain_lines(
+    reader: &mut dyn BufRead,
+    compressed: bool,
+    key: &SessionKey,
+    from_seq: u64,
+    visitor: &mut dyn FnMut(&SessionEvent) -> Result<(), String>,
+) -> Result<
+    (
+        SessionHeader,
+        crate::session::recovery::RecoveryTracker,
+        Option<String>,
+    ),
+    SessionError,
+> {
+    let header = read_validated_stream_header(reader, compressed, key)?;
 
     let mut tracker = crate::session::recovery::RecoveryTracker::default();
     let mut expected_seq = 0u64;

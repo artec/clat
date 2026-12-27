@@ -371,13 +371,21 @@ body > .project-reorder-ghost { position: fixed; z-index: 60; margin: 0; opacity
   font-size: var(--text-size-ui); color: var(--text-muted);
 }
 #conversation-loading:not([hidden]) ~ .transcript-scroll { visibility: hidden; }
-.project-group li[aria-busy="true"] > .session-item { background: var(--surface-raised); }
-#conversation-loading::before, .project-directory-row[aria-busy="true"]::after {
+.project-group .session-list li[aria-busy="true"] > .session-item { position: relative; background: var(--surface-raised); }
+.project-group .session-list li[aria-busy="true"] > .session-more { visibility: hidden; pointer-events: none; }
+#conversation-loading::before, .project-directory-row[aria-busy="true"]::after,
+.session-list li[aria-busy="true"] > .session-item::after {
   content: ''; flex: none; width: 12px; height: 12px; border: 1.5px solid currentColor;
   border-inline-end-color: transparent; border-radius: 50%; animation: session-running-spin 1s linear infinite;
 }
+/* .session-item 为 block 布局，伪元素必须块级绝对定位到右侧槽位，避免塌成静态内联白括号。 */
+.project-group .session-list li[aria-busy="true"] > .session-item::after {
+  position: absolute; inset-inline-end: 10px; top: 50%; margin-top: -6px;
+  display: block; pointer-events: none;
+}
 @media (prefers-reduced-motion: reduce) {
-  #conversation-loading::before, .project-directory-row[aria-busy="true"]::after { animation: none; }
+  #conversation-loading::before, .project-directory-row[aria-busy="true"]::after,
+  .session-list li[aria-busy="true"] > .session-item::after { animation: none; }
 }
 .conversation-header { min-height: 72px; padding-inline: 24px; }
 .session-title { font-size: 15px; }

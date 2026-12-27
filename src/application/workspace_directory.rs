@@ -35,10 +35,31 @@ impl WorkspaceSessionReader {
             .filter(|rows| !rows.is_empty())
             .or_else(|| {
                 let project = crate::session::key::ProjectKey::from_cwd(&record.path);
-                self.sessions.upgrade()?.list_sessions(&project).ok()
+                self.sessions
+                    .upgrade()?
+                    .list_known_sessions(&project, &record.session_ids)
+                    .ok()
             })?;
         super::session_organization::apply_session_flags(&mut rows, &record.session_flags);
         Some(rows)
+    }
+}
+
+impl TrustedProjectApplication {
+    /// Sidebar reads are limited to this workspace's registered sessions.
+    pub(crate) fn sidebar_sessions(
+        &self,
+    ) -> Result<Vec<crate::SessionSummary>, super::ApplicationError> {
+        let path = self.canonical_root.to_string_lossy();
+        let Some((_, record)) = self.control.workspace_record(&path) else {
+            return self.list_sessions();
+        };
+        let mut rows = self
+            .sessions
+            .list_known_sessions(&self.project_key(), &record.session_ids)
+            .map_err(super::session_error)?;
+        super::session_organization::apply_session_flags(&mut rows, &record.session_flags);
+        Ok(rows)
     }
 }
 

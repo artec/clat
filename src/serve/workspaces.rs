@@ -682,7 +682,16 @@ impl WorkspaceHost {
         if projects.routes.len() >= MAX_MOUNTED_PROJECTS {
             self.reclaim_one(projects)?;
         }
-        let app = if authorize {
+        let initial_session = match params.get("session") {
+            None => None,
+            Some(Value::String(id)) if !id.is_empty() => Some(crate::SessionId::new(id.clone())),
+            _ => return Err(RpcError::bad_request("session must be a nonempty string")),
+        };
+        let app = if let Some(session) = initial_session {
+            projects
+                .application
+                .attach_for_session(Project::new(root), session)
+        } else if authorize {
             projects
                 .application
                 .authorize_and_attach(Project::new(root), ProjectAuthorization::grant())

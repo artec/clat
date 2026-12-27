@@ -53,6 +53,15 @@ impl QueryReader {
     ) -> Result<SessionHeader, SessionError> {
         self.backend.visit_from(key, 0, visitor)
     }
+    pub(crate) fn visit_job_events(
+        &self,
+        key: &SessionKey,
+        visitor: &mut dyn FnMut(&SessionEvent) -> Result<(), String>,
+    ) -> Result<(SessionHeader, String), SessionError> {
+        self.backend
+            .visit_job_events(key, visitor)
+            .map(|(header, rev)| (header, rev.cache_token().to_owned()))
+    }
     pub(crate) fn revision(&self, key: &SessionKey) -> Result<String, SessionError> {
         self.backend
             .query_revision(key)

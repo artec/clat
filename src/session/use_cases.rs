@@ -514,49 +514,85 @@ impl SessionService {
             {
                 continue;
             }
-            let identity = CheckpointIdentity::of(&header);
-            let record = self
-                .checkpoints
-                .load(&key)
-                .filter(|record| record.identity_matches(&identity));
-            let (title, message_count, turns, last_activity) = match &record {
-                Some(record) => {
-                    let stats = &record.rows.get("stats").map(|row| &row.val);
-                    let turns = stats
-                        .and_then(|stats| stats.get("turns"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let title = record.rows.get("title").and_then(|row| {
-                        crate::session::projection::checkpoint_title(row, turns > 0)
-                    });
-                    (
-                        title,
-                        stats
-                            .and_then(|stats| stats.get("messages"))
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
-                        turns,
-                        stats
-                            .and_then(|stats| stats.get("lastActivityMs"))
-                            .and_then(Value::as_i64)
-                            .unwrap_or(header.created_at),
-                    )
-                }
-                None => (None, 0, 0, header.created_at),
-            };
-            summaries.push(SessionSummary {
-                id: header.id,
-                title,
-                created_at_ms: header.created_at,
-                last_activity_ms: last_activity,
-                message_count,
-                turns,
-                pinned: false,
-                archived: false,
-            });
+            summaries.push(self.session_summary(&key, header));
         }
         summaries.sort_by_key(|summary| std::cmp::Reverse(summary.last_activity_ms));
         Ok(summaries)
+    }
+
+    /// Read only the registered project sessions. Sidebar navigation must not
+    /// scan every project or validate every log while holding the application lock.
+    pub(crate) fn list_known_sessions(
+        &self,
+        project: &ProjectKey,
+        ids: &[String],
+    ) -> Result<Vec<SessionSummary>, SessionError> {
+        let mut summaries = Vec::with_capacity(ids.len());
+        for id in ids {
+            let key = SessionKey {
+                project: project.clone(),
+                id: SessionId::new(id),
+            };
+            match self.backend.header_snapshot(&key) {
+                Ok(header) => summaries.push(self.session_summary(&key, header)),
+                Err(SessionError::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        summaries.sort_by_key(|summary| std::cmp::Reverse(summary.last_activity_ms));
+        Ok(summaries)
+    }
+
+    fn session_summary(&self, key: &SessionKey, header: SessionHeader) -> SessionSummary {
+        let identity = CheckpointIdentity::of(&header);
+        let record = self
+            .checkpoints
+            .load(key)
+            .filter(|record| record.identity_matches(&identity));
+        let (title, message_count, turns, last_activity) = match &record {
+            Some(record) => {
+                let stats = record.rows.get("stats").map(|row| &row.val);
+                let turns = stats
+                    .and_then(|s| s.get("turns"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let title = record
+                    .rows
+                    .get("title")
+                    .and_then(|row| crate::session::projection::checkpoint_title(row, turns > 0));
+                (
+                    title,
+                    stats
+                        .and_then(|s| s.get("messages"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    turns,
+                    stats
+                        .and_then(|s| s.get("lastActivityMs"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(header.created_at),
+                )
+            }
+            None => (None, 0, 0, header.created_at),
+        };
+        SessionSummary {
+            id: header.id,
+            title,
+            created_at_ms: header.created_at,
+            last_activity_ms: last_activity,
+            message_count,
+            turns,
+            pinned: false,
+            archived: false,
+        }
+    }
+
+    pub(crate) fn session_exists(&self, key: &SessionKey) -> Result<bool, SessionError> {
+        match self.backend.header_snapshot(key) {
+            Ok(_) => Ok(true),
+            Err(SessionError::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// The active session's journal (Run Scope acquisition, plan §14.4).
