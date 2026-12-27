@@ -504,8 +504,15 @@ subscriptions, drafts and pending work, then removes the route and drains
 outside the route map and transition locks. Shutdown waits for mounts and
 retirements, drains workers and explicitly closes each child before closing
 projects outside the Host directory lock. Both release and shutdown report
-session flush failures. Replay overflow on a scoped stream requires
-resynchronization from the durable snapshot. Session journals and v1 frame
+session flush failures. The project notice worker periodically retires
+disconnected idle routes through the same guards. On attachment pressure the
+Host tries one eligible route in oldest-use order and retries admission once.
+A newly issued route has a connection grace period. A single window-wide
+activity snapshot supplies project and session indicators without keeping
+per-session subscriptions alive. Clients join by workspace and session ID,
+retrieve titles through the project list and release retired views. Replay
+overflow on a scoped stream requires resynchronization from the durable
+snapshot. Session journals and v1 frame
 envelopes are unchanged. See [the Host API](usage.md#parallel-session-routes).
 
 Managed worktree operations share the Git common-directory lock. A private

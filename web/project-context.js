@@ -4,6 +4,16 @@
   function createProjectContext(root, route, host) {
     const localEvents = new EventTarget();
     const context = { root, route, isActive: () => host.active === context };
+    const disposers = new Set(), intervals = new Set();
+    function listen(target,type,handler,options) {
+      target.addEventListener(type,handler,options);
+      disposers.add(()=>target.removeEventListener(type,handler,options));
+    }
+    function subscribe(register,fn) {
+      const off = register(fn);
+      disposers.add(off);
+      return () => { disposers.delete(off); off(); };
+    }
     const documentPort = {
       body: root,
       documentElement: document.documentElement,
@@ -18,7 +28,7 @@
       get hidden() { return document.hidden; },
       get activeElement() { return context.isActive() ? document.activeElement : null; },
       addEventListener(type, handler, options) {
-        document.addEventListener(type, event => { if (context.isActive()) handler(event); }, options);
+        listen(document,type, event => { if (context.isActive()) handler(event); }, options);
       },
     };
     const windowPort = {
@@ -37,8 +47,8 @@
       focus: () => { void host.open({ route_id: context.viewKey || route }).catch(() => {}); window.focus(); },
       addEventListener(type, handler, options) {
         if (type.startsWith('clat:')) localEvents.addEventListener(type, handler, options);
-        else window.addEventListener(type, event => {
-          if (type === 'popstate' && (new URLSearchParams(location.search).get('workspace') ?? 'default') !== (context.viewKey || route)) return;
+        else listen(window,type, event => {
+          if (type === 'popstate' && host.currentRoute() !== (context.viewKey || route)) return;
           if (type.startsWith('clat-desktop-install-') || context.isActive()) handler(event);
         }, options);
       },
@@ -55,11 +65,26 @@
     Object.assign(context, {
       document: documentPort, window: windowPort,
       navigationToken: () => host.navigationToken(),
-      history: host.history,
+      history: {...host.history,subscribe:fn=>subscribe(host.history.subscribe,fn)},
+      CLATI18n: Object.create(CLATI18n,{onChange:{value:fn=>subscribe(CLATI18n.onChange,fn)}}),
+      setInterval(fn,ms,...args) {
+        const id = window.setInterval(fn,ms,...args);
+        intervals.add(id);
+        return id;
+      },
+      clearInterval(id) { intervals.delete(id); window.clearInterval(id); },
+      dispose() {
+        context.view?.dispose?.();
+        for (const off of disposers) off();
+        for (const id of intervals) window.clearInterval(id);
+        disposers.clear();
+        intervals.clear();
+      },
       organization: host.organization,
       navigatePage: route => host.navigatePage(route),
       openProject: (row, options) => host.open(row, options),
       openConversation: (session, fresh, workspace = route, isolated = false) => host.openConversation({route_id:workspace}, session, fresh, isolated),
+      watchSessions: supported => host.watchSessions(supported),
       refreshDirectory: () => host.refresh(),
       renderDirectory: () => host.render(),
       changed: () => host.changed(),

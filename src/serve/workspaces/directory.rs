@@ -27,6 +27,37 @@ pub(super) fn read(projects: &Projects) -> Value {
 }
 
 impl super::WorkspaceHost {
+    // One bounded read for all mounted projects, without taking Application
+    // locks, reading history, touching access times or subscribing to each run.
+    pub(super) fn session_activity(&self) -> Value {
+        let mut projects = serde_json::Map::new();
+        for parent in self.mounted_routes() {
+            let workspace = parent.notification_scope.lock().expect("workspace").clone();
+            let mut rows = Vec::new();
+            for view in std::iter::once(parent.clone()).chain(parent.sessions.snapshot()) {
+                let active = {
+                    let inner = view.inner.lock().expect("serve inner");
+                    inner.active_run.as_ref().map(|run| run.session_id.clone())
+                };
+                if active.is_none() && view.session_route.is_none() {
+                    continue;
+                }
+                let state = if active.is_none() {
+                    "idle"
+                } else if !view.pending.lock().expect("approvals").is_empty() {
+                    "approval"
+                } else if !view.questions.0.lock().expect("questions").is_empty() {
+                    "question"
+                } else {
+                    "running"
+                };
+                rows.push(json!({"route_id":view.session_route, "session_id":active.flatten().or_else(||view.bound_session_id.clone()), "state":state}));
+            }
+            projects.insert(workspace, Value::Array(rows));
+        }
+        json!({"projects":projects})
+    }
+
     pub(super) fn terminal_directory(&self) -> Result<Value, super::RpcError> {
         let (sources, routes) = {
             let projects = self.projects.lock().expect("host projects");

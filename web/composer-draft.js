@@ -71,7 +71,7 @@ function saveComposerDraftText(key, draft) {
 function localComposerDraftKey(session) {
   const root = state.workbench?.project?.root;
   const storage = state.composerStorageRoot;
-  const route = typeof context === 'undefined' ? null : context.sessionRoute;
+  const route = typeof context === 'undefined' ? null : context.draftRoute || context.sessionRoute;
   const identity = session ?? (route ? 'route:' + route : session);
   return root && typeof storage === 'string' ? JSON.stringify([storage, root, identity]) : '';
 }

@@ -3,6 +3,7 @@ function createGitTabs(ui,{seat,call,openFile,report}){
   let widget=null,visible=null,mode='auto',revision=0;
   const capture=()=>{if(visible&&widget)visible.position=widget.position();};
   function overview(){
+    if(seat().graph)seat().graph.detail=null;
     revision++;capture();widget?.destroy();widget=null;visible=null;ui.tabs.replaceChildren();ui.toolbar.replaceChildren();ui.mount.replaceChildren(navigationOverview({title:()=>devText('git_overview'),description:()=>devText(!seat().snapshot?'git_overview_unavailable':seat().snapshot.files.length?'git_overview_changes':'git_overview_clean'),icon:'branch',items:[]}));
     const snapshot=seat().snapshot;if(snapshot)ui.mount.querySelector('.navigation-overview').append(el('p','',()=>[ui.repoName.textContent,snapshot.branch||devText('detached'),devText('changed_count',{count:snapshot.files.length})].join(' · ')));
   }
@@ -32,10 +33,16 @@ function createGitTabs(ui,{seat,call,openFile,report}){
   }
   async function reload(){
     const owner=seat(),tab=owner.tab;for(const item of owner.tabs.values())if(!item.file.commit)item.stale=true;
-    if(!tab||tab.file.commit){if(tab)show(tab,false);else overview();return;}
+    if(!tab||tab.file.commit){if(tab)show(tab,false);else if(!gitPaneKeepsCommit(seat(),ui.mount))overview();return;}
     const version=tab.version=devId();try{const value=await call('git.diff',tab.file);if(tab.version!==version)return;tab.value=value;tab.stale=false;if(seat()===owner&&owner.tab===tab)show(tab,false);}
     catch(error){if(seat()===owner&&owner.tab===tab&&tab.version===version){report(error);tab.value={unsupported:'unavailable'};show(tab,false);}}
   }
 
-  return {open,overview,capture,reload,get revision(){return revision;},panel(node){revision++;capture();widget?.destroy();widget=null;visible=null;ui.tabs.replaceChildren();ui.toolbar.replaceChildren();ui.mount.replaceChildren(node);ui.page.dataset.detail='true';const back=navigationIcon(()=>pageText('back_list'),'previous',()=>{delete ui.page.dataset.detail;});back.classList.add('navigation-back');ui.toolbar.append(back);},refresh(){if(seat().tab)show(seat().tab,false);else overview();},leave(){capture();},localize(){widget?.setPhrases(devEditorPhrases());}};
+  return {open,overview,capture,reload,get revision(){return revision;},panel(node,commitId){revision++;capture();widget?.destroy();widget=null;visible=null;if(commitId)seat().tab=null;if(seat().graph)seat().graph.detail=commitId||null;ui.tabs.replaceChildren();ui.toolbar.replaceChildren();ui.mount.replaceChildren(node);ui.page.dataset.detail='true';const back=navigationIcon(()=>pageText('back_list'),'previous',()=>overview());back.classList.add('navigation-back');ui.toolbar.append(back);},refresh(){if(seat().tab)show(seat().tab,false);else if(!gitPaneKeepsCommit(seat(),ui.mount))overview();},leave(){capture();},localize(){widget?.setPhrases(devEditorPhrases());}};
+}
+function gitPaneKeepsCommit(seat,mount){
+  const id=seat?.graph?.detail;
+  if(seat?.tab||!id)return false;
+  const shown=mount?.querySelector('.git-commit-text')?.dataset?.commit;
+  return !shown||shown===id;
 }

@@ -190,11 +190,6 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "application/javascript",
     ),
     (
-        "/mc-session-status.js",
-        include_bytes!("../../web/mc-session-status.js"),
-        "application/javascript",
-    ),
-    (
         "/mc-workspace-picker.js",
         include_bytes!("../../web/mc-workspace-picker.js"),
         "application/javascript",
@@ -213,11 +208,6 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "/mc-host.js",
         include_bytes!("../../web/mc-host.js"),
         "application/javascript",
-    ),
-    (
-        "/mc-session-status.css",
-        include_bytes!("../../web/mc-session-status.css"),
-        "text/css",
     ),
     (
         "/mc-workspace-picker.css",
@@ -716,7 +706,6 @@ const PROJECT_MODULES: &[&str] = &[
     "/acp.js",
     "/work-progress-orb.js",
     "/work-progress.js",
-    "/mc-session-status.js",
     "/mc-workspace-picker.js",
     "/mc-review-card.js",
     "/mc-view-adapter.js",
@@ -730,7 +719,7 @@ const PROJECT_MODULES: &[&str] = &[
 fn project_bundle() -> &'static [u8] {
     static BUNDLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     BUNDLE.get_or_init(|| {
-        let mut bytes = b"globalThis.CLATProjectWorkbench = function(context) {\n'use strict';\nconst {document, window} = context;\n".to_vec();
+        let mut bytes = b"globalThis.CLATProjectWorkbench = function(context) {\n'use strict';\nconst {document, window, CLATI18n, setInterval, clearInterval} = context;\n".to_vec();
         for route in PROJECT_MODULES {
             let (_, source, _) = ASSETS.iter().find(|(path, _, _)| path == route)
                 .expect("project source is an embedded asset");

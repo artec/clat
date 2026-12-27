@@ -25,7 +25,7 @@ function viewAction(id,icon,label,run,primary=true,enabled=()=>true){return {id,
 function activeViewContext(shell){
   if(shell.page)return viewContexts.get(shell.page)||{id:shell.page,node:shell.surfaces.get(shell.page)?.dialog,crumbs:()=>[{label:()=>shellText((dom.app.dataset.page||'').split(/[/?]/)[0])}]};
   const tool=shell.tools?.current();
-  const project=state.workbench?.project,session=state.workbench?.session?.id===state.sessionId?state.workbench.session:state.sessions.find(row=>row.id===state.sessionId);
+  const project=state.workbench?.project,session=state.workbench?.session?.id===state.sessionId && state.workbench.session.title ? state.workbench.session : state.sessions.find(row=>row.id===state.sessionId);
   const crumbs=[{label:()=>shellText('workbench'),run:()=>shell.tools.chat()},...(project?[{label:()=>projectDisplayName(project.root,project.name),run:revealProjectConversations}]:[])];
   if(state.sessionId)crumbs.push({label:()=>session?.title||CLATI18n.msg('web.untitled_session'),session:true,run:tool?()=>shell.tools.chat():null});
   if(tool)crumbs.push({label:()=>experienceText(tool.key),close:()=>shell.tools.chat(),tool:true});

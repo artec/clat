@@ -230,7 +230,7 @@ resizes only the scrollable commit graph; opening repositories leaves the graph
 at the bottom. When the graph is collapsed, the group uses only its content
 height and the resize handle is hidden. Reopening the graph restores its saved
 size preference, limited by the space left after the repository list.
-Selecting a commit expands its changed files; selecting it again collapses them.
+Selecting a commit expands its changed files and opens the colored commit details. Selecting it again collapses the file list and leaves those details in place. Refreshing the graph does not replace an open commit.
 Repository names come from each repository's own path (the project directory
 name for the root repository), so selecting a sub-repository does not rename
 the root entry or mix its name with another repository's branch.
@@ -713,6 +713,13 @@ pixel, wording or DOM-layout CI baselines.
 
 The compact workbench composer, extension modules, message timestamps, automatic
 next steps and context/allowance popover are described in [Using CLAT](usage.md#webdesktop-conversation-reading-and-next-steps).
+
+Expand a saved project to see its conversation titles while the project
+opens. Select a conversation immediately to choose which history to display.
+The conversation list shows running work, approvals and questions for
+each project. Use the project's **+** button while a conversation is running
+to work on another task. Select either conversation to return to it. The
+Host automatically releases unused session resources and keeps the history.
 
 ## Human development tools
 

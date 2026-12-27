@@ -35,8 +35,11 @@
     key(row) { return row.root; }
     state(row) {
       let value = this.branches.get(this.key(row));
-      if (!value || value.route !== row.route_id) {
-        value = { route: row.route_id, expanded: Boolean(row.route_id), extraSessions: 0, items: null };
+      if (value && !value.route && row.route_id && value.projectId === row.project_id) {
+        value.route = row.route_id;
+        if (!value.opening) value.expanded = true;
+      } else if (!value || value.route !== row.route_id || value.projectId !== row.project_id) {
+        value = { route: row.route_id, projectId: row.project_id, expanded: Boolean(row.route_id), extraSessions: 0, items: null };
         this.branches.set(this.key(row), value);
       }
       return value;
@@ -82,7 +85,7 @@
     async open(row, session, fresh = false) {
       this.seat(this.host.active).error.replaceChildren();
       const request = this.host.openConversation(row, session, fresh);
-      const pending = { route: row.route_id, session, token: this.host.navigationToken() };
+      const pending = { root: row.root, session, token: this.host.navigationToken() };
       this.pending = pending;
       this.host.render();
       try { await request; } catch (error) { this.failure(error); }
@@ -110,8 +113,9 @@
         if (tree && Date.now() < Number(tree.dataset.reorderSuppressUntil || 0)) return;
         const branch = toggleBranch();
         if (row.route_id === context.route) this.host.render();
-        if (!row.route_id) {
+        if (!row.route_id && !branch.opening) {
           branch.opening = true;
+          if (row.project_id) void this.preview(row, branch);
           this.host.render();
         }
         void this.host.open(row).catch(error => this.failure(error)).finally(() => {
@@ -217,7 +221,7 @@
     renderChildren(group, row, context, navigation) {
       const value = this.state(row), active = row.route_id === context.route;
       const summary = this.views.get(row.route_id)?.view?.navigation();
-      const source = summary?.sessionsLoaded ? summary.items : value.items;
+      const source = summary?.sessionsLoaded ? summary.items : value.items ?? value.preview;
       let restoreFocus;
       group.status.hidden = true; group.retry.hidden = true;
       if (active && summary?.sessionsLoaded && !group.list.children.length && navigation.ready && !navigation.query) {
@@ -237,7 +241,7 @@
           if (focusedId) restoreFocus = () => [...group.list.children].find(item => item.dataset.sessionId === focusedId)
             ?.querySelector(focusSelector)?.focus({ preventScroll: true });
         }
-        if (!row.route_id || value.error || !source) {
+        if (value.error || !source) {
           group.status.hidden = false;
           CLATI18n.bind(group.status, 'textContent', () => value.error?.message || CLATI18n.msg(row.route_id || value.opening ? 'web.loading' : 'workbench.project_unopened'));
           group.retry.hidden = !value.error;
@@ -246,7 +250,7 @@
           CLATI18n.bind(group.status, 'textContent', () => text(navigation.query ? 'no_matching_project_sessions' : 'no_project_sessions'));
         }
         // A validated directory entry can be read independently of transcript replay.
-        if (value.expanded && row.route_id && !source && !value.error && this.rows.includes(row))
+        if (value.expanded && row.route_id && !summary?.sessionsLoaded && !value.items && !value.error && this.rows.includes(row))
           void this.load(row);
       }
       this.renderSessionIndicators(group, row);
@@ -280,6 +284,32 @@
       item.append(pin);
       return pin;
     }
+    renderRunState(item, running, state) {
+      item.dataset.running = String(running);
+      let indicator = item.querySelector('.session-running');
+      let note = item.querySelector('.session-attention');
+      const attention = state === 'approval' || state === 'question';
+      if (!attention) note?.remove();
+      if (!running) { indicator?.remove(); return; }
+      if (!indicator) {
+        indicator = node('span','session-running');
+        indicator.setAttribute('role','img');
+        item.append(indicator);
+      }
+      const key = attention ? 'mc.' + state : 'web.running_short';
+      if (indicator.dataset.label === key) return;
+      indicator.dataset.label = key;
+      indicator.toggleAttribute('data-attention',attention);
+      indicator.textContent = attention ? (state === 'approval' ? '!' : '?') : '';
+      labelButton(indicator,()=>CLATI18n.msg(key));
+      if (attention) {
+        if (!note) {
+          note = node('span','session-attention');
+          item.querySelector('.session-copy').append(note);
+        }
+        CLATI18n.bind(note,'textContent',()=>CLATI18n.msg(key));
+      }
+    }
     renderSessionIndicators(group, row) {
       const view = this.views.get(row.route_id)?.view;
       const summary = view?.summary();
@@ -287,22 +317,14 @@
       const busy = (summary?.running ?? (row.run_active || row.compacting))
         || view?.navigation().locked || this.state(row).loading;
       const pending = this.pending;
-      const waiting = pending?.route === row.route_id && pending?.session && pending.token === this.host.navigationToken();
+      const waiting = pending?.root === row.root && pending?.session && pending.token === this.host.navigationToken();
       for (const item of group.list.children) {
         if (waiting && pending.session === item.dataset.sessionId) item.setAttribute('aria-busy', 'true');
         else item.removeAttribute('aria-busy');
         const running = summary?.runningSessions?.has(item.dataset.sessionId) ?? Boolean(session && item.dataset.sessionId === session);
-        item.dataset.running = String(running);
+        this.renderRunState(item,running,summary?.sessionStates?.get(item.dataset.sessionId));
         const pin = item.querySelector('.session-pin') || this.createSessionPin(row, item);
-        pin.disabled = Boolean(busy || running);
-        let indicator=item.querySelector('.session-running');
-        if(running&&!indicator){
-          indicator=node('span','session-running');indicator.setAttribute('role','img');
-          CLATI18n.attribute(indicator,'aria-label',()=>CLATI18n.msg('web.running_short'));
-          CLATI18n.attribute(indicator,'title',()=>CLATI18n.msg('web.running_short'));item.append(indicator);
-        }
-        if(indicator)indicator.hidden=!running;
-
+        pin.disabled = Boolean(!row.route_id || busy || running);
         // An ordinary active Agent Run never creates this separate badge.
         // Only a Host-owned background process in this exact session can do so.
         const activity = (row.background_activities || []).find(value =>
@@ -354,6 +376,15 @@
           }
         }
       }
+    }
+    async preview(row, branch) {
+      // Never let a late preview displace a mounted list, even an empty one.
+      try {
+        const {sessions} = await this.host.previewSessions(row.project_id);
+        if (this.branches.get(this.key(row)) !== branch || branch.items || !sessions?.length) return;
+        branch.preview = sessions;
+        this.host.render();
+      } catch { /* Older Hosts and missing previews fall back to session.list. */ }
     }
     async load(row, retry = false) {
       const value = this.state(row);

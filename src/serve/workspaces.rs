@@ -42,6 +42,8 @@ pub(crate) const HOST_METHODS: &[&str] = &[
     "host.takeover",
     "workspace.list",
     "workspace.directory",
+    "workspace.session_preview",
+    "workspace.session_activity",
     "workspace.update",
     "workspace.reorder",
     "terminal.directory",
@@ -67,6 +69,7 @@ impl Drop for ManagedPath<'_> {
 
 pub(crate) struct WorkspaceHost {
     projects: Mutex<Projects>,
+    session_reader: crate::application::WorkspaceSessionReader,
     default_root: std::path::PathBuf,
     managed_paths: Mutex<std::collections::HashSet<std::path::PathBuf>>,
     instance: String,
@@ -99,6 +102,16 @@ impl WorkspaceHost {
     pub(crate) fn shutdown_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.shutdown)
     }
+    pub(super) fn mounted_routes(&self) -> Vec<Arc<ServeShared>> {
+        self.projects
+            .lock()
+            .expect("host projects")
+            .routes
+            .values()
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn pending_notifications(&self) -> Vec<crate::host_client::HostNotification> {
         self.projects
             .lock()
@@ -134,6 +147,7 @@ impl WorkspaceHost {
         shutdown: Arc<AtomicBool>,
     ) -> Arc<Self> {
         let project = application.project().clone();
+        let session_reader = application.workspace_session_reader();
         let availability = application.builtin_availability();
         let mut application = HostApplication::new(application);
         let instance = application.instance_id().to_owned();
@@ -155,6 +169,7 @@ impl WorkspaceHost {
         let shared = Arc::new(shared);
         let computer_use = application.computer_use_activity();
         let host = Arc::new(Self {
+            session_reader,
             default_root: shared
                 .notification_root
                 .canonicalize()
@@ -337,6 +352,18 @@ impl WorkspaceHost {
         method: &str,
         params: &Value,
     ) -> Result<Value, RpcError> {
+        if method == "workspace.session_preview" {
+            let sessions = params["projectId"]
+                .as_str()
+                .and_then(|id| self.session_reader.preview(id))
+                .ok_or_else(|| RpcError::not_found("project session preview unavailable"))?;
+            return Ok(
+                json!({"sessions":sessions.iter().map(super::shapes::session_summary_json).collect::<Vec<_>>()}),
+            );
+        }
+        if method == "workspace.session_activity" {
+            return Ok(self.session_activity());
+        }
         if method == "terminal.directory" {
             return self.terminal_directory();
         }

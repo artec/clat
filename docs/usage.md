@@ -3421,10 +3421,15 @@ failures exit non-zero for supervisors.
 
 ### Parallel sessions and isolated tasks
 
-Web and Desktop show **Parallel sessions** in the project sidebar. Open a
-new session or follow a waiting approval or question. Each session has its
-own draft, event stream and cancellation target. Disconnect an idle session
-from another view after closing its streams. The attached TUI accepts
+In Web and Desktop, use the **+** next to a project to start another
+conversation, or select an existing conversation in the same list. Work
+continues when you switch. A spinner marks running conversations. Select
+a row waiting for approval or an answer to respond there. Each conversation
+has its own draft, event stream and cancellation target. The Host releases
+unused session resources automatically. Open the saved conversation again
+from the list to resume it.
+
+The attached TUI accepts
 `/parallel` to list background sessions, `/parallel new` to open a fresh one,
 `/parallel 1` to open the first entry of the last displayed list, and
 `/parallel main` to return. These commands leave the Host selection alone.
@@ -3525,9 +3530,23 @@ capable Host, send these RPCs to the **project** prefix, for example
 Use the returned `api_prefix` on the same authenticated Host, e.g.
 `/workspace/default/session/<route_id>/api/events`. Each prefix has a separate
 SSE stream. A fresh route initially has a null `session_id`. The first accepted
-message creates the conversation. Route IDs expire on release or Host restart.
+message creates the conversation. Route IDs expire on release, automatic
+retirement or Host restart.
+The Host checks for unused session routes about every ten seconds. It normally
+keeps them for at least a minute after disconnection or run completion. At
+capacity it can reclaim a disconnected idle route sooner. Connections,
+subscriptions, active work, pending inputs and live uploads or server drafts
+prevent retirement. Retirement preserves journals and working directories.
 Reconnect using the current Host instance and reload the route list. Rust
 clients can use `HostClient::open_session_route` and `with_session_route`.
+
+When listed in `host.describe.methods`, the authenticated Host method
+`workspace.session_activity` returns a `projects` map keyed by workspace.
+Each row contains only `route_id`, `session_id` and `state` (idle, running,
+approval or question). An idle attachment can still be awaiting its first
+message. Use the project's `session.list` for visible rows and titles.
+`session.routes` also reports `primary_running` and `primary_subscribers`
+so a client can avoid changing another viewer's selection.
 
 The `project_only_plugins` field lists exclusions for attached sessions. Use
 the default project route for MCP, installed WASM tools, language servers,
@@ -3555,16 +3574,17 @@ is temporarily unavailable. After the first turn begins, use the new target.
 An identical steering retry can recover its receipt after the turn changes. Pending interactions
 on attached routes survive a disconnect until cancellation or the original
 ten-minute deadline. Disconnecting never grants permission. Scoped routes also
-support session info, history, compaction, permission mode, drafts, attachments
-and input queue operations. Project settings, session switching, terminal and
-remote control operations stay on the project route.
+support session info, history, compaction, renaming the bound session, permission
+mode, drafts, attachments and input queue operations. Project settings,
+session switching, terminal and remote control operations stay on the project
+route.
 
 By default, a Host permits 16 simultaneous Runs and 4 per project. Set
 `CLAT_HOST_RUN_LIMIT` and `CLAT_PROJECT_RUN_LIMIT` before startup to integers
 from 1 through 64. Invalid values use the defaults. The same limits independently
 bound extra resident routes. Waiting for a reply holds a Run slot. A busy
-response with `session.runtime_limit` calls for finishing work or releasing
-idle views. When a second Run would share the project directory, ask for
+response with `session.runtime_limit` means the Host could not make room
+safely. Retry after other work finishes or clients disconnect. When a second Run would share the project directory, ask for
 explicit confirmation of that risk before sending `confirmSharedDirectory: true`
 on the individual prompt or immediate input submission. Queued work cannot
 inherit consent. An immediate refusal leaves the draft and operation ID
@@ -3707,6 +3727,11 @@ rules, and the legacy SQLite cutover.
   third-party extensions.
 ## Multiple projects in the web workbench
 
+When you expand a saved, trusted project, its conversation titles can appear
+before the project finishes opening. You can expand the list further or pick
+a conversation while its history loads. The last selection wins. The live
+list replaces the preview when it arrives.
+
 Workbench settings includes a Projects section. Enter an absolute local project
 directory; a previously untrusted project requires the explicit trust checkbox.
 Adding a project opens it in the same window. Use the project list to return to
@@ -3729,6 +3754,7 @@ keeps its storage-root lease. If every project is active, opening another
 project fails with a capacity error rather than disrupting existing work.
 
 Authenticated clients can call `host.describe`, `workspace.list`, `workspace.directory`,
+`workspace.session_preview` (`projectId`),
 `workspace.update`, `workspace.reorder` (`projectId`, optional `beforeProjectId`),
 `workspace.open` (`root`, optional boolean `trust`), and `host.stop`.
 `host.takeover` additionally requires the exact instance id and a strictly
@@ -3761,6 +3787,13 @@ registered projects remain listed. Selecting an unmounted entry calls the
 existing open/trust flow; the directory alone does not open it. Unavailable
 projects retain their entry and report the opening error. Running and pending
 markers reflect local subscriptions and the latest directory snapshot.
+
+`workspace.session_preview` reads summaries for a visible, trusted project
+by its persistent ID. It uses the workspace's cached titles and current pin
+and archive flags. Missing or incomplete cache entries fall back to session
+headers and checkpoints. The preview does not mount a project, change the
+selection or replay a transcript. After opening the project, use
+`session.list` for the current list, including an empty result.
 
 Automatic startup rejects a live, authenticated, identity-matched incompatible
 host or different advertised build immediately. It never stops that host or
@@ -4855,7 +4888,7 @@ The graph walks the current branch or all existing local/remote references witho
 fetching. Reference tips, including annotated tag chains, are resolved in one batch
 and deduplicated before freezing the paginated walk; extra labels do not consume
 separate revision slots. Tags pointing to non-commit objects are excluded.
-Expand a commit to select its changed files. Merge commits default to the
+Expand a commit to select its changed files and read its colored commit details. Refreshing the graph leaves that commit open. Merge commits default to the
 first parent and allow choosing another parent; root commits compare against an
 empty version. Binary, oversized, conflicted and submodule entries show a bounded
 explanation instead of an ordinary editable comparison.

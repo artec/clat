@@ -7,7 +7,7 @@
 //! 3. replay.begin → session.history 尾页 → replay.end（journal 域）
 //! 4. subscribed { last_seq }（committed_seq 水位，竞态自检用）
 //! 5. 直写注册时的 run 前缀快照（事件域）
-//! 6. 泵活流队列 → 实时（recv_timeout 15s → 心跳 comment）
+//! 6. 泵活流队列 → 实时（空闲 15s → 心跳 comment）
 //! ```
 //!
 //! 步 2 与步 5/6 的衔接靠独立快照：重发段与队列在同一锁内取值，
@@ -29,7 +29,7 @@ const REPLAY_PHASE_BUDGET: Duration = Duration::from_secs(30);
 
 pub(crate) fn handle(stream: &mut TcpStream, shared: &Arc<ServeShared>) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(5)));
     if super::http::write_sse_head(stream).is_err() {
         return;
     }
@@ -139,15 +139,33 @@ fn write_before_deadline(
     connection.write_frame(event, data)
 }
 fn pump(connection: &mut SseConnection<'_>, queue: &Receiver<SseFrame>) {
+    let mut last_write = Instant::now();
     loop {
         if connection.shared.is_shutting_down() {
             return;
         }
-        match queue.recv_timeout(super::state::HEARTBEAT_INTERVAL) {
+        // Closed pages must not count as other viewers when a sidebar click
+        // chooses its route. Keep the existing disconnect grace for active
+        // primary runs, whose last viewer can be responsible for approvals.
+        let shared = connection.shared;
+        let interval = if shared.session_route.is_none()
+            && shared
+                .inner
+                .lock()
+                .expect("serve inner")
+                .active_run
+                .is_some()
+        {
+            super::state::HEARTBEAT_INTERVAL
+        } else {
+            Duration::from_millis(250)
+        };
+        match queue.recv_timeout(interval) {
             Ok(frame) => {
                 if connection.write_frame(frame.event, &frame.data).is_err() {
                     return;
                 }
+                last_write = Instant::now();
             }
             Err(RecvTimeoutError::Timeout) => {
                 // 空闲断线检测（§6.1c 的前提）：peek 不消费——对端已
@@ -162,12 +180,16 @@ fn pump(connection: &mut SseConnection<'_>, queue: &Receiver<SseFrame>) {
                             || error.kind() == std::io::ErrorKind::TimedOut => {}
                     Err(_) => return,
                 }
+                if last_write.elapsed() < super::state::HEARTBEAT_INTERVAL {
+                    continue;
+                }
                 if connection
                     .write_raw(super::protocol::encode_heartbeat().as_bytes())
                     .is_err()
                 {
                     return;
                 }
+                last_write = Instant::now();
             }
             Err(RecvTimeoutError::Disconnected) => return,
         }

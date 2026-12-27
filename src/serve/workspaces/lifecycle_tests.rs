@@ -1135,7 +1135,33 @@ fn parallel_session_approval_survives_sibling_teardown_and_reconnect() {
     )
     .unwrap();
     let second = session_frame(&brx, "approval.requested");
+    let status = host
+        .dispatch("workspace.session_activity", &json!({}))
+        .unwrap();
+    let history = dispatch("session.list", &json!({}), &root).unwrap();
+    for (child, title) in [(&a, "one"), (&b, "two")] {
+        assert!(
+            history["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == json!(child.bound_session_id) && row["title"] == title),
+            "first-turn rows must be distinguishable before the answer: {history}"
+        );
+    }
+    let rows = status["projects"]["default"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for route in [&a, &b] {
+        assert!(
+            rows.iter()
+                .any(|row| row["session_id"] == json!(route.bound_session_id)
+                    && row["state"] == "approval"
+                    && row.get("title").is_none())
+        );
+    }
     b.remove_subscriber(subscriber);
+    super::super::session_routes::sweep_idle(&root, Instant::now() + Duration::from_secs(61));
+    assert_eq!(root.sessions.snapshot().len(), 2);
     assert_eq!(b.subscriber_count(), 0);
     assert!(!b.interaction_disconnected());
     assert_ne!(first["rpc_id"], second["rpc_id"]);
@@ -2870,4 +2896,120 @@ fn assert_copy_retirement(
     .unwrap();
     drop(target);
     sweep();
+}
+
+#[test]
+fn parallel_session_idle_pressure_reuses_capacity_without_losing_history() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("parallel-idle-pressure");
+    let root = host.route("default").unwrap();
+    root.app.lock().unwrap().limit_project_for_test(1);
+    let open = || dispatch("session.open", &json!({"fresh":true}), &root);
+    let first = open().unwrap();
+    let route = first["route_id"].as_str().unwrap();
+    assert!(open().is_err(), "the first client is still connecting");
+    let child = root.sessions.resolve(route).unwrap();
+    let connection = child.try_connection_permit().unwrap();
+    let (subscriber, rx, _) = child.register_replay_subscriber();
+    let prompt = json!({"text":"keep the journal","clientMessageId":"evict-me"});
+    dispatch("prompt.send", &prompt, &child).unwrap();
+    session_frame(&rx, "prompt.settled");
+    let id = child.bound_session_id.clone().unwrap();
+    assert!(
+        dispatch(
+            "session.rename",
+            &json!({"id":"another","title":"wrong"}),
+            &child
+        )
+        .is_err()
+    );
+    dispatch(
+        "session.rename",
+        &json!({"id":id,"title":"retained"}),
+        &child,
+    )
+    .unwrap();
+    assert!(open().is_err());
+    child.remove_subscriber(subscriber);
+    assert!(open().is_err(), "live connection must survive");
+    drop(connection);
+    let second = open().expect("reclaim disconnected idle session on demand");
+    assert!(root.sessions.resolve(route).is_err());
+    dispatch("session.release", &second, &root).unwrap();
+    let resumed = dispatch("session.open", &json!({"id":id}), &root).unwrap();
+    let next = root
+        .sessions
+        .resolve(resumed["route_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        dispatch("session.info", &json!({}), &next).unwrap()["title"],
+        "retained"
+    );
+    assert_eq!(
+        dispatch("prompt.send", &prompt, &next).unwrap()["duplicate"],
+        true
+    );
+    assert!(dispatch("session.info", &json!({}), &root).unwrap()["session_id"].is_null());
+    super::super::session_routes::sweep_idle(&root, Instant::now());
+    assert!(!root.sessions.is_empty());
+    super::super::session_routes::sweep_idle(&root, Instant::now() + Duration::from_secs(61));
+    assert!(root.sessions.is_empty());
+    assert!(
+        dispatch("session.list", &json!({}), &root).unwrap()["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == id)
+    );
+    drop((child, next, root));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn workspace_session_preview_does_not_wait_for_mount_or_project_locks() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("workspace-session-preview");
+    let route = host.route("default").unwrap();
+    let (subscriber, frames, _) = route.register_replay_subscriber();
+    dispatch("prompt.send", &json!({"text":"preview me"}), &route).unwrap();
+    session_frame(&frames, "prompt.settled");
+    route.remove_subscriber(subscriber);
+    let directory = host.dispatch("workspace.directory", &json!({})).unwrap();
+    let project_id = &directory["projects"][0]["project_id"];
+    assert!(project_id.is_string());
+    let args = json!({"projectId":project_id});
+    let app = route.app.lock().unwrap();
+    let projects = host.projects.lock().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn({
+        let route = route.clone();
+        let args = args.clone();
+        move || {
+            send.send(dispatch("workspace.session_preview", &args, &route))
+                .unwrap()
+        }
+    });
+    let early = receive.recv_timeout(Duration::from_secs(3));
+    drop(projects);
+    drop(app);
+    worker.join().unwrap();
+    let official = dispatch("session.list", &json!({}), &route).unwrap();
+    let cached = dispatch("workspace.session_preview", &args, &route);
+    let unknown = dispatch(
+        "workspace.session_preview",
+        &json!({"projectId":"unknown"}),
+        &route,
+    );
+    drop(route);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+    assert_eq!(official["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(early.expect("must not wait for mount").unwrap(), official);
+    assert_eq!(cached.unwrap(), official);
+    assert!(unknown.is_err());
 }

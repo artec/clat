@@ -167,6 +167,7 @@ pub use suggestion::{PreparedPromptSuggestion, PromptSuggestion};
 pub(crate) use threads::{EXIT_JOIN_GRACE, join_with_grace};
 pub use vision_probe::{VisionProbeHandle, VisionProbeOutcome, VisionProbeReport};
 pub use workspace_directory::WorkspaceDirectoryEntry;
+pub(crate) use workspace_directory::WorkspaceSessionReader;
 
 /// Frontend-local window metadata kept outside the stable public snapshot
 /// DTOs. Full consumers keep their existing shapes and semantics.

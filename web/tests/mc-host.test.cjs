@@ -159,8 +159,9 @@ test('main and child indicators coexist while the active child owns navigation',
   assert.equal(merged.navigation(),'child');
   assert.deepEqual([...merged.summary().runningSessions],['main','child']);
   // 未落盘新会话的活跃运行仍须标记项目运行中，且不得向 runningSessions 塞入 undefined。
-  const unnamed={...child,parallelRows:[{route_id:'r2',active_run:{prompt_rpc_id:'p1'}}]};
-  const summary=api.projectSummaries(new Map([['default',unnamed]]),unnamed,[]).get('default').view.summary();
+  const unnamed={route:'default',view:{summary:()=>({})}};
+  const activity=new Map([['default',[{route_id:'r2',state:'running'}]]]);
+  const summary=api.projectSummaries(new Map([['default',unnamed]]),unnamed,[],activity).get('default').view.summary();
   assert.equal(summary.running,true);
   assert.equal(summary.runningSessions.has(undefined),false);
 });
@@ -242,20 +243,37 @@ test('directory recovery requires a separate confirmation after boundary drift a
   assert.equal(requests.includes('prompt.send'),false);
 });
 
-test('active route polling marks previous rows offline after transport failure',async()=>{
-  let poll,fail=false;
+test('one activity reader clears stale waiting indicators offline and reconciles on reconnect',async()=>{
+  const {api}=hostHarness();
   const states=[];
-  const node=()=>({append(){},after(){},addEventListener(){},setAttribute(){}});
-  const api=load({state:{sessions:[]},el:node,context:{isActive:()=>true},window:node(),document:{getElementById:node},
-    setTimeout:fn=>{poll=fn;},clearTimeout(){},CLATI18n:{bind(){},t:k=>k},
-    createMcSessionStatus:()=>({update:r=>states.push(r.state),destroy(){}}),
-    rpc:async()=>{if(fail)throw Error('offline');return {routes:[{route_id:route,active_run:null}]};}});
-  vm.runInNewContext(readFileSync('web/mc-view-adapter.js','utf8'),api);
-  api.createMcHost().enable(['session-routes-v1']);
+  let poll,fail=false;
+  const read=async()=>{
+    if(fail) throw Error('offline');
+    return {default:[{route_id:route,session_id:'s',state:'question'}]};
+  };
+  api.watchSessionActivity(read,rows=>states.push(rows.get('default')[0].state),fn=>poll=fn);
   await new Promise(resolve=>setImmediate(resolve));
+  await poll();
   fail=true;
   await poll();
-  assert.deepEqual(states,['idle','offline']);
+  fail=false;
+  await poll();
+  assert.deepEqual(states,['question','offline','question']);
+});
+
+test('new session under a running or shared project uses the normal project action and preserves default selection',async()=>{
+  for(const primary of [{primary_running:true},{primary_subscribers:2}]) {
+    const {api,opened}=hostHarness(async(method,args)=>{
+      if(method==='session.routes') return {...primary,routes:[]};
+      assert.equal(method,'session.open');
+      assert.equal(args.fresh,true);
+      return {route_id:route};
+    });
+    api.host.active.sessionRoute=null;
+    api.views.set('default',{view:{summary:()=>({running:false}),navigation:()=>({selected:'main'})}});
+    await api.openConversation({route_id:'default'},null,true);
+    assert.deepEqual(opened,['default/session/'+route]);
+  }
 });
 
 test('a task without live history does not offer a reverse handoff or mount a project',async()=>{
@@ -301,6 +319,7 @@ test('discarding a pending worktree request retains the composer and never sends
   assert.equal(appended.length,1);
   assert.equal(appended[0].name,'return');
   assert.equal(reset.hidden,false);
+  assert.equal(seat.hidden,false);
   await reset.click();
   assert.equal(deleted,'clat.worktree.attempt.v1.owner');
   assert.equal(cleared,false);
@@ -308,6 +327,76 @@ test('discarding a pending worktree request retains the composer and never sends
   assert.equal(seat.dataset.mode,'local');
   assert.equal(prepended.length,1);
   assert.equal(reset.hidden,true);
+  assert.equal(seat.hidden,true);
+});
+
+test('worktree picker stays hidden in ordinary main sessions and shows only inside worktree sessions or active requests',async()=>{
+  const mount = async (result, {fail = false, saved = null, panelOpen = false} = {}) => {
+    const dispatched = [];
+    const panel = {hidden: !panelOpen, dataset:{}};
+    const container = {dispatchEvent: evt => { dispatched.push(evt); panel.hidden = true; }};
+    const trigger = {prepend(){}, querySelector:()=>null};
+    const seat = {
+      hidden: true,
+      dataset: {},
+      querySelector: sel => sel === '.mc-workspace-picker__panel' ? panel
+        : sel === '.mc-workspace-picker' ? container : trigger,
+      after(){}, append(){}, addEventListener(){},
+    };
+    const api = load({
+      state:{sessionId:'s'}, composerDraftKey:'owner', composerScope:'s',
+      context:{isActive:()=>true},
+      document:{body:{}, getElementById:()=>seat},
+      window:{addEventListener(){}},
+      el:(_,cls)=>({className:cls,append(){},addEventListener(){}}),
+      createMcWorkspacePicker:()=>({update(){}}),
+      sessionStorage:{getItem:()=>saved ? JSON.stringify(saved) : null, removeItem(){}},
+      FocusEvent:class{constructor(type,init){this.type=type;this.relatedTarget=init?.relatedTarget;}},
+      rpc:async method => {
+        if (method !== 'git.worktree.list') return {routes:[]};
+        if (fail) throw Error('not git');
+        return result;
+      },
+    });
+    const host = api.createMcHost();
+    host.enable(['session-routes-v1','managed-worktrees-v1']);
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    return {seat, panel, dispatched, api};
+  };
+
+  // 普通主仓库会话：保持隐藏。
+  const main = await mount({trees:[{path:'/repo',main:true,current:true,managed:false}]});
+  assert.equal(main.seat.hidden,true);
+
+  // 空列表或非 Git 错误：保持隐藏。
+  const empty = await mount({trees:[]});
+  assert.equal(empty.seat.hidden,true);
+  const failed = await mount(null,{fail:true});
+  assert.equal(failed.seat.hidden,true);
+
+  // 非主/托管工作树会话：显示触发器。
+  const linked = await mount({trees:[
+    {path:'/repo',main:true,current:false,managed:false},
+    {path:'/repo-wt',main:false,current:true,managed:false},
+  ]});
+  assert.equal(linked.seat.hidden,false);
+
+  const managed = await mount({trees:[{path:'/repo-wt',main:true,current:true,managed:true}]});
+  assert.equal(managed.seat.hidden,false);
+
+  // 普通主仓库但存在待重试工作树请求：必须显示以便查看/重置。
+  const pending = await mount(
+    {trees:[{path:'/repo',main:true,current:true}]},
+    {saved:{mode:'new',session:'s',saved:{args:{intent:{action:'managed'}}}}},
+  );
+  assert.equal(pending.seat.hidden,false);
+
+  // 从工作树态或打开态收起时同步关闭浮层。
+  const closing = await mount({trees:[{path:'/repo',main:true,current:true}]}, {panelOpen:true});
+  assert.equal(closing.seat.hidden,true);
+  assert.equal(closing.panel.hidden,true);
+  assert.equal(closing.dispatched.at(-1)?.type,'focusout');
 });
 
 test('workspace picker popup dismisses on outside click and Escape, aligns to composer shell, and attaches option icons',()=>{
@@ -446,4 +535,109 @@ test('copy settings use server state, preserve retention when disabled and roll 
   await clean.change();
   assert.equal(keep.disabled,true);
   assert.equal(keep.value,15);
+});
+
+test('ordinary session list returns from a child to the running main session without opening a second owner',async()=>{
+  const {api,opened}=hostHarness(async method=>{
+    if(method==='session.routes') return {routes:[]};
+    if(method==='session.info') return {session_id:'main'};
+    throw Error('unexpected '+method);
+  });
+  api.views.set('default',{view:{summary:()=>({running:true}),navigation:()=>({selected:'main'})}});
+  await api.openConversation({route_id:'default'},'main',false);
+  assert.deepEqual(opened,['default']);
+});
+
+test('ordinary session list scopes waiting and running indicators by project and clears settled work',()=>{
+  const {api}=hostHarness();
+  const view=route=>({route,view:{navigation:()=>({}),summary:()=>({})}});
+  const a=view('default'),b=view(route),views=new Map([['default',a],[route,b]]);
+  const activity=new Map([['default',[{session_id:'same',state:'approval'}]],[route,[{session_id:'same',state:'question'}]]]);
+  const summary=id=>api.projectSummaries(views,a,[],activity).get(id).view.summary();
+  assert.equal(summary('default').sessionStates?.get('same'),'approval');
+  assert.equal(summary(route).sessionStates?.get('same'),'question');
+  activity.set(route,[]);
+  assert.equal(summary(route).runningSessions.has('same'),false);
+  assert.equal(summary('default').runningSessions.has('same'),true);
+});
+
+test('retirement drops only inactive views confirmed missing from a successful workspace snapshot',()=>{
+  const {api}=hostHarness();
+  const disposed=[];
+  const child=(route,id)=>({route,viewKey:route+'/session/'+id,sessionRoute:id,
+    view:{navigation:()=>({selected:'history-'+id})},dispose:()=>disposed.push(id)});
+  const a=child('default','a'),b=child('default','b'),c=child('another','c');
+  const views=new Map([a,b,c].map(v=>[v.viewKey,v]));
+  const remembered=new Map();
+  api.retireSessionViews(views,b,'default',[{state:'offline'}],remembered);
+  assert.equal(views.size,3);
+  api.retireSessionViews(views,b,'default',[],remembered);
+  assert.deepEqual(disposed,['a']);
+  assert.equal(remembered.get(a.viewKey).session,'history-a');
+  assert.deepEqual([...views.values()],[b,c]);
+});
+
+test('the breadcrumb uses the matching live list preview until a title is available',()=>{
+  const state={sessionId:'second',workbench:{session:{id:'second'}},
+    sessions:[{id:'first',title:'unrelated'},{id:'second',title:'preview'}]};
+  const scope={state,CLATI18n:{msg:k=>k},document:{getElementById(){}},dom:{}};
+  vm.runInNewContext(readFileSync('web/view-context.js','utf8'),scope);
+  const label=()=>scope.activeViewContext({}).crumbs().at(-1).label();
+  assert.equal(label(),'preview');
+  state.workbench.session.title='renamed';
+  assert.equal(label(),'renamed');
+  state.sessionId='first';
+  assert.equal(label(),'unrelated');
+});
+
+test('retired session unsubscribes from browser history, language changes and intervals',()=>{
+  const timers=new Set(),listeners=new Set(),history={state:{},replaceState(){},pushState(){}};
+  const window={addEventListener(){},getComputedStyle(){},setTimeout, setInterval:fn=>timers.add(fn)&&fn,clearInterval:id=>timers.delete(id)};
+  const document={createElement(){},createElementNS(){},createTextNode(){},createDocumentFragment(){}};
+  const api={EventTarget,window,document,history,location:{href:'file:///workspace/'},URL,
+    CLATI18n:{onChange:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);},locale:'en'}};
+  const start=hostSource.indexOf('  function createApplicationHistory()');
+  vm.runInNewContext(hostSource.slice(start,hostSource.indexOf('  function projectUrl',start)),api);
+  vm.runInNewContext(readFileSync('web/project-context.js','utf8'),api);
+  const host={history:api.createApplicationHistory()};
+  const ctx=api.CLATProjectContext.create({},'default',host);
+  let calls=0;
+  ctx.history.subscribe(()=>calls++);
+  ctx.CLATI18n.onChange(()=>calls++);
+  ctx.setInterval(()=>calls++,2000);
+  api.CLATI18n.locale='zh-Hans';
+  assert.equal(ctx.CLATI18n.locale,'zh-Hans');
+  host.history.push('/one');
+  assert.equal(calls,1);
+  ctx.dispose();
+  host.history.push('/two');
+  assert.equal(calls,1);
+  assert.equal(timers.size+listeners.size,0);
+});
+
+test('reloading an attached session keeps a valid Host query and conversation selection',()=>{
+  const location={href:'file:///workspace/'};
+  const api={location,URL,URLSearchParams,host:{}};
+  const section=(a,b)=>hostSource.slice(hostSource.indexOf(a),hostSource.indexOf(b,hostSource.indexOf(a)));
+  vm.runInNewContext(section('  const currentRoute','  const message')+
+    section('  function projectUrl','  function retainActiveRoute')+';this.readRoute=currentRoute;',api);
+  const navigate=key=>{
+    const target=new URL(api.projectUrl(key,'#/workbench'),location.href);
+    assert.equal(target.search.includes('%'),false);
+    Object.assign(location,{href:target.href,search:target.search});
+    assert.equal(api.readRoute(),key);
+  };
+  for (const project of ['default',route]) {
+    navigate(project+'/session/'+route);
+    navigate(project);
+  }
+});
+
+test('selecting a saved conversation returns to chat even when the previous page was settings',async()=>{
+  const {api}=hostHarness(async()=>({routes:[{session_id:'child',route_id:route}]}));
+  api.views.set('default',{view:{summary:()=>({}),navigation:()=>({selected:'main'})}});
+  const pages=[];
+  api.open=(_row,options)=>pages.push(options.hash);
+  for(const id of ['main','child']) await api.openConversation({route_id:'default'},id,false);
+  assert.deepEqual(pages,['#/workbench','#/workbench']);
 });

@@ -181,6 +181,7 @@ pub(crate) struct ServeShared {
     next_subscriber_id: AtomicU64,
     selection_generation: AtomicU64,
     last_access: AtomicU64,
+    pub(super) route_idle: Mutex<super::session_routes::Idle>,
     pub(super) automatic_copy: AtomicBool,
     pub(super) copy_timer: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
     token_generation: u64,
@@ -254,6 +255,7 @@ impl ServeShared {
             connections: Mutex::new(Vec::new()),
             next_subscriber_id: AtomicU64::new(1),
             selection_generation: AtomicU64::new(1),
+            route_idle: Mutex::new(Default::default()),
             automatic_copy: AtomicBool::new(false),
             copy_timer: Mutex::new(None),
             last_access: AtomicU64::new(now_ms() as u64),
@@ -1042,6 +1044,8 @@ impl ServeShared {
             },
         );
         inner.active_run = None;
+        drop(inner);
+        self.route_idle.lock().expect("route idle").touch();
     }
 
     // —— 后台线程 ————————————————————————————————————————————————————
@@ -1073,10 +1077,19 @@ impl ServeShared {
         }
         let shared = Arc::downgrade(self);
         let shutdown = self.shutting_down.clone();
+        let project = self.session_route.is_none();
         let handle = std::thread::Builder::new()
             .name("clat-serve-notice".into())
             .spawn(move || {
+                let mut last_sweep = Instant::now();
                 loop {
+                    if project && last_sweep.elapsed() >= Duration::from_secs(10) {
+                        let Some(parent) = shared.upgrade() else {
+                            return;
+                        };
+                        super::session_routes::sweep_idle(&parent, Instant::now());
+                        last_sweep = Instant::now();
+                    }
                     // 双退出条件：通道断开（应用 close 释放订阅 sender）
                     // 或关停旗。后者是硬保证——monitor 等后台线程若在
                     // close 宽限后被放弃，其 sender 克隆仍存活，仅靠通道
@@ -1266,6 +1279,13 @@ impl Drop for UploadPermit {
 
 impl Drop for ConnectionPermit {
     fn drop(&mut self) {
+        if self.shared.session_route.is_some() {
+            self.shared
+                .route_idle
+                .lock()
+                .expect("route idle")
+                .disconnected();
+        }
         self.shared
             .active_connections
             .fetch_sub(1, Ordering::AcqRel);

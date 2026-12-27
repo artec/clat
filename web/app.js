@@ -1203,7 +1203,7 @@ async function refreshBuiltinAvailability() {
     if (typeof description.instance_id === 'string' && description.builtin_availability) {
       state.builtinAvailability = description.builtin_availability;
     }
-    if (typeof mcHost !== 'undefined') mcHost?.enable(description.capabilities || []);
+    if (typeof mcHost !== 'undefined') mcHost?.enable(description.capabilities || [], description.methods);
     state.composerStorageRoot = description.storage_root ?? null;
     void hydrateComposerDraft(state.workbench);
     if (state.workbench) void stageReadyComposerImages();
@@ -1255,9 +1255,12 @@ async function connect() {
       await boot();
       return;
     }
-    if (context.sessionRoute && error.code === 'not_found') {
+    if (context.sessionRoute && ['not-found','not_found'].includes(error.code)) {
       setConnStatus(mcLabel('offline'), 'offline');
-      updateRunState(mcLabel('changed'));
+      if (context.isActive() && state.sessionId) {
+        try { await context.openConversation(state.sessionId, false, context.route, true); }
+        catch (failure) { updateRunState(failure.message); }
+      } else updateRunState(CLATI18n.msg('pages.conversation_unavailable'));
       return;
     }
     setConnStatus(CLATI18n.msg('web.reconnecting'), 'reconnecting');
@@ -3663,6 +3666,7 @@ async function refreshSessions() {
     state.sessions = value.sessions || [];
     state.sessionsLoaded = true;
     renderSessions();
+    refreshViewContext();
   } catch (error) {
     console.warn('[clat] session.list failed:', error.message);
   }

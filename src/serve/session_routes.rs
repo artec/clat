@@ -5,6 +5,37 @@ use super::state::ServeShared;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub(super) struct Idle {
+    since: Instant,
+    connected_once: bool,
+}
+
+impl Default for Idle {
+    fn default() -> Self {
+        Self {
+            since: Instant::now(),
+            connected_once: false,
+        }
+    }
+}
+
+impl Idle {
+    pub(super) fn touch(&mut self) {
+        self.since = Instant::now();
+    }
+
+    pub(super) fn disconnected(&mut self) {
+        self.touch();
+        self.connected_once = true;
+    }
+
+    fn eligible(&self, now: Instant, pressure: bool) -> bool {
+        (pressure && self.connected_once)
+            || now.saturating_duration_since(self.since) >= Duration::from_secs(60)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Routes {
@@ -100,16 +131,35 @@ impl Routes {
             .collect()
     }
 
-    fn detach(&self, id: &str) -> Result<Arc<ServeShared>, RpcError> {
+    fn detach(
+        &self,
+        id: &str,
+        automatic: Option<(Instant, bool)>,
+    ) -> Result<Arc<ServeShared>, RpcError> {
         let route = self.resolve(id)?;
-        let _mutation = route.rpc_mutations.lock().expect("session mutation");
+        let _mutation = if automatic.is_some() {
+            route
+                .rpc_mutations
+                .try_lock()
+                .map_err(|_| RpcError::busy("session route in use"))?
+        } else {
+            route.rpc_mutations.lock().expect("session mutation")
+        };
         if route.local_subscriber_count() != 0 || !route.is_idle_for_takeover() {
             return Err(RpcError::busy("session route in use"));
         }
         // Serialize HTTP admission with retirement, independently of the
         // mutation lock (startup cancellation must also reach this route).
         let mut entries = self.entries.lock().expect("session routes");
-        if route.has_connections() {
+        if route.has_connections()
+            || automatic.is_some_and(|(now, pressure)| {
+                !route
+                    .route_idle
+                    .lock()
+                    .expect("route idle")
+                    .eligible(now, pressure)
+            })
+        {
             return Err(RpcError::busy("session route in use"));
         }
         route.mark_shutting_down();
@@ -156,8 +206,8 @@ pub(super) fn validate(shared: &ServeShared, method: &str, params: &Value) -> Re
     }
     match method {
         "workbench.info" | "session.info" | "session.history" | "session.compact"
-        | "draft.open" | "permission.set" | "prompt.send" | "input.pending" | "input.image"
-        | "input.submit" | "input.update" | "input.recall" | "input.delete"
+        | "session.rename" | "draft.open" | "permission.set" | "prompt.send" | "input.pending"
+        | "input.image" | "input.submit" | "input.update" | "input.recall" | "input.delete"
         | "approval.respond" | "question.respond" => Ok(()),
         "steer.send" | "run.cancel" | "input.interject" | "input.interrupt"
             if params
@@ -185,12 +235,35 @@ pub(super) fn dispatch(
             .iter()
             .map(|s| describe(s))
             .collect::<Vec<_>>();
-        return Ok(json!({"routes":routes}));
+        return Ok(
+            json!({"routes":routes, "primary_subscribers":parent.local_subscriber_count(),
+            "primary_running":!parent.active_run_info().is_null()}),
+        );
     }
     mount_or_release(method, params, parent, None)
 }
 
 fn mount_or_release(
+    method: &str,
+    params: &Value,
+    parent: &Arc<ServeShared>,
+    reserved: Option<crate::SessionId>,
+) -> Result<Value, RpcError> {
+    let result = try_mount_or_release(method, params, parent, reserved.clone());
+    if method == "session.open"
+        && result.as_ref().is_err_and(|e| {
+            e.presentation
+                .as_ref()
+                .is_some_and(|msg| msg.key == "session.runtime_limit")
+        })
+        && make_room(parent)?
+    {
+        return try_mount_or_release(method, params, parent, reserved);
+    }
+    result
+}
+
+fn try_mount_or_release(
     method: &str,
     params: &Value,
     parent: &Arc<ServeShared>,
@@ -215,7 +288,7 @@ fn mount_or_release(
     if method == "session.release" {
         let child = parent
             .sessions
-            .detach(&protocol::required_str(object, "route_id")?)?;
+            .detach(&protocol::required_str(object, "route_id")?, None)?;
         let _retiring = parent.sessions.retiring.read().expect("session retirement");
         drop(_transition);
         close_route(&child)?;
@@ -228,7 +301,7 @@ fn mount_or_release(
             .into_iter()
             .find(|s| s.bound_session_id.as_deref() == Some(id.as_str()))
         {
-            return Ok(describe(&route));
+            return Ok(reuse(&route));
         }
         let mount = parent
             .app
@@ -253,7 +326,7 @@ fn mount_or_release(
                 .as_ref()
                 == Some(id)
             {
-                return Ok(describe(&route));
+                return Ok(reuse(&route));
             }
         }
     }
@@ -264,6 +337,79 @@ fn mount_or_release(
         .prepare_session_mount(id)
         .map_err(protocol::app_error)?;
     mount_route(parent, mount.mount().map_err(protocol::app_error)?)
+}
+
+fn reuse(route: &ServeShared) -> Value {
+    // Reserve the interval between returning a route and its next SSE connection.
+    *route.route_idle.lock().expect("route idle") = Idle::default();
+    describe(route)
+}
+
+fn retire_idle(
+    parent: &Arc<ServeShared>,
+    child: &ServeShared,
+    now: Instant,
+    pressure: bool,
+) -> Result<bool, RpcError> {
+    if child.has_connections()
+        || !child
+            .route_idle
+            .lock()
+            .expect("route idle")
+            .eligible(now, pressure)
+    {
+        return Ok(false);
+    }
+    let Ok(mutation) = parent.rpc_mutations.try_lock() else {
+        return Ok(false);
+    };
+    let Ok(transition) = parent.sessions.transition.try_lock() else {
+        return Ok(false);
+    };
+    drop(mutation);
+    if parent.is_shutting_down() {
+        return Ok(false);
+    }
+    let id = child.session_route.as_deref().expect("child route");
+    let Ok(route) = parent.sessions.detach(id, Some((now, pressure))) else {
+        return Ok(false);
+    };
+    let _retiring = parent.sessions.retiring.read().expect("session retirement");
+    drop(transition);
+    close_route(&route)?;
+    Ok(true)
+}
+
+pub(super) fn sweep_idle(parent: &Arc<ServeShared>, now: Instant) {
+    for child in parent.sessions.snapshot() {
+        if let Err(error) = retire_idle(parent, &child, now, false) {
+            eprintln!("session retirement: {}", error.message);
+        }
+    }
+}
+
+fn make_room(parent: &Arc<ServeShared>) -> Result<bool, RpcError> {
+    let local = parent.app.lock().expect("project").project_routes_full();
+    let host = parent.host.lock().expect("host").upgrade();
+    let projects = if !local && let Some(host) = host {
+        host.mounted_routes()
+    } else {
+        vec![parent.clone()]
+    };
+    let mut candidates = Vec::new();
+    for project in projects {
+        for child in project.sessions.snapshot() {
+            let since = child.route_idle.lock().expect("route idle").since;
+            candidates.push((since, project.clone(), child));
+        }
+    }
+    candidates.sort_by_key(|(since, _, _)| *since);
+    for (_, project, child) in candidates {
+        if retire_idle(&project, &child, Instant::now(), true)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn mount_route(

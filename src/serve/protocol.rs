@@ -114,6 +114,8 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "host.takeover",
     "workspace.list",
     "workspace.directory",
+    "workspace.session_preview",
+    "workspace.session_activity",
     "workspace.update",
     "workspace.reorder",
     "workspace.open",

@@ -83,6 +83,7 @@ function projectLifecycle() {
   }
   function activate() {
     if (context.sessionRoute && state.stream?.signal.aborted) void connect();
+    else if (state.connected) void refreshSessions();
     const preference = readPresentationPreference();
     if (['system', 'light', 'dark'].includes(preference.theme)) state.theme = preference.theme;
     applyPresentation();
@@ -102,6 +103,11 @@ function projectLifecycle() {
   }
   return {
     activate, deactivate, navigateConversation, refreshSessions,
+    dispose() {
+      state.stream?.abort();
+      clearTranscriptAttachmentUrls();
+      workbenchShell?.workProgress?.destroy?.();
+    },
     icon:svgIcon,
     setSessionPinned: (id, pinned) => organizeSession({ id }, { pinned }),
     directoryChanged(){

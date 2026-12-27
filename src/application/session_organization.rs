@@ -249,14 +249,21 @@ impl TrustedProjectApplication {
             .as_ref()
             .map(|id| self.control.session_flags(id))
             .unwrap_or_default();
-        for summary in summaries.iter_mut() {
-            let SessionFlags { pinned, archived } =
-                flags.get(summary.id.as_str()).cloned().unwrap_or_default();
-            summary.pinned = pinned && !archived;
-            summary.archived = archived;
-        }
-        summaries.sort_by_key(|s| (!s.pinned, std::cmp::Reverse(s.last_activity_ms)));
+        apply_session_flags(summaries, &flags);
     }
+}
+
+pub(super) fn apply_session_flags(
+    summaries: &mut [crate::SessionSummary],
+    flags: &std::collections::BTreeMap<String, SessionFlags>,
+) {
+    for summary in summaries.iter_mut() {
+        let SessionFlags { pinned, archived } =
+            flags.get(summary.id.as_str()).cloned().unwrap_or_default();
+        summary.pinned = pinned && !archived;
+        summary.archived = archived;
+    }
+    summaries.sort_by_key(|s| (!s.pinned, std::cmp::Reverse(s.last_activity_ms)));
 }
 
 #[cfg(test)]

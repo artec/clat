@@ -45,54 +45,12 @@ function mcAction(label, run, cls = 'context-pill') {
   return button;
 }
 
-function mcRoutes(list) {
-  const rows = new Map();
-  const open = route => context.openProject({route_id:context.route + '/session/' + route});
-  list.append(mcAction(()=>mcLabel('fresh'),async () => {
-    const expectedNavigation = context.navigationToken();
-    const created = await rpc('session.open',{fresh:true});
-    await context.openProject({route_id:context.route + '/session/' + created.route_id},{expectedNavigation});
-  }));
-  if (context.sessionRoute) list.append(mcAction(()=>mcLabel('primary'),()=>context.openProject({route_id:context.route})),
-    el('small','settings-note',()=>mcLabel('plugins')));
-  function create(route) {
-    const root = el('div','mc-line'), seat = el('span');
-    const row = {root, route};
-    row.link = mcAction(()=>mcLabel('open'),()=>open(route));
-    row.release = mcAction(()=>mcLabel('release'),async () => {
-      if (!await mcConfirm(mcLabel('release'))) return;
-      await rpc('session.release',{route_id:route});
-    });
-    root.append(row.link,seat,row.release);
-    row.status = createMcSessionStatus(seat,{bind:mcBind,emit:event=>{
-      if (context.isActive() && mcViewIntent('attention',row.view,event)) void open(route).catch(e=>updateRunState(e.message));
-    }});
-    list.append(root);
-    return row;
-  }
-  return routes => {
-    const ids = new Set(routes.map(r=>r.route_id));
-    for (const [id,row] of rows) if (!ids.has(id)) {
-      row.status.destroy(); row.root.remove(); rows.delete(id);
-    }
-    routes.forEach((item,index)=>{
-      const id = item.route_id, row = rows.get(id) || create(id);
-      rows.set(id,row);
-      const title = state.sessions.find(s=>s.id === item.session_id)?.title;
-      const signature = JSON.stringify([item,title,index]);
-      if (row.signature === signature) return;
-      row.signature = signature;
-      CLATI18n.bind(row.link,'textContent',()=> title || CLATI18n.t('web.untitled_session')+' '+(index+1));
-      row.link.setAttribute('aria-current',String(context.sessionRoute === id));
-      row.release.hidden = Boolean(item.offline || item.active_run) || context.sessionRoute === id;
-      row.link.disabled = Boolean(item.offline);
-      row.view = mcRouteStatus(item,mcUuid(),{
-        workspace:state.workbench?.project?.name || '',status:key=>()=>mcLabel(key),
-        accessible:key=>()=>[title,mcLabel(key)].filter(Boolean).join(' · '),open:()=>mcLabel('open'),
-      });
-      row.status.update(row.view);
-    });
-  };
+function mcIsWorktreeSession(result) {
+  const current = Array.isArray(result?.trees)
+    ? result.trees.find(row => row && row.current === true)
+    : null;
+  // 只有当前处于非主工作树（linked/managed worktree）会话时，才视为工作树会话。
+  return Boolean(current && (current.main === false || current.managed === true || current.task));
 }
 
 function mcSyncOptionIcons(panel) {
@@ -171,9 +129,9 @@ function mcInstallPickerPopup(seat) {
 }
 
 function createMcHost() {
-  const routes = document.getElementById('mc-routes'), seat = document.getElementById('mc-picker');
+  const seat = document.getElementById('mc-picker');
   const drafts = new Map();
-  let started = false, model, picker, revision, timer, automatic = false;
+  let started = false, model, picker, automatic = false, inWorktree = false;
   const reset = mcAction(undefined,()=>{
     const draft = drafts.get(composerScope);
     if (!draft || draft.sending || model?.subject !== composerScope) return;
@@ -197,8 +155,21 @@ function createMcHost() {
     }
     const draft = drafts.get(composerScope);
     const mode = draft?.mode || 'local';
-    if (seat?.dataset) seat.dataset.mode = mode;
-    reset.hidden = !draft || draft.sending || !(draft.saved || draft.attempt);
+    const hasAttempt = Boolean(draft && (draft.saved || draft.attempt));
+    const activeMode = mode !== 'local' || hasAttempt;
+    const showPicker = activeMode || inWorktree;
+    if (seat) {
+      seat.hidden = !showPicker;
+      if (seat.dataset) seat.dataset.mode = mode;
+      if (!showPicker) {
+        const panel = seat.querySelector?.('.mc-workspace-picker__panel');
+        const container = seat.querySelector?.('.mc-workspace-picker');
+        if (panel && !panel.hidden && container?.dispatchEvent && typeof FocusEvent === 'function') {
+          container.dispatchEvent(new FocusEvent('focusout', { relatedTarget: document.body || document.documentElement }));
+        }
+      }
+    }
+    reset.hidden = !draft || draft.sending || !hasAttempt;
     if (model && model.subject === composerScope && model.selected === mode &&
         model.busy === Boolean(draft?.sending) && model.options.at(-1).enabled === Boolean(state.sessionId)) return;
     model = mcChoice(composerScope,mode,state.sessionId);
@@ -219,43 +190,23 @@ function createMcHost() {
       mcSyncOptionIcons(seat?.querySelector?.('.mc-workspace-picker__panel'));
     }
   }
-  function enable(capabilities) {
+  function enable(capabilities, methods = []) {
     if (started || !capabilities.includes('session-routes-v1')) return;
     started = true;
     context.parallelSessions = true;
     state.mcHandoff = capabilities.includes("linked-handoff-v1");
-    const render = mcRoutes(document.getElementById('mc-list'));
-    let last = [];
-    routes.hidden = false;
-    routes.open = Boolean(context.sessionRoute);
-    async function poll() {
-      clearTimeout(timer);
-      if (!context.isActive()) return;
-      const request = revision = {};
-      try {
-        const {routes:items} = await rpc('session.routes',{});
-        if (request !== revision || !context.isActive()) return;
-        last = items;
-        context.parallelRows = items;
-        context.changed?.();
-        render(items);
-        if (items.some(item=>item.approval_pending || item.question_pending)) routes.open = true;
-      } catch (_) {
-        if (revision === request && context.isActive()) {
-          context.parallelRows = last.map(row=>({...row,active_run:undefined,offline:true}));
-          context.changed?.();
-          render(context.parallelRows);
-        }
-      }
-      if (request === revision) timer = setTimeout(poll,routes.open ? 2500 : 8000);
-    }
-    window.addEventListener('clat:activated',poll);
-    routes.addEventListener('toggle',poll);
-    void poll();
+    context.watchSessions?.(methods.includes('workspace.session_activity'));
     if (!capabilities.includes('managed-worktrees-v1') || !seat) return;
-    // Non-Git projects retain the parallel session controls.
     automatic = capabilities.includes('automatic-worktrees-v1');
-    void rpc('git.worktree.list',{}).then(()=>{seat.hidden=false;}).catch(()=>{seat.hidden=true;});
+    void rpc('git.worktree.list',{}).then(result=>{
+      if (!context.isActive()) return;
+      inWorktree = mcIsWorktreeSession(result);
+      refresh();
+    }).catch(()=>{
+      if (!context.isActive()) return;
+      inWorktree = false;
+      refresh();
+    });
     picker = createMcWorkspacePicker(seat,{bind:mcBind,emit:event=>{
       const choice = mcViewIntent('choose',model,event);
       if (!choice || !context.isActive() || choice.subject !== composerScope || choice.id === model.selected) return;

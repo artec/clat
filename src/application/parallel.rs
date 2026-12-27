@@ -269,6 +269,13 @@ impl TrustedProjectApplication {
         state.workers.contains_key(&self.project_key())
     }
 
+    pub(crate) fn project_routes_full(&self) -> bool {
+        let capacity = &self.host_storage.parallel;
+        let state = capacity.registry.lock().expect("session registry");
+        let key = self.project_key();
+        state.attached.iter().filter(|s| s.project == key).count() >= capacity.project_limit(&state)
+    }
+
     pub(super) fn automatic_capacity_available(&self) -> bool {
         let capacity = &self.host_storage.parallel;
         let state = capacity.registry.lock().expect("session registry");

@@ -473,3 +473,88 @@ fn empty_background_activity_list_is_serialized_for_snapshot_mergers() {
         Some(1)
     );
 }
+
+#[test]
+fn workspace_session_preview_scopes_titles_and_uses_current_organization() {
+    use crate::control_storage::workspace::SessionFlags;
+    let (root, mut host, first, second) = fixture("directory-preview");
+    let reader = host
+        .attach(first.clone())
+        .unwrap()
+        .lock()
+        .unwrap()
+        .workspace_session_reader();
+    let control = &host.storage.control;
+    let register = |project: &crate::Project| {
+        control
+            .register_workspace(
+                project.root().canonicalize().unwrap().to_str().unwrap(),
+                "preview",
+                &["same".into(), "recent".into()],
+            )
+            .unwrap()
+    };
+    let a = register(&first);
+    let b = register(&second);
+    let row = |id: &str, activity| crate::SessionSummary {
+        id: crate::SessionId::new(id),
+        title: Some(id.to_owned()),
+        created_at_ms: 1,
+        last_activity_ms: activity,
+        message_count: 2,
+        turns: 1,
+        pinned: false,
+        archived: false,
+    };
+    control
+        .update_projcache(&a, &[row("recent", 2), row("same", 1), row("deleted", 3)])
+        .unwrap();
+    control
+        .set_session_flags(
+            &a,
+            "same",
+            SessionFlags {
+                pinned: true,
+                archived: false,
+            },
+        )
+        .unwrap();
+    control
+        .set_session_flags(
+            &a,
+            "recent",
+            SessionFlags {
+                pinned: false,
+                archived: true,
+            },
+        )
+        .unwrap();
+    let visible = reader.preview(&a).unwrap();
+    assert_eq!(visible.len(), 2);
+    assert!(visible[0].pinned && visible[0].id.as_str() == "same");
+    assert!(visible[1].archived && visible[1].id.as_str() == "recent");
+    control
+        .update_projcache(&b, &[row("same", 4), row("recent", 5)])
+        .unwrap();
+    assert!(
+        reader.preview(&b).is_none(),
+        "an untrusted project has no preview"
+    );
+    assert!(
+        reader.preview(&a).unwrap().is_empty(),
+        "no borrowing titles from the other project"
+    );
+    host.update_workspace(
+        Some(&a),
+        None,
+        super::super::WorkspaceUpdate {
+            removed: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(reader.preview(&a).is_none());
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&root);
+}

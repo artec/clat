@@ -63,6 +63,6 @@
 .git-bottom>.git-history{border-top:1px solid var(--line)}
 .dev-git[data-git-graph-open=false] .git-bottom{border-top:1px solid var(--line)}
 .git-splitter[hidden]{display:none}
-.git-commit-text{margin:0;padding:16px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:var(--text-size-code)/1.6 var(--font-mono)}
+.git-diff-content>.git-commit-text{flex:1;min-height:0}.git-commit-text{margin:0;padding:16px 18px 28px;overflow:auto;font:var(--text-size-code)/1.55 var(--font-mono);color:var(--text)}.git-commit-line{white-space:pre;min-height:1.55em}.git-commit-message{white-space:pre-wrap;overflow-wrap:anywhere}.git-commit-key{color:var(--text-muted)}.git-commit-hash,.git-commit-file{color:var(--warning)}.git-commit-file{display:block;margin-top:14px;font-weight:600}.git-commit-hunk{color:var(--accent)}.git-commit-add,.git-commit-new{color:var(--success)}.git-commit-add{background:color-mix(in srgb,var(--success) 14%,transparent)}.git-commit-del,.git-commit-old{color:var(--danger)}.git-commit-del{background:color-mix(in srgb,var(--danger) 14%,transparent)}.git-commit-note,.git-commit-meta{color:var(--text-soft)}.git-commit-context{color:var(--text)}
 
 .git-instructions-form{display:grid;justify-items:start;gap:10px;padding:14px 20px}.git-instructions-form textarea{width:100%;resize:vertical}

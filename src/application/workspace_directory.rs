@@ -1,5 +1,46 @@
 //! Read-only project identity and activity. Listing never mounts or registers.
 use super::{HostApplication, TrustedProjectApplication};
+use std::sync::Weak;
+
+/// Read registered, trusted projects without taking the mount lock, opening
+/// a writer, changing the workspace selection or keeping a runtime alive.
+pub(crate) struct WorkspaceSessionReader {
+    control: Weak<super::ControlStorage>,
+    sessions: Weak<super::SessionService>,
+}
+
+impl TrustedProjectApplication {
+    pub(crate) fn workspace_session_reader(&self) -> WorkspaceSessionReader {
+        WorkspaceSessionReader {
+            control: std::sync::Arc::downgrade(&self.control),
+            sessions: std::sync::Arc::downgrade(&self.sessions),
+        }
+    }
+}
+
+impl WorkspaceSessionReader {
+    pub(crate) fn preview(&self, project_id: &str) -> Option<Vec<crate::SessionSummary>> {
+        let control = self.control.upgrade()?;
+        let (_, record) = control
+            .workspace_infos()
+            .into_iter()
+            .find(|(id, r)| id == project_id && !r.removed)?;
+        let root = std::path::Path::new(&record.path);
+        if !root.is_dir() || root.canonicalize().ok()? != root || !control.is_project_trusted(root)
+        {
+            return None;
+        }
+        let mut rows = control
+            .cached_session_list(project_id, &record.session_ids)
+            .filter(|rows| !rows.is_empty())
+            .or_else(|| {
+                let project = crate::session::key::ProjectKey::from_cwd(&record.path);
+                self.sessions.upgrade()?.list_sessions(&project).ok()
+            })?;
+        super::session_organization::apply_session_flags(&mut rows, &record.session_flags);
+        Some(rows)
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceDirectoryEntry {

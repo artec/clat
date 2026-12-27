@@ -315,19 +315,20 @@ test('cold project lists are usable before replay and only the last selection is
   expect(switches).toEqual([second]);
 });
 
-test('clicking an unopened project gives feedback during mount and shows its list during replay', async ({ page }) => {
+test('clicking an unopened project shows selectable sessions before mount and replay', async ({ page }) => {
   const fixture = hostInfo('project-tree');
   await openWorkbench(page, fixture);
   const route = await addWorkbenchProject(page, fixture.secondaryProject.root);
   const id = fixture.secondaryProject.sessions[0];
   await page.addInitScript(target => {
     let mounted = false;
+    window.mountRequests = 0;
     const mount = new Promise(resolve => { window.releaseMount = resolve; });
     const replay = new Promise(resolve => { window.releaseReplay = resolve; });
     const fetchHost = window.fetch;
     window.fetch = async (url, options) => {
       const path = String(url);
-      if (path.endsWith('/api/workspace.open')) { await mount; mounted = true; }
+      if (path.endsWith('/api/workspace.open')) { window.mountRequests++; await mount; mounted = true; }
       if (path.endsWith('/workspace/' + target + '/api/events')) await replay;
       const response = await fetchHost(url, options);
       if (!mounted && path.endsWith('/api/workspace.directory')) {
@@ -345,6 +346,11 @@ test('clicking an unopened project gives feedback during mount and shows its lis
   await title.click();
   await expect(title).toHaveAttribute('aria-busy', 'true');
   await expect(title).toHaveAttribute('aria-expanded', 'true');
+  await expect(entry(page, id)).toBeVisible({timeout: 3000});
+  await entry(page, fixture.secondaryProject.sessions[1]).click();
+  await entry(page, id).click();
+  await expect(entry(page, id).locator('..')).toHaveAttribute('aria-busy','true');
+  expect(await page.evaluate(() => window.mountRequests)).toBe(1);
   await page.evaluate(() => window.releaseMount());
   await expect(group(page, route).locator('[data-action="open-project"]')).toHaveAttribute('aria-current', 'true');
   await expect(entry(page, id)).toBeVisible(LIVE);
@@ -352,4 +358,5 @@ test('clicking an unopened project gives feedback during mount and shows its lis
   await page.evaluate(() => window.releaseReplay());
   await expect(page.locator('#conversation-loading')).toBeHidden(LIVE);
   await expect(entry(page, id)).toBeVisible(LIVE);
+  await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).toBe(id);
 });

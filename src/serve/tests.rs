@@ -5717,6 +5717,25 @@ fn desktop_terminal_drive_delivers_owner_bytes_and_closes_an_observer() {
 }
 
 #[test]
+fn parallel_session_disconnected_stream_closes_before_heartbeat() {
+    let (handle, storage, project) = spawn_serve("parallel-disconnect", TestBehavior::WriteFile);
+    let route = post(handle.addr, TEST_TOKEN, "session.open", r#"{"fresh":true}"#)
+        .1
+        .unwrap();
+    for prefix in ["", route["api_prefix"].as_str().unwrap()] {
+        let mut client = SseClient::scoped(handle.addr, prefix);
+        client.stream.shutdown(std::net::Shutdown::Write).unwrap();
+        client
+            .stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        // Stale viewers must not redirect a list selection or consume a slot.
+        assert_eq!(client.stream.read(&mut [0; 1]).unwrap(), 0);
+    }
+    cleanup(handle, &storage, &project);
+}
+
+#[test]
 fn parallel_session_routes_isolate_approval_and_cancel() {
     let (handle, storage, project) = spawn_serve("parallel-routes", TestBehavior::WriteFile);
     post(

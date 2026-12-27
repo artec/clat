@@ -102,12 +102,6 @@ html[data-native-frame="windows"] .application-toolbar { padding-right: 150px; }
 .conversation-page .session-nav { padding-inline: 0; }
 .conversation-page .session-nav > .section-row { margin: 0 8px; }
 .conversation-page .project-directory { padding-top: 0; }
-#mc-routes { margin: 0 8px 8px; max-height: 45%; overflow: auto; font-size: var(--text-size-secondary); }
-#mc-routes summary { padding: 5px 8px; cursor: pointer; color: var(--text-soft); }
-#mc-list, .mc-line { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; align-items: center; }
-.mc-line { width: 100%; border-top: 1px solid var(--line); padding-block: 6px; }
-#mc-list .context-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-#mc-list .context-pill[aria-current="true"] { background: var(--surface-input); color: var(--accent); }
 #mc-picker { display: inline-flex; align-items: center; flex: none; max-width: 100%; min-width: 0; }
 #mc-picker[hidden] { display: none; }
 #mc-picker .mc-workspace-picker { display: inline-flex; align-items: center; gap: 0; }
@@ -1566,6 +1560,26 @@ html[data-scrollbars="custom"] .inspector-scroll::-webkit-scrollbar-track { marg
   animation: session-running-spin 1s linear infinite;
 }
 .session-running[hidden] { display: none; }
+.session-running[data-attention] {
+  animation: none;
+  border: 0;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: 700 11px/1 system-ui;
+}
+.project-group .session-copy:has(.session-attention) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.session-attention {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--accent);
+  font-size: var(--text-size-secondary);
+}
 /* Host-owned background activity: replaces the session menu button while active.
    The foreground Agent spinner on the opposite side remains untouched. */
 .project-group .session-background-activity {

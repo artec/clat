@@ -8,9 +8,7 @@ pub(super) fn dispatch(
     shared: &Arc<ServeShared>,
 ) -> Option<Result<Value, RpcError>> {
     Some(match method {
-        "session.list" => with_app(shared, |app| app.list_sessions())
-            .map(|sessions| json!({"sessions":sessions.iter().map(super::super::shapes::session_summary_json).collect::<Vec<_>>()}))
-            .map_err(app_error),
+        "session.list" => list(shared),
         "session.info" => Ok(info(shared)),
         "session.new" => select(None, shared),
         "session.switch" => required_str(params, "id").and_then(|id| select(Some(id), shared)),
@@ -22,6 +20,36 @@ pub(super) fn dispatch(
         "session.delete" => delete(params, shared),
         _ => return None,
     })
+}
+
+fn list(shared: &Arc<ServeShared>) -> Result<Value, RpcError> {
+    let mut sessions = with_app(shared, |app| app.list_sessions()).map_err(app_error)?;
+    // The checkpoint list waits for turn/end before using a derived title.
+    // In this project's conversation list only, use the active projection
+    // while the first turn is still running. Never widen route metadata.
+    for view in std::iter::once(shared.clone()).chain(shared.sessions.snapshot()) {
+        let id = view
+            .inner
+            .lock()
+            .expect("serve inner")
+            .active_run
+            .as_ref()
+            .and_then(|run| run.session_id.clone());
+        let Some(id) = id else { continue };
+        if let Some(row) = sessions
+            .iter_mut()
+            .find(|s| s.id.as_str() == id && s.title.is_none())
+            && let Ok(app) = view.app.try_lock()
+            && app.current_session_id().as_ref() == Some(&row.id)
+        {
+            row.title = app.session_title();
+        }
+    }
+    let rows = sessions
+        .iter()
+        .map(super::super::shapes::session_summary_json)
+        .collect::<Vec<_>>();
+    Ok(json!({"sessions":rows}))
 }
 
 fn fork_worktree(

@@ -43,6 +43,38 @@ impl ProjcacheRow {
     }
 }
 
+impl super::ControlStorage {
+    /// A partial projection is a miss. In particular, a session ID reused
+    /// in another workspace must never supply its title to this workspace.
+    pub(crate) fn cached_session_list(
+        &self,
+        workspace: &str,
+        ids: &[String],
+    ) -> Option<Vec<SessionSummary>> {
+        let state = self.lock();
+        ids.iter()
+            .map(|id| {
+                let row = state.projcache.sessions.get(id)?;
+                // Registration can seed a header-only row before turn one
+                // produces its title. Prefer the checkpoint in that case.
+                if row.turns == 0 && row.title.is_none() {
+                    return None;
+                }
+                (row.workspace_id.as_deref() == Some(workspace)).then(|| SessionSummary {
+                    id: crate::SessionId::new(id),
+                    title: row.title.clone(),
+                    created_at_ms: row.created_at_ms,
+                    last_activity_ms: row.last_activity_ms,
+                    message_count: row.message_count,
+                    turns: row.turns,
+                    pinned: false,
+                    archived: false,
+                })
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ProjcacheFile {
     pub unit: UnitTag,
