@@ -155,10 +155,13 @@ fn record_cache_entry(
     }
 }
 
+/// 单会话补扫结果：槽位、会话头、修订号与作业视图。
+type ScanOutcome = (usize, SessionHeader, String, Vec<JobView>);
+
 fn scan_missed_sessions(
     reader: &QueryReader,
     misses: &[(usize, SessionKey)],
-) -> Result<Vec<(usize, SessionHeader, String, Vec<JobView>)>, JobError> {
+) -> Result<Vec<ScanOutcome>, JobError> {
     if misses.is_empty() {
         return Ok(Vec::new());
     }
@@ -173,8 +176,7 @@ fn scan_missed_sessions(
         .clamp(1, 8)
         .min(misses.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: Mutex<Vec<(usize, SessionHeader, String, Vec<JobView>)>> =
-        Mutex::new(Vec::with_capacity(misses.len()));
+    let results: Mutex<Vec<ScanOutcome>> = Mutex::new(Vec::with_capacity(misses.len()));
     let first_error: Mutex<Option<JobError>> = Mutex::new(None);
     std::thread::scope(|scope| {
         for _ in 0..workers {

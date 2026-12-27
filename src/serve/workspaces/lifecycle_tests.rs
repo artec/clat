@@ -2272,7 +2272,7 @@ fn mc_audit_route_http_distinguishes_inactive_404_from_connection_limit_409() {
 fn init_worktree_fixture(project: &Path) {
     use std::time::Duration;
     let git = |args: &[&str]| {
-        let mut command = crate::project::git::command(&Project::new(&project)).unwrap();
+        let mut command = crate::project::git::command(&Project::new(project)).unwrap();
         command.args(args);
         let output =
             crate::process::capture_command(command, 64 * 1024, Duration::from_secs(5)).unwrap();
@@ -2431,7 +2431,7 @@ fn assert_managed_cleanup(
         &target,
     )
     .unwrap();
-    assert_generic_reopen(&target, &task);
+    assert_generic_reopen(&target, task);
     drop(target);
     let receipt = call("git.worktree.finish", remove.clone()).unwrap();
     assert!(!path.exists());

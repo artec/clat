@@ -69,6 +69,17 @@ impl Store {
     ) -> Result<T, String> {
         #[cfg(test)]
         crate::test_support::execution_observation::record("development.read");
+        self.load_existing_probe(name)
+    }
+
+    /// 宿主内部簿记探针（run 准入的托管哨兵核验走这里）：语义同
+    /// [`Store::load_existing`]，但不计入 development.read 观察——宿主
+    /// 核心的身份链核验不是 development 内建能力调用，缺席组合下也
+    /// 必须照常工作（phase4 缺席契约）。
+    pub(super) fn load_existing_probe<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        name: &str,
+    ) -> Result<T, String> {
         let private = self.root_ancestor();
         match std::fs::symlink_metadata(&private) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),

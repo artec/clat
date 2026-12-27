@@ -137,7 +137,7 @@ fn git_link_identity(path: &Path) -> Result<String, String> {
 // An ordinary session.open after restart must enforce exactly the same
 // identity as the first task route. No source application or Git subprocess.
 pub(crate) fn check_managed_target(private: &Path, cwd: &Path) -> Result<bool, String> {
-    let guard: Option<Target> = target_store(private, cwd).load_existing(TARGET_FILE)?;
+    let guard: Option<Target> = target_store(private, cwd).load_existing_probe(TARGET_FILE)?;
     let Some(t) = guard else { return Ok(false) };
     if !cwd.starts_with(&t.path)
         || local_stamp(&t.path, cwd, &t.admin)? != t.stamp

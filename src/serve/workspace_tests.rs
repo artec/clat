@@ -634,14 +634,14 @@ fn host_description_golden_is_additive_and_http_clients_need_no_build_identity()
         "storage_root": described_root,
         "methods": ["mcp.manage.list", "mcp.manage.get", "mcp.manage.save", "mcp.manage.remove", "mcp.manage.test",
             "plugin.list", "plugin.builtin.get", "plugin.builtin.preview", "plugin.builtin.set", "plugin.market", "plugin.prepare", "plugin.commit", "plugin.cancel", "plugin.remove",
-            "host.describe", "host.focus", "host.focus.status", "host.runtime_status", "host.account_allowances", "host.stop", "host.restart_idle", "host.takeover", "workspace.list", "workspace.directory", "workspace.update", "workspace.reorder", "terminal.directory", "task.directory", "workspace.open"],
+            "host.describe", "host.focus", "host.focus.status", "host.runtime_status", "host.account_allowances", "host.stop", "host.restart_idle", "host.takeover", "workspace.list", "workspace.directory", "workspace.session_preview", "workspace.session_activity", "workspace.update", "workspace.reorder", "terminal.directory", "task.directory", "workspace.open"],
         "wire_version": crate::wire::WIRE_VERSION,
         "journal_version": crate::session::compat::SESSION_FORMAT_VERSION,
         "product_version": crate::host_client::build_identity::product_version(),
         "build_fingerprint": crate::host_client::build_identity::current().unwrap(),
         "build_kind": if crate::host_client::build_identity::official_release() {"official"} else {"development"},
         "native_client_compatibility": 1,
-        "capabilities": ["desktop-workbench-v1", "host.runtime_status", "computer-use-activity-v1"],
+        "capabilities": ["desktop-workbench-v1", "host.runtime_status", "computer-use-activity-v1", "session-routes-v1", "managed-worktrees-v1", "automatic-worktrees-v1", "linked-handoff-v1"],
         "builtin_availability": availability,
     });
     assert_eq!(
