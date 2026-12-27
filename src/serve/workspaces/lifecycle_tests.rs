@@ -2521,22 +2521,37 @@ fn assert_replaced_tree_denied(child: &Arc<ServeShared>, task: &Value) {
     use super::super::protocol::dispatch;
     let seq = child.app.lock().unwrap().committed_seq();
     let path = Path::new(task["path"].as_str().unwrap());
-    let moved = path.with_extension("moved");
-    retry_windows_file_lock(|| std::fs::rename(path, &moved)).unwrap();
-    retry_windows_file_lock(|| std::fs::create_dir(path)).unwrap();
-    let cwd = Path::new(task["cwd"].as_str().unwrap());
-    if path != cwd {
-        retry_windows_file_lock(|| std::fs::create_dir(cwd)).unwrap();
-    }
-    retry_windows_file_lock(|| std::fs::copy(moved.join(".git"), path.join(".git"))).unwrap();
     let next = json!({"text":"do not send","clientMessageId":"second"});
-    let denied = dispatch("prompt.send", &next, child);
-    if path != cwd {
-        retry_windows_file_lock(|| std::fs::remove_dir(cwd)).unwrap();
+    // Windows：挂载中的子应用持有 worktree 目录句柄，整树改名经 3 秒
+    // 有界重试仍是 32/5（run 52100246183）——持久句柄而非时序滞留。
+    // 树身份守卫读 .git 链接身份与路径戳，改写 .git 文件内容即可等价
+    // 模拟“树被换掉”；Linux 保留更强的整树改名模拟（run 52094750225
+    // 之前即此形态）。
+    let denied;
+    if cfg!(windows) {
+        let git_file = path.join(".git");
+        let original = std::fs::read_to_string(&git_file).unwrap();
+        let tampered = format!("{original}\n");
+        retry_windows_file_lock(|| std::fs::write(&git_file, tampered.as_bytes())).unwrap();
+        denied = dispatch("prompt.send", &next, child);
+        retry_windows_file_lock(|| std::fs::write(&git_file, original.as_bytes())).unwrap();
+    } else {
+        let moved = path.with_extension("moved");
+        std::fs::rename(path, &moved).unwrap();
+        std::fs::create_dir(path).unwrap();
+        let cwd = Path::new(task["cwd"].as_str().unwrap());
+        if path != cwd {
+            std::fs::create_dir(cwd).unwrap();
+        }
+        std::fs::copy(moved.join(".git"), path.join(".git")).unwrap();
+        denied = dispatch("prompt.send", &next, child);
+        if path != cwd {
+            std::fs::remove_dir(cwd).unwrap();
+        }
+        std::fs::remove_file(path.join(".git")).unwrap();
+        std::fs::remove_dir(path).unwrap();
+        std::fs::rename(moved, path).unwrap();
     }
-    retry_windows_file_lock(|| std::fs::remove_file(path.join(".git"))).unwrap();
-    retry_windows_file_lock(|| std::fs::remove_dir(path)).unwrap();
-    retry_windows_file_lock(|| std::fs::rename(&moved, path)).unwrap();
     assert_eq!(
         denied.unwrap_err().presentation.unwrap().key,
         "worktree.fork_invalid"
