@@ -140,6 +140,14 @@ impl TrustedProjectApplication {
                 project: ProjectKey::from_cwd(root.to_str().ok_or_else(invalid)?),
                 id,
             };
+            if !self
+                .sessions
+                .has_worktree_target(&target)
+                .map_err(crate::application::error::session_error)?
+                && task["sourceBoundary"] != self.managed_boundary(&source)?
+            {
+                return Err(invalid());
+            }
             self.sessions
                 .continue_worktree(
                     &self.session_key(&source),
@@ -151,20 +159,128 @@ impl TrustedProjectApplication {
         Ok(task.clone())
     }
 
-    pub(crate) fn finish_managed(
-        &self,
-        value: &serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        let _maintenance = self
+    pub(crate) fn allows_copy_automation(&self) -> bool {
+        self.control.is_project_trusted(&self.canonical_root)
+    }
+
+    // Check the journal and organization state again after route reclamation,
+    // including when the target wasn't mounted in this Host generation.
+    pub(crate) fn can_retire_copy(&self, cwd: &str, child: &str, cutoff: i64) -> bool {
+        if !self.control.is_project_trusted(Path::new(cwd)) {
+            return false;
+        }
+        let Some((id, _)) = self
+            .control
+            .workspace_infos()
+            .into_iter()
+            .find(|(_, w)| w.path == cwd)
+        else {
+            return false;
+        };
+        if self
+            .control
+            .session_flags(&id)
+            .get(child)
+            .is_some_and(|flags| flags.pinned)
+        {
+            return false;
+        }
+        self.sessions
+            .list_sessions(&ProjectKey::from_cwd(cwd))
+            .is_ok_and(
+                |rows| matches!(rows.as_slice(),[row] if row.id.as_str()==child && row.turns>0 && row.last_activity_ms<=cutoff),
+            )
+    }
+
+    pub(crate) fn managed_maintenance(&self) -> Result<impl Drop + use<>, String> {
+        let guard = self
             .host_storage
             .parallel
-            .maintenance(None)
+            .maintenance(Some(self.project_key()))
             .map_err(|_| "git_busy")?;
         if self.worktree_handoff_busy() || !self.control.is_project_trusted(&self.canonical_root) {
             return Err("git_busy".into());
         }
-        self.development()
-            .map_err(|_| "host_closed")?
-            .finish_managed(value)
+        Ok(guard)
+    }
+}
+
+impl TrustedProjectApplication {
+    /// A handoff links two independent journals. Neither workspace changes
+    /// selection and the original journal remains the undo destination.
+    pub(crate) fn handoff(
+        &self,
+        other: &Self,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApplicationError> {
+        use serde_json::json;
+        use sha2::{Digest, Sha256};
+        let invalid =
+            || ApplicationError::presented(crate::i18n::UiMessage::new("worktree.fork_invalid"));
+        let _idle = self.host_storage.parallel.maintenance(None)?;
+        if self.worktree_handoff_busy() || other.worktree_handoff_busy() {
+            return Err(invalid());
+        }
+        let op = params["operationId"].as_str().ok_or_else(invalid)?;
+        let task = self.managed_task(op, false)?;
+        if task["cwd"] != json!(other.canonical_root) || self.canonical_root == other.canonical_root
+        {
+            return Err(invalid());
+        }
+        let (from, to) = match params["direction"].as_str() {
+            Some("local") => (other, self),
+            Some("worktree") => (self, other),
+            _ => return Err(invalid()),
+        };
+        let id = SessionId::new(params["source"].as_str().ok_or_else(invalid)?.to_owned());
+        let source = from.session_key(&id);
+        let boundary = from.managed_boundary(&id)?;
+        let inspection = self
+            .development()?
+            .request(
+                "git.worktree.review",
+                json!({
+                    "operationId":op,"path":task["path"],"action":"inspect"
+                }),
+                None,
+            )
+            .map_err(|_| invalid())?;
+        let link = json!({"operationId":op,"sourcePath":from.canonical_root,"sourceSession":id,
+            "targetPath":to.canonical_root,"boundary":boundary});
+        let hash = Sha256::digest(link.to_string().as_bytes());
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&hash[..16]);
+        let child = SessionId::new(uuid::Uuid::from_bytes(bytes).to_string());
+        let confirmation = format!(
+            "{:x}",
+            Sha256::digest(
+                json!([link, inspection["confirmation"]])
+                    .to_string()
+                    .as_bytes()
+            )
+        );
+        let mut view = json!({"from":from.canonical_root,"to":to.canonical_root,"source":id,"head":inspection["head"],
+            "boundary":boundary,"confirmation":confirmation});
+        if params["confirmed"] == true {
+            if params["confirmation"] != confirmation {
+                return Err(invalid());
+            }
+            let target = to.session_key(&child);
+            if !to
+                .sessions
+                .has_worktree_target(&target)
+                .map_err(crate::application::error::session_error)?
+            {
+                to.check_session_owner(&child)?;
+            }
+            if to.selection_is_archived(&child)? {
+                return Err(invalid());
+            }
+            self.sessions
+                .handoff_worktree(&source, target, &boundary, link.to_string())
+                .map_err(crate::application::error::session_error)?;
+            view["session_id"] = json!(child);
+        }
+        Ok(view)
     }
 }

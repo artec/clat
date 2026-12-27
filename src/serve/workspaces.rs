@@ -54,8 +54,21 @@ struct Projects {
     routes: BTreeMap<String, Arc<ServeShared>>,
 }
 
+struct ManagedPath<'a>(&'a WorkspaceHost, &'a Path);
+impl Drop for ManagedPath<'_> {
+    fn drop(&mut self) {
+        self.0
+            .managed_paths
+            .lock()
+            .expect("managed paths")
+            .remove(self.1);
+    }
+}
+
 pub(crate) struct WorkspaceHost {
     projects: Mutex<Projects>,
+    default_root: std::path::PathBuf,
+    managed_paths: Mutex<std::collections::HashSet<std::path::PathBuf>>,
     instance: String,
     description: Value,
     shutdown: Arc<AtomicBool>,
@@ -132,7 +145,7 @@ impl WorkspaceHost {
             "build_fingerprint": build_fingerprint,
             "build_kind": if crate::host_client::build_identity::official_release() {"official"} else {"development"},
             "native_client_compatibility": 1,
-            "capabilities": ["desktop-workbench-v1", "host.runtime_status", "computer-use-activity-v1","session-routes-v1"],
+            "capabilities": ["desktop-workbench-v1", "host.runtime_status", "computer-use-activity-v1","session-routes-v1","managed-worktrees-v1","automatic-worktrees-v1","linked-handoff-v1"],
             "builtin_availability": availability});
         let app = application
             .attach(project)
@@ -142,6 +155,11 @@ impl WorkspaceHost {
         let shared = Arc::new(shared);
         let computer_use = application.computer_use_activity();
         let host = Arc::new(Self {
+            default_root: shared
+                .notification_root
+                .canonicalize()
+                .unwrap_or_else(|_| shared.notification_root.clone()),
+            managed_paths: Default::default(),
             projects: Mutex::new(Projects {
                 application,
                 routes: BTreeMap::from([("default".into(), shared.clone())]),
@@ -498,6 +516,77 @@ impl WorkspaceHost {
         Ok(json!({"stopping": true}))
     }
 
+    // Retaining a directory must not permanently occupy a Host mount.
+    // Detach only an idle automatic route, through normal connection checks.
+    fn make_copy_room(&self) {
+        let mut targets = {
+            let projects = self.projects.lock().expect("host projects");
+            if projects.routes.len() < MAX_MOUNTED_PROJECTS
+                || projects
+                    .routes
+                    .iter()
+                    .any(|(id, r)| id != "default" && r.is_idle_for_reclaim())
+            {
+                return;
+            }
+            projects
+                .routes
+                .iter()
+                .filter(|(id, _)| id.as_str() != "default")
+                .map(|(_, route)| route.clone())
+                .collect::<Vec<_>>()
+        };
+        targets.sort_by_key(|r| r.last_access());
+        for target in targets {
+            if Self::release_idle_copy(&target) {
+                break;
+            }
+        }
+    }
+
+    fn release_idle_copy(target: &Arc<ServeShared>) -> bool {
+        let children = target.sessions.snapshot();
+        let [child] = children.as_slice() else {
+            return false;
+        };
+        if !child.automatic_copy.load(Ordering::Acquire)
+            || target.has_connections()
+            || !target.is_idle_for_takeover()
+            || child
+                .app
+                .lock()
+                .expect("copy")
+                .current_session_id()
+                .is_none()
+        {
+            return false;
+        }
+        super::session_routes::dispatch(
+            "session.release",
+            &json!({"route_id":child.session_route}),
+            target,
+        )
+        .is_ok()
+    }
+
+    pub(super) fn open_copy(self: &Arc<Self>, task: &Value) -> Result<Value, RpcError> {
+        self.make_copy_room();
+        let mut projects = self.projects.lock().expect("host projects");
+        let path = Path::new(
+            task["cwd"]
+                .as_str()
+                .ok_or_else(|| RpcError::bad_request("invalid task"))?,
+        );
+        if path.canonicalize().ok().as_deref() != Some(path)
+            || crate::development::check_managed_target(projects.application.storage_root(), path)
+                != Ok(true)
+        {
+            return Err(worktree_mounted("worktree changed"));
+        }
+        let args = json!({"root":path,"trust":task["fresh"]==true});
+        self.open(&mut projects, args.as_object().expect("copy params"))
+    }
+
     fn open(
         self: &Arc<Self>,
         projects: &mut Projects,
@@ -514,6 +603,15 @@ impl WorkspaceHost {
         let root = path
             .canonicalize()
             .map_err(|_| RpcError::not_found("project directory is unavailable"))?;
+        if self
+            .managed_paths
+            .lock()
+            .expect("managed paths")
+            .iter()
+            .any(|path| root.starts_with(path))
+        {
+            return Err(worktree_mounted("worktree operation in progress"));
+        }
         for (id, shared) in &projects.routes {
             if shared
                 .app
@@ -599,7 +697,7 @@ impl WorkspaceHost {
         let Some(rows) = result["trees"].as_array_mut() else {
             return;
         };
-        let projects = self.projects.lock().expect("host projects");
+        let routes = self.projects.lock().expect("host projects").routes.clone();
         for row in rows {
             let Some(path) = row["path"].as_str().map(Path::new) else {
                 continue;
@@ -607,39 +705,145 @@ impl WorkspaceHost {
             if row["removed"] == true {
                 continue;
             }
-            let active = projects.routes.values().any(|shared| {
-                let root = shared
-                    .app
-                    .lock()
-                    .expect("application lock")
-                    .project()
-                    .root()
-                    .to_owned();
-                root.starts_with(path) && shared.has_running_work()
-            });
+            let mut active = false;
+            let mut mounted = None;
+            for (id, route) in &routes {
+                let root = self.mounted_root(id, route);
+                if root.starts_with(path) {
+                    active |= route.has_running_work();
+                    if row["task"]["cwd"] == json!(root) {
+                        mounted = Some(id);
+                    }
+                }
+            }
             row["running"] = json!(active);
+            if let Some(id) = mounted {
+                row["workspaceId"] = json!(id);
+            }
+        }
+    }
+
+    fn mounted_root<'a>(&'a self, id: &str, route: &'a ServeShared) -> &'a Path {
+        // Non-default mounts have already passed through open's canonicalization.
+        if id == "default" {
+            self.default_root.as_path()
+        } else {
+            route.notification_root.as_path()
+        }
+    }
+
+    pub(super) fn annotate_review(&self, view: &mut Value) {
+        let Some(cwd) = view["cwd"].as_str() else {
+            return;
+        };
+        if let Some(shared) = self.route_for_root(Path::new(cwd)) {
+            view["workspaceId"] =
+                json!(shared.notification_scope.lock().expect("workspace").clone());
+            view["attached"] = json!(
+                shared
+                    .sessions
+                    .snapshot()
+                    .iter()
+                    .filter_map(|s| s.session_route.clone())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    // Only reserve the tree while holding the global table lock. In particular,
+    // never take the repository lane or run Git under this lock.
+    fn managed_mount(
+        self: &Arc<Self>,
+        path: &Path,
+        cwd: &Path,
+        cleanup: bool,
+    ) -> Result<Option<Arc<ServeShared>>, RpcError> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let busy = || worktree_mounted("worktree project is in use");
+        loop {
+            let mut projects = self.projects.lock().expect("host projects");
+            let mut mounted = None;
+            for (id, route) in &projects.routes {
+                let root = self.mounted_root(id, route);
+                if root.starts_with(path) {
+                    if root != cwd || mounted.is_some() {
+                        return Err(busy());
+                    }
+                    mounted = Some(id.clone());
+                }
+            }
+            let Some(id) = mounted else { return Ok(None) };
+            if !cleanup {
+                return Ok(Some(projects.routes[&id].clone()));
+            }
+            if id == "default" || !projects.routes[&id].is_idle_for_reclaim() {
+                return Err(busy());
+            }
+            if self.reclaim_route(&mut projects, &id)? {
+                return Ok(None);
+            }
+            drop(projects);
+            if Instant::now() >= deadline {
+                return Err(busy());
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
     pub(super) fn with_managed_result(
-        &self,
-        path: &Path,
-        cleanup: bool,
+        self: &Arc<Self>,
+        source: &Arc<ServeShared>,
+        view: &Value,
         apply: impl FnOnce() -> Result<Value, RpcError>,
     ) -> Result<Value, RpcError> {
-        let projects = self.projects.lock().expect("host projects");
-        // Never implicitly unload a workspace for a managed cleanup. Keep
-        // workspace.open excluded until the result has been persisted.
-        if let Some((id, exact)) = mounted_worktree_route(&projects, path) {
-            let target = &projects.routes[&id];
-            if cleanup
-                || !exact
-                || target.sessions.transitioning()
-                || !target.sessions.is_empty()
-                || target.app.lock().expect("target").worktree_handoff_busy()
+        let busy = || worktree_mounted("worktree project is in use");
+        let path = Path::new(view["path"].as_str().ok_or_else(busy)?);
+        let cwd = Path::new(view["cwd"].as_str().ok_or_else(busy)?);
+        {
+            let mut paths = self.managed_paths.lock().expect("managed paths");
+            if paths
+                .iter()
+                .any(|other| other.starts_with(path) || path.starts_with(other))
             {
-                return Err(worktree_mounted("worktree project is mounted"));
+                return Err(busy());
             }
+            paths.insert(path.to_owned());
+        }
+        let _reservation = ManagedPath(self, path);
+        if source.is_shutting_down() || !source.is_idle_for_takeover() {
+            return Err(busy());
+        }
+        let target = self.managed_mount(path, cwd, view["action"] == "cleanup")?;
+        let mut roots = vec![source];
+        if let Some(route) = &target {
+            roots.push(route);
+        }
+        roots.sort_by_key(|s| s.notification_scope.lock().expect("workspace").clone());
+        let _roots = roots
+            .iter()
+            .map(|s| s.rpc_mutations.try_lock().map_err(|_| busy()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let children = roots
+            .iter()
+            .flat_map(|s| s.sessions.snapshot())
+            .collect::<Vec<_>>();
+        let _children = children
+            .iter()
+            .map(|s| s.rpc_mutations.try_lock().map_err(|_| busy()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut guards = vec![];
+        for route in roots.iter() {
+            if route.is_shutting_down() || !route.is_idle_for_takeover() {
+                return Err(busy());
+            }
+            guards.push(
+                route
+                    .app
+                    .try_lock()
+                    .map_err(|_| busy())?
+                    .managed_maintenance()
+                    .map_err(|_| busy())?,
+            );
         }
         apply()
     }

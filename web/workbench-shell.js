@@ -25,7 +25,15 @@ function createShellRail(shell) {
     ['nav-tasks', 'schedule', 'tasks', () => shell.open('jobs-dialog')],
     ['nav-history', 'history', 'history', () => shell.open('history-dialog')],
     ['nav-extensions', 'extensions', 'extensions', () => openMarket()],
-  ]) links.append(shellButton(id, icon, () => shellText(label), () => { closeMobileSidebar(); run(); }, false));
+  ]) {
+    const unavailable = typeof context !== 'undefined' && context.sessionRoute && ['nav-terminal','nav-extensions','nav-resources'].includes(id);
+    const button = shellButton(id, icon, () => shellText(label), () => { closeMobileSidebar(); run(); }, false);
+    if (unavailable) {
+      button.disabled = true;
+      CLATI18n.attribute(button,'title',()=>CLATI18n.msg('mc.unavailable'));
+    }
+    links.append(button);
+  }
   const bottom = el('div', 'global-bottom sidebar-footer');
   bottom.append(shellButton('nav-settings', 'settings', () => shellText('settings'), () => openSettings(), false),
     shellButton('nav-help', 'help', () => shellText('help'), () => openHelp(), false));

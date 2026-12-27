@@ -75,6 +75,10 @@ impl Snapshot {
         })
     }
 
+    pub(super) fn staged_digest(&self) -> String {
+        digest(&self.staged)
+    }
+
     pub(super) fn hashes(&self) -> BTreeMap<PathBuf, String> {
         self.changes
             .iter()

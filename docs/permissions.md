@@ -19,6 +19,28 @@ no tool permission, bypasses no file freshness check and provides no stable
 snapshot. Automatic tasks cannot supply this confirmation. Use separate
 trusted worktrees for independent working copies.
 
+Managed worktree creation, independent project trust, sending the first
+message, and applying a reviewed result are separate decisions. Opting in
+to carry copies staged, unstaged and non-ignored untracked files, which can
+contain sensitive data. Verify the preview. Linked continuations carry
+completed conversation content and permitted attachments only. No script
+runs on creation. Manually created worktrees are never removed automatically. Project-level
+development operations remain on the authenticated workspace route.
+A fork checks the source project, archive flag and completed-turn boundary
+when previewed, when applied and before first materialization. Reopening
+an existing linked journal checks its lineage. Cleanup confirmation permits
+reclaiming an idle project only. It never forces active clients to disconnect.
+
+**Working copies** is an optional per-project grant in Web and Desktop.
+Enabling it authorizes the Host to create and trust a fresh detached copy of
+the local commit for a new conversation when the source directory is busy.
+It grants no shared-directory access or tool permissions. The Host fixes the
+destination, base and content policy. Retries must pass existing project
+trust. Automatic cleanup has a separate switch, applies only to copies
+created under this grant and rechecks eligibility before removal.
+Disabling automation stops future automatic creation and cleanup. It does
+not revoke project trust previously granted to existing copies.
+
 ## Permission modes
 
 Interactive local clients use three session-scoped modes:

@@ -34,11 +34,11 @@
       getComputedStyle: window.getComputedStyle.bind(window),
       getSelection: () => context.isActive() ? window.getSelection() : null,
       setTimeout: window.setTimeout.bind(window),
-      focus: () => { void host.open({ route_id: route }).catch(() => {}); window.focus(); },
+      focus: () => { void host.open({ route_id: context.viewKey || route }).catch(() => {}); window.focus(); },
       addEventListener(type, handler, options) {
         if (type.startsWith('clat:')) localEvents.addEventListener(type, handler, options);
         else window.addEventListener(type, event => {
-          if (type === 'popstate' && (new URLSearchParams(location.search).get('workspace') ?? 'default') !== route) return;
+          if (type === 'popstate' && (new URLSearchParams(location.search).get('workspace') ?? 'default') !== (context.viewKey || route)) return;
           if (type.startsWith('clat-desktop-install-') || context.isActive()) handler(event);
         }, options);
       },
@@ -59,6 +59,7 @@
       organization: host.organization,
       navigatePage: route => host.navigatePage(route),
       openProject: (row, options) => host.open(row, options),
+      openConversation: (session, fresh, workspace = route, isolated = false) => host.openConversation({route_id:workspace}, session, fresh, isolated),
       refreshDirectory: () => host.refresh(),
       renderDirectory: () => host.render(),
       changed: () => host.changed(),

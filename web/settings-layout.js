@@ -10,9 +10,16 @@ function settingsControlRow(title, control, description) {
   return row;
 }
 
-function settingsGroup(host, title) {
+function settingsGroup(host, title, accessory) {
   const section = el('section', 'settings-group-block'), card = el('div', 'settings-card');
-  section.append(el('h4', '', title), card); host.append(section);
+  const label = el('h4', '', title);
+  if (accessory) {
+    const heading = el('div', 'settings-group-heading');
+    heading.append(label, accessory);
+    section.append(heading);
+  } else section.append(label);
+  section.append(card);
+  host.append(section);
   return card;
 }
 
@@ -58,7 +65,7 @@ function installSettingsLayout() {
   header.append(search.element);
   const empty = el('p', 'settings-search-empty', () => settingsUi('no_categories')); empty.hidden = true; nav.append(empty);
   const groups = [
-    ['workbench', [['appearance','settings'],['projects','folder'],['terminal','terminal'],['git','branch']]],
+    ['workbench', [['appearance','settings'],['projects','folder'],['terminal','terminal'],['git','branch'],['copies','copy']]],
     ['capabilities', [['models','chip'],['authorizations','key'],['prompts','file'],['skills','book-open'],['computer-use','monitor-pointer'],['utility','sparkles']]],
     ['integrations', [['mcp','mcp'],['acp','task-handoff'],['web','search'],['remote','remote']]],
     ['application', [['desktop','info']]],

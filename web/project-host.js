@@ -1,4 +1,34 @@
 // One app-wide handler, shared with the native menu; never escape app history.
+function projectSummaries(views,active,directory) {
+  const result = new Map();
+  for (const ctx of views.values()) {
+    const primary = views.get(ctx.route);
+    const current = active.route === ctx.route ? active : primary || ctx;
+    if (!current.view || result.has(ctx.route)) continue;
+    const row = directory.find(item=>item.route_id === ctx.route);
+    const summary = {...(primary?.view || current.view).summary()};
+    const runningSessions = new Set();
+    if (summary.runningSession) runningSessions.add(summary.runningSession);
+    if (!primary && row?.run_active && row.active_session_id) runningSessions.add(row.active_session_id);
+    for (const child of views.values()) {
+      if (child.route !== ctx.route || !child.sessionRoute) continue;
+      const id = child.view?.summary().runningSession;
+      if (id) runningSessions.add(id);
+    }
+    const routes = current.parallelRows || [];
+    for (const item of routes) {
+      if (!item.active_run) continue;
+      const id = item.session_id || item.bound_id;
+      if (id) runningSessions.add(id);
+    }
+    summary.runningSessions = runningSessions;
+    summary.running = Boolean(summary.running || runningSessions.size || routes.some(item=>item.active_run) || (!primary && row?.compacting));
+    summary.pending ||= current.view.summary().pending || routes.some(r=>r.approval_pending || r.question_pending);
+    result.set(ctx.route,{...current,view:{...current.view,summary:()=>summary}});
+  }
+  return result;
+}
+
 function installHistoryShortcuts(navigation) {
   const navigate = delta => {
     // Embedded Desktop settings stay open as a non-modal dialog even when hidden.
@@ -107,7 +137,8 @@ function installTransientScrollbars() {
   const host = { active: null, open, openConversation, readSessions, setSessionPinned, refresh, render, changed, history: appHistory,
     icon: name => host.active.view.icon(name),
     navigatePage: route => appHistory.push('#/' + route), navigationToken: () => navigation };
-  const validRoute = route => /^(default|[a-f0-9-]{36})$/.test(route);
+  const validWorkspace = route => /^(default|[a-f0-9-]{36})$/.test(route);
+  const validRoute = route => /^(default|[a-f0-9-]{36})(?:\/session\/[a-f0-9-]{36})?$/.test(route);
   const currentRoute = () => new URLSearchParams(location.search).get('workspace') ?? 'default';
   const message = key => CLATI18n.msg('workbench.' + key);
   const blocked = () => nativeLocked || CLATWorkbenchState.snapshot().composing;
@@ -149,7 +180,7 @@ function installTransientScrollbars() {
 
   function retainActiveRoute() {
     const active = host.active;
-    history.replaceState(history.state, '', projectUrl(active.route,
+    history.replaceState(history.state, '', projectUrl(active.viewKey,
       '#/' + (active.view?.route?.() || 'workbench')));
   }
 
@@ -167,7 +198,9 @@ function installTransientScrollbars() {
   function create(route) {
     const root = document.createElement('div'); root.className = 'project-context';
     root.append(template.content.cloneNode(true));
-    const context = CLATProjectContext.create(root, route, host);
+    const [workspace,sessionRoute] = route.split('/session/');
+    const context = CLATProjectContext.create(root, workspace, host);
+    Object.assign(context,{sessionRoute,viewKey:route});
     views.set(route, context);
     host.active = context;
     viewport.replaceChildren(root);
@@ -178,7 +211,7 @@ function installTransientScrollbars() {
 
   function activate(route, hash, push) {
     const previous = host.active;
-    if (previous?.route === route) return;
+    if (previous?.viewKey === route) return;
     if (previous) {
       previous.hash = '#/' + (previous.view?.route?.() || 'workbench');
       previous.view.deactivate();
@@ -218,24 +251,61 @@ function installTransientScrollbars() {
     if (request === navigation && !nativeLocked) return selected;
   }
 
-  function readSessions(row) {
-    if (!validRoute(row.route_id)) return Promise.reject(CLATI18n.error(message('project_unopened')));
+  function workspaceRow(row) {
+    if (!validRoute(row.route_id)) throw CLATI18n.error(message('project_unopened'));
+    return {...row,route_id:row.route_id.split('/')[0]};
+  }
+
+  async function readSessions(row) {
+    row = workspaceRow(row);
     return hostRpc('session.list', {}, '/workspace/' + row.route_id);
   }
 
   async function setSessionPinned(row, id, pinned) {
     if (nativeLocked || !validRoute(row.route_id)) return;
+    row = workspaceRow(row);
     const view = views.get(row.route_id)?.view;
     if (view?.navigation().ready) await view.setSessionPinned(id, pinned);
     else {
       await hostRpc('session.organize', { id, pinned }, '/workspace/' + row.route_id);
       await tree.load(row, true);
     }
+    const active = host.active;
+    if (active?.sessionRoute && active.route === row.route_id) await active.view.refreshSessions();
   }
 
-  async function openConversation(row, session, fresh) {
+  async function openConversation(row, session, fresh, isolated = false) {
+    if (blocked()) return;
+    if (!row.route_id && row.root) {
+      const token = ++navigation;
+      const mounted = await hostRpc('workspace.open',{root:row.root,trust:false});
+      if (token !== navigation || blocked()) return;
+      row = {...row,route_id:mounted.id};
+    }
+    row = workspaceRow(row);
+    if (fresh !== 'acp' && validWorkspace(row.route_id)) {
+      const token = ++navigation, prefix = '/workspace/' + row.route_id;
+      const primary = views.get(row.route_id)?.view;
+      const running = primary?.summary()?.running ?? row.run_active;
+      const supported = isolated || host.active?.sessionRoute || host.active?.parallelSessions;
+      const routes = supported ? await hostRpc('session.routes',{},prefix) : null;
+      if (token !== navigation || blocked()) return;
+      const match = !fresh && session && routes?.routes.find(r=>r.session_id === session || r.bound_id === session);
+      let next = match;
+      if (!next && supported && session && !fresh && (isolated || !primary)) {
+        const info = await hostRpc('session.info',{},prefix);
+        if (token !== navigation || blocked()) return;
+        if (info.session_id === session) return open(row,{expectedNavigation:token});
+      }
+      if (!next && routes && (isolated || running || host.active?.sessionRoute && row.route_id === host.active.route)
+          && (isolated || fresh || session && primary?.navigation()?.selected !== session)) {
+        next = await hostRpc('session.open',fresh ? {fresh:true} : {id:session},prefix);
+        if (token !== navigation || blocked()) return;
+      }
+      if (next) return open({route_id:row.route_id+'/session/'+next.route_id},{expectedNavigation:token});
+    }
     let target;
-    if (row.route_id === host.active?.route) {
+    if (row.route_id === host.active?.route && !host.active.sessionRoute) {
       if (blocked()) return;
       navigation++; target = host.active;
     } else target = await open(row);
@@ -262,7 +332,7 @@ function installTransientScrollbars() {
   }
 
   function render() {
-    if (host.active) tree.render(host.active, directory, views);
+    if (host.active) tree.render(host.active, directory, projectSummaries(views,host.active,directory));
     if (window.__TAURI__ && host.active?.view) {
       const nav=host.active.view.navigation(), root=host.active.view.summary().root;
       const row=nav.items.find(row=>row.id===nav.selected);
@@ -279,7 +349,7 @@ function installTransientScrollbars() {
 
   window.addEventListener('popstate', () => {
     const route = currentRoute();
-    if (route === host.active?.route) return;
+    if (route === host.active?.viewKey) return;
     if (blocked()) { retainActiveRoute(); return; }
     void open({ route_id: route }, { push: false, hash: location.hash }).catch(error => {
       retainActiveRoute();

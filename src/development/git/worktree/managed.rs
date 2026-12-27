@@ -2,12 +2,17 @@
 //! discard ownership or interpret a detached tree as one it may remove.
 use super::*;
 
+mod automatic;
 mod results;
+#[cfg(test)]
+pub(super) use results::FAULT;
 const FILE: &str = "managed-v1.json";
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Book {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    policies: BTreeMap<String, automatic::Policy>,
     rows: BTreeMap<String, Entry>,
 }
 
@@ -27,12 +32,16 @@ struct Intent {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automatic: Option<u64>,
     intent: Intent,
     preview: Value,
     child: String,
     marker: String,
     target_stamp: Option<String>,
     baseline: BTreeMap<PathBuf, String>,
+    #[serde(default)]
+    staged: Option<String>,
     phase: String,
     protected: bool,
     results: BTreeMap<String, Value>,
@@ -50,6 +59,13 @@ fn stamp(path: &Path) -> Result<String, String> {
     }
     let m = path.symlink_metadata().map_err(io)?;
     if !m.is_dir() {
+        return Err("path_denied".into());
+    }
+    file_identity(&m)
+}
+
+fn file_identity(m: &std::fs::Metadata) -> Result<String, String> {
+    if m.file_type().is_symlink() {
         return Err("path_denied".into());
     }
     #[cfg(unix)]
@@ -81,7 +97,59 @@ fn paths(entry: &Entry) -> Result<(&Path, &Path), String> {
     ))
 }
 
-fn target_stamp(repo: &Repository, entry: &Entry) -> Result<String, String> {
+const TARGET_FILE: &str = "managed-target-v1.json";
+
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Target {
+    path: PathBuf,
+    admin: PathBuf,
+    marker: String,
+    stamp: String,
+    git_file: String,
+}
+
+fn target_store(private: &Path, cwd: &Path) -> store::Store {
+    store::Store::new(
+        private
+            .join("worktree-targets")
+            .join(digest(cwd.as_os_str().as_encoded_bytes())),
+    )
+}
+
+fn identity_file(path: &Path, name: &str) -> Result<String, String> {
+    let dir = cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()).map_err(io)?;
+    crate::private_fs::read_private_text(&dir, name, 16384)?.ok_or("worktree_not_found".into())
+}
+
+fn local_stamp(path: &Path, cwd: &Path, admin: &Path) -> Result<String, String> {
+    // Keep the version-one book fingerprint stable across upgrades.
+    fingerprint(&(stamp(path)?, stamp(cwd)?, stamp(admin)?, admin))
+}
+
+fn git_link_identity(path: &Path) -> Result<String, String> {
+    let dotgit = path.join(".git").symlink_metadata().map_err(io)?;
+    if !dotgit.is_file() {
+        return Err("path_denied".into());
+    }
+    fingerprint(&(file_identity(&dotgit)?, identity_file(path, ".git")?))
+}
+
+// An ordinary session.open after restart must enforce exactly the same
+// identity as the first task route. No source application or Git subprocess.
+pub(crate) fn check_managed_target(private: &Path, cwd: &Path) -> Result<bool, String> {
+    let guard: Option<Target> = target_store(private, cwd).load_existing(TARGET_FILE)?;
+    let Some(t) = guard else { return Ok(false) };
+    if !cwd.starts_with(&t.path)
+        || local_stamp(&t.path, cwd, &t.admin)? != t.stamp
+        || git_link_identity(&t.path)? != t.git_file
+        || identity_file(&t.admin, "clat-worktree-id")? != t.marker
+    {
+        return Err("git_changed".into());
+    }
+    Ok(true)
+}
+
+fn target_identity(repo: &Repository, entry: &Entry) -> Result<Target, String> {
     let (path, cwd) = paths(entry)?;
     if !repo.identity_matches(path, &entry.marker) || !cwd.starts_with(path) {
         return Err("worktree_not_found".into());
@@ -102,18 +170,52 @@ fn target_stamp(repo: &Repository, entry: &Entry) -> Result<String, String> {
     )?)
     .canonicalize()
     .map_err(io)?;
-    fingerprint(&(stamp(path)?, stamp(cwd)?, stamp(&admin)?, admin))
+    Ok(Target {
+        path: path.to_owned(),
+        stamp: local_stamp(path, cwd, &admin)?,
+        admin,
+        marker: entry.marker.clone(),
+        git_file: git_link_identity(path)?,
+    })
 }
 
 impl Entry {
-    fn verify(&self, repo: &Repository, cwd: &Path) -> Result<(), String> {
-        if self.phase != "created"
-            || self.preview["sourceStamp"] != source_stamp(repo, cwd)?
-            || self.target_stamp.as_deref() != Some(&target_stamp(repo, self)?)
-        {
+    fn verified_target(&self, repo: &Repository, cwd: &Path) -> Result<Target, String> {
+        if self.phase != "created" || self.preview["sourceStamp"] != source_stamp(repo, cwd)? {
+            return Err("git_changed".into());
+        }
+        let target = target_identity(repo, self)?;
+        if self.target_stamp.as_deref() != Some(&target.stamp) {
+            return Err("git_changed".into());
+        }
+        Ok(target)
+    }
+
+    fn verify(&self, repo: &Repository, cwd: &Path, store: &store::Store) -> Result<(), String> {
+        let target = self.verified_target(repo, cwd)?;
+        let guard: Option<Target> =
+            target_store(&store.root_ancestor(), paths(self)?.1).load_existing(TARGET_FILE)?;
+        if guard.is_some_and(|saved| saved != target) {
             return Err("git_changed".into());
         }
         Ok(())
+    }
+
+    // Earlier v1 worktrees only have the source book. Backfill the private
+    // identity on verified lookup, never replace a conflicting target guard.
+    fn resolve(
+        &self,
+        repo: &Repository,
+        cwd: &Path,
+        store: &store::Store,
+    ) -> Result<Value, String> {
+        let target = self.verified_target(repo, cwd)?;
+        let private = store.root_ancestor();
+        let (_, root) = paths(self)?;
+        if !check_managed_target(&private, root)? {
+            target_store(&private, root).save(TARGET_FILE, &target)?;
+        }
+        Ok(self.result())
     }
 
     fn result(&self) -> Value {
@@ -121,7 +223,7 @@ impl Entry {
             "child":self.child,"clientMessageId":self.intent.client_message_id,
             "path":self.preview["path"],"cwd":self.preview["cwd"],"head":self.preview["head"],
             "sourceSession":self.intent.source_session,"sourceBoundary":self.intent.source_boundary,
-            "branch":null,"protected":self.protected})
+            "branch":null,"protected":self.protected,"automatic":self.automatic.is_some()})
     }
 }
 
@@ -131,6 +233,13 @@ fn preview(repo: &Repository, cwd: &Path, intent: &Intent) -> Result<Value, Stri
         || intent.client_message_id.trim().is_empty()
         || intent.client_message_id.len() > 200
         || intent.source_session.is_some() != intent.source_boundary.is_some()
+        || intent
+            .source_boundary
+            .as_deref()
+            .is_some_and(|s| s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit()))
+        || intent.source_session.as_deref().is_some_and(|s| {
+            s.trim().is_empty() || s.contains(['/', '\\']) || s == "." || s == ".."
+        })
     {
         return Err("invalid_request".into());
     }
@@ -148,6 +257,33 @@ fn preview(repo: &Repository, cwd: &Path, intent: &Intent) -> Result<Value, Stri
         return Err("git_changed".into());
     }
     let snapshot = carry::Snapshot::capture(&repo.source, &current)?;
+    if !relative.as_os_str().is_empty() {
+        let name = relative.to_str().ok_or("git_encoding")?;
+        let changes = snapshot.hashes();
+        let added = intent.carry
+            && changes
+                .iter()
+                .any(|(p, v)| p.starts_with(relative) && p != relative && v != "deleted");
+        let mut survives = false;
+        for item in git(
+            &repo.source,
+            ["ls-tree", "-r", "-z", "--name-only", &head, "--", name],
+        )?
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        {
+            let file = Path::new(std::str::from_utf8(item).map_err(|_| "git_encoding")?);
+            if file != relative
+                && (!intent.carry || changes.get(file).is_none_or(|s| s != "deleted"))
+            {
+                survives = true;
+                break;
+            }
+        }
+        if !survives && !added {
+            return Err("path_denied".into());
+        }
+    }
     let mut view = json!({"action":"managed","source":cwd,"sourceStamp":source_stamp(repo,cwd)?,
         "path":path,"cwd":if relative.as_os_str().is_empty(){path.clone()}else{path.join(relative)},"head":head,"carry":intent.carry,
         "sourceSignature":snapshot.signature,"files":snapshot.paths(),"branch":null});
@@ -183,7 +319,10 @@ fn publish(repo: &Repository, store: &store::Store, entry: &mut Entry) -> Result
     }
     repo.write_identity(path, &entry.marker)?;
     entry.baseline = baseline.hashes();
-    entry.target_stamp = Some(target_stamp(repo, entry)?);
+    entry.staged = Some(baseline.staged_digest());
+    let identity = target_identity(repo, entry)?;
+    target_store(&store.root_ancestor(), paths(entry)?.1).save(TARGET_FILE, &identity)?;
+    entry.target_stamp = Some(identity.stamp);
     entry.phase = "created".into();
     Ok(())
 }
@@ -195,6 +334,7 @@ fn apply(
     mut book: Book,
     value: &Value,
     intent: Intent,
+    automatic: Option<u64>,
 ) -> Result<Value, String> {
     let id = identity(value, "operationId")?;
     let confirmation = text(value, "confirmation")?;
@@ -202,7 +342,8 @@ fn apply(
         return Err("operation_conflict".into());
     }
     if let Some(entry) = book.rows.get(&id) {
-        if fingerprint(&entry.intent)? != fingerprint(&intent)?
+        if automatic.is_some() != entry.automatic.is_some()
+            || fingerprint(&entry.intent)? != fingerprint(&intent)?
             || entry.preview["confirmation"] != confirmation
         {
             return Err("operation_conflict".into());
@@ -213,8 +354,7 @@ fn apply(
                 text(&entry.preview, "path")?
             ));
         }
-        entry.verify(repo, cwd)?;
-        return Ok(entry.result());
+        return entry.resolve(repo, cwd, store);
     }
     let view = preview(repo, cwd, &intent)?;
     if view["confirmation"] != confirmation {
@@ -227,12 +367,14 @@ fn apply(
     book.rows.insert(
         id.clone(),
         Entry {
+            automatic,
             intent,
             preview: view,
             marker: uuid::Uuid::new_v4().to_string(),
             child: uuid::Uuid::new_v4().to_string(),
             target_stamp: None,
             baseline: BTreeMap::new(),
+            staged: None,
             phase: "creating".into(),
             protected: false,
             results: BTreeMap::new(),
@@ -267,7 +409,7 @@ pub(super) fn request(
             if method.ends_with("preview") {
                 preview(repo, &cwd, &intent)
             } else {
-                apply(repo, &cwd, store, book, value, intent)
+                apply(repo, &cwd, store, book, value, intent, None)
             }
         }
         "git.worktree.operation" => {
@@ -278,10 +420,11 @@ pub(super) fn request(
             if entry.preview["source"] != json!(cwd) {
                 return Err("path_denied".into());
             }
-            let valid = entry.verify(repo, &cwd).is_ok();
-            Ok(
-                json!({"phase":entry.phase,"preview":entry.preview,"result":valid.then(||entry.result())}),
-            )
+            let result = entry.resolve(repo, &cwd, store).ok();
+            Ok(json!({"phase":entry.phase,"preview":entry.preview,"result":result}))
+        }
+        m if m.starts_with("git.worktree.auto.") => {
+            automatic::request(repo, &cwd, store, book, m, value)
         }
         _ => results::request(repo, &cwd, store, book, method, value),
     }
@@ -301,7 +444,7 @@ pub(super) fn list(
         if entry.preview["source"] != json!(cwd) || entry.phase == "removed" {
             continue;
         }
-        if entry.verify(repo, &cwd).is_err() {
+        if entry.verify(repo, &cwd, store).is_err() {
             pending
                 .push(json!({"operationId":id,"path":entry.preview["path"],"phase":entry.phase}));
             continue;

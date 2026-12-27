@@ -13,9 +13,35 @@ fn boundary(events: &[SessionEvent]) -> Result<String, SessionError> {
 }
 
 impl SessionService {
+    pub(crate) fn has_worktree_target(&self, key: &SessionKey) -> Result<bool, SessionError> {
+        match self.backend.header_snapshot(key) {
+            Ok(_) => Ok(true),
+            Err(SessionError::NotFound(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub(crate) fn completed_boundary(&self, source: &SessionKey) -> Result<String, SessionError> {
         let (_, events) = self.backend.read_committed(source)?;
         boundary(&fork_prefix(events)?)
+    }
+
+    pub(crate) fn handoff_worktree(
+        &self,
+        source: &SessionKey,
+        target: SessionKey,
+        boundary: &str,
+        lineage: String,
+    ) -> Result<(), SessionError> {
+        if source.project == target.project || source.id == target.id || boundary.is_empty() {
+            return Err(SessionError::Conflict(target.id.to_string()));
+        }
+        self.materialize_completed_fork(
+            source,
+            target,
+            Some(("clat-worktree-handoff.json", lineage)),
+            Some(boundary),
+        )
     }
 
     pub(crate) fn continue_worktree(

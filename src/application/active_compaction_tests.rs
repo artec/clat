@@ -1268,6 +1268,7 @@ fn compaction_recovers_one_test_observation_after_two_checkpoints_and_reopen() {
         if result.call_id == "one-verification" && result.output.to_string().contains("session_event_read")))
     );
     drop(journal);
+    assert_eq!(app.conversation_stats().unwrap()["compaction_count"], 0);
     for i in 0..2 {
         run(
             &mut app,
@@ -1283,6 +1284,7 @@ fn compaction_recovers_one_test_observation_after_two_checkpoints_and_reopen() {
                 .shadowed_count
                 > 0
         );
+        assert_eq!(app.conversation_stats().unwrap()["compaction_count"], i + 1);
         let checkpoints = app.sessions.compaction_checkpoints();
         assert_eq!(checkpoints.len(), 1);
         let checkpoint = checkpoints.values().next().unwrap();
@@ -1292,7 +1294,16 @@ fn compaction_recovers_one_test_observation_after_two_checkpoints_and_reopen() {
     app.close().unwrap();
     let mut reopened =
         crate::test_support::reopen_after_close(|| mount_result(&project, &storage, behavior()));
+    reopened.new_session().unwrap();
+    assert_eq!(
+        reopened.conversation_stats().unwrap()["compaction_count"],
+        0
+    );
     reopened.switch_session(session).unwrap();
+    assert_eq!(
+        reopened.conversation_stats().unwrap()["compaction_count"],
+        2
+    );
     run(&mut reopened, "Recall the exact historical test result").unwrap();
     assert_eq!(script.readbacks.load(Ordering::SeqCst), 1);
     assert_eq!(script.executions.load(Ordering::SeqCst), 1);

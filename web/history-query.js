@@ -31,8 +31,8 @@ function installHistoryQuery() {
   view.filters.before(scope.element);
   view.actions([
     viewAction('search','search',()=>msg('search'),()=>search(false),true,()=>!searching),
-    viewAction('archive-import','import',()=>msg('archive_import'),()=>upload.click(),true,()=>!transferring),
-    viewAction('archive-export','export',()=>msg('archive_export'),()=>download(),true,()=>Boolean(selected)&&!transferring),
+    viewAction('archive-import','import',()=>msg('archive_import'),()=>upload.click(),true,()=>!context.sessionRoute&&!transferring),
+    viewAction('archive-export','export',()=>msg('archive_export'),()=>download(),true,()=>!context.sessionRoute&&Boolean(selected)&&!transferring),
   ]);
   view.context({crumbs:()=>[
     {label:()=>shellText('history'),run:clearReader},
@@ -185,6 +185,7 @@ function installHistoryQuery() {
 }
 
 async function requestHistoryArchive(action, data) {
+  if (typeof context !== 'undefined' && context.sessionRoute) throw CLATI18n.error(CLATI18n.msg('mc.unavailable'));
   const importing = action === 'import';
   const response = await fetch(workspacePrefix + '/api/history.archive.' + action, {
     method: 'POST',

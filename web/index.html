@@ -8,6 +8,9 @@
 <title data-i18n="web.clat_local_agent_workbench">CLAT · local agent workbench</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/workbench.css">
+<link rel="stylesheet" href="/mc-session-status.css">
+<link rel="stylesheet" href="/mc-workspace-picker.css">
+<link rel="stylesheet" href="/mc-review-card.css">
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/development-vendor.css">
@@ -95,6 +98,7 @@
         </div>
         <span id="session-count">0</span>
       </div>
+      <details id="mc-routes" hidden><summary data-i18n="mc.parallel"></summary><div id="mc-list"></div></details>
       <div id="session-panel" aria-labelledby="project-list-heading">
         <ul id="session-list" class="session-list"></ul>
         <p id="session-empty" class="session-empty sidebar-expanded-only hidden" data-i18n="web.no_matching_sessions">No matching sessions.</p>
@@ -214,6 +218,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 20 7v5c0 5-3.4 8-8 10-4.6-2-8-5-8-10V7z"/></svg>
             <span id="composer-permission-label" data-i18n="web.project_write">Project Write</span>
           </button>
+          <div id="mc-picker" hidden></div>
           <div class="composer-actions">
             <div class="model-picker-seat">
               <button id="model-picker-trigger" class="model-picker-trigger" type="button"
@@ -363,6 +368,7 @@
     <nav class="settings-nav" aria-label="Settings categories" data-i18n-aria-label="web.settings_categories">
       <button type="button" data-settings-category="appearance" aria-current="page" data-i18n="web.appearance">Appearance</button>
       <button type="button" data-settings-category="projects" data-i18n="web.projects">Projects</button>
+      <button type="button" data-settings-category="copies" data-i18n="copies.title"></button>
       <button type="button" data-settings-category="models" data-i18n="web.models">Models</button>
       <button type="button" data-settings-category="authorizations" data-i18n="authorization.title">Authorizations</button>
       <button type="button" data-settings-category="utility" data-i18n="web.companion">Companion</button>
@@ -411,6 +417,14 @@
         <p id="reading-settings-error" class="settings-note error" role="status"></p>
         <p class="settings-note" data-i18n="web.compare_these_views_on_the_same_conversation_summaries_retain_every_record_approva">Compare these views on the same conversation. Summaries retain every record; approvals, questions and errors always stay visible.</p>
       </section>
+    </section>
+
+    <section class="settings-section" data-settings-panel="copies" hidden>
+      <div class="settings-copy">
+        <h3 data-i18n="copies.title"></h3>
+        <p data-i18n="copies.intro"></p>
+      </div>
+      <div id="copy-settings" aria-live="polite"></div>
     </section>
 
     <section class="settings-section" data-settings-panel="projects" hidden>

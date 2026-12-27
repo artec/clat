@@ -278,24 +278,140 @@ async function requestUsageCompaction() {
   try { await compactCurrentSession(); }
   finally { usageCompactionRequest = false; syncUsageTrigger(); }
 }
+function contextUsageParts({used, capacity, breakdown}) {
+  const parts = [];
+  if (breakdown) {
+    const group = (key, fields) => {
+      const children = fields.map(field => ({key:field, count:breakdown[field]})).filter(item => item.count > 0);
+      const count = children.reduce((sum, child) => sum + child.count, 0);
+      if (count) parts.push({key, count, children});
+    };
+    const {history, image_tokens} = breakdown;
+    if (history > 0) {
+      // Retained images already contribute to history. Memory is measured in bytes.
+      const children = image_tokens > 0 && image_tokens <= history ? [
+        {key:'messages_text', count:history - image_tokens}, {key:'image_tokens', count:image_tokens},
+      ] : [];
+      parts.push({key:'messages', count:history, children});
+    }
+    group('system', ['base_prompt','plan_policy','goal_policy','task_policy']);
+    for (const key of ['tool_schemas','project_instructions']) {
+      if (breakdown[key] > 0) parts.push({key, count:breakdown[key]});
+    }
+    group('skills', ['skill_catalog','invoked_skill']);
+    if (breakdown.runtime_context > 0) parts.push({key:'runtime_context', count:breakdown.runtime_context});
+  }
+  const accounted = parts.reduce((sum, part) => sum + part.count, 0);
+  // Calibration can put the total below the sum of local component estimates.
+  if (!parts.length || accounted > used) {
+    parts.length = 0;
+    parts.push({key:'used', count:used});
+  } else if (accounted < used) parts.push({key:'other', count:used - accounted});
+  if (capacity > 0) parts.push({key:'remaining', count:Math.max(0, capacity - used)});
+  return parts;
+}
+function requestCacheParts(request) {
+  const input = request?.input_tokens, cached = request?.cached_input_tokens;
+  if (!Number.isFinite(input) || input <= 0 || !Number.isFinite(cached) || cached < 0 || cached > input) return [];
+  return [{key:'reused', count:cached}, {key:'fresh', count:input - cached}];
+}
+function usagePartLabel(key) {
+  return ['messages','messages_text','system','other','remaining','reused','fresh','used'].includes(key)
+    ? experienceText('usage_' + key) : CLATI18n.msg('context.' + key);
+}
+function usageDisclosure(key, summary, opened) {
+  const details = el('details','usage-disclosure');
+  details.dataset.part = key;
+  details.open = opened.has(key);
+  summary.tabIndex = 0;
+  details.append(summary);
+  return details;
+}
+function renderUsageParts(parent, parts, denominator, opened) {
+  const bar = el('div','usage-bar');
+  bar.setAttribute('aria-hidden','true');
+  if (denominator > 0) parent.append(bar);
+  for (const {key, count, children} of parts) {
+    const share = denominator > 0 ? count / denominator * 100 : null;
+    if (share > 0) {
+      const segment = el('span','usage-color');
+      segment.dataset.part = key;
+      segment.style.width = share + '%';
+      bar.append(segment);
+    }
+    const expandable = children?.length > 0;
+    const row = el(expandable ? 'summary' : 'div','usage-part');
+    const mark = el('span','usage-color');
+    mark.dataset.part = key;
+    const amount = el('span','usage-count', count >= 1000 ? (count / 1000).toFixed(1) + 'k' : String(count));
+    amount.title = count.toLocaleString(CLATI18n.locale);
+    row.append(mark, el('span','usage-label',()=>usagePartLabel(key)), amount);
+    if (share !== null) row.append(el('span','usage-share', share.toFixed(1) + '%'));
+    if (!expandable) { parent.append(row); continue; }
+    const details = usageDisclosure(key, row, opened);
+    for (const child of children) {
+      const sub = el('div','usage-row');
+      sub.append(el('span','',()=>usagePartLabel(child.key)), el('span','',child.count.toLocaleString(CLATI18n.locale)));
+      details.append(sub);
+    }
+    parent.append(details);
+  }
+}
 function renderUsage(popup,ring) {
-  popup.replaceChildren(); const value=usageValue;
-  const row=(label,text) => { const node=el('div','usage-row');node.append(el('span','',()=>experienceText(label)),el('span','',text));popup.append(node); };
-  // 已渲染好的标签文本（额度窗口行复用 rail-allowance 的 railWindowLabel
-  // 分类：5 小时额度/每周额度/每月额度），不经 experienceText。
-  const rowText=(label,text) => { const node=el('div','usage-row');node.append(el('span','',label),el('span','',text));popup.append(node); };
-  const used=value?.context?.used, capacity=value?.context?.capacity;
-  const percent=Number.isFinite(used)&&capacity>0 ? used/capacity*100 : null;
+  const value = usageValue, context = value?.context;
+  const {used, capacity} = context || {};
+  const percent = Number.isFinite(used) && capacity > 0 ? used / capacity * 100 : null;
   if (value !== null || !ring.hasAttribute('data-percent')) paintUsageRing(ring,percent);
   syncUsageTrigger();
-  row('context', value?.context ? `${used.toLocaleString(CLATI18n.locale)} / ${capacity?.toLocaleString(CLATI18n.locale) || experienceText('capacity_unknown')}${percent===null?'':` · ${percent.toFixed(1)}%`}` : experienceText(value===null?'loading':'unavailable'));
-  popup.append(el('small','',()=>experienceText(value?.context?.calibrated === false ? 'estimate_uncalibrated' : 'estimate')));
+  const opened = new Set([...popup.querySelectorAll('details[open]')].map(node => node.dataset.part));
+  const focus = document.activeElement?.closest('.context-usage-popover details')?.dataset.part;
+  popup.replaceChildren();
+  const head = el('div','usage-heading');
+  head.append(el('span','',()=>experienceText('usage_window')));
+  const count = value?.compaction_count;
+  if (count > 0) head.append(el('span','usage-badge',()=>experienceText('usage_compactions',{count})));
+  popup.append(head);
+  const total = el('div','usage-total');
+  const counts = context ? used.toLocaleString(CLATI18n.locale) + ' / ' +
+    (capacity > 0 ? capacity.toLocaleString(CLATI18n.locale) : experienceText('capacity_unknown'))
+    : experienceText(value === null ? 'loading' : 'unavailable');
+  total.append(el('strong','',()=>percent === null ? experienceText('context') :
+    experienceText('usage_percent',{percent:percent.toFixed(1)})), el('span','',counts));
+  popup.append(total);
+  if (context) {
+    const parts = contextUsageParts(context);
+    if (capacity > 0 || parts[0].key !== 'used') renderUsageParts(popup, parts, capacity, opened);
+  }
   if (value?.compaction_recommended) {
     const compact = el('button', 'text-action usage-compact', () => experienceText('compact'));
     compact.type = 'button'; compact.disabled = state.runActive || state.compactionActive || usageCompactionRequest || state.switching || state.desktopUpdateLocked;
+    CLATI18n.attribute(compact, 'title', () => experienceText('compact_recommended'));
     compact.onclick = requestUsageCompaction;
-    popup.append(el('p','usage-compaction-hint',()=>experienceText('compact_recommended')), compact);
+    popup.append(compact);
   }
+  const cache = requestCacheParts(value?.last_request);
+  if (cache.length) {
+    const section = el('div','usage-cache');
+    const heading = el('div','usage-heading');
+    heading.append(el('span','',()=>experienceText('last_request')));
+    const model = value.last_request.model;
+    if (model && model !== state.workbench?.model?.model) heading.append(el('span','',model));
+    section.append(heading);
+    renderUsageParts(section, cache, value.last_request.input_tokens, opened);
+    popup.append(section);
+  }
+  if (value && !value.unavailable) {
+    const details = usageDisclosure('totals',el('summary','usage-label',()=>experienceText('usage_details')),opened);
+    renderUsageTotals(details, value);
+    popup.append(details);
+  }
+  if (focus) popup.querySelector('details[data-part="' + focus + '"] > summary')?.focus({preventScroll:true});
+}
+function renderUsageTotals(popup, value) {
+  const row = (label, text) => rowText(() => experienceText(label), text);
+  // 已渲染好的标签文本（额度窗口行复用 rail-allowance 的 railWindowLabel
+  // 分类：5 小时额度/每周额度/每月额度），不经 experienceText。
+  const rowText=(label,text) => { const node=el('div','usage-row');node.append(el('span','',label),el('span','',text));popup.append(node); };
   const currentModel = state.workbench?.model?.model || '';
   // 累计区块二选一：当前模型已有路由累计时只展示 route，仅在切到尚无请求的新模型时由 session 接管，
   // 避免同时竖排两份相似的 4 行累计表把弹框撑出滚动条。

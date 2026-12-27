@@ -21,9 +21,11 @@ const MAP_ITEM_HEIGHT = 9;
 const MAP_FULL_RENDER_LIMIT = 120;
 const MAP_OVERSCAN = 12;
 const requestedWorkspace = context.route === 'default' ? null : context.route;
-const workspacePrefix = requestedWorkspace === null ? '' : '/workspace/' + (
+const projectPrefix = requestedWorkspace === null ? '' : '/workspace/' + (
   /^(default|[a-f0-9-]{36})$/.test(requestedWorkspace) ? requestedWorkspace : 'invalid'
 );
+
+const workspacePrefix = context.sessionRoute ? '/workspace/' + context.viewKey : projectPrefix;
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -1058,6 +1060,10 @@ function authHeaders() {
 }
 
 async function rpc(method, params, options) {
+  if (typeof context !== 'undefined' && context.sessionRoute &&
+      /^(editor\.|terminal\.|git\.(?!worktree\.)|plugins?\.|mcp\.|history\.archive\.|command\.run$)/.test(method)) {
+    throw CLATI18n.error(CLATI18n.msg('mc.unavailable'));
+  }
   if (/^(editor|git|terminal)\./.test(method)) requireBuiltin("builtin.development");
   if (method === "draft.open") requireBuiltin("builtin.draft_images");
   if ((method.startsWith('editor.') || method.startsWith('terminal.')) && params?.clientId) {
@@ -1070,7 +1076,14 @@ async function rpc(method, params, options) {
   ].includes(method)) {
     params = { ...params, expected_selection_generation: (params?.expected_selection_generation ?? state.selectionGeneration) };
   }
-  const response = await fetch((method === 'host.describe' ? '' : workspacePrefix) + '/api/' + method, {
+  const view = typeof context === 'undefined' ? null : context;
+  const navigation = view?.navigationToken?.();
+  const current = () => view?.isActive() && navigation === view.navigationToken?.() &&
+    !options?.signal?.aborted && params?.expected_selection_generation === state.selectionGeneration;
+  const prefix = typeof mcPrefix === 'function' ? mcPrefix(method, view?.sessionRoute, projectPrefix, workspacePrefix)
+    : method === 'host.describe' ? '' : workspacePrefix;
+  if (view?.sessionRoute && method === 'run.cancel') params = {expectedTurn:state.turnTarget,...params};
+  const response = await fetch(prefix + '/api/' + method, {
     method: 'POST',
     headers: {
       ...authHeaders(),
@@ -1091,6 +1104,14 @@ async function rpc(method, params, options) {
   error.authentication = body.error && body.error.authentication;
   error.presentation = presentation;
   error.technical = raw;
+  if (presentation?.key === 'session.shared_directory' && !params?.confirmSharedDirectory &&
+      ['input.submit','prompt.send'].includes(method) && current()) {
+    if (options?.copy && typeof mcHost !== 'undefined' &&
+        await mcHost?.isolate?.(options.copy,params,current)) return {copyHandled:true};
+    if (current() && await mcConfirm(mcLabel('shared')) && current()) {
+      return rpc(method,{...params,confirmSharedDirectory:true},options);
+    }
+  }
   throw error;
 }
 
@@ -1182,6 +1203,7 @@ async function refreshBuiltinAvailability() {
     if (typeof description.instance_id === 'string' && description.builtin_availability) {
       state.builtinAvailability = description.builtin_availability;
     }
+    if (typeof mcHost !== 'undefined') mcHost?.enable(description.capabilities || []);
     state.composerStorageRoot = description.storage_root ?? null;
     void hydrateComposerDraft(state.workbench);
     if (state.workbench) void stageReadyComposerImages();
@@ -1196,6 +1218,7 @@ async function refreshBuiltinAvailability() {
 }
 
 async function connect() {
+  if (context.sessionRoute && !context.isActive()) return;
   resetRewindAction();
   state.workbench = null;
   state.workbenchRequest = (state.workbenchRequest || 0) + 1;
@@ -1230,6 +1253,11 @@ async function connect() {
       state.token = '';
       clearAuthToken();
       await boot();
+      return;
+    }
+    if (context.sessionRoute && error.code === 'not_found') {
+      setConnStatus(mcLabel('offline'), 'offline');
+      updateRunState(mcLabel('changed'));
       return;
     }
     setConnStatus(CLATI18n.msg('web.reconnecting'), 'reconnecting');
@@ -1562,7 +1590,9 @@ function handleLive(event) {
       // INV-OE2：乐观回显命中则原地转正；未命中（他端发送 / 重放路径）
       // 维持现状 push 正式节点。
       if (!settleOptimisticSteering(event.client_message_id)) {
-        liveMessageNodes.push(addUserMessage(event.text || '', event.content_blocks));
+        const userNode = addUserMessage(event.text || '', event.content_blocks);
+        liveMessageNodes.push(userNode);
+        alignSteerReceptionAfterUser(event.client_message_id, userNode);
       }
       addNoticeLine('', event.type);
       break;
@@ -1911,6 +1941,7 @@ async function renderUnfinishedWorkAccounting(outcomeType, key, gateOwner) {
 }
 
 function onNotice(ctl) {
+  if (ctl?.kind === 'session_resync') { state.stream?.abort(); void connect(); return; }
   if (onQuestionNotice(ctl)) return;
   if (ctl && ctl.kind === 'approval_resolved') {
     onApprovalResolved(ctl.payload);
@@ -3686,7 +3717,7 @@ function renderSessions() {
       el('small', null, () => (CLATI18n.msg("web.dynamic_value_turns_value_messages", {value1:(session.turns || 0),value2:(session.message_count || 0)}, "{value1} turns · {value2} messages"))),
     );
     button.append(glyph, copy);
-    button.addEventListener('click', () => switchSession(session.id));
+    button.addEventListener('click', () => openListedSession(session.id));
     item.appendChild(button);
     const more = el('button', 'session-more', () => ('⋯'));
     more.type = 'button';
@@ -3753,7 +3784,7 @@ function openSessionMenu(session, x, y, source) {
   menu.setAttribute('role', 'menu');
   CLATI18n.attribute(menu,'aria-label',()=>CLATI18n.msg("web.session_actions", {}, "Session actions"));
   const actions = [
-    ['chat', 'web.open_session', () => switchSession(session.id), state.switching || state.compactionActive],
+    ['chat', 'web.open_session', () => openListedSession(session.id), state.switching || state.compactionActive],
     ['branch', 'worktree.continue_here', () => openWorktreeDialog({ preset: 'create', fork: true, sessionId: session.id }), state.switching || state.compactionActive],
     ['tool', 'web.rename_session', () => dom['session-title'].click(), session.id !== state.sessionId || state.switching || state.compactionActive],
     ['copy', 'web.copy_session_id', () => navigator.clipboard.writeText(session.id), false],
@@ -3898,6 +3929,12 @@ function syncInteractionControls() {
   renderDraft();
   runActivity.sync();
   context.changed();
+}
+
+async function openListedSession(id) {
+  if (id === state.sessionId) { closeMobileSidebar(); return; }
+  try { await context.openConversation(id, false); }
+  catch (error) { updateRunState(error.message); }
 }
 
 async function switchSession(id) {
@@ -4215,6 +4252,7 @@ function selectSettingsCategory(category) {
   settingsLayout?.select(category);
   if (category === 'prompts' && pageIsOpen(dom['settings-dialog'])) dom['settings-dialog'].dispatchEvent(new Event('clat:prompts-enter'));
   if (category === 'acp') void acpSettingsRefresh?.();
+  if (category === 'copies') void renderCopySettings();
   if (category === 'authorizations' && pageIsOpen(dom['settings-dialog'])) {
     dom['settings-dialog'].dispatchEvent(new Event('clat:authorizations-enter'));
   }
@@ -5247,6 +5285,10 @@ async function submitConfiguredPrompt(interjecting, turnTarget, placement = 'nex
     updateRunState(CLATI18n.msg("web.commands_do_not_accept_draft_images_draft_retained", {}, "commands do not accept draft images; draft retained"));
     return;
   }
+  if (typeof mcHost !== 'undefined' && mcHost?.selected(owner)) {
+    await mcHost.send({owner, text, images, composerGeneration});
+    return;
+  }
   state.draft.sending = images.length > 0 || sessionSharesFor(owner).length > 0;
   renderDraft();
   const submission = { text, composerGeneration, images, draftEpoch, owner, interjecting, turnTarget, placement };
@@ -5276,7 +5318,8 @@ async function submitConfiguredPrompt(interjecting, turnTarget, placement = 'nex
       const saved = persistComposerSubmission(params.clientMessageId, images);
       if (saved) await saved;
       if (!composerOwns(owner) || composerGeneration !== state.composerGeneration) return;
-      await rpc('prompt.send', params);
+      const sent = await rpc('prompt.send', params,{copy:submission});
+      if (sent?.copyHandled) { finishComposerSubmission(owner,params.clientMessageId); return; }
       resumeFollow();
       // HIST-PWA-1/T2 + B8-R1：接纳即入史（回执在 journal 入账后），但仅当
       // 提交仍归属当前会话（owner 未变）——迟到的成功回执不得把旧会话
@@ -5567,6 +5610,7 @@ async function boot() {
 }
 installComposerGuard();
 installConversationExperience();
+const mcHost = typeof createMcHost === 'function' ? createMcHost() : null;
 boot();
 
 CLATI18n.bind(document.getElementById('connect-help'), 'textContent', () => CLATI18n.msg('web.local_connection_hint', {command:'clat serve',port:2691}));

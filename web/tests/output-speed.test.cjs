@@ -227,3 +227,27 @@ test('speed gauge uses symmetric 240-degree open-bottom arc with 0% on left (-12
   assert.ok(Math.abs((9 - x1) - (x2 - 9)) < 0.01, 'left and right endpoints must be mirror symmetric');
   assert.equal(y1, y2, 'left and right endpoints must share exact vertical baseline');
 });
+
+test('trend hover selects the first and last sample at the chart edges', () => {
+  const scope = loadOutputSpeed();
+  const node = tag => ({
+    tag, children: [], attrs: {},
+    append(...items) { this.children.push(...items); },
+    appendChild(item) { this.append(item); },
+    setAttribute(key, value) { this.attrs[key] = value; },
+    addEventListener(event, callback) { this[event] = callback; },
+  });
+  scope.el = node;
+  scope.CLATI18n = { attribute() {} };
+  scope.experienceText = (_, args) => args.index;
+  scope.document = {createElementNS: (_, tag) => node(tag)};
+  const card = scope.renderSpeedSparkline([{index:1,tps:10}, {index:2,tps:90}], 50);
+  const svg = card.children.find(child => child.tag === 'svg');
+  const width = Number(svg.attrs.viewBox.split(' ')[2]);
+  svg.getBoundingClientRect = () => ({left:25, width:320});
+  for (const [clientX, expected] of [[25, 0], [345, width]]) {
+    svg.pointermove({clientX});
+    const cursor = svg.children.find(child => child.tag === 'line' && child.attrs.x1 === child.attrs.x2);
+    assert.equal(Number(cursor.attrs.x1), expected);
+  }
+});

@@ -190,6 +190,46 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "application/javascript",
     ),
     (
+        "/mc-session-status.js",
+        include_bytes!("../../web/mc-session-status.js"),
+        "application/javascript",
+    ),
+    (
+        "/mc-workspace-picker.js",
+        include_bytes!("../../web/mc-workspace-picker.js"),
+        "application/javascript",
+    ),
+    (
+        "/mc-review-card.js",
+        include_bytes!("../../web/mc-review-card.js"),
+        "application/javascript",
+    ),
+    (
+        "/mc-view-adapter.js",
+        include_bytes!("../../web/mc-view-adapter.js"),
+        "application/javascript",
+    ),
+    (
+        "/mc-host.js",
+        include_bytes!("../../web/mc-host.js"),
+        "application/javascript",
+    ),
+    (
+        "/mc-session-status.css",
+        include_bytes!("../../web/mc-session-status.css"),
+        "text/css",
+    ),
+    (
+        "/mc-workspace-picker.css",
+        include_bytes!("../../web/mc-workspace-picker.css"),
+        "text/css",
+    ),
+    (
+        "/mc-review-card.css",
+        include_bytes!("../../web/mc-review-card.css"),
+        "text/css",
+    ),
+    (
         "/work-progress.js",
         include_bytes!("../../web/work-progress.js"),
         "application/javascript",
@@ -676,6 +716,11 @@ const PROJECT_MODULES: &[&str] = &[
     "/acp.js",
     "/work-progress-orb.js",
     "/work-progress.js",
+    "/mc-session-status.js",
+    "/mc-workspace-picker.js",
+    "/mc-review-card.js",
+    "/mc-view-adapter.js",
+    "/mc-host.js",
     "/workbench-shell.js",
     "/project-lifecycle.js",
     "/app.js",

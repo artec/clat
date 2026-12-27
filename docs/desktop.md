@@ -67,6 +67,21 @@ preferences. The Host-attached TUI can manage the same sources with
 
 ## Conversation and contextual tools
 
+Hover over or click the context ring in the Desktop or Web composer to see
+estimated input for the next request. The colored segments show shares of the
+model window. Expand a category to inspect its components. Retained images
+count toward messages. Remaining space excludes only the estimated input, so
+output reserve and automatic compaction can limit how much more you can send.
+If the window size is unknown, the popup shows counts without percentages.
+After the first successful compaction, the header shows the session’s cumulative
+count of saved summaries, including both manual and automatic compactions.
+Failed attempts and tool-result pruning do not count. The manual compaction
+button appears only when the Host recommends compaction.
+
+When the provider reports cache usage, a separate bar splits the last
+request's input into cached and uncached tokens. Expand **Usage and allowance
+details** for exact request counts, cumulative usage and available quota.
+
 In an Agent reply, click a web address and select **Open in browser** to open it
 in the system browser. This also works for the default local CLAT Host address.
 
@@ -709,7 +724,9 @@ operation's displayed result.
 Files and Git reuse the shared project list/detail work area; Terminal has its own
 left-navigation page. They use the same Rust client ports as the browser, with no
 Desktop-only save/Git/process implementation. Worktrees use that same panel and
-the conversation project and session menus. Project editor state survives conversation
+the conversation project and session menus. **Settings → Working copies**
+controls automatic isolation of new text conversations and safe cleanup in
+the current Git project. Project editor state survives conversation
 switches. Unsaved text can be quoted as an explicitly unsaved snapshot without saving
 the file. A Markdown file's action menu opens a rendered preview of the current editor
 contents, including unsaved changes. Local Markdown file links in conversation replies

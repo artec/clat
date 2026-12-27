@@ -838,32 +838,7 @@ fn worktree_host_restore_reopens_the_same_conversation() {
     use std::time::Duration;
 
     let (host, storage, project) = fixture("worktree-restore-conversation");
-    let git = |args: &[&str]| {
-        let mut command = crate::project::git::command(&Project::new(&project)).unwrap();
-        command.args(args);
-        let output =
-            crate::process::capture_command(command, 64 * 1024, Duration::from_secs(5)).unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    git(&["init", "--template=", "-q"]);
-    std::fs::write(project.join("file.txt"), "git fixture\n").unwrap();
-    git(&["add", "--", "file.txt"]);
-    git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@invalid",
-        "-c",
-        "commit.gpgSign=false",
-        "commit",
-        "-qm",
-        "fixture",
-    ]);
-
+    init_worktree_fixture(&project);
     let source = host.route("default").unwrap();
     let (_, completions, _) = host.notifications.subscribe(true);
     dispatch(
@@ -2266,4 +2241,633 @@ fn mc_audit_route_http_distinguishes_inactive_404_from_connection_limit_409() {
     drop(host);
     crate::test_support::cleanup_tree(&storage);
     crate::test_support::cleanup_tree(&project);
+}
+
+fn init_worktree_fixture(project: &Path) {
+    use std::time::Duration;
+    let git = |args: &[&str]| {
+        let mut command = crate::project::git::command(&Project::new(&project)).unwrap();
+        command.args(args);
+        let output =
+            crate::process::capture_command(command, 64 * 1024, Duration::from_secs(5)).unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--template=", "-q"]);
+    std::fs::write(project.join("file.txt"), "git fixture\n").unwrap();
+    git(&["add", "--", "file.txt"]);
+    if project.join("sub/file").exists() {
+        git(&["add", "--", "sub/file"]);
+    }
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+}
+
+#[test]
+fn mc_managed_host_mount_before_fork_keeps_selection_and_blocks_cleanup() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("managed-route");
+    init_worktree_fixture(&project);
+    let root = host.route("default").unwrap();
+    let (_, rx, _) = root.register_replay_subscriber();
+    let call = |method, params: Value| dispatch(method, &params, &root);
+    call("prompt.send", json!({"text":"source history"})).unwrap();
+    session_frame(&rx, "prompt.settled");
+    let id = call("session.info", json!({})).unwrap()["session_id"].clone();
+    let boundary = call("session.worktree_boundary", json!({"id":id})).unwrap();
+    let operation = uuid::Uuid::new_v4().to_string();
+    let intent = json!({"action":"managed","operationId":operation,"clientMessageId":"first","sourceSession":id,"sourceBoundary":boundary["boundary"]});
+    for key in ["sourceBoundary", "sourceSession"] {
+        let mut forged = intent.clone();
+        forged[key] = json!("0".repeat(64));
+        assert!(call("git.worktree.preview", forged).is_err(), "{key}");
+    }
+    let preview = call("git.worktree.preview", intent.clone()).unwrap();
+    let task = call(
+        "git.worktree.apply",
+        json!({"operationId":operation,"intent":intent,"confirmation":preview["confirmation"]}),
+    )
+    .unwrap();
+    let args = json!({"operationId":operation});
+    assert!(call("session.worktree", args.clone()).is_err());
+    let mount = host
+        .dispatch("workspace.open", &json!({"root":task["cwd"],"trust":true}))
+        .unwrap();
+    let target = host.route(mount["id"].as_str().unwrap()).unwrap();
+    target
+        .app
+        .lock()
+        .unwrap()
+        .set_attached_test_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Success,
+        }));
+    assert_archived_fork_denied(&root, &task, &id);
+    let view = call("session.worktree", args.clone()).unwrap();
+    assert_eq!(view["session_id"], task["child"]);
+    assert_eq!(
+        call("session.worktree", args).unwrap()["route_id"],
+        view["route_id"]
+    );
+    assert_eq!(call("session.info", json!({})).unwrap()["session_id"], id);
+    let child = target
+        .sessions
+        .resolve(view["route_id"].as_str().unwrap())
+        .unwrap();
+    let info = dispatch("workbench.info", &json!({}), &child).unwrap();
+    assert_eq!(info["session"]["id"], task["child"]);
+    assert!(
+        call(
+            "session.worktree",
+            json!({"operationId":operation,"prompt":{"text":"wrong","clientMessageId":"wrong"}})
+        )
+        .is_err()
+    );
+    assert_managed_delivery(&root, &child, &operation, &task);
+    assert_managed_handoff(&root, &target, &task, &id);
+    assert_mounted_return(&root, &task, &project);
+    drop(child);
+    assert_managed_cleanup(root, target, view, &task, &project);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&project);
+    crate::test_support::cleanup_tree(&storage);
+}
+
+fn assert_archived_fork_denied(root: &Arc<ServeShared>, task: &Value, id: &Value) {
+    use super::super::protocol::dispatch;
+    let archive = |archived: bool| {
+        dispatch(
+            "session.organize",
+            &json!({"id":id,"archived":archived}),
+            root,
+        )
+        .unwrap()
+    };
+    archive(true);
+    let attempt = dispatch(
+        "session.worktree",
+        &json!({"operationId":task["operationId"]}),
+        root,
+    );
+    assert!(attempt.is_err());
+    let forged = json!({"action":"managed","operationId":uuid::Uuid::new_v4().to_string(),
+        "sourceSession":id,"sourceBoundary":task["sourceBoundary"],"clientMessageId":"test"});
+    assert!(dispatch("git.worktree.preview", &forged, root).is_err());
+    archive(false);
+    let mut drift = forged;
+    let preview = dispatch("git.worktree.preview", &drift, root).unwrap();
+    drift["sourceBoundary"] = json!("f".repeat(64));
+    let apply = json!({"operationId":drift["operationId"],"intent":drift,"confirmation":preview["confirmation"]});
+    assert!(dispatch("git.worktree.apply", &apply, root).is_err());
+    assert!(!Path::new(preview["path"].as_str().unwrap()).exists());
+}
+
+fn assert_managed_cleanup(
+    root: Arc<ServeShared>,
+    target: Arc<ServeShared>,
+    view: Value,
+    task: &Value,
+    project: &Path,
+) {
+    use super::super::protocol::dispatch;
+    let call = |method, params: Value| dispatch(method, &params, &root);
+    let mut remove =
+        json!({"operationId":task["operationId"],"path":task["path"],"action":"cleanup"});
+    remove["confirmation"] =
+        call("git.worktree.review", remove.clone()).unwrap()["confirmation"].clone();
+    remove["confirmed"] = json!(true);
+    remove["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    assert!(call("git.worktree.finish", remove.clone()).is_err());
+    assert!(
+        call(
+            "git.worktree.finish",
+            json!({"path":project,"action":"return"})
+        )
+        .is_err()
+    );
+    let path = Path::new(task["path"].as_str().unwrap());
+    assert!(path.is_dir());
+    dispatch(
+        "session.release",
+        &json!({"route_id":view["route_id"]}),
+        &target,
+    )
+    .unwrap();
+    assert_generic_reopen(&target, &task);
+    drop(target);
+    let receipt = call("git.worktree.finish", remove.clone()).unwrap();
+    assert!(!path.exists());
+    assert_eq!(call("git.worktree.finish", remove).unwrap(), receipt);
+}
+
+fn assert_generic_reopen(target: &Arc<ServeShared>, task: &Value) {
+    use super::super::protocol::dispatch;
+    let view = dispatch("session.open", &json!({"id":task["child"]}), target).unwrap();
+    let child = target
+        .sessions
+        .resolve(view["route_id"].as_str().unwrap())
+        .unwrap();
+    assert_replaced_tree_denied(&child, task);
+    drop(child);
+    dispatch(
+        "session.release",
+        &json!({"route_id":view["route_id"]}),
+        target,
+    )
+    .unwrap();
+}
+
+fn assert_mounted_return(root: &Arc<ServeShared>, task: &Value, project: &Path) {
+    use super::super::protocol::dispatch;
+    let cwd = Path::new(task["cwd"].as_str().unwrap());
+    std::fs::write(cwd.join("addition"), "result").unwrap();
+    let mut args = json!({"operationId":task["operationId"],"path":task["path"],"action":"return",
+        "requestId":uuid::Uuid::new_v4().to_string(),"confirmed":true});
+    let review = dispatch("git.worktree.review", &args, root).unwrap();
+    args["confirmation"] = review["confirmation"].clone();
+    dispatch("git.worktree.finish", &args, root).unwrap();
+    assert_eq!(std::fs::read(project.join("addition")).unwrap(), b"result");
+    std::fs::remove_file(cwd.join("addition")).unwrap();
+}
+
+fn assert_managed_delivery(
+    root: &Arc<ServeShared>,
+    child: &Arc<ServeShared>,
+    operation: &str,
+    task: &Value,
+) {
+    use super::super::protocol::dispatch;
+    let (subscription, rx, _) = child.register_replay_subscriber();
+    let prompt =
+        json!({"operationId":operation,"prompt":{"text":"isolated","clientMessageId":"first"}});
+    let first = dispatch("session.worktree", &prompt, root).unwrap();
+    session_frame(&rx, "prompt.settled");
+    assert_eq!(first["session_id"], task["child"]);
+    assert!(first["admission"]["receipt"].is_object());
+    let seq = child.app.lock().unwrap().committed_seq();
+    let retry = dispatch("session.worktree", &prompt, root).unwrap();
+    assert_eq!(retry["route_id"], first["route_id"]);
+    assert_eq!(child.app.lock().unwrap().committed_seq(), seq);
+
+    child.remove_subscriber(subscription);
+    assert_replaced_tree_denied(child, task);
+}
+
+fn assert_replaced_tree_denied(child: &Arc<ServeShared>, task: &Value) {
+    use super::super::protocol::dispatch;
+    let seq = child.app.lock().unwrap().committed_seq();
+    let path = Path::new(task["path"].as_str().unwrap());
+    let moved = path.with_extension("moved");
+    std::fs::rename(path, &moved).unwrap();
+    std::fs::create_dir(path).unwrap();
+    let cwd = Path::new(task["cwd"].as_str().unwrap());
+    if path != cwd {
+        std::fs::create_dir(cwd).unwrap();
+    }
+    std::fs::copy(moved.join(".git"), path.join(".git")).unwrap();
+    let next = json!({"text":"do not send","clientMessageId":"second"});
+    let denied = dispatch("prompt.send", &next, child);
+    if path != cwd {
+        std::fs::remove_dir(cwd).unwrap();
+    }
+    std::fs::remove_file(path.join(".git")).unwrap();
+    std::fs::remove_dir(path).unwrap();
+    std::fs::rename(moved, path).unwrap();
+    assert_eq!(
+        denied.unwrap_err().presentation.unwrap().key,
+        "worktree.fork_invalid"
+    );
+    assert_eq!(child.app.lock().unwrap().committed_seq(), seq);
+}
+
+fn assert_managed_handoff(
+    root: &Arc<ServeShared>,
+    target: &Arc<ServeShared>,
+    task: &Value,
+    original: &Value,
+) {
+    use super::super::protocol::dispatch;
+    let handoff = |args: &Value| dispatch("session.handoff", args, root);
+    let mut args =
+        json!({"operationId":task["operationId"],"direction":"local","source":task["child"]});
+    assert!(
+        root.is_idle_for_takeover(),
+        "source {:?}",
+        root.quit_facts()
+    );
+    assert!(
+        target.is_idle_for_takeover(),
+        "target {:?}",
+        target.quit_facts()
+    );
+    let view = handoff(&args).unwrap();
+    assert!(view["session_id"].is_null());
+    args["confirmed"] = json!(true);
+    assert!(handoff(&args).is_err());
+    args["confirmation"] = view["confirmation"].clone();
+    let result = handoff(&args).unwrap();
+    let live = dispatch("session.open", &json!({"id":result["session_id"]}), root).unwrap();
+    assert_eq!(handoff(&args).unwrap(), result);
+    dispatch(
+        "session.release",
+        &json!({"route_id":live["route_id"]}),
+        root,
+    )
+    .unwrap();
+    assert_ne!(result["session_id"], *original);
+    assert_eq!(
+        dispatch("session.info", &json!({}), root).unwrap()["session_id"],
+        *original
+    );
+    let mut back = json!({"operationId":task["operationId"],"direction":"worktree","source":result["session_id"]});
+    let reverse = handoff(&back).unwrap();
+    back["confirmation"] = reverse["confirmation"].clone();
+    back["confirmed"] = json!(true);
+    let id = handoff(&back).unwrap()["session_id"].clone();
+    assert_ne!(id, task["child"]);
+    let sessions = dispatch("session.list", &json!({}), target).unwrap();
+    assert!(
+        sessions["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == id)
+    );
+}
+
+#[test]
+fn mc_managed_subdirectory_host_branch_and_return_keep_attached_session() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("managed-nested");
+    let sub = project.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("file"), "initial").unwrap();
+    init_worktree_fixture(&project);
+    let open = |cwd: &Path| {
+        let mount = host
+            .dispatch("workspace.open", &json!({"root":cwd,"trust":true}))
+            .unwrap();
+        host.route(mount["id"].as_str().unwrap()).unwrap()
+    };
+    let source = open(&sub);
+    let call = |method, args: &Value| dispatch(method, args, &source);
+    let operation = uuid::Uuid::new_v4().to_string();
+    let intent = json!({"action":"managed","operationId":operation,"clientMessageId":"first"});
+    let preview = call("git.worktree.preview", &intent).unwrap();
+    let task = call(
+        "git.worktree.apply",
+        &json!({"operationId":operation,"intent":intent,"confirmation":preview["confirmation"]}),
+    )
+    .unwrap();
+    let target = open(Path::new(task["cwd"].as_str().unwrap()));
+    target
+        .app
+        .lock()
+        .unwrap()
+        .set_attached_test_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Success,
+        }));
+    let view = call("session.worktree", &json!({"operationId":operation})).unwrap();
+    let child = target
+        .sessions
+        .resolve(view["route_id"].as_str().unwrap())
+        .unwrap();
+    let (subscriber, rx, _) = child.register_replay_subscriber();
+    call(
+        "session.worktree",
+        &json!({"operationId":operation,"prompt":{"text":"test","clientMessageId":"first"}}),
+    )
+    .unwrap();
+    session_frame(&rx, "prompt.settled");
+    child.remove_subscriber(subscriber);
+    assert_mounted_return(&source, &task, &sub);
+    let mut args = json!({"operationId":operation,"path":task["path"],"action":"branch","branch":"kept",
+        "requestId":uuid::Uuid::new_v4().to_string(),"confirmed":true});
+    let list = call("git.worktree.list", &json!({})).unwrap();
+    let row = list["trees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["task"]["operationId"] == operation)
+        .unwrap();
+    let review = call("git.worktree.review", &args).unwrap();
+    assert!(row["workspaceId"].is_string());
+    assert_eq!(review["workspaceId"], row["workspaceId"]);
+    assert_eq!(review["attached"], json!([view["route_id"]]));
+    args["confirmation"] = review["confirmation"].clone();
+    let receipt = call("git.worktree.finish", &args).unwrap();
+    assert_eq!(call("git.worktree.finish", &args).unwrap(), receipt);
+    assert_eq!(
+        dispatch("session.info", &json!({}), &child).unwrap()["session_id"],
+        task["child"]
+    );
+    drop((child, target, source));
+    host.close().unwrap();
+    drop(host);
+    assert_cold_target(&task, &storage);
+    crate::test_support::cleanup_tree(Path::new(task["path"].as_str().unwrap()));
+    crate::test_support::cleanup_tree(&project);
+    crate::test_support::cleanup_tree(&storage);
+}
+
+fn assert_cold_target(task: &Value, storage: &Path) {
+    use super::super::protocol::dispatch;
+    let cwd = Path::new(task["cwd"].as_str().unwrap());
+    let bootstrap = crate::test_support::reopen_after_close(|| {
+        crate::BootstrapApplication::open(Project::new(cwd), storage.to_owned())
+    });
+    let app = bootstrap
+        .into_trusted_with_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Success,
+        }))
+        .unwrap();
+    let host = WorkspaceHost::new(
+        app,
+        "fixture".into(),
+        0,
+        32,
+        "cold".into(),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let target = host.route("default").unwrap();
+    target
+        .app
+        .lock()
+        .unwrap()
+        .set_attached_test_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Success,
+        }));
+    let view = dispatch("session.open", &json!({"id":task["child"]}), &target).unwrap();
+    let child = target
+        .sessions
+        .resolve(view["route_id"].as_str().unwrap())
+        .unwrap();
+    assert_replaced_tree_denied(&child, task);
+    let (_, rx, _) = child.register_replay_subscriber();
+    dispatch(
+        "prompt.send",
+        &json!({"text":"source closed","clientMessageId":"independent"}),
+        &child,
+    )
+    .unwrap();
+    session_frame(&rx, "prompt.settled");
+    drop((child, target));
+    host.close().unwrap();
+}
+
+#[test]
+fn mc_managed_result_reserves_only_the_tree_without_holding_project_table() {
+    let (host, storage, project) = fixture("managed-lane");
+    let root = host.route("default").unwrap();
+    let path = project.join("reserved");
+    let nested = path.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    // Git returns the canonical checkout, while clients can open a path
+    // through a temp-directory alias (e.g. /var on macOS).
+    let checkout = path.canonicalize().unwrap();
+    let view = json!({"path":checkout,"cwd":checkout,"action":"return"});
+    let open = || host.dispatch("workspace.open", &json!({"root":nested,"trust":true}));
+    host.with_managed_result(&root, &view, || {
+        assert!(host.projects.try_lock().is_ok());
+        assert!(open().is_err());
+        assert!(host.route("default").is_ok());
+        Ok(json!(true))
+    })
+    .unwrap();
+    open().unwrap();
+    assert!(
+        host.with_managed_result(&root, &view, || panic!("nested mount"))
+            .is_err()
+    );
+    drop(root);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&project);
+    crate::test_support::cleanup_tree(&storage);
+}
+
+#[test]
+fn mc_managed_drift_keeps_folder_but_never_sends_or_copies_new_history() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture("managed-drift");
+    init_worktree_fixture(&project);
+    let source = host.route("default").unwrap();
+    let call = |method, args: &Value| dispatch(method, args, &source);
+    let (_, rx, _) = source.register_replay_subscriber();
+    let send = |text: &str| {
+        call("prompt.send", &json!({"text":text})).unwrap();
+        session_frame(&rx, "prompt.settled");
+    };
+    send("before");
+    let id = call("session.info", &json!({})).unwrap()["session_id"].clone();
+    let boundary = call("session.worktree_boundary", &json!({"id":id})).unwrap();
+    let operation = uuid::Uuid::new_v4().to_string();
+    let intent = json!({"action":"managed","operationId":operation,"clientMessageId":"first",
+        "sourceSession":id,"sourceBoundary":boundary["boundary"]});
+    let preview = call("git.worktree.preview", &intent).unwrap();
+    let apply =
+        json!({"operationId":operation,"intent":intent,"confirmation":preview["confirmation"]});
+    let task = call("git.worktree.apply", &apply).unwrap();
+    send("after");
+    // 已落账的 apply 幂等重试不受源会话后续新增轮次或归档影响。
+    assert_eq!(call("git.worktree.apply", &apply).unwrap(), task);
+    let mount = host
+        .dispatch("workspace.open", &json!({"root":task["cwd"],"trust":true}))
+        .unwrap();
+    let target = host.route(mount["id"].as_str().unwrap()).unwrap();
+    for args in [
+        json!({"operationId":operation}),
+        json!({"operationId":operation,"prompt":{"text":"fail","clientMessageId":"first"}}),
+    ] {
+        let error = call("session.worktree", &args).unwrap_err();
+        assert_eq!(error.presentation.unwrap().key, "worktree.fork_invalid");
+    }
+    assert!(target.sessions.is_empty());
+    assert!(
+        dispatch("session.list", &json!({}), &target).unwrap()["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        Path::new(task["cwd"].as_str().unwrap())
+            .join("file.txt")
+            .is_file()
+    );
+    drop((target, source));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(Path::new(task["path"].as_str().unwrap()));
+    crate::test_support::cleanup_tree(&project);
+    crate::test_support::cleanup_tree(&storage);
+}
+
+#[test]
+fn mc_auto_host_isolates_only_fresh_conflicts_and_retires_idle_copies() {
+    use super::super::protocol::dispatch;
+    let (host, storage, project) = fixture_with_policy("auto-host", TestBehavior::WriteFile, true);
+    init_worktree_fixture(&project);
+    let root = host.route("default").unwrap();
+    let child = audit_view(&root);
+    let call = |method, params: Value| dispatch(method, &params, &root);
+    let create = || json!({"selection":root.selection_generation(),"operationId":uuid::Uuid::new_v4().to_string(),"clientMessageId":"first"});
+    call(
+        "git.worktree.auto.set",
+        json!({"enabled":true,"cleanup":true,"keep":1,"expected":call("git.worktree.auto.policy",json!({})).unwrap()}),
+    )
+    .unwrap();
+    assert!(call("git.worktree.auto.create", create()).is_err());
+    let stale = json!({"enabled":false,"cleanup":true,"keep":15,"expected":{"enabled":false,"cleanup":true,"keep":15}});
+    assert!(call("git.worktree.auto.set", stale).is_err());
+    let (_, rx, _) = child.register_replay_subscriber();
+    dispatch("permission.set", &json!({"mode":"read-only"}), &child).unwrap();
+    dispatch(
+        "prompt.send",
+        &json!({"text":"write","clientMessageId":"other"}),
+        &child,
+    )
+    .unwrap();
+    let pending = session_frame(&rx, "approval.requested");
+    let denied = call(
+        "input.submit",
+        json!({"text":"isolated","operationId":"conflict","clientMessageId":"first"}),
+    )
+    .unwrap_err();
+    assert_eq!(denied.presentation.unwrap().key, "session.shared_directory");
+    let args = create();
+    let task = call("git.worktree.auto.create", args.clone()).unwrap();
+    let second = call("git.worktree.auto.create", create()).unwrap();
+    assert!(task["automatic"] == true && task["cwd"] != second["cwd"]);
+    dispatch(
+        "approval.respond",
+        &json!({"rpcId":pending["rpc_id"],"decision":"deny"}),
+        &child,
+    )
+    .unwrap();
+    session_frame(&rx, "prompt.settled");
+    assert_eq!(
+        call("git.worktree.auto.create", args).unwrap()["cwd"],
+        task["cwd"]
+    );
+    let path = Path::new(task["cwd"].as_str().unwrap());
+    let target = host.route_for_root(path).unwrap();
+    assert_copy_retirement(&root, target, &task, path);
+    assert!(!path.exists());
+    assert!(Path::new(second["cwd"].as_str().unwrap()).exists());
+    drop((root, child));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(path.parent().unwrap());
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+fn assert_copy_retirement(
+    root: &Arc<ServeShared>,
+    target: Arc<ServeShared>,
+    task: &Value,
+    path: &Path,
+) {
+    use super::super::protocol::dispatch;
+    let call = |method, params: Value| dispatch(method, &params, root);
+    let sweep = || {
+        super::super::development::sweep(root, i64::MAX).unwrap();
+    };
+    target
+        .app
+        .lock()
+        .unwrap()
+        .set_attached_test_provider(Arc::new(TestProviderPlugin {
+            behavior: TestBehavior::Success,
+        }));
+    let start = json!({"operationId":task["operationId"]});
+    let route = call("session.worktree", start).unwrap();
+    let attached = target
+        .sessions
+        .resolve(route["route_id"].as_str().unwrap())
+        .unwrap();
+    let (sub, events, _) = attached.register_replay_subscriber();
+    let prompt = json!({"operationId":task["operationId"],"prompt":{"text":"isolated","clientMessageId":"first"}});
+    call("session.worktree", prompt).unwrap();
+    session_frame(&events, "prompt.settled");
+    sweep();
+    assert!(path.exists());
+    assert!(!WorkspaceHost::release_idle_copy(&target));
+    attached.remove_subscriber(sub);
+    drop(attached);
+    assert!(WorkspaceHost::release_idle_copy(&target));
+    assert!(path.exists());
+    let pin = |pinned| {
+        dispatch(
+            "session.organize",
+            &json!({"id":task["child"],"pinned":pinned}),
+            &target,
+        )
+        .unwrap()
+    };
+    pin(true);
+    sweep();
+    assert!(path.exists());
+    pin(false);
+    super::super::development::sweep(root, super::super::state::now_ms()).unwrap();
+    assert!(path.exists());
+    call(
+        "session.worktree",
+        json!({"operationId":task["operationId"]}),
+    )
+    .unwrap();
+    drop(target);
+    sweep();
 }

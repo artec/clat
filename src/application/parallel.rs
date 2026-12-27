@@ -259,6 +259,16 @@ impl TrustedProjectApplication {
         self.binding.as_ref().map(|binding| binding.key.id.as_str())
     }
 
+    pub(crate) fn directory_in_use(&self) -> bool {
+        let state = self
+            .host_storage
+            .parallel
+            .registry
+            .lock()
+            .expect("session registry");
+        state.workers.contains_key(&self.project_key())
+    }
+
     pub(super) fn automatic_capacity_available(&self) -> bool {
         let capacity = &self.host_storage.parallel;
         let state = capacity.registry.lock().expect("session registry");
@@ -279,7 +289,18 @@ impl TrustedProjectApplication {
             .test_project_limit = Some(n);
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_attached_test_provider(&mut self, provider: Arc<dyn crate::plugin::Plugin>) {
+        self.provider_plugins = Some(vec![provider]);
+    }
+
     pub(super) fn reserve_worker(&self, confirmed: bool) -> Result<Permit, ApplicationError> {
+        if crate::development::check_managed_target(self.control.root_path(), &self.canonical_root)
+            .map_err(|_| error("worktree.fork_invalid"))?
+            && !self.control.is_project_trusted(&self.canonical_root)
+        {
+            return Err(error("worktree.fork_invalid"));
+        }
         self.host_storage
             .parallel
             .reserve(self.project_key(), confirmed)

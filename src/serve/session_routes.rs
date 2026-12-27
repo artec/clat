@@ -178,6 +178,15 @@ pub(super) fn dispatch(
     params: &Value,
     parent: &Arc<ServeShared>,
 ) -> Result<Value, RpcError> {
+    if method == "session.routes" {
+        let routes = parent
+            .sessions
+            .snapshot()
+            .iter()
+            .map(|s| describe(s))
+            .collect::<Vec<_>>();
+        return Ok(json!({"routes":routes}));
+    }
     mount_or_release(method, params, parent, None)
 }
 
@@ -190,15 +199,6 @@ fn mount_or_release(
     let object = params
         .as_object()
         .ok_or_else(|| RpcError::bad_request("invalid session params"))?;
-    if method == "session.routes" {
-        let routes = parent
-            .sessions
-            .snapshot()
-            .iter()
-            .map(|s| describe(s))
-            .collect::<Vec<_>>();
-        return Ok(json!({"routes":routes}));
-    }
     let _mutation = parent
         .rpc_mutations
         .lock()
@@ -375,6 +375,24 @@ pub(super) fn managed(
     if target.app.lock().expect("target").project().root() != cwd || target.is_shutting_down() {
         return Err(RpcError::busy("worktree changed"));
     }
+    if method == "session.handoff" {
+        return handoff(parent, &target, params);
+    }
+    start_managed(parent, &target, params, operation, task)
+}
+
+fn start_managed(
+    parent: &Arc<ServeShared>,
+    target: &Arc<ServeShared>,
+    params: &Value,
+    operation: String,
+    task: Value,
+) -> Result<Value, RpcError> {
+    if let Some(prompt) = params.get("prompt")
+        && prompt["clientMessageId"] != task["clientMessageId"]
+    {
+        return Err(RpcError::bad_request("task changed"));
+    }
     if parent
         .app
         .lock()
@@ -390,18 +408,25 @@ pub(super) fn managed(
             .ok_or_else(|| RpcError::bad_request("invalid task"))?
             .to_owned(),
     );
-    let mut view = mount_or_release("session.open", params, &target, Some(id))?;
+    let mut view = mount_or_release("session.open", params, target, Some(id))?;
+    if task["automatic"] == true {
+        let route = target
+            .sessions
+            .resolve(view["route_id"].as_str().expect("route"))?;
+        route
+            .automatic_copy
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     if let Some(prompt) = params.get("prompt") {
         let route = target
             .sessions
             .resolve(view["route_id"].as_str().expect("route"))?;
-        if prompt["clientMessageId"] != task["clientMessageId"]
-            || parent
-                .app
-                .lock()
-                .expect("source")
-                .managed_task(&operation, false)?
-                != task
+        if parent
+            .app
+            .lock()
+            .expect("source")
+            .managed_task(&operation, false)?
+            != task
         {
             return Err(RpcError::bad_request("task changed"));
         }
@@ -409,4 +434,42 @@ pub(super) fn managed(
     }
     view["task"] = task;
     Ok(view)
+}
+
+fn handoff(local: &ServeShared, task: &ServeShared, params: &Value) -> Result<Value, RpcError> {
+    let busy = || {
+        RpcError::busy("worktree in use")
+            .with_presentation(crate::i18n::UiMessage::new("worktree.handoff_busy"))
+    };
+    // Same project order as WorkspaceHost::stop_when_idle. A scheduler
+    // tick may be waiting to read Application after the Git verification.
+    // Let it finish before testing actual activity on both sides.
+    if std::ptr::eq(local, task) {
+        return Err(busy());
+    }
+    let mut pair = [local, task];
+    pair.sort_by_key(|route| route.notification_scope.lock().expect("workspace").clone());
+    let _roots = pair.map(|route| route.rpc_mutations.lock().expect("project mutation"));
+    let children = pair
+        .iter()
+        .flat_map(|route| route.sessions.snapshot())
+        .collect::<Vec<_>>();
+    let _children = children
+        .iter()
+        .map(|child| child.rpc_mutations.lock().expect("child mutation"))
+        .collect::<Vec<_>>();
+    if !local.is_idle_for_takeover()
+        || !task.is_idle_for_takeover()
+        || local.is_shutting_down()
+        || task.is_shutting_down()
+    {
+        return Err(busy());
+    }
+    let [first, second] = pair.map(|route| route.app.lock().expect("project application"));
+    let (a, b) = if std::ptr::eq(pair[0], local) {
+        (&first, &second)
+    } else {
+        (&second, &first)
+    };
+    a.handoff(b, params).map_err(protocol::app_error)
 }

@@ -340,14 +340,14 @@ function renderSpeedSparkline(requests, avgTps) {
   const series = requests.slice(-14);
   if (series.length < 2) return null;
   const ns = 'http://www.w3.org/2000/svg';
-  const w = 280, h = 58, padX = 6, padTop = 8, padBot = 6;
+  const w = 280, h = 58, padTop = 8, padBot = 6;
   const vals = series.map(item => item.tps);
   const maxVal = Math.max(...vals, avgTps || 0, 1) * 1.08;
   const minVal = Math.max(0, Math.min(...vals, avgTps || vals[0]) * 0.72);
   const span = Math.max(maxVal - minVal, 1);
   const toY = v => h - padBot - ((v - minVal) / span) * (h - padTop - padBot);
   const coords = series.map((pt, i) => ({
-    x: padX + (i / (series.length - 1)) * (w - padX * 2),
+    x: (i / (series.length - 1)) * w,
     y: toY(pt.tps),
     ...pt,
   }));
@@ -370,6 +370,7 @@ function renderSpeedSparkline(requests, avgTps) {
 
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.setAttribute('preserveAspectRatio', 'none');
   svg.setAttribute('class', 'speed-spark-svg');
   svg.setAttribute('role', 'img');
   CLATI18n.attribute(svg, 'aria-label', () => experienceText('speed_trend_aria'));
@@ -390,8 +391,8 @@ function renderSpeedSparkline(requests, avgTps) {
   if (avgTps != null) {
     const avgLine = document.createElementNS(ns, 'line');
     const y = toY(avgTps).toFixed(1);
-    avgLine.setAttribute('x1', String(padX)); avgLine.setAttribute('y1', y);
-    avgLine.setAttribute('x2', String(w - padX)); avgLine.setAttribute('y2', y);
+    avgLine.setAttribute('x1', '0'); avgLine.setAttribute('y1', y);
+    avgLine.setAttribute('x2', String(w)); avgLine.setAttribute('y2', y);
     avgLine.setAttribute('stroke', 'var(--text-muted)');
     avgLine.setAttribute('stroke-width', '1');
     avgLine.setAttribute('stroke-dasharray', '3 3');
@@ -401,6 +402,7 @@ function renderSpeedSparkline(requests, avgTps) {
 
   const area = document.createElementNS(ns, 'path');
   area.setAttribute('d', areaPath);
+  area.setAttribute('stroke', 'none');
   area.setAttribute('fill', `url(#${gradId})`);
   const line = document.createElementNS(ns, 'path');
   line.setAttribute('d', linePath);

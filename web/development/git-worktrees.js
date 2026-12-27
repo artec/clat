@@ -188,6 +188,7 @@ function worktreeRowTitle(row) {
 }
 
 function worktreeRow(host, row) {
+  if (row.task && typeof mcReviewRow === "function") return mcReviewRow(host,row);
   const line = el('div', 'worktree-row');
   const copy = el('p');
   copy.append(el('strong', '', worktreeRowTitle(row)), el('small', '', row.path || ''));
@@ -210,6 +211,7 @@ async function renderWorktreeList(host) {
     if (token !== host.token || !host.connected()) return;
     const rows = value.trees || [];
     list.replaceChildren(...(rows.length ? rows.map(row => worktreeRow(host, row)) : [el('p', '', () => worktreeMessage('no_matches'))]));
+    for (const item of value.unresolved || []) list.append(el('p','settings-note',()=>mcLabel('unknown')+' '+item.path));
   } catch (error) {
     if (token === host.token && host.connected()) host.fail(error);
   }

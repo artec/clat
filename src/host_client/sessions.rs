@@ -47,6 +47,15 @@ impl HostClient {
         Ok(client)
     }
 
+    pub fn workspace_client(&self) -> Self {
+        let mut client = self.clone();
+        if let Some((parent, _)) = self.prefix.split_once("/session/") {
+            client.prefix = parent.to_owned();
+            client.clipboard = Default::default();
+        }
+        client
+    }
+
     pub fn session_route_id(&self) -> Option<&str> {
         self.prefix.split_once("/session/").map(|(_, id)| id)
     }
@@ -218,6 +227,15 @@ mod tests {
         assert_eq!(a.prefix, format!("/workspace/default/session/{id}"));
         assert_eq!(a.session_route_id(), Some(id.as_str()));
         assert!(a.with_session_route(&id).is_err());
+        assert_eq!(a.workspace_client().prefix, "/workspace/default");
+        assert_eq!(
+            root.for_browser_url(&a.browser_url()).unwrap().prefix,
+            a.prefix
+        );
+        assert!(
+            root.for_browser_url(&format!("{}/session/{id}", a.browser_url()))
+                .is_err()
+        );
         assert!(root.session_route_id().is_none());
         assert!(!std::sync::Arc::ptr_eq(&a.clipboard, &root.clipboard));
     }

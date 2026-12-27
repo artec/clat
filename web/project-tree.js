@@ -199,6 +199,7 @@
       const view = this.views.get(row.route_id)?.view;
       const running = view ? view.summary().runningSession : row.run_active && row.active_session_id;
       if (running) visible.add(running);
+      for (const id of view?.summary().runningSessions || []) visible.add(id);
       const items = [];
       let more = false;
       for (const item of source || []) {
@@ -290,7 +291,7 @@
       for (const item of group.list.children) {
         if (waiting && pending.session === item.dataset.sessionId) item.setAttribute('aria-busy', 'true');
         else item.removeAttribute('aria-busy');
-        const running = Boolean(session && item.dataset.sessionId === session);
+        const running = summary?.runningSessions?.has(item.dataset.sessionId) ?? Boolean(session && item.dataset.sessionId === session);
         item.dataset.running = String(running);
         const pin = item.querySelector('.session-pin') || this.createSessionPin(row, item);
         pin.disabled = Boolean(busy || running);

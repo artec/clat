@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 mod editor;
 mod errors;
 mod git;
-pub(crate) use git::verify_linked_destination;
+pub(crate) use git::{check_managed_target, verify_linked_destination};
 mod git_read;
 use crate::plugin::lifecycle;
 pub(crate) mod plugin;
@@ -71,12 +71,16 @@ impl DevelopmentService {
     }
 
     /// Only trusted client ports expose this service. No Agent tool accepts a human flag.
-    pub(crate) fn finish_managed(self: &Arc<Self>, value: &Value) -> Result<Value, String> {
+    pub(crate) fn managed_request(
+        self: &Arc<Self>,
+        method: &str,
+        value: &Value,
+    ) -> Result<Value, String> {
         let _producer = self.lifetime.producer()?;
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("host_closed".into());
         }
-        self.git.request("git.worktree.finish", value, None)
+        self.git.request(method, value, None)
     }
     pub fn request(
         self: &Arc<Self>,
@@ -88,7 +92,11 @@ impl DevelopmentService {
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("host_closed".into());
         }
-        if method == "git.worktree.finish" {
+        if method.starts_with("git.worktree.auto.")
+            || matches!(method, "git.worktree.finish" | "git.worktree.preflight")
+            || (method == "git.worktree.preview" && value["action"] == "managed")
+            || (method == "git.worktree.apply" && value["intent"]["action"] == "managed")
+        {
             return Err("invalid_request".into());
         }
         if method.starts_with("editor.") {

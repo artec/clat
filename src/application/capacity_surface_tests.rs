@@ -30,6 +30,12 @@ fn context_capacity_surfaces_follow_active_model_and_membership_immediately() {
             serde_json::to_value(expected).unwrap(),
             "composer popover must read the current Host model window"
         );
+        let snapshot = application.context_snapshot().unwrap();
+        let parts = &stats["context"]["breakdown"];
+        assert_eq!(parts["history"], snapshot.history_estimate);
+        assert_eq!(parts["tool_schemas"], snapshot.tool_schemas_estimate);
+        assert_eq!(parts["image_tokens"], snapshot.image_token_estimate);
+        assert!(parts.as_object().unwrap().values().all(Value::is_u64));
         let expected_threshold =
             crate::model::ContextBudget::resolve(&application.model_state().unwrap().0)
                 .ok()

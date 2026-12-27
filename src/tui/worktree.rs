@@ -322,6 +322,15 @@ impl App {
         true
     }
 
+    pub(super) fn switch_attached_client(&mut self, client: crate::host::HostClient) {
+        self.switch_worktree(Switch {
+            project: self.project.clone(),
+            client: Some(client),
+            standalone: None,
+            problem: None,
+        });
+    }
+
     fn switch_worktree(&mut self, target: Switch) {
         self.worktree_switch = Some(target);
         self.should_quit = true;
@@ -463,12 +472,21 @@ impl App {
         }
     }
 
+    fn draft_session_key(&self) -> Option<SessionId> {
+        self.session_id.clone().or_else(|| {
+            self.native
+                .as_ref()?
+                .client
+                .session_route_id()
+                .map(|route| SessionId::new(format!("route-{route}")))
+        })
+    }
     pub(super) fn save_worktree_draft(&mut self) {
         if self.input.text().is_empty() && self.attachments.is_empty() {
             return;
         }
         self.worktree_drafts.insert(
-            (self.project.root().to_path_buf(), self.session_id.clone()),
+            (self.project.root().to_path_buf(), self.draft_session_key()),
             Draft {
                 input: std::mem::take(&mut self.input),
                 attachments: std::mem::take(&mut self.attachments),
@@ -481,7 +499,7 @@ impl App {
             && self.attachments.is_empty()
             && let Some(draft) = self
                 .worktree_drafts
-                .remove(&(self.project.root().to_path_buf(), self.session_id.clone()))
+                .remove(&(self.project.root().to_path_buf(), self.draft_session_key()))
         {
             self.input = draft.input;
             self.attachments = draft.attachments;

@@ -40,6 +40,9 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "editor.draft.save",
     "editor.draft.delete",
     "git.repositories",
+    "git.worktree.auto.policy",
+    "git.worktree.auto.set",
+    "git.worktree.auto.create",
     "git.worktree.list",
     "git.worktree.preview",
     "git.worktree.apply",
@@ -172,6 +175,7 @@ pub(crate) const RPC_METHODS: &[&str] = &[
     "subagent.list",
     "subagent.cancel",
     "workflow.action",
+    "session.handoff",
     "session.worktree",
     "session.worktree_boundary",
     "session.open",
@@ -577,7 +581,10 @@ pub(crate) fn dispatch(
     {
         return dispatch_project(method, params, &host.route("default")?);
     }
-    if matches!(method, "session.worktree" | "session.worktree_boundary") {
+    if matches!(
+        method,
+        "session.worktree" | "session.worktree_boundary" | "session.handoff"
+    ) {
         return super::session_routes::managed(method, params, shared);
     }
     if matches!(
@@ -1459,7 +1466,7 @@ fn prompt_start_error(
     let reply = RpcError::internal(format!("could not start run: {error}")).with_receipt(receipt);
     if matches!(
         presentation.key.as_str(),
-        "input.share_host_frame_too_large" | "session.start_cancelled"
+        "input.share_host_frame_too_large" | "session.start_cancelled" | "worktree.fork_invalid"
     ) {
         return reply.with_presentation(presentation);
     }

@@ -2,6 +2,9 @@
 use super::{protocol::RpcError, state::ServeShared};
 use serde_json::Value;
 use std::{io::Write, net::TcpStream, sync::Arc, time::Duration};
+mod automatic;
+#[cfg(test)]
+pub(super) use automatic::sweep;
 pub(super) fn dispatch(
     method: &str,
     value: &Value,
@@ -10,26 +13,18 @@ pub(super) fn dispatch(
     if shared.is_shutting_down() {
         return Err(error("host_closed"));
     }
-    if method == "git.worktree.finish" {
-        let path = value["path"].as_str().ok_or_else(|| error("path_denied"))?;
-        let host = shared
-            .host
-            .lock()
-            .expect("host link")
-            .upgrade()
-            .ok_or_else(|| error("host_closed"))?;
-        return host.with_managed_result(
-            std::path::Path::new(path),
-            value["action"] == "cleanup",
-            || {
-                shared
-                    .app
-                    .lock()
-                    .expect("source")
-                    .finish_managed(value)
-                    .map_err(|e| error(&e))
-            },
-        );
+    if method.starts_with("git.worktree.auto.") {
+        return automatic::dispatch(method, value, shared);
+    }
+    let intent = if method == "git.worktree.apply" {
+        &value["intent"]
+    } else {
+        value
+    };
+    if matches!(method, "git.worktree.preview" | "git.worktree.apply")
+        && intent["action"] == "managed"
+    {
+        return create_managed(method, value, intent, shared);
     }
     let (service, model) = {
         let app = shared.app.lock().expect("application");
@@ -44,6 +39,9 @@ pub(super) fn dispatch(
         };
         (service, model)
     };
+    if method == "git.worktree.finish" {
+        return finish_managed(&service, shared, value);
+    }
     let request = || {
         service
             .request(method, value.clone(), model)
@@ -68,13 +66,86 @@ pub(super) fn dispatch(
         }
     }
     let mut result = request()?;
-    if method == "git.worktree.list" {
+    annotate_worktree_result(method, shared, &mut result);
+    Ok(result)
+}
+
+fn annotate_worktree_result(method: &str, shared: &Arc<ServeShared>, result: &mut Value) {
+    if method == "git.worktree.review" {
         let host = shared.host.lock().expect("host link").upgrade();
         if let Some(host) = host {
-            host.annotate_worktrees(&mut result);
+            host.annotate_review(result);
         }
     }
-    Ok(result)
+    if method == "git.worktree.list" {
+        if result["trees"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["task"]["automatic"] == true))
+        {
+            automatic::schedule(shared);
+        }
+        let host = shared.host.lock().expect("host link").upgrade();
+        if let Some(host) = host {
+            host.annotate_worktrees(result);
+        }
+    }
+}
+
+fn finish_managed(
+    service: &Arc<crate::application::DevelopmentService>,
+    shared: &Arc<ServeShared>,
+    value: &Value,
+) -> Result<Value, RpcError> {
+    let view = service
+        .managed_request("git.worktree.preflight", value)
+        .map_err(|e| error(&e))?;
+    if view["done"] == true {
+        return Ok(view);
+    }
+    let host = shared
+        .host
+        .lock()
+        .expect("host link")
+        .upgrade()
+        .ok_or_else(|| error("host_closed"))?;
+    host.with_managed_result(shared, &view, || {
+        service
+            .managed_request("git.worktree.finish", value)
+            .map_err(|e| error(&e))
+    })
+}
+
+fn create_managed(
+    method: &str,
+    value: &Value,
+    intent: &Value,
+    shared: &Arc<ServeShared>,
+) -> Result<Value, RpcError> {
+    let _mutation = shared.rpc_mutations.lock().expect("source mutation");
+    let service = shared.app.lock().expect("source").development()?;
+    // 已落账的托管创建按原记录幂等重放，不因源会话后续新增轮次或归档误杀重试。
+    let recorded = method == "git.worktree.apply"
+        && value["operationId"].as_str().is_some_and(|op| {
+            service
+                .managed_request(
+                    "git.worktree.operation",
+                    &serde_json::json!({"managed":true,"operationId":op}),
+                )
+                .is_ok()
+        });
+    if !recorded && let Some(id) = intent["sourceSession"].as_str() {
+        let actual = shared
+            .app
+            .lock()
+            .expect("source")
+            .managed_boundary(&crate::SessionId::new(id))?;
+        if intent["sourceBoundary"] != actual {
+            return Err(error("git_changed"));
+        }
+    }
+    service
+        .managed_request(method, value)
+        .map_err(|e| error(&e))
 }
 fn error(reason: &str) -> RpcError {
     RpcError::bad_request(reason.to_owned()).with_presentation(

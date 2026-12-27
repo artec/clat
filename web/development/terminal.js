@@ -127,6 +127,7 @@ async function terminalProjectRpc(project,method,params,localRoot){
   }
 
 async function readTerminalOutput(seat,{visible,isSelected,refresh,has,attach,notice}){
+  if (typeof context !== 'undefined' && context.sessionRoute) return;
     seat.stream?.abort();const controller=new AbortController();seat.stream=controller;
     try{const response=await fetch(workspacePrefix+'/api/terminal/'+seat.id+'/'+seat.offset,{headers:authHeaders(),signal:controller.signal});if(!response.ok||!response.body){await refresh();return;}const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
       while(!controller.signal.aborted){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let end;
@@ -221,6 +222,7 @@ function driveHello(clientId,lease){
   view.setUint16(0,client.length);hello.set(client,2);view.setBigUint64(2+client.length,BigInt(lease));return hello;
 }
 function openDesktopTerminalDrive(seat,ports){
+  if (typeof context !== 'undefined' && context.sessionRoute) return;
   if(seat.driveOpening||(seat.drive&&seat.drive.readyState<2))return;
   seat.driveOpening=true;seat.stream?.abort();
   void developmentClientSession.ready.then(()=>{

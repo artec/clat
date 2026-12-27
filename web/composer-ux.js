@@ -157,6 +157,38 @@ function findSteerReceptionEntry(id) {
   return null;
 }
 
+function getRunActivityAnchor() {
+  if (typeof runActivity === 'undefined' || typeof runActivity?.anchor !== 'function') return null;
+  const anchor = runActivity.anchor();
+  return anchor && anchor.parentNode === dom.transcript ? anchor : null;
+}
+
+function appendBeforeRunActivity(node) {
+  const anchor = getRunActivityAnchor();
+  if (anchor && anchor !== node) anchor.before(node);
+  else dom.transcript.append(node);
+}
+
+function trailingTranscriptMatch(first, second, anchor) {
+  const children = dom.transcript?.children;
+  if (!children || !first?.isConnected) return false;
+  const end = anchor && children[children.length - 1] === anchor
+    ? children.length - 1
+    : children.length;
+  if (second) return end >= 2 && children[end - 2] === first && children[end - 1] === second;
+  return end >= 1 && children[end - 1] === first;
+}
+
+function alignSteerReceptionAfterUser(clientMessageId, userNode) {
+  const reception = findSteerReceptionEntry(clientMessageId);
+  if (!reception?.node?.isConnected || !userNode?.isConnected) return;
+  const anchor = getRunActivityAnchor();
+  if (!trailingTranscriptMatch(userNode, reception.node, anchor)) {
+    userNode.after(reception.node);
+  }
+  reception.userNode = userNode;
+}
+
 function ensureSteerReceptionCard(payload) {
   const existing = steerReceptionCards.get(payload.input_id);
   if (existing) return existing;
@@ -201,7 +233,7 @@ function ensureSteerReceptionCard(payload) {
     provisional.node.after(card);
     entry.userNode = provisional.node;
   } else if (dom.transcript) {
-    dom.transcript.append(card);
+    appendBeforeRunActivity(card);
   }
   steerReceptionCards.set(entry.id, entry);
   return entry;
@@ -395,10 +427,19 @@ function settleOptimisticSteering(clientMessageId) {
   optimisticSteering.delete(clientMessageId);
   provisional.node.classList.remove('provisional');
   // A queued message can be promoted ahead of a message that was echoed first.
-  // Settle in the same order as the Host's durable receipts.
+  // Settle in the same order as the Host's durable receipts, keeping each
+  // reception card immediately after its own user bubble and ahead of runActivity.
   liveMessageNodes = liveMessageNodes.filter(node => node !== provisional.node);
-  dom.transcript.append(provisional.node);
+  const reception = findSteerReceptionEntry(clientMessageId);
+  const card = reception?.node?.isConnected ? reception.node : null;
+  const anchor = getRunActivityAnchor();
+  if (!trailingTranscriptMatch(provisional.node, card, anchor)) {
+    appendBeforeRunActivity(provisional.node);
+    if (card) provisional.node.after(card);
+  }
+  if (reception && card) reception.userNode = provisional.node;
   liveMessageNodes.push(provisional.node);
+  if (typeof scrollIfFollowing === 'function') scrollIfFollowing(true);
   return true;
 }
 
@@ -449,7 +490,7 @@ function resetOptimisticSteering(keepInterruptId = null) {
 /// seq 绑定（INV-OE6）。幂等：同一 id 只回显一次。
 function echoOptimisticSteering(clientMessageId, text) {
   if (!clientMessageId || optimisticSteering.has(clientMessageId)) return;
-  const existingCard = steerReceptionCards.get(clientMessageId);
+  const existingCard = findSteerReceptionEntry(clientMessageId);
   if (existingCard?.withdrawn) return;
   const node = addUserMessage(text, null);
   node.classList.add('provisional');

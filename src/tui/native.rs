@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 mod info;
 mod managed;
 mod models;
+mod parallel;
 mod permissions;
 mod profiles;
 mod questions;
@@ -40,6 +41,7 @@ fn image_message_label(
 }
 
 pub(super) enum NativeEvent {
+    Parallel(u64, u64, u64, Result<parallel::Action, String>),
     Subagents(
         super::workbench::SubagentRequest,
         super::workbench::SubagentReply,
@@ -59,6 +61,7 @@ pub(super) enum NativeEvent {
     Snapshot(u64, u64, Result<Value, String>),
     Submitted(Result<Value, HostCallError>),
     SharedSubmitted {
+        epoch: u64,
         owner: Option<SessionId>,
         ids: Vec<String>,
         text: String,
@@ -109,6 +112,8 @@ pub(super) struct NativeState {
     vendor: crate::ModelVendor,
     context_window: Option<u64>,
     pub(super) client: HostClient,
+    parallel_routes: Vec<String>,
+    directory_confirm: Option<Box<NativeEvent>>,
     pub(super) focus_reporter: Option<FocusReporter>,
     upgrade_pending_version: Option<String>,
     pub(super) epoch: u64,
@@ -199,12 +204,13 @@ impl NativeState {
         let images = self.pending_images.paths();
         let client = self.client.clone();
         let queue = running && !text.starts_with('/');
-        let target = next_step.then(|| {
+        let target = (next_step || client.session_route_id().is_some()).then(|| {
             self.pending_turn_target
                 .clone()
                 .unwrap_or_else(|| "unavailable".to_owned())
         });
-        if queue || !shares.is_empty() {
+        if !text.trim_start().starts_with('/') {
+            let epoch = self.epoch;
             let retry = self
                 .share_retry
                 .remove(&owner)
@@ -226,7 +232,7 @@ impl NativeState {
                 let (prepared, result) = match prepared {
                     Ok(prepared) => {
                         let result = if queue {
-                            client.submit_prepared_queued_message(&prepared, target.as_deref())
+                            client.submit_targeted_queue(&prepared, target.as_deref(), next_step)
                         } else {
                             client.submit_prepared_shared_message(&prepared)
                         };
@@ -235,6 +241,7 @@ impl NativeState {
                     Err(error) => (None, Err(error)),
                 };
                 let _ = ui.send(UiEvent::Native(NativeEvent::SharedSubmitted {
+                    epoch,
                     owner,
                     ids,
                     text,
@@ -296,6 +303,8 @@ impl App {
             vendor: crate::ModelVendor::Other,
             context_window: None,
             client,
+            parallel_routes: Vec::new(),
+            directory_confirm: None,
             focus_reporter: None,
             upgrade_pending_version,
             epoch: 0,
@@ -414,6 +423,7 @@ impl App {
                 }
             }
         });
+        self.discard_stale_directory_confirm();
         self.refresh_native();
     }
 
@@ -433,6 +443,21 @@ impl App {
     }
 
     fn native_local_command(&mut self, text: &str) -> bool {
+        if self.directory_command(text)
+            || self.parallel_command(text)
+            || self.handle_attachment_command(text)
+        {
+            return true;
+        }
+        if self
+            .native
+            .as_ref()
+            .is_some_and(|n| n.client.session_route_id().is_some())
+            && parallel::project_command(text)
+        {
+            self.flash_message(UiMessage::new("mc.unavailable"));
+            return true;
+        }
         if text == "/worktree" {
             self.open_worktree_panel();
             return true;
@@ -474,7 +499,7 @@ impl App {
             self.open_native_sessions();
             return true;
         }
-        self.handle_attachment_command(text)
+        false
     }
 
     pub(super) fn open_native_suggestion(&mut self) {
@@ -637,22 +662,37 @@ impl App {
         }
         native.cancel_inflight = Some(run_seq);
         let client = native.client.clone();
-        let selection = native.selection;
+        let mut params = json!({"expected_selection_generation":native.selection});
+        if client.session_route_id().is_some() {
+            params["expectedTurn"] = json!(native.pending_turn_target);
+        }
         thread::spawn(move || {
-            let result = client.call(
-                "run.cancel",
-                &json!({"expected_selection_generation": selection}),
-            );
+            let result = client.call("run.cancel", &params);
             let _ = ui.send(UiEvent::Native(NativeEvent::CancelReply(run_seq, result)));
         });
     }
 
     fn native_dialog_event(&mut self, event: NativeEvent) -> Option<NativeEvent> {
+        if let Some(native) = &mut self.native
+            && parallel::asks_confirmation(&event, native.epoch, native.selection, &self.session_id)
+        {
+            native.directory_confirm = Some(Box::new(event));
+            self.flash_message(UiMessage::new("mc.confirm_send"));
+            return None;
+        }
+        self.finish_dialog_event(event)
+    }
+
+    fn finish_dialog_event(&mut self, event: NativeEvent) -> Option<NativeEvent> {
         match event {
+            NativeEvent::Parallel(epoch, selection, request, result) => {
+                self.parallel_reply(epoch, selection, request, result)
+            }
             NativeEvent::HostQueueAction(epoch, selection, request, result) => {
                 self.receive_pending_queue_action(epoch, selection, request, result);
             }
             NativeEvent::SharedSubmitted {
+                epoch: _,
                 owner,
                 ids,
                 text,
@@ -1301,6 +1341,7 @@ impl App {
                         .map(str::to_owned);
                 }
             }
+            "notice" if payload["kind"] == "session_resync" => self.start_native(),
             "notice" if payload["kind"] == "monitor" => {
                 self.refresh_native();
                 self.refresh_workbench_allowance();

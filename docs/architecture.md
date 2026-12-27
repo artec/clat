@@ -476,6 +476,24 @@ views omit these contributions and advertise the exclusions in route summaries.
 A Host-wide maintenance guard excludes worker admission during plugin and MCP
 revocation, publication and reload. File restore uses a project-specific guard.
 
+Managed worktree completion validates the operation and confirmation under
+the repository lock before reserving the checkout path. Mount changes check
+the path reservation. The Host releases its project table lock before Git
+execution and revalidates the result under the repository lock. Mounted
+subdirectory projects match the recorded project directory inside the tree.
+Project and child mutation guards cover both sides in workspace order.
+Worker admission reads the target identity directly from private storage.
+
+Automatic working copies reuse managed creation and result review. Only a
+fresh selection with a directory conflict and a source-specific grant can
+start a new automatic checkout. The Host fixes the commit and destination.
+A per-source timer holds a weak route reference, coalesces changes and
+exits when no candidates remain. Shutdown disconnects the timer. Cleanup
+requires a single unpinned completed conversation past its grace period,
+an idle reclaimable mount, an unchanged checkout and a current retention
+decision. Mount pressure can release an idle automatic session without
+deleting the working copy.
+
 The application reserves a full project and session key before mounting a
 view. Model validation and tool freezing precede worker reservation. A single
 permit covers admission, approval waits, execution and cleanup. Completion
@@ -489,6 +507,17 @@ projects outside the Host directory lock. Both release and shutdown report
 session flush failures. Replay overflow on a scoped stream requires
 resynchronization from the durable snapshot. Session journals and v1 frame
 envelopes are unchanged. See [the Host API](usage.md#parallel-session-routes).
+
+Managed worktree operations share the Git common-directory lock. A private
+creation record reserves the destination and conversation before checkout.
+The source workspace resolves the operation, verifies both trust records
+and locates the mounted target. Only the reserved target route admits the
+first message. Subsequent worker reservations on that binding recheck
+the directory identity. Linked handoff locks both project mutation lanes
+in Host order, excludes workers during the verified copy, and publishes an
+independent journal with its own lineage. Result return uses atomic
+no-replace publication for a single addition and preserves the source
+index. The client presents choices and pins its view during the operation.
 
 ```text
 user prompt

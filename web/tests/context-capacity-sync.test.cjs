@@ -9,7 +9,15 @@ class FakeNode {
     this.css = css || '';
     this.text = typeof content === 'function' ? content() : content;
     this.children = [];
+    this.dataset = {};
+    this.style = {};
   }
+  get all() { return this.children.flatMap(child => [child, ...child.all]); }
+  querySelectorAll(selector) {
+    assert.equal(selector, 'details[open]');
+    return this.all.filter(node => node.tag === 'details' && node.open);
+  }
+  setAttribute() {}
   append(...children) { this.children.push(...children); }
   replaceChildren() { this.children = []; }
 }
@@ -23,7 +31,7 @@ function fixture() {
       model: { model: 'k3.1-pro', max_context_tokens: 262144 } },
   };
   let capacity = 262144;
-  let calibrated;
+  let compactionCount, recommended = false, compactions = 0;
   const ring = {
     dataset: {}, style: { setProperty() {} },
     classList: { toggle() {} },
@@ -51,13 +59,15 @@ function fixture() {
     },
     el: (tag, css, value) => new FakeNode(tag, css, value),
     CLATI18n: { locale: 'en-US', attribute() {} },
-    experienceText: label => label,
+    experienceText: (label, args) => label === 'usage_compactions' ? args.count : label,
     matchMedia: () => ({matches:true}),
     outputSpeed: { hydrate() {} },
+    activeComposerPopup: null,
+    compactCurrentSession: async () => { compactions++; },
     rpc: async method => {
       assert.equal(method, 'conversation.stats');
-      return { context: { used: 12000, capacity, calibrated },
-        last_request: { input_tokens: 680765 }, compaction_recommended: false };
+      return { context: { used: 12000, capacity }, compaction_count: compactionCount,
+        last_request: { input_tokens: 680765 }, compaction_recommended: recommended };
     },
   };
   const source = fs.readFileSync('web/conversation-experience.js', 'utf8');
@@ -65,15 +75,17 @@ function fixture() {
   vm.runInContext(source.slice(source.indexOf('let usageEpoch = 0')), scope);
 
   function firstRow() {
-    const row = popup.children.find(child => child.css === 'usage-row');
+    const row = popup.children.find(child => child.css === 'usage-total');
     assert.ok(row, 'context is the first row of the popover');
-    assert.equal(row.children[0].text, 'context');
+    assert.equal(row.children[0].text, 'usage_percent');
     return row.children[1].text;
   }
-  return { state, updates, firstRow,
+  return { state, updates, firstRow, parts: scope.contextUsageParts, cache: scope.requestCacheParts,
     refreshUsage: () => vm.runInContext('refreshUsage()', scope),
     setCapacity(value) { capacity = value; },
-    setCalibrated(value) { calibrated = value; },
+    setCompactionCount(value) { compactionCount = value; },
+    setRecommended(value) { recommended = value; },
+    get compactions() { return compactions; },
     popup,
     trigger,
     contextUsageTone: (p, used = null, threshold = null) =>
@@ -110,16 +122,37 @@ test('composer context row follows the current Host model when session and model
   assert.match(app.firstRow(), /12,000 \/ 131,072/);
 });
 
-test('uncalibrated context estimate explains the fallback and keeps actual request usage', async () => {
+test('badge tracks session compactions independently of request usage', async () => {
   const app = fixture();
   app.state.sessionId = 'new-session';
-  for (const [calibrated, hint] of [[false, 'estimate_uncalibrated'], [true, 'estimate']]) {
-    app.setCalibrated(calibrated);
+  for (const count of [undefined, 0, 1, 2, 2, 0]) {
+    app.setCompactionCount(count);
     await app.refreshUsage();
-    assert.equal(app.popup.children.find(child => child.tag === 'small').text, hint);
-    assert.ok(app.popup.children.some(child => child.children[0]?.text === 'input'
+    assert.equal(app.popup.all.find(child => child.css === 'usage-badge')?.text, count || undefined);
+    assert.ok(app.popup.all.some(child => child.children[0]?.text === 'input'
       && child.children[1]?.text === '680,765'));
   }
+});
+
+test('manual compaction follows the Host recommendation and only runs on demand', async () => {
+  const app = fixture();
+  app.state.sessionId = 'new-session';
+  const button = () => app.popup.all.find(child => child.css.includes('usage-compact') && child.tag === 'button');
+  await app.refreshUsage();
+  assert.equal(button(), undefined);
+  app.setRecommended(true);
+  app.state.runActive = true;
+  await app.refreshUsage();
+  assert.equal(button().disabled, true);
+  app.state.runActive = false;
+  await app.refreshUsage();
+  assert.equal(button().disabled, false);
+  assert.equal(app.compactions, 0);
+  await button().onclick();
+  assert.equal(app.compactions, 1);
+  app.setRecommended(false);
+  await app.refreshUsage();
+  assert.equal(button(), undefined);
 });
 
 test('contextUsageTone anchors to dynamic compaction threshold and falls back cleanly', async () => {
@@ -194,7 +227,7 @@ test('route cache rate uses cache_rate_input_tokens denominator and clamps to 0.
   vm.runInContext(source.slice(source.indexOf('let usageEpoch = 0')), scope);
   await vm.runInContext('refreshUsage()', scope);
 
-  const cacheRows = popup.children
+  const cacheRows = popup.all
     .filter(child => child.css === 'usage-row' && child.children[0]?.text === 'cache_rate')
     .map(child => child.children[1].text);
   assert.deepEqual(cacheRows, ['90.0%', '90.0%']);
@@ -290,7 +323,7 @@ test('refreshUsage ignores stale workbench generation on reconnect and popover o
   // 1. 即使 workbench 仍停留在旧 generation，refreshUsage 也以权威 state.sessionId 落地响应。
   await vm.runInContext('refreshUsage()', scope);
   assert.equal(calls, 1);
-  assert.match(popup.children[0].children[1].text, /8,000 \/ 200,000/);
+  assert.match(popup.children.find(c => c.css === 'usage-total').children[1].text, /8,000 \/ 200,000/);
 
   // 2. 切换新模型（route: null）：不输出多余空路由提示，而是展示带来源模型的 last_request 与全会话 session 累计。
   state.workbench = {
@@ -299,10 +332,10 @@ test('refreshUsage ignores stale workbench generation on reconnect and popover o
     model: { model: 'model-b', max_context_tokens: 200000 },
   };
   await vm.runInContext('refreshUsage()', scope);
-  const headings = popup.children.filter(c => c.tag === 'h3').map(c => c.text);
+  const headings = popup.all.filter(c => c.tag === 'h3').map(c => c.text);
   assert.deepEqual(headings, ['last_request', 'session', 'allowance']);
   assert.ok(
-    popup.children.some(c => c.css === 'usage-row' && c.children[0]?.text === 'source_model' && c.children[1]?.text === 'model-a'),
+    popup.all.some(c => c.css === 'usage-row' && c.children[0]?.text === 'source_model' && c.children[1]?.text === 'model-a'),
     'switched model popover must label source_model for last_request'
   );
 
@@ -317,7 +350,7 @@ test('refreshUsage ignores stale workbench generation on reconnect and popover o
   });
   await vm.runInContext('refreshUsage()', scope);
   assert.deepEqual(
-    popup.children.filter(c => c.tag === 'h3').map(c => c.text),
+    popup.all.filter(c => c.tag === 'h3').map(c => c.text),
     ['last_request', 'route', 'allowance']
   );
   scope.rpc = origRpc;
@@ -325,10 +358,36 @@ test('refreshUsage ignores stale workbench generation on reconnect and popover o
   // 4. 若一次拉取因重启瞬断失败，超过节流窗口后悬停打开弹框必须自动触发补拉并恢复数据。
   shouldFail = true;
   await vm.runInContext('refreshUsage()', scope);
-  assert.equal(popup.children[0].children[1].text, 'unavailable');
+  assert.equal(popup.children.find(c => c.css === 'usage-total').children[1].text, 'unavailable');
   shouldFail = false;
   now += 2_000;
   openPopover();
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(popup.children[0].children[1].text, /8,000 \/ 200,000/);
+  assert.match(popup.children.find(c => c.css === 'usage-total').children[1].text, /8,000 \/ 200,000/);
+});
+
+test('context parts account for the input once and never invent capacity or negative space', () => {
+  const app = fixture();
+  const breakdown = {history: 700, image_tokens: 300, base_prompt: 100, plan_policy: 20,
+    goal_policy: 10, task_policy: 5, tool_schemas: 40, project_instructions: 30,
+    skill_catalog: 25, invoked_skill: 20, runtime_context: 40};
+  const context = {used: 1000, capacity: 2000, output_reserve: 500, breakdown};
+  const parts = app.parts(context);
+  const counts = entries => Object.fromEntries(entries.map(({key, count}) => [key, count]));
+  assert.deepEqual(counts(parts), {messages:700, system:135, tool_schemas:40,
+    project_instructions:30, skills:45, runtime_context:40, other:10, remaining:1000});
+  assert.deepEqual(counts(parts[0].children), {messages_text:400, image_tokens:300});
+  assert.deepEqual(counts(app.parts({...context, used: 600})), {used:600, remaining:1400});
+  assert.deepEqual(counts(app.parts({used: 1100, capacity: 1000})), {used:1100, remaining:0});
+  assert.deepEqual(counts(app.parts({used: 1100, capacity: null})), {used:1100});
+});
+
+test('request cache shares use the latest reported input and distinguish zero from absent', () => {
+  const app = fixture();
+  const counts = cached => Array.from(app.cache({input_tokens:100, cached_input_tokens:cached}), part => part.count);
+  assert.deepEqual(counts(65), [65,35]);
+  assert.deepEqual(counts(0), [0,100]);
+  assert.deepEqual(counts(100), [100,0]);
+  for (const invalid of [null, undefined, -1, 110]) assert.deepEqual(counts(invalid), []);
+  assert.equal(app.cache({input_tokens:0,cached_input_tokens:0}).length, 0);
 });

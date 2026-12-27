@@ -312,14 +312,18 @@ impl HostClient {
                 client.prefix.clear();
                 Ok(client)
             }
-            [(_, id)] => self
-                .with_project_route(id)
-                .map_err(|raw| crate::i18n::PresentedText {
-                    raw,
-                    presentation: Some(Box::new(crate::i18n::UiMessage::new(
-                        "desktop.restore_invalid",
-                    ))),
-                }),
+            [(_, id)] => match id.split_once("/session/") {
+                Some((workspace, route)) => self
+                    .with_project_route(workspace)
+                    .and_then(|c| c.with_session_route(route)),
+                None => self.with_project_route(id),
+            }
+            .map_err(|raw| crate::i18n::PresentedText {
+                raw,
+                presentation: Some(Box::new(crate::i18n::UiMessage::new(
+                    "desktop.restore_invalid",
+                ))),
+            }),
             _ => Err(crate::i18n::UiMessage::new("desktop.restore_invalid").into()),
         }
     }

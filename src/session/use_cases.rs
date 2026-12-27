@@ -125,6 +125,8 @@ pub(crate) struct ActiveAttachmentReader {
 /// so the accounting must too).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct UsageStats {
+    /// Successful summaries in this session, including superseded checkpoints.
+    pub compaction_count: u64,
     pub session: crate::model::Usage,
     pub last_request: Option<crate::model::Usage>,
     /// 最近一次请求的来源模型名（配合会话级 `last_request` 在换模型后标明归属，避免串台误解）。
@@ -169,6 +171,11 @@ impl UsageStats {
 
     /// 单条事件入账（两处折叠共用，保证 live/replay 平价，INV-C2）。
     fn record(&mut self, event: &SessionEvent) {
+        // Failed attempts also emit compaction/end, but never commit a summary.
+        if event.event_type == "compaction/summary" {
+            self.compaction_count = self.compaction_count.saturating_add(1);
+            return;
+        }
         if event.event_type == "step/start" {
             self.output_speed.record_step_start(event);
             return;

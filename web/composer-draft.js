@@ -71,7 +71,9 @@ function saveComposerDraftText(key, draft) {
 function localComposerDraftKey(session) {
   const root = state.workbench?.project?.root;
   const storage = state.composerStorageRoot;
-  return root && typeof storage === 'string' ? JSON.stringify([storage, root, session]) : '';
+  const route = typeof context === 'undefined' ? null : context.sessionRoute;
+  const identity = session ?? (route ? 'route:' + route : session);
+  return root && typeof storage === 'string' ? JSON.stringify([storage, root, identity]) : '';
 }
 
 function snapshotComposerImages() {

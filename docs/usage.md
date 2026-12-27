@@ -3419,7 +3419,97 @@ Ctrl-C cancels an active run, closes the Application, flushes the journal, and
 stops the listener. A clean shutdown exits 0; accept-loop or persistence
 failures exit non-zero for supervisors.
 
+### Parallel sessions and isolated tasks
+
+Web and Desktop show **Parallel sessions** in the project sidebar. Open a
+new session or follow a waiting approval or question. Each session has its
+own draft, event stream and cancellation target. Disconnect an idle session
+from another view after closing its streams. The attached TUI accepts
+`/parallel` to list background sessions, `/parallel new` to open a fresh one,
+`/parallel 1` to open the first entry of the last displayed list, and
+`/parallel main` to return. These commands leave the Host selection alone.
+When the Host warns that another session can write in the same directory,
+use `/parallel confirm` to send that pending message with its original images
+and references, or `/parallel cancel` to recover the draft. Changing the
+connection or session invalidates confirmation.
+Use the main view for project services. Standalone TUI, exec and DSH keep
+their existing execution paths.
+
+### Working copies in Web and Desktop
+
+Open **Settings → Working copies** at the root of the original Git project.
+Enable automatic separation once for that project. When another session
+already occupies its directory, sending the first plain-text message in a
+new conversation creates an independent copy of the current local commit.
+The conversation opens there. Changes stay in the copy for review. There
+is no fetch, setup script, automatic merge or copy of uncommitted files.
+An existing conversation, attachments, references and commands retain their
+normal admission rules. Other projects can work in parallel without copies.
+
+Automatic cleanup keeps the newest 15 automatic copies by default (0–100). Set this to zero to keep no minimum number of copies.
+The Host checks older copies while the source is mounted and idle, allowing at least a minute after the last conversation activity. A check
+can remove up to three eligible copies. Live clients, other sessions, pins,
+protected work, changes including ignored files, and uncertain state prevent
+removal. The limit is a retention preference, not a hard disk quota.
+Review copies from the same settings page. Pin a conversation to keep its
+directory. Cleanup retains journals but does not provide a restore snapshot.
+
+In a Git project the Web and Desktop composer can send a plain-text first
+message to a new detached worktree. Choose a clean start, copy reviewed
+local changes, or continue completed turns on a clean checkout. Preview the
+commit, directory and files before confirming. Trust the new project
+separately. Add images or references from its own composer. A cancelled
+trust prompt leaves the created tree in the source project's worktree list.
+If a response is lost, retry the same draft in the same tab. Check the
+worktree list before changing its environment or discarding a pending draft.
+Reset the pending request to edit the draft without retrying the old operation.
+Resetting leaves any created worktree in place. If the source history changes
+or is archived before the first fork, the task card can open the trusted
+directory alone after confirmation. This copies no history and sends no prompt.
+
+The source project's worktree panel shows the task, its location and review
+actions. Open the task to inspect complex changes. Automatic return accepts
+one new plain-text file only, with an unchanged index relative to creation,
+a matching base, an existing parent and no local conflict. Other changes
+require manual review. Creating a branch preserves the current commit and
+protects the tree. It leaves uncommitted files in the worktree. Idle sessions
+may stay attached for branch creation and file return. Cleanup requires a
+clean, unprotected tree. Confirm disconnection to release idle session
+routes and let the Host unmount the idle project. Close live streams,
+terminals and jobs first. Nested project mounts block removal. Neither
+closing a session nor returning a file deletes the tree.
+
+A linked handoff continues completed turns in the opposite directory.
+Review both paths before confirming. Both projects must already be trusted,
+mounted and idle. The original session stays available for switching back.
+The action transfers no files, authorizations, pending requests or drafts.
+
 ### Parallel session routes
+
+With `automatic-worktrees-v1`, `git.worktree.auto.policy` reads the source
+grant. Send `enabled`, `cleanup`, `keep` and the previous policy as `expected`
+to `git.worktree.auto.set`. After a shared-directory refusal on a fresh
+conversation, `git.worktree.auto.create` takes `routeId` (null for the main
+view), `selection`, `operationId` and `clientMessageId`. The Host mounts the
+copy. Submit the same message ID through `session.worktree`. Cleanup runs inside the Host.
+
+A Host advertising `managed-worktrees-v1` accepts an explicit `managed`
+intent on `git.worktree.preview` and `git.worktree.apply` with stable
+`operationId` and `clientMessageId`. Use `session.worktree_boundary` with
+the source ID to fill the optional `sourceSession` and `sourceBoundary`
+pair. After mounting the returned cwd, send `session.worktree` on the
+source workspace with the operation ID and optional prompt. Its message
+ID must match the creation intent. The reply includes the scoped prefix
+and the admission response when a prompt was supplied. Use
+`git.worktree.operation` with `managed: true` to locate an operation.
+`git.worktree.review` previews inspect, branch, return or cleanup.
+`git.worktree.finish` additionally requires confirmation and a request ID.
+On Hosts with `linked-handoff-v1`, preview `session.handoff` with operation
+ID, source session ID and direction (`local` or `worktree`). Confirm the
+same request with the returned fingerprint and `confirmed: true`. Attach
+the resulting session on the destination workspace. Reuse the foreground or
+an attached route when it already owns the linked conversation. For a
+handoff back to the source, choose a non-archived worktree conversation.
 
 Check `host.describe` for `session-routes-v1`. Clients without this capability
 continue to use the default project API and its single event stream. For a
@@ -3429,7 +3519,7 @@ capable Host, send these RPCs to the **project** prefix, for example
 | Method | Request | Result |
 |---|---|---|
 | `session.open` | `{"fresh":true}` or `{"id":"…"}` | Reserve a new conversation or attach an existing unarchived one. An already attached session reuses its route. The default selection stays on its own route. |
-| `session.routes` | `{}` | List additional route summaries, including approval and question flags, without message bodies. Use the default `session.info` for the foreground. |
+| `session.routes` | `{}` | List additional route summaries, including approval and question flags, without titles or message bodies. Read titles from `session.list`. Use the default `session.info` for the foreground. |
 | `session.release` | `{"route_id":"…"}` | Retire an idle route after closing its streams and resolving pending work and drafts. History remains available. |
 
 Use the returned `api_prefix` on the same authenticated Host, e.g.

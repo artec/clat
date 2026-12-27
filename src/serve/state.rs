@@ -181,6 +181,8 @@ pub(crate) struct ServeShared {
     next_subscriber_id: AtomicU64,
     selection_generation: AtomicU64,
     last_access: AtomicU64,
+    pub(super) automatic_copy: AtomicBool,
+    pub(super) copy_timer: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
     token_generation: u64,
     active_uploads: AtomicUsize,
     active_attachment_downloads: AtomicUsize,
@@ -252,6 +254,8 @@ impl ServeShared {
             connections: Mutex::new(Vec::new()),
             next_subscriber_id: AtomicU64::new(1),
             selection_generation: AtomicU64::new(1),
+            automatic_copy: AtomicBool::new(false),
+            copy_timer: Mutex::new(None),
             last_access: AtomicU64::new(now_ms() as u64),
             token_generation: uuid::Uuid::new_v4().as_u128() as u64,
             active_uploads: AtomicUsize::new(0),
@@ -1193,6 +1197,7 @@ impl ServeShared {
 
     pub(crate) fn mark_shutting_down(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
+        self.copy_timer.lock().expect("copy timer").take();
         super::feishu_link::trip(self);
         super::telegram_link::trip(self);
         super::atlink::link::trip(self);

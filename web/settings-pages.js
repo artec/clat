@@ -1214,3 +1214,114 @@ function setupProjectPicker() {
     catch(error){CLATI18n.bind(document.getElementById('workspace-error'),'textContent',()=>CLATI18n.present(error));}
   });document.getElementById('workspace-root').after(button);
 }
+
+const copyLabel = key => CLATI18n.msg('copies.' + key);
+
+function copyRefreshButton(run) {
+  const button = mcAction(undefined,run,'secondary settings-refresh');
+  button.append(svgIcon('refresh'),el('span','',()=>pageText('refresh')));
+  return button;
+}
+
+async function renderCopySettings() {
+  const host = document.getElementById('copy-settings');
+  const revision = host.copyRevision = {};
+  const current = () => host.copyRevision === revision && context.isActive();
+  host.replaceChildren(el('p','settings-note',()=>CLATI18n.msg('web.loading')));
+  try {
+    const policy = await rpc('git.worktree.auto.policy',{});
+    if (!current()) return;
+    host.replaceChildren();
+    const root = state.workbench?.project?.root;
+    const project = root && el('small','settings-note copy-path',root);
+    const group = settingsGroup(host,()=>copyLabel('policy'),project);
+    const error = el('p','error');
+    error.hidden = true;
+    host.append(error);
+    bindCopyPolicy(group,policy,current,error);
+    const actions = el('div','settings-row-actions');
+    const list = settingsGroup(host,()=>copyLabel('list'),actions);
+    list.classList.add('managed-settings-list');
+    const manage = mcAction(()=>copyLabel('manage'),async()=>{
+      await openWorktreeDialog();
+      if (current()) await refreshCopies(list,current);
+    },'secondary');
+    actions.append(manage,copyRefreshButton(()=>refreshCopies(list,current)));
+    await refreshCopies(list,current);
+  } catch (error) {
+    if (!current()) return;
+    const card = el('div','settings-card');
+    const row = el('div','settings-row');
+    row.append(el('span','settings-row-copy settings-note',()=>copyLabel('unavailable')),
+      copyRefreshButton(renderCopySettings));
+    card.append(row);
+    host.replaceChildren(card);
+  }
+}
+
+function bindCopyPolicy(group,policy,current,error) {
+  const fields = {};
+  let busy = false;
+  function sync() {
+    fields.enabled.checked = policy.enabled;
+    fields.cleanup.checked = policy.cleanup;
+    fields.keep.value = policy.keep;
+    fields.enabled.disabled = busy;
+    fields.cleanup.disabled = busy || !policy.enabled;
+    fields.keep.disabled = busy || !policy.enabled || !policy.cleanup;
+  }
+  async function save(key) {
+    const input = fields[key];
+    if (!current() || busy || input.disabled) return;
+    if (!input.checkValidity()) { input.reportValidity(); sync(); return; }
+    const value = key === 'keep' ? input.valueAsNumber : input.checked;
+    if (value === policy[key]) return;
+    const next = {...policy,[key]:value};
+    busy = true;
+    error.hidden = true;
+    for (const field of Object.values(fields)) field.disabled = true;
+    try {
+      policy = await rpc('git.worktree.auto.set',{...next,expected:policy});
+    } catch (e) {
+      if (current()) {
+        CLATI18n.bind(error,'textContent',()=>e.message);
+        error.hidden = false;
+      }
+    } finally {
+      busy = false;
+      if (current()) sync();
+    }
+  }
+  for (const key of ['enabled','cleanup','keep']) {
+    const input = fields[key] = el('input');
+    if (key === 'keep') Object.assign(input,{type:'number',min:'0',max:'100',step:'1',required:true});
+    else Object.assign(input,{type:'checkbox',className:'settings-switch'});
+    input.addEventListener('change',()=>save(key));
+    group.append(settingsControlRow(()=>copyLabel(key),input,()=>copyLabel(key+'_hint')));
+  }
+  sync();
+}
+
+async function refreshCopies(list,current) {
+  const revision = list.copyRevision = {};
+  const valid = () => current() && list.copyRevision === revision;
+  try {
+    const result = await rpc('git.worktree.list',{});
+    if (!valid()) return;
+    list.replaceChildren();
+    const rows = result.trees.filter(row=>row.task);
+    for (const row of rows) {
+      const item = el('div','settings-row');
+      const copy = el('div','settings-row-copy copy-path');
+      copy.append(el('strong','',()=>copyLabel(row.task.automatic?'auto':'manual')),el('small','',row.path));
+      const status = () => row.running ? CLATI18n.msg('worktree.running') :
+        row.dirty ? CLATI18n.msg('worktree.dirty') : copyLabel(row.task.protected || row.locked ? 'protected' : 'saved');
+      item.append(copy,el('span','settings-note',status));
+      list.append(item);
+    }
+    if (result.unresolved?.length) list.append(el('p','settings-note',()=>copyLabel('unresolved')));
+    if (!list.childElementCount) list.append(el('p','settings-note',()=>copyLabel('empty')));
+  } catch (error) {
+    if (valid()) list.replaceChildren(el('div','settings-row error',()=>error.message));
+  }
+}

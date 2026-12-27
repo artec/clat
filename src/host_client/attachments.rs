@@ -17,6 +17,15 @@ pub struct PreparedSharedMessage {
 }
 
 impl PreparedSharedMessage {
+    fn confirmed_prompt(&self) -> Result<Value, HostCallError> {
+        if self.running {
+            return Err("invalid shared prompt".into());
+        }
+        let mut params = self.params.clone();
+        params["confirmSharedDirectory"] = json!(true);
+        Ok(params)
+    }
+
     pub fn matches_session_shares(
         &self,
         shares: &[crate::application::SessionShareSelection],
@@ -94,17 +103,30 @@ impl HostClient {
         prepared: &PreparedSharedMessage,
         turn: Option<&str>,
     ) -> Result<Value, HostCallError> {
+        self.submit_targeted_queue(prepared, turn, turn.is_some())
+    }
+
+    pub fn submit_targeted_queue(
+        &self,
+        prepared: &PreparedSharedMessage,
+        turn: Option<&str>,
+        next_step: bool,
+    ) -> Result<Value, HostCallError> {
         let mut params = prepared.params.clone();
         params["operationId"] = json!(prepared.client_message_id);
-        params["placement"] = json!(if turn.is_some() {
-            "next-step"
-        } else {
-            "next-turn"
-        });
+        params["placement"] = json!(if next_step { "next-step" } else { "next-turn" });
         if let Some(turn) = turn {
             params["expectedTurn"] = json!(turn);
         }
         self.call_with_receipt("input.submit", &params)
+    }
+
+    /// Consent is scoped to this exact send. Do not keep it on a retry draft.
+    pub fn confirm_shared_directory(
+        &self,
+        prepared: &PreparedSharedMessage,
+    ) -> Result<Value, HostCallError> {
+        self.call_with_receipt("prompt.send", &prepared.confirmed_prompt()?)
     }
 
     pub fn submit_prepared_shared_message(

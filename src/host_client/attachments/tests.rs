@@ -63,3 +63,29 @@ fn image_steering_waits_for_its_own_durable_claim_and_retains_unclaimed_draft() 
     let mut events = stream(vec![]);
     assert!(wait_for_image_claim(&mut events, "wanted").is_err());
 }
+
+#[test]
+fn parallel_session_confirm_reuses_message_images_and_never_sticks() {
+    let params = message_params(
+        "same",
+        "stable",
+        3,
+        &[],
+        Some(("draft", vec!["image".to_owned()])),
+    );
+    let prepared = PreparedSharedMessage {
+        params: params.clone(),
+        running: false,
+        client_message_id: "stable".into(),
+    };
+    let mut confirmed = prepared.confirmed_prompt().unwrap();
+    assert_eq!(
+        confirmed
+            .as_object_mut()
+            .unwrap()
+            .remove("confirmSharedDirectory"),
+        Some(json!(true))
+    );
+    assert_eq!(confirmed, params);
+    assert_eq!(prepared.params, params);
+}

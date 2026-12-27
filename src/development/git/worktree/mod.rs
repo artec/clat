@@ -6,6 +6,7 @@ use std::time::Duration;
 
 mod carry;
 mod managed;
+pub(crate) use managed::check_managed_target;
 mod operation;
 mod repository;
 
@@ -46,7 +47,11 @@ impl GitService {
                 .join("worktrees")
                 .join(digest(repo.common.as_os_str().as_encoded_bytes())),
         );
-        if matches!(method, "git.worktree.review" | "git.worktree.finish")
+        if method.starts_with("git.worktree.auto.")
+            || matches!(
+                method,
+                "git.worktree.review" | "git.worktree.finish" | "git.worktree.preflight"
+            )
             || (method == "git.worktree.preview" && value["action"] == "managed")
             || (method == "git.worktree.apply" && value["intent"]["action"] == "managed")
             || (method == "git.worktree.operation" && value["managed"] == true)

@@ -3256,6 +3256,24 @@ fn usage_fold_excludes_unreported_cache_requests_from_route_denominator_and_scop
 }
 
 #[test]
+fn compaction_badge_excludes_unsuccessful_attempts() {
+    let mut stats = UsageStats::default();
+    stats.record(&SessionEvent::new(
+        "compaction/start",
+        0,
+        0,
+        payloads::compaction_start("failed", 1),
+    ));
+    stats.record(&SessionEvent::new(
+        "compaction/end",
+        1,
+        1,
+        payloads::compaction_end("failed", 1, Some("cancelled")),
+    ));
+    assert_eq!(stats.compaction_count, 0);
+}
+
+#[test]
 fn output_speed_folds_from_persisted_journal_and_survives_reopen() {
     use serde_json::json;
     // 1. 精确时间戳折叠：验证 TTFT、峰值、均值、最新值与推理 token 累计。

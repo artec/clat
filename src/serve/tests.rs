@@ -100,28 +100,33 @@ fn spawn_serve_observed(
 ) -> (ServeHandle, PathBuf, PathBuf) {
     let (storage_root, project_root, project) = setup(name);
     prepare_storage(&project, &storage_root, behavior.clone());
-    let handle = crate::serve::serve_with_with_queue(
-        project,
-        Some(storage_root.clone()),
-        ServeArgs {
-            trust: false,
-            port: 0,
-            token: Some(TEST_TOKEN.into()),
-            rotate_token: false,
-            no_open: true,
-            im: None,
-        },
-        |bootstrap| {
-            let app = bootstrap
-                .with_permission_modes()
-                .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin { behavior }))?;
-            observe(&app);
-            Ok(app)
-        },
-        Arc::new(AtomicBool::new(false)),
-        queue_frames,
-    )
-    .expect("serve_with");
+    let mut observe = Some(observe);
+    let handle = crate::test_support::reopen_after_close(|| {
+        crate::serve::serve_with_with_queue(
+            project.clone(),
+            Some(storage_root.clone()),
+            ServeArgs {
+                trust: false,
+                port: 0,
+                token: Some(TEST_TOKEN.into()),
+                rotate_token: false,
+                no_open: true,
+                im: None,
+            },
+            |bootstrap| {
+                let app = bootstrap
+                    .with_permission_modes()
+                    .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin {
+                        behavior: behavior.clone(),
+                    }))?;
+                observe.take().expect("single successful mount")(&app);
+                Ok(app)
+            },
+            Arc::new(AtomicBool::new(false)),
+            queue_frames,
+        )
+        .map_err(|e| e.raw)
+    });
     (handle, storage_root, project_root)
 }
 

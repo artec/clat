@@ -53,6 +53,11 @@ function projectLifecycle() {
     else if (fresh) await newSession(); else if (session) await switchSession(session);
   }
   function deactivate() {
+    if (context.sessionRoute) {
+      state.stream?.abort();
+      state.connected = false;
+      state.workbenchRequest++;
+    }
     userMessageReader.close();
     conversationRounds.stop();
     runActivity.hide();
@@ -77,6 +82,7 @@ function projectLifecycle() {
     }
   }
   function activate() {
+    if (context.sessionRoute && state.stream?.signal.aborted) void connect();
     const preference = readPresentationPreference();
     if (['system', 'light', 'dark'].includes(preference.theme)) state.theme = preference.theme;
     applyPresentation();
@@ -95,7 +101,7 @@ function projectLifecycle() {
     if (saved.focus?.isConnected && saved.focus.getClientRects().length) saved.focus.focus({ preventScroll: true });
   }
   return {
-    activate, deactivate, navigateConversation,
+    activate, deactivate, navigateConversation, refreshSessions,
     icon:svgIcon,
     setSessionPinned: (id, pinned) => organizeSession({ id }, { pinned }),
     directoryChanged(){

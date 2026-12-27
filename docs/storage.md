@@ -5,6 +5,47 @@ extension configuration, and web pairing state live under `~/.clat` by
 default. Frontends never write these files directly; the Application core owns
 all durable state except explicitly user-managed extension manifests.
 
+## Managed worktrees
+
+The private worktrees directory is keyed by the canonical Git common
+directory. The versioned `managed-v1.json` file is independent of the
+branch worktree registry. It stores creation intents, a reserved child
+session and message ID, source and checkout identities, baseline file and
+index digests, and result operation receipts. Review content stays out of
+the receipts. The journal remains authoritative for message admission.
+A Git administrative marker alone conveys no deletion rights.
+
+The same book holds optional per-source working copy preferences, keyed by
+the source directory and repository identity. Only the authenticated project
+settings writer changes them. The automatic creator alone stamps new entries
+with a creation sequence. Missing preferences mean no authorization and
+unstamped entries remain manual. The settings reader, creator, worktree list
+and cleanup selector read these fields under the repository lock. Cleanup
+rechecks authorization, retention, ownership and cleanliness under that lock
+before using the regular receipt writer. Reopening a copy still checks its
+private target record. Cleanup never deletes session journals.
+
+The private `worktree-targets/<cwd digest>/managed-target-v1.json` record
+pins the checkout, project directory, Git link and administrative directory
+for worker admission. A cold reopen checks these identities and the marker
+without opening the source workspace. For older entries that only have a
+source book, a verified operation lookup or an identical creation retry
+populates the missing target record. Preserve these records when moving
+or backing up Host state. A replaced directory fails closed.
+
+A read-only review failure leaves no pending result. A failed file publication
+before the no-replace link clears its pending receipt. A failure after the link
+or an uncertain Git mutation blocks blind replay.
+
+An interrupted creation or result write can leave an uncertain record.
+Inspect the registered location and both working copies before recovery.
+CLAT keeps the files and blocks blind replay. Preserve the private registry
+and repository metadata together when backing up. The handoff target stores
+`clat-worktree-handoff.json` with the source, destination, operation and
+completed history boundary. Existing fork lineage remains separate.
+The browser tab stores the confirmed creation intent and draft digest for
+retry alongside the browser's existing draft storage.
+
 ## File map
 
 Files appear lazily, so a fresh installation may contain only a subset.

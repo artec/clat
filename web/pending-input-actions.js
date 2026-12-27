@@ -96,13 +96,18 @@ async function submitPendingInput({ text, images, owner, draftEpoch, composerGen
   params.references = (pendingFileReferences.get(owner) || []).filter(ref => text.includes(ref.quote)).map(({path,version,quote}) => ({path,version,quote}));
   params.expected_selection_generation = submission.selection;
   params.placement = submission.placement;
-  if (submission.placement === 'next-step' && submission.interjecting) params.expectedTurn = submission.turnTarget || 'unavailable';
+  if (submission.interjecting && (submission.placement === 'next-step' || context.sessionRoute)) params.expectedTurn = submission.turnTarget || 'unavailable';
   const resumeFollow = submission.interjecting ? null : followAcceptedPrompt(owner);
   try {
     const saved = persistComposerSubmission(submission.clientMessageId, images);
     if (saved) await saved;
     if (!composerOwns(owner) || composerGeneration !== state.composerGeneration) return;
-    await rpc('input.submit', params);
+    const sent = await rpc('input.submit', params,{copy:{owner,text,images,composerGeneration,interjecting}});
+    if (sent?.copyHandled) {
+      forgetInputSubmission(owner,submission);
+      finishComposerSubmission(owner,submission.clientMessageId);
+      return;
+    }
   } catch (error) {
     if (error.presentation?.key === 'input.turn_changed') {
       finishComposerSubmission(owner, submission.clientMessageId);

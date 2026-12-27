@@ -53,7 +53,7 @@ function setupSettingsSections() {
 function settingsScope(category) {
   if (category === 'appearance' || category === 'terminal') return pageText('client_scope');
   if (category === 'prompts') return CLATI18n.msg('prompts.page_scope');
-  if (category === 'projects' || category === 'git') return pageText('project_scope');
+  if (category === 'projects' || category === 'copies' || category === 'git') return pageText('project_scope');
   if (category === 'desktop') return pageText('app_scope');
   return pageText('host_scope');
 }
@@ -64,7 +64,7 @@ function setupSettingsDirtyProtection() {
   settings.addEventListener('focusin',event=>{const section=event.target.closest('[data-settings-panel]');if(section&&section.dataset.settingsPanel!=='prompts'&&!section.dataset.unsaved)capture(section);});
   settings.addEventListener('input',event=>{
     const section=event.target.closest('[data-settings-panel]');
-    if(!section||event.target.closest('.model-vendor')||['appearance','terminal','git','authorizations','remote','utility','prompts'].includes(section.dataset.settingsPanel))return;
+    if(!section||event.target.closest('.model-vendor')||['appearance','terminal','git','copies','authorizations','remote','utility','prompts'].includes(section.dataset.settingsPanel))return;
     section.dataset.unsaved='true';
     let bar=section.querySelector('.settings-draft-bar');
     if(!bar){bar=el('div','settings-draft-bar');bar.append(el('span','',()=>pageText('unsaved')),pageAction('discard',()=>{

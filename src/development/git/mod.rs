@@ -20,7 +20,7 @@ mod settings;
 mod staged;
 mod worktree;
 use settings::GitSettings;
-pub(crate) use worktree::verify_linked_destination;
+pub(crate) use worktree::{check_managed_target, verify_linked_destination};
 #[cfg(test)]
 pub(super) fn test_repository_lock(project: &Project) -> Result<Arc<Mutex<()>>, String> {
     command::repo_lock(project)
@@ -73,6 +73,17 @@ impl GitService {
             return self.repositories();
         }
         if let Some(id) = value.get("repositoryId") {
+            if method.starts_with("git.worktree.auto.")
+                || matches!(
+                    method,
+                    "git.worktree.finish" | "git.worktree.review" | "git.worktree.preflight"
+                )
+                || value["intent"]["action"] == "managed"
+                || value["action"] == "managed"
+                || value["managed"] == true
+            {
+                return Err("path_denied".into());
+            }
             let service = self.repository(id.as_str().ok_or("git_repository_missing")?)?;
             let mut scoped = value.clone();
             scoped
@@ -91,11 +102,13 @@ impl GitService {
         settings_owner: &Self,
     ) -> Result<Value, String> {
         match method {
+            m if m.starts_with("git.worktree.auto.") => self.worktree_request(method, value),
             "git.worktree.list"
             | "git.worktree.preview"
             | "git.worktree.apply"
             | "git.worktree.review"
             | "git.worktree.finish"
+            | "git.worktree.preflight"
             | "git.worktree.operation" => self.worktree_request(method, value),
             "git.snapshot" => self.snapshot(),
             "git.backups" => self.backups(),

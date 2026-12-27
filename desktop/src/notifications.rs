@@ -131,7 +131,7 @@ fn refresh(app: &tauri::AppHandle, host: &HostClient) {
     if streams.contains_key(&key) {
         return;
     }
-    let Ok(mut events) = host.notification_events() else {
+    let Ok(mut events) = host.session_notification_events() else {
         return;
     };
     let Ok(interrupt) = events.interrupt_handle() else {
