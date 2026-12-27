@@ -2953,6 +2953,15 @@ fn assert_copy_retirement(
     .unwrap();
     drop(target);
     sweep();
+    // Windows 慢时序（run 52105989398）：末次 reopen 路由的异步卸载与
+    // 副本删除滞后于首轮 sweep——有界重扫直至目录消失；Linux 首检即
+    // 出。到期未删则由调用方 assert 如实报红，不掩盖。
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs(if cfg!(windows) { 30 } else { 5 });
+    while path.exists() && std::time::Instant::now() < deadline {
+        sweep();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 #[test]
