@@ -467,6 +467,12 @@ impl Repository {
             return Err("git_changed".into());
         }
         git(&linked.source, ["read-tree", "-m", "-u", &preview.head])?;
+        // racy-git（2026-12-29 mc_managed_drift 案）：read-tree 刚检出时
+        // index 条目时间戳与文件时间戳同刻，后续 git diff 会保守报告
+        // 未落定的条目为已修改——满载下时间戳窗口被拉开即误报
+        // git_changed。refresh 落定 index 的 stat 信息；失败仅意味着
+        // 存在真实变更，由后续基线快照如实捕获。
+        let _ = git(&linked.source, ["update-index", "--refresh"]);
         Ok(())
     }
 }

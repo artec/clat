@@ -395,6 +395,11 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "application/javascript",
     ),
     (
+        "/session-hover.js",
+        include_bytes!("../../web/session-hover.js"),
+        "application/javascript",
+    ),
+    (
         "/project-tree.js",
         include_bytes!("../../web/project-tree.js"),
         "application/javascript",

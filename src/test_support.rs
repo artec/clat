@@ -1525,3 +1525,12 @@ impl TestModelScript for Ag8OrderLiveScript {
         Ok(response(text, FinishReason::Completed))
     }
 }
+
+/// serve 等本地前端测试的观测桥：内部计数器经测试支撑合法转出
+/// （架构边界：src/serve 不得直接引用内部 owner 模块 use_cases）。
+/// 计数器本身 cfg(test) 门控，转出函数保持同款门控：依赖侧
+/// feature=test-support 构建里两者都不存在。
+#[cfg(test)]
+pub fn full_resume_views() -> usize {
+    crate::session::use_cases::FULL_RESUME_VIEWS.get()
+}

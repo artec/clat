@@ -6,6 +6,11 @@
 //! control DB (`project_workspace_state`) and land with the cutover; this
 //! facade owns everything session-log-shaped.
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FULL_RESUME_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 mod active;
 mod admission;
 mod attachments;
@@ -1100,6 +1105,10 @@ impl SessionService {
         replay: Vec<ReplayEvent>,
         materialize_full_view: bool,
     ) -> Result<SessionView, SessionError> {
+        #[cfg(test)]
+        if materialize_full_view {
+            FULL_RESUME_VIEWS.set(FULL_RESUME_VIEWS.get() + 1);
+        }
         let row = |unit: &str| projections.state_snapshot(unit).unwrap_or_default();
         let title = row("title")
             .get("title")

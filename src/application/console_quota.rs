@@ -1057,9 +1057,17 @@ mod tests {
         assert_eq!(card_percent(), serde_json::json!("25.0"));
         // 边栏同源：console_allowance 也是 Agent 读数。
         assert_eq!(app.console_allowance().unwrap().items[0].value, "25.0");
+        assert_eq!(
+            app.workbench_snapshot().unwrap().monitor_status.as_deref(),
+            Some("25%")
+        );
         // 切回 Coding 入口 → 卡读 Coding 套餐（55%）。
         app.set_model_preset_entry("coding", None).unwrap();
         assert_eq!(card_percent(), serde_json::json!("55.0"));
+        assert_eq!(
+            app.workbench_snapshot().unwrap().monitor_status.as_deref(),
+            Some("55%")
+        );
         // 活动模型切去别的厂商（vaEntry 仍是 coding）→ 卡跟 vaEntry
         // 读 Coding（55%）。
         app.select_model_preset("deepseek-v4-pro", Some("sk-probe".into()), None)

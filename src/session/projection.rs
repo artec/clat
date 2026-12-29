@@ -712,6 +712,35 @@ pub(crate) struct CheckpointRecord {
 }
 
 impl CheckpointRecord {
+    /// Only expose bounded, display-ready content from understood projections.
+    pub(crate) fn conversation_excerpt(&self) -> Option<String> {
+        let current = |unit: &dyn ProjectionUnit| {
+            self.rows
+                .get(unit.key())
+                .filter(|row| row.ver == unit.state_version())
+        };
+        let summary =
+            current(&crate::session::catalog::conversation_summary::SummaryUnit::default())
+                .and_then(|row| row.val["text"].as_str())
+                .map(str::trim)
+                .filter(|text| !text.is_empty());
+        let excerpt = summary.or_else(|| {
+            let outline = current(&MessageOutlineUnit::default())?;
+            outline.val["entries"]
+                .as_array()?
+                .iter()
+                .rev()
+                .filter(|entry| {
+                    entry["renderable"] == true
+                        && matches!(entry["role"].as_str(), Some("user" | "assistant"))
+                })
+                .filter_map(|entry| entry["preview"].as_str())
+                .map(str::trim)
+                .find(|text| !text.is_empty())
+        })?;
+        Some(excerpt.chars().take(320).collect())
+    }
+
     /// `max(min over units(usable ? row.seq + 1 : 0) - 1, 0)`; `None` when
     /// no units are registered (compat doc §12, restoreFloor).
     pub(crate) fn restore_floor(&self, registry: &ProjectionRegistry) -> Option<u64> {
@@ -1884,6 +1913,49 @@ fn transcript_user_text(event: &SessionEvent) -> Option<String> {
 mod tests {
     use super::*;
     use crate::session::event::{SurfaceOp, TurnEndReason, payloads};
+
+    #[test]
+    fn conversation_excerpt_prefers_summary_then_visible_text_without_unknown_projections() {
+        let mut record = CheckpointRecord {
+            identity: CheckpointIdentity {
+                created_at: 0,
+                cwd: None,
+            },
+            generation: 1,
+            rows: HashMap::new(),
+        };
+        assert_eq!(record.conversation_excerpt(), None);
+        let outline = MessageOutlineUnit::default();
+        record.rows.insert(
+            outline.key().into(),
+            CheckpointRow {
+                seq: 4,
+                ver: outline.state_version(),
+                val: json!({"entries":[
+                    {"role":"user", "renderable":true, "preview":"first"},
+                    {"role":"assistant", "renderable":true, "preview":"latest"},
+                    {"role":"assistant", "renderable":true, "preview":"  "},
+                    {"role":"assistant", "renderable":false, "preview":"hidden"},
+                    {"role":"tool", "renderable":true, "preview":"internal"}
+                ]}),
+            },
+        );
+        assert_eq!(record.conversation_excerpt().as_deref(), Some("latest"));
+        let summary = crate::session::catalog::conversation_summary::SummaryUnit::default();
+        record.rows.insert(
+            summary.key().into(),
+            CheckpointRow {
+                seq: 5,
+                ver: summary.state_version(),
+                val: json!({"text":"摘".repeat(450)}),
+            },
+        );
+        assert_eq!(record.conversation_excerpt().unwrap(), "摘".repeat(320));
+        record.rows.get_mut(summary.key()).unwrap().ver += 1;
+        assert_eq!(record.conversation_excerpt().as_deref(), Some("latest"));
+        record.rows.get_mut(outline.key()).unwrap().ver += 1;
+        assert_eq!(record.conversation_excerpt(), None);
+    }
 
     #[test]
     fn message_outline_is_incremental_checkpointable_and_bounded_by_preview_rules() {

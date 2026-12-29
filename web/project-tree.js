@@ -4,9 +4,11 @@
   const text = (key, args) => CLATI18n.msg('workbench.' + key, args);
   const INITIAL_SESSION_COUNT = 5;
   const SESSION_BATCH_SIZE = 6;
-  // WKWebView never synthesizes dblclick on project rows; pair clicks manually.
-  const DOUBLE_CLICK_MS = 500;
-  let lastProjectClick = { key: null, at: 0 };
+  // WKWebView never synthesizes dblclick on project rows; pair clicks manually
+  // and defer single-click toggle until the double-click window elapses so a
+  // double-click never toggles the branch.
+  const DOUBLE_CLICK_MS = 260;
+  let pendingProjectClick = null;
   function node(tag, className = '', label) {
     const element = document.createElement(tag); element.className = className;
     if (label) CLATI18n.bind(element, 'textContent', label);
@@ -19,7 +21,7 @@
   }
   function labelButton(element, label) {
     CLATI18n.attribute(element, 'aria-label', label);
-    CLATI18n.attribute(element, 'title', label);
+    if (element.className !== 'session-item') CLATI18n.attribute(element, 'title', label);
   }
   function glyph(path) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -108,9 +110,7 @@
         this.state(row).expanded = true;
         this.host.render();
       });
-      const title = button('project-directory-row', () => row.title || row.root, () => {
-        const tree = title.closest('#project-directory');
-        if (tree && Date.now() < Number(tree.dataset.reorderSuppressUntil || 0)) return;
+      const runSingleClick = () => {
         const branch = toggleBranch();
         if (row.route_id === context.route) this.host.render();
         if (!row.route_id) {
@@ -121,26 +121,75 @@
         void this.host.open(row).catch(error => this.failure(error)).finally(() => {
           if (branch.opening) { branch.opening = false; this.host.render(); }
         });
-      });
-      title.dataset.projectRoute = row.route_id || '';
-      title.dataset.action = 'open-project';
-      // Double-click mirrors the work-area Project files entry. WKWebView does not
-      // synthesize dblclick for this row, so consecutive clicks are paired manually
-      // with the shared, render-stable project key. Pairing clicks the same hidden
-      // trigger the work-area entry clicks; its disabled state carries the builtin
-      // gate. No page globals: this file's scope cannot resolve all of them.
-      title.addEventListener('click', event => {
-        if (event?.detail === 0) return;
+      };
+      const openProjectFiles = () => {
+        const trigger = this.host.active?.root?.querySelector?.('#files-open') || document.getElementById('files-open');
+        trigger?.click();
+      };
+      const runDoubleClick = async () => {
+        // 已是当前活动项目时直接打开项目文件页；否则先激活目标项目再打开文件页，全程不切换列表展开/收缩态。
+        if (row.route_id && row.route_id === context.route) {
+          openProjectFiles();
+          return;
+        }
+        if (typeof this.host.open === 'function') {
+          try {
+            const selected = await this.host.open(row);
+            if (selected && this.host.active && selected !== this.host.active) return;
+            if (row.route_id && this.host.active?.route && this.host.active.route !== row.route_id) return;
+            openProjectFiles();
+          } catch (error) {
+            this.failure(error);
+          }
+          return;
+        }
+        openProjectFiles();
+      };
+      const flushPendingClick = () => {
+        if (!pendingProjectClick) return;
+        clearTimeout(pendingProjectClick.timer);
+        const previous = pendingProjectClick;
+        pendingProjectClick = null;
+        previous.run();
+      };
+      // WKWebView does not synthesize dblclick for this row, so consecutive
+      // pointer clicks are paired manually by project key; single-click waits
+      // until the double-click window expires so a double-click only opens files.
+      const title = button('project-directory-row', () => row.title || row.root, event => {
         const tree = title.closest('#project-directory');
         if (tree && Date.now() < Number(tree.dataset.reorderSuppressUntil || 0)) return;
         const key = this.key(row), now = Date.now();
-        if (lastProjectClick.key === key && now - lastProjectClick.at <= DOUBLE_CLICK_MS) {
-          lastProjectClick = { key: null, at: 0 };
-          document.getElementById('files-open')?.click();
+        if (!event || event.detail === 0 || typeof setTimeout !== 'function') {
+          if (pendingProjectClick?.key === key) {
+            clearTimeout(pendingProjectClick.timer);
+            pendingProjectClick = null;
+          } else {
+            flushPendingClick();
+          }
+          runSingleClick();
           return;
         }
-        lastProjectClick = { key, at: now };
+        if (pendingProjectClick && pendingProjectClick.key === key && now - pendingProjectClick.at <= DOUBLE_CLICK_MS) {
+          clearTimeout(pendingProjectClick.timer);
+          pendingProjectClick = null;
+          void runDoubleClick();
+          return;
+        }
+        flushPendingClick();
+        const entry = {
+          key,
+          at: now,
+          run: runSingleClick,
+          timer: setTimeout(() => {
+            if (pendingProjectClick !== entry) return;
+            pendingProjectClick = null;
+            runSingleClick();
+          }, DOUBLE_CLICK_MS),
+        };
+        pendingProjectClick = entry;
       });
+      title.dataset.projectRoute = row.route_id || '';
+      title.dataset.action = 'open-project';
       title.append(node('span', 'project-directory-name', () => row.title || row.root));
       CLATI18n.attribute(title, 'title', () => row.root);
       const badge = node('small', '', () => text('project_pending'));
@@ -223,6 +272,7 @@
       const value = this.state(row), active = row.route_id === context.route;
       const summary = this.views.get(row.route_id)?.view?.navigation();
       const source = summary?.sessionsLoaded ? summary.items : value.items ?? value.preview;
+      this.host.sessionHover?.groups.set(group.group, {row, source});
       let restoreFocus;
       group.status.hidden = true; group.retry.hidden = true;
       if (active && summary?.sessionsLoaded && !group.list.children.length && navigation.ready && !navigation.query) {
@@ -418,6 +468,7 @@
       }
       const present = new Set(entries.map(row => this.key(row)));
       for (const [id, group] of snapshot.groups) if (!present.has(id)) { group.group.remove(); snapshot.groups.delete(id); }
+      this.host.sessionHover?.refresh();
     }
   }
   globalThis.CLATProjectTree = Object.freeze({ create: host => new ProjectTree(host) });

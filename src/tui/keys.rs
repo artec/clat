@@ -183,8 +183,8 @@ impl App {
                 }
             }
             ApplicationEvent::ModelsUpdated => self.refresh_model_settings(),
-            ApplicationEvent::MonitorUpdated(value) => {
-                self.balance = value;
+            ApplicationEvent::MonitorUpdated(_) => {
+                self.sync_monitor_status();
                 self.refresh_workbench_allowance();
             }
             ApplicationEvent::CompactionRecorded {
@@ -291,6 +291,7 @@ impl App {
         {
             self.config = config;
             self.credentials = credentials;
+            self.sync_monitor_status();
         }
         if self.followup_owner.is_some()
             && self.application.as_ref().is_some_and(|app| {

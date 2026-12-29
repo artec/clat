@@ -959,10 +959,7 @@ impl TrustedProjectApplication {
         let display = self.workspace_directory_entry();
         Ok(crate::WorkbenchSnapshot {
             builtin_availability: self.builtin_availability(),
-            monitor_status: self
-                .monitor
-                .as_ref()
-                .and_then(|monitor| monitor.snapshot(&config, &credentials)),
+            monitor_status: self.monitor_status_for(&config, &credentials),
             route_usage: usage
                 .route_bucket_for(&config.protocol.to_string(), &config.model)
                 .map(|(_, bucket)| bucket.clone()),
@@ -1376,16 +1373,65 @@ impl TrustedProjectApplication {
         })
     }
 
+    /// The streaming client requests its own history window after selection.
+    /// Keep the complete active replay without building a second, unused snapshot.
+    pub(crate) fn select_session_for_stream(
+        &mut self,
+        id: SessionId,
+    ) -> Result<(), ApplicationError> {
+        self.install_session_selection(&id, false).map(|_| ())
+    }
+
     fn switch_session_with_history_limit(
         &mut self,
         id: SessionId,
         max_messages: Option<usize>,
     ) -> Result<crate::application::HistoryWindow<SessionSnapshot>, ApplicationError> {
-        self.check_session_owner(&id)?;
+        let Some(view) = self.install_session_selection(&id, max_messages.is_none())? else {
+            return self.active_history_window(id, max_messages);
+        };
+        let input_history = self
+            .sessions
+            .recent_inputs(500)
+            .map_err(session_error)
+            .map_err(ApplicationError::with_selection_changed)?;
+        let (transcript, replay, replay_has_more, usage) = match max_messages {
+            Some(max_messages) => {
+                let (page, usage) = self
+                    .sessions
+                    .history_active_with_usage(None, max_messages)
+                    .map_err(session_error)
+                    .map_err(ApplicationError::with_selection_changed)?;
+                (Vec::new(), page.events, page.has_more, usage)
+            }
+            None => (view.transcript, view.replay, false, view.usage),
+        };
+        Ok(crate::application::HistoryWindow {
+            snapshot: SessionSnapshot {
+                id,
+                session_title: self.effective_session_title(),
+                transcript,
+                replay,
+                session_usage: usage.session,
+                usage_routes: usage.routes,
+                last_request_usage: usage.last_request,
+                input_history,
+            },
+            has_more: replay_has_more,
+        })
+    }
+
+    /// None means the requested session was already installed.
+    fn install_session_selection(
+        &mut self,
+        id: &SessionId,
+        full_view: bool,
+    ) -> Result<Option<SessionView>, ApplicationError> {
+        self.check_session_owner(id)?;
         self.reject_pending_input_session_switch()?;
         let staged = self
             .sessions
-            .stage_resume(&self.session_key(&id))
+            .stage_resume(&self.session_key(id))
             .map_err(|error| {
                 if matches!(
                     error,
@@ -1398,15 +1444,16 @@ impl TrustedProjectApplication {
                     session_error(error)
                 }
             })?;
-        if self.sessions.active_id().as_ref() == Some(&id) {
-            return self.active_history_window(id, max_messages);
+        if self.sessions.active_id().as_ref() == Some(id) {
+            return Ok(None);
         }
         // Finish every fallible storage operation before committing the
         // workspace pointer. A lost CAS closes this empty, unpublished
         // writer and leaves the old active session untouched.
-        let armed = match max_messages {
-            Some(_) => self.sessions.arm_session_windowed(staged),
-            None => self.sessions.arm_session(staged),
+        let armed = if full_view {
+            self.sessions.arm_session(staged)
+        } else {
+            self.sessions.arm_session_windowed(staged)
         }
         .map_err(session_error)?;
         // Phase 2: commit the pointer (first durable activation in an
@@ -1418,7 +1465,7 @@ impl TrustedProjectApplication {
                     .append_session_to_workspace(&workspace_id, id.as_str())
                     .map_err(|error| ApplicationError::new(error.to_string()))?;
             }
-            self.persist_selection(Some(&id))
+            self.persist_selection(Some(id))
         });
         if let Err(commit_error) = commit {
             return match self.sessions.discard_armed(armed) {
@@ -1445,36 +1492,8 @@ impl TrustedProjectApplication {
         // SC-2：武装的显式技能调用不跨会话（与附件草稿同纪律）。
         self.clear_session_transient_inputs();
         self.restore_todo_from(&view);
-        let input_history = self
-            .sessions
-            .recent_inputs(500)
-            .map_err(session_error)
-            .map_err(ApplicationError::with_selection_changed)?;
         quiesce.map_err(ApplicationError::with_selection_changed)?;
-        let (transcript, replay, replay_has_more, usage) = match max_messages {
-            Some(max_messages) => {
-                let (page, usage) = self
-                    .sessions
-                    .history_active_with_usage(None, max_messages)
-                    .map_err(session_error)
-                    .map_err(ApplicationError::with_selection_changed)?;
-                (Vec::new(), page.events, page.has_more, usage)
-            }
-            None => (view.transcript, view.replay, false, view.usage),
-        };
-        Ok(crate::application::HistoryWindow {
-            snapshot: SessionSnapshot {
-                id,
-                session_title: self.effective_session_title(),
-                transcript,
-                replay,
-                session_usage: usage.session,
-                usage_routes: usage.routes,
-                last_request_usage: usage.last_request,
-                input_history,
-            },
-            has_more: replay_has_more,
-        })
+        Ok(Some(view))
     }
 
     /// Effective 会话标题（title 投影：显式标题事件，否则首条用户消息
@@ -1592,6 +1611,33 @@ impl TrustedProjectApplication {
         self.config
             .save_profile(name, config, credentials)
             .map_err(store_error)?;
+        // 活动档案的密钥与参数必须同时进入正在使用的模型槽。
+        self.sync_active_profile_slot_locked(name)
+    }
+
+    pub(super) fn save_model_profile_catalog_locked(
+        &self,
+        name: &str,
+        config: &ModelConfig,
+        credentials: &ProviderCredentials,
+        models: &[String],
+        model_settings: &std::collections::BTreeMap<
+            String,
+            crate::control_storage::settings::ProfileModelSettings,
+        >,
+    ) -> Result<(), ApplicationError> {
+        self.control
+            .save_profile_catalog(name, config, credentials, models, model_settings)
+            .map_err(|error| ApplicationError::new(error.to_string()))?;
+        self.sync_active_profile_slot_locked(name)
+    }
+
+    fn sync_active_profile_slot_locked(&self, name: &str) -> Result<(), ApplicationError> {
+        // save ≠ activate（host_tests `save does not activate` 家族）：同槽
+        // 保存只把密钥刷新进活跃槽（轮换不脱钩）；参数生效仅显式激活。
+        self.config
+            .refresh_active_runtime(name)
+            .map_err(store_error)?;
         let (config, credentials) = self.model_state()?;
         self.host_storage.publish_models(&config, &credentials);
         Ok(())
@@ -1702,6 +1748,26 @@ impl TrustedProjectApplication {
         if let Ok((config, credentials)) = self.model_state() {
             monitor.configure(config, credentials);
         }
+    }
+
+    pub fn monitor_status(&self) -> Option<String> {
+        let (config, credentials) = self.model_state().ok()?;
+        self.monitor_status_for(&config, &credentials)
+    }
+
+    fn monitor_status_for(
+        &self,
+        config: &ModelConfig,
+        credentials: &ProviderCredentials,
+    ) -> Option<String> {
+        if let Some(provider) = super::console_quota::console_provider(&config.endpoint) {
+            return self
+                .console_quota()
+                .read_allowance(provider, false)
+                .0
+                .legacy();
+        }
+        self.monitor.as_ref()?.snapshot(config, credentials)
     }
 
     pub fn refresh_monitor(&self) {

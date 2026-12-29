@@ -347,19 +347,33 @@ impl WorkspaceHost {
         None
     }
 
+    fn session_preview(&self, params: &Value) -> Result<Value, RpcError> {
+        let unavailable = || RpcError::not_found("project session preview unavailable");
+        let project = params["projectId"].as_str().ok_or_else(unavailable)?;
+        if let Some(id) = params.get("sessionId") {
+            let id = id.as_str().ok_or_else(unavailable)?;
+            let detail = self
+                .session_reader
+                .detail(project, id)
+                .ok_or_else(unavailable)?;
+            return Ok(json!(detail));
+        }
+        let sessions = self
+            .session_reader
+            .preview(project)
+            .ok_or_else(unavailable)?;
+        Ok(
+            json!({"sessions":sessions.iter().map(super::shapes::session_summary_json).collect::<Vec<_>>()}),
+        )
+    }
+
     pub(crate) fn dispatch(
         self: &Arc<Self>,
         method: &str,
         params: &Value,
     ) -> Result<Value, RpcError> {
         if method == "workspace.session_preview" {
-            let sessions = params["projectId"]
-                .as_str()
-                .and_then(|id| self.session_reader.preview(id))
-                .ok_or_else(|| RpcError::not_found("project session preview unavailable"))?;
-            return Ok(
-                json!({"sessions":sessions.iter().map(super::shapes::session_summary_json).collect::<Vec<_>>()}),
-            );
+            return self.session_preview(params);
         }
         if method == "workspace.session_activity" {
             return Ok(self.session_activity());

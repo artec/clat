@@ -130,3 +130,50 @@ fn history_job_schedule_cli_queries_use_mounted_project_without_implicit_mount()
     crate::test_support::cleanup_tree(&other);
     crate::test_support::cleanup_tree(&missing);
 }
+
+#[test]
+fn session_hover_shows_earliest_enabled_timer_for_its_own_session_only() {
+    let (handle, storage, root) = spawn_serve("session-hover-timers", TestBehavior::Success);
+    let origin = seed(&handle, "timer target");
+    rpc(&handle, "session.new", json!({}));
+    let other = seed(&handle, "foreground");
+    let directory = rpc(&handle, "workspace.directory", json!({}));
+    let preview = |id: &str| {
+        rpc(
+            &handle,
+            "workspace.session_preview",
+            json!({
+                "projectId":directory["projects"][0]["project_id"], "sessionId":id,
+            }),
+        )
+    };
+    let due = super::super::state::now_ms() + 3_600_000;
+    let later = schedule(&handle, &origin, due + 60_000);
+    let first = schedule(&handle, &origin, due);
+    let active = preview(&origin);
+    let unrelated = preview(&other);
+    let pause = |rule: &Value| {
+        rpc(
+            &handle,
+            "schedule.pause",
+            json!({"id":rule["id"], "revision":rule["revision"]}),
+        )
+    };
+    pause(&first);
+    let one = preview(&origin);
+    pause(&later);
+    let paused = preview(&origin);
+    let selected = rpc(&handle, "session.info", json!({}));
+    cleanup(handle, &storage, &root);
+    assert_eq!(active["schedule"]["next_at"], due);
+    assert_eq!(one["schedule"]["next_at"], due + 60_000);
+    assert_eq!(paused["schedule"]["state"], "paused");
+    assert!(paused["schedule"]["next_at"].is_null());
+    assert!(unrelated["schedule"].is_null());
+    assert!(
+        !active
+            .to_string()
+            .contains("scheduled original-session evidence")
+    );
+    assert_eq!(selected["session_id"], other);
+}

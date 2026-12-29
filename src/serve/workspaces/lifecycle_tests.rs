@@ -833,6 +833,59 @@ fn project_organization_rpc_preserves_routes_and_emits_transient_invalidation() 
 }
 
 #[test]
+fn session_hover_local_branch_tracks_checkout_changes() {
+    let (host, storage, project) = fixture("hover-local-branch");
+    let root = Project::new(&project);
+    let info = || crate::project::git::checkout_info(&root).unwrap();
+    let plain = info();
+    assert!(!plain.linked && !plain.detached && plain.branch.is_none());
+    let git = |args: &[&str]| {
+        let mut command = crate::project::git::command(&root).unwrap();
+        command.args(args);
+        let output =
+            crate::process::capture_command(command, 4096, std::time::Duration::from_secs(5))
+                .unwrap();
+        assert!(output.status.success());
+    };
+    git(&["init", "--template=", "-q", "-b", "topic/first"]);
+    let first = info();
+    assert!(!first.linked && !first.detached);
+    assert_eq!(first.branch.as_deref(), Some("topic/first"));
+    git(&["symbolic-ref", "HEAD", "refs/heads/topic/second"]);
+    assert_eq!(info().branch.as_deref(), Some("topic/second"));
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+}
+
+fn assert_session_hover_git(
+    host: &Arc<WorkspaceHost>,
+    path: &Value,
+    session: &Value,
+    branch: Option<&str>,
+) {
+    let directory = host.dispatch("workspace.directory", &json!({})).unwrap();
+    let project = directory["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["root"] == *path)
+        .unwrap();
+    let detail = host
+        .dispatch(
+            "workspace.session_preview",
+            &json!({
+                "projectId":project["project_id"], "sessionId": session,
+            }),
+        )
+        .unwrap();
+    assert_eq!(detail["environment"], "worktree");
+    assert_eq!(detail["branch"], json!(branch));
+    assert_eq!(detail["detached"], branch.is_none());
+}
+
+#[test]
 fn worktree_host_restore_reopens_the_same_conversation() {
     use super::super::protocol::dispatch;
     use std::time::Duration;
@@ -872,6 +925,7 @@ fn worktree_host_restore_reopens_the_same_conversation() {
     )
     .unwrap();
     dispatch("session.switch", &json!({"id":child}), &target_route).unwrap();
+    assert_session_hover_git(&host, &target, &json!(child), Some("clat/feature"));
 
     let remove = review("remove", json!({"action":"remove","path":target}));
     assert!(
@@ -1057,6 +1111,34 @@ fn completion_sound_is_suppressed_while_any_host_client_is_foreground() {
     drop(host);
     crate::test_support::cleanup_tree(&storage);
     crate::test_support::cleanup_tree(&project);
+}
+
+#[test]
+fn switch_replay_rpc_selects_without_materializing_a_full_response() {
+    let (host, storage, project) = fixture("switch-replay");
+    let root = host.route("default").unwrap();
+    let call = |method, params| super::super::protocol::dispatch(method, &params, &root).unwrap();
+    let (_, notices, _) = host.notifications.subscribe(true);
+    call("prompt.send", json!({"text":"restore history"}));
+    let completion = notices.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(completion.kind, "completed");
+    let id = call("session.info", json!({}))["session_id"].clone();
+    let before = root.app.lock().unwrap().snapshot().unwrap();
+    assert!(!before.replay.is_empty());
+    call("session.new", json!({}));
+    let views = crate::test_support::full_resume_views();
+    call("session.switch", json!({"id":id}));
+    let additional_views = crate::test_support::full_resume_views() - views;
+    assert_eq!(call("session.info", json!({}))["session_id"], id);
+    let after = root.app.lock().unwrap().snapshot().unwrap();
+    drop(root);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&storage);
+    crate::test_support::cleanup_tree(&project);
+    assert_eq!(after.replay, before.replay);
+    assert_eq!(after.input_history, before.input_history);
+    assert_eq!(additional_views, 0);
 }
 
 #[test]
@@ -2368,6 +2450,7 @@ fn mc_managed_host_mount_before_fork_keeps_selection_and_blocks_cleanup() {
         )
         .is_err()
     );
+    assert_session_hover_git(&host, &task["cwd"], &task["child"], None);
     assert_managed_delivery(&root, &child, &operation, &task);
     assert_managed_handoff(&root, &target, &task, &id);
     assert_mounted_return(&root, &task, &project);
@@ -3063,6 +3146,18 @@ fn workspace_session_preview_does_not_wait_for_mount_or_project_locks() {
     drop(app);
     worker.join().unwrap();
     let official = dispatch("session.list", &json!({}), &route).unwrap();
+    let session = &official["sessions"][0]["id"];
+    let excerpt = dispatch(
+        "workspace.session_preview",
+        &json!({"projectId":project_id, "sessionId":session}),
+        &route,
+    );
+    let foreign = dispatch(
+        "workspace.session_preview",
+        &json!({"projectId":project_id, "sessionId":"unregistered"}),
+        &route,
+    );
+    let selected = dispatch("session.info", &json!({}), &route).unwrap();
     let cached = dispatch("workspace.session_preview", &args, &route);
     let unknown = dispatch(
         "workspace.session_preview",
@@ -3076,6 +3171,15 @@ fn workspace_session_preview_does_not_wait_for_mount_or_project_locks() {
     crate::test_support::cleanup_tree(&project);
     assert_eq!(official["sessions"].as_array().unwrap().len(), 1);
     assert_eq!(early.expect("must not wait for mount").unwrap(), official);
+    let detail = excerpt.unwrap();
+    assert_eq!(selected["session_id"], *session);
+    assert!(detail.get("sessions").is_none());
+    assert!(
+        detail["excerpt"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+    assert!(foreign.is_err());
     assert_eq!(cached.unwrap(), official);
     assert!(unknown.is_err());
 }

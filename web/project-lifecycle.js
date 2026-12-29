@@ -43,16 +43,35 @@ function projectLifecycle() {
       navigationWaiters.add(check); check();
     });
   }
+  function beginConversationOpen() {
+    // A later click owns the indicator even if an older route lookup finishes first.
+    const ticket = Symbol();
+    state.openingConversation = ticket;
+    syncConversationLoading();
+    return () => {
+      if (state.openingConversation !== ticket) return;
+      state.openingConversation = null;
+      syncConversationLoading();
+    };
+  }
   async function navigateConversation({ session, fresh }, current) {
     // A fresh conversation has no target message/selection to await. Lock it
     // immediately, as the former dedicated new-session action did.
-    if (!(fresh && state.connected && !state.switching) && !await waitForNavigation(current)) return;
-    if (!current()) return;
-    workbenchShell.chat();
-    if (fresh === 'acp') openAcpPicker(false);
-    else if (fresh) await newSession(); else if (session) await switchSession(session);
+    // A project change replaces the view that showed the initial click.
+    const finish = session && !fresh && !state.openingConversation ? beginConversationOpen() : null;
+    try {
+      if (!(fresh && state.connected && !state.switching) && !await waitForNavigation(current)) return;
+      if (!current()) return;
+      workbenchShell.chat();
+      if (fresh === 'acp') openAcpPicker(false);
+      else if (fresh) await newSession(); else if (session) await switchSession(session);
+    } finally {
+      finish?.();
+    }
   }
   function deactivate() {
+    state.openingConversation = null;
+    syncConversationLoading();
     if (context.sessionRoute) {
       state.stream?.abort();
       state.connected = false;
@@ -103,6 +122,7 @@ function projectLifecycle() {
   }
   return {
     activate, deactivate, navigateConversation, refreshSessions,
+    beginConversationOpen,
     dispose() {
       state.stream?.abort();
       clearTranscriptAttachmentUrls();

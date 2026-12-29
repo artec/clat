@@ -26,7 +26,7 @@ test('picker filters built-ins by route and can switch to custom profiles', asyn
   await expect(choices.filter({ hasText: 'DeepSeek V4 Pro' })).toBeVisible();
   await expect(activeVisionModel).toBeHidden();
   await page.locator('#model-picker-custom').click();
-  await expect(page.locator('#model-picker-sources')).toBeHidden();
+  await expect(page.locator('#model-picker-sources')).toBeVisible();
   await page.locator('#model-picker-builtins').click();
   await expect(page.locator('#model-picker-sources')).toBeVisible();
   await expect(page.locator('#model-picker-key')).toBeHidden();

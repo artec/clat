@@ -136,11 +136,9 @@ function recentRow(row) {
   copy.className = "copy";
   copy.append(title, project);
   button.append(copy);
-  if (row.ended) {
-    const ended = document.createElement("time");
-    ended.textContent = row.ended;
-    button.append(ended);
-  }
+  const opened = document.createElement("time");
+  opened.textContent = row.opened;
+  button.append(opened);
   button.addEventListener("click", () => act("recent", row.id));
   return button;
 }

@@ -8,6 +8,8 @@ pub struct ModelProfileTuning {
     pub temperature: Override<f64>,
     pub parallel_tool_calls: Override<bool>,
     pub thinking_level: Override<ThinkingLevel>,
+    /// 自定义模型思考强度总开关（仅 `preset.is_none()` 档案消费）。
+    pub custom_thinking: Override<bool>,
 }
 
 impl ModelProfileTuning {
@@ -15,12 +17,15 @@ impl ModelProfileTuning {
         let mut config = config.clone();
         config.migrate_legacy_overrides();
         config.apply_overrides();
+        let thinking_enabled = !crate::config_thinking_levels(&config).is_empty()
+            && crate::effective_thinking_level(&config).is_some();
         Self {
             temperature: config.temperature.map_or(Override::Clear, Override::Set),
             parallel_tool_calls: config
                 .request_parallel_tool_calls()
                 .map_or(Override::Clear, Override::Set),
             thinking_level: config.thinking_level.map_or(Override::Clear, Override::Set),
+            custom_thinking: Override::Set(thinking_enabled),
         }
     }
 
@@ -35,13 +40,33 @@ impl ModelProfileTuning {
 
     pub(super) fn apply(self, config: &mut ModelConfig) {
         config.migrate_legacy_overrides();
+        let mut effective_thinking_level = self.thinking_level;
+        match self.custom_thinking {
+            Override::Inherit => {}
+            Override::Set(true) => {
+                config.custom_thinking = true;
+                if effective_thinking_level.is_inherit()
+                    && config.thinking_level.is_none()
+                    && let Some(default_level) =
+                        crate::config_thinking_levels(config).last().copied()
+                {
+                    effective_thinking_level = Override::Set(default_level);
+                }
+            }
+            Override::Set(false) | Override::Clear => {
+                config.custom_thinking = false;
+                if effective_thinking_level.is_inherit() {
+                    effective_thinking_level = Override::Clear;
+                }
+            }
+        }
         let previous = config.overrides;
         // Apply only this patch: unrelated overrides/extra JSON must not be
         // materialized or cleared by a temperature-only save.
         config.overrides = ModelOverrides {
             temperature: self.temperature,
             parallel_tool_calls: self.parallel_tool_calls,
-            thinking_level: self.thinking_level,
+            thinking_level: effective_thinking_level,
             ..Default::default()
         };
         config.apply_overrides();
@@ -51,7 +76,10 @@ impl ModelProfileTuning {
             &mut config.overrides.parallel_tool_calls,
             self.parallel_tool_calls,
         );
-        merge(&mut config.overrides.thinking_level, self.thinking_level);
+        merge(
+            &mut config.overrides.thinking_level,
+            effective_thinking_level,
+        );
     }
 }
 
@@ -120,5 +148,35 @@ mod tests {
             assert!(config.extra_body.get("reasoning_effort").is_none());
             assert_eq!(config.extra_body["foreign"], "hidden-body");
         }
+    }
+
+    #[test]
+    fn custom_thinking_toggle_injects_and_clears_on_custom_endpoints() {
+        let mut config = ModelConfig {
+            endpoint: "https://example.invalid/v1".into(),
+            model: "custom-reasoner".into(),
+            extra_body: serde_json::json!({"foreign": "keep"}),
+            ..Default::default()
+        };
+        ModelProfileTuning {
+            custom_thinking: Override::Set(true),
+            thinking_level: Override::Set(ThinkingLevel::High),
+            ..Default::default()
+        }
+        .apply(&mut config);
+        assert!(config.custom_thinking);
+        assert_eq!(config.thinking_level, Some(ThinkingLevel::High));
+        assert_eq!(config.extra_body["reasoning_effort"], "high");
+        assert_eq!(config.extra_body["foreign"], "keep");
+
+        ModelProfileTuning {
+            custom_thinking: Override::Set(false),
+            ..Default::default()
+        }
+        .apply(&mut config);
+        assert!(!config.custom_thinking);
+        assert_eq!(config.thinking_level, None);
+        assert!(config.extra_body.get("reasoning_effort").is_none());
+        assert_eq!(config.extra_body["foreign"], "keep");
     }
 }

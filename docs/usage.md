@@ -557,6 +557,13 @@ model is thinking, the collapsed `Think` row follows its latest non-empty line;
 after settlement it keeps the first line as the summary. Focus a conversation
 block and press `Ctrl+E` to expand or collapse the complete reasoning text.
 
+When the active provider reports a remaining quota percentage, the bottom
+status bar shows it even with the inspector closed. The percentage uses the
+same thresholds as the inspector and desktop sidebar. It switches to the
+warning color at 20% remaining and the error color at 5%. Open **F6 → Quota** for
+all windows and their reset times. On narrow screens the percentage takes
+priority over cache and context statistics.
+
 The right side inspector opens at 120 columns or wider, with a default width of
 47 columns. Dragging keeps it at least 42 columns wide and still leaves the
 conversation 72 columns. It has four single-row companion tabs: **Turns**, **Plan**, **Git**,
@@ -3202,9 +3209,10 @@ not repurposed.
 
 The active model is chosen from the compact picker immediately before **Send**;
 built-in presets and saved profiles share that next-run menu, while write-only
-preset keys may be supplied there. Workbench settings retain profile creation,
-editing, and deletion, but no longer hide the everyday model switch among
-configuration controls. Running requests keep the route they started with.
+preset keys may be supplied there. Models settings can also activate a saved
+profile with the same **Use model** button as a built-in vendor, and outlines
+that profile with the same green border. Running requests keep the route they
+started with.
 That route's vendor and model name are included in what the model reads, using
 the same preset and custom-route rules as the terminal.
 
@@ -3754,7 +3762,7 @@ keeps its storage-root lease. If every project is active, opening another
 project fails with a capacity error rather than disrupting existing work.
 
 Authenticated clients can call `host.describe`, `workspace.list`, `workspace.directory`,
-`workspace.session_preview` (`projectId`),
+`workspace.session_preview` (`projectId`, optional `sessionId`),
 `workspace.update`, `workspace.reorder` (`projectId`, optional `beforeProjectId`),
 `workspace.open` (`root`, optional boolean `trust`), and `host.stop`.
 `host.takeover` additionally requires the exact instance id and a strictly
@@ -3792,7 +3800,17 @@ markers reflect local subscriptions and the latest directory snapshot.
 by its persistent ID. It uses the workspace's cached titles and current pin
 and archive flags. Missing or incomplete cache entries fall back to session
 headers and checkpoints. The preview does not mount a project, change the
-selection or replay a transcript. After opening the project, use
+selection or replay a transcript. With a registered `sessionId` it returns
+a detail object. Its nullable `excerpt` contains up to 320 characters from
+a matching checkpoint's saved summary or latest visible message preview.
+`environment` is `local`, `worktree` (a linked Git worktree), or null if
+unknown. The nullable `branch` and boolean `detached` describe that directory's
+current checkout. The optional `schedule` summarizes time triggers bound to
+the same project and session. It reports the earliest unblocked, enabled
+`next_at` in Unix milliseconds or null, plus `state` (`enabled`, `blocked`,
+`paused`, `draft` or `ended`). It excludes task instructions. The list
+response includes no message text and performs no Git or scheduler lookup.
+After opening the project, use
 `session.list` for the current list, including an empty result.
 
 Automatic startup rejects a live, authenticated, identity-matched incompatible
@@ -4646,7 +4664,12 @@ errors. The TUI status line also shows configured windows for custom vendors and
 uses binary notation (256K/128K) for exact power-of-two windows, without
 substituting a preset value for an explicitly unset window. Context estimates are
 not cumulative spend.
-Provider allowances retain units/currencies and update times. Unsupported,
+
+**Usage details** shows cumulative token counts and cache hit rate for the
+current model route. If that route has no usage yet, it shows session totals
+when available. The last request’s cache breakdown stays above the details.
+The navigation rail shows provider allowances separately with units,
+currencies and update times. Unsupported,
 loading, failed and zero balances are distinct. The popover reads the existing
 monitor cache; hovering never causes an additional provider balance query.
 When a run ends on a Qianwen, Bailian or Tencent console-quota route, the Host

@@ -19,6 +19,12 @@ pub struct Recent {
     pub title: String,
     #[serde(default)]
     pub project_title: String,
+    #[serde(
+        default,
+        rename = "openedAtMs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub opened_at_ms: Option<i64>,
 }
 #[derive(Default)]
 pub struct State {
@@ -40,17 +46,23 @@ fn valid(row: &Recent) -> bool {
 }
 const RECENT_LIMIT: usize = 6;
 
-fn remember(rows: &mut Vec<Recent>, row: Recent, opened: bool) {
+fn remember(rows: &mut Vec<Recent>, mut row: Recent, opened: bool) {
     if !opened {
         if let Some(old) = rows
             .iter_mut()
             .find(|old| old.root == row.root && old.session == row.session)
         {
-            *old = row;
+            old.title = row.title;
+            old.project_title = row.project_title;
         }
         return;
     }
     rows.retain(|old| old.root != row.root || old.session != row.session);
+    // Only a foreground navigation can advance the native visit clock.
+    row.opened_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|time| i64::try_from(time.as_millis()).ok());
     rows.insert(0, row);
     rows.truncate(RECENT_LIMIT);
 }
@@ -420,8 +432,46 @@ mod tests {
             session: session.into(),
             title: session.into(),
             project_title: String::new(),
+            opened_at_ms: None,
         }
     }
+    #[test]
+    fn six_recent_open_times_survive_reload_and_metadata_refresh() {
+        let root = std::env::temp_dir().join(format!(
+            "clat-recent-times-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("preferences.json");
+        let mut rows = Vec::new();
+        for n in 0..6 {
+            let item = row(
+                &root.join(n.to_string()).to_string_lossy(),
+                "00000000-0000-0000-0000-000000000001",
+            );
+            persist_conversation(&path, &mut rows, item, true).unwrap();
+        }
+        let mut restored = load_at(&path);
+        assert_eq!(restored.len(), 6);
+        let saved = load_ui_preferences(&path).unwrap();
+        let entries = saved["recentConversations"].as_array().unwrap();
+        assert!(
+            entries
+                .iter()
+                .all(|r| r["openedAtMs"].as_i64().is_some_and(|v| v > 0))
+        );
+        let mut renamed = row(&restored[5].root, &restored[5].session);
+        renamed.title = "renamed".into();
+        persist_conversation(&path, &mut restored, renamed, false).unwrap();
+        rows[5].title = "renamed".into();
+        assert_eq!(load_at(&path), rows);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn active_conversation_updates_restart_project_without_metadata_stealing_it() {
         let root = std::env::temp_dir().join(format!(
@@ -444,7 +494,9 @@ mod tests {
         assert_eq!(saved["recentConversations"][0]["session"], "2");
         assert_eq!(saved["language"], "zh-Hans");
         save_ui_preferences(&path, &serde_json::json!({"lastProject":"/first"})).unwrap();
-        assert!(!persist_conversation(&path, &mut rows, row("/second", "2"), true).unwrap());
+        rows[0].opened_at_ms = Some(1);
+        assert!(persist_conversation(&path, &mut rows, row("/second", "2"), true).unwrap());
+        assert!(rows[0].opened_at_ms.unwrap() > 1);
         assert_eq!(
             load_ui_preferences(&path).unwrap()["lastProject"],
             "/second"
@@ -458,6 +510,7 @@ mod tests {
         }))
         .unwrap();
         assert!(old.project_title.is_empty());
+        assert_eq!(old.opened_at_ms, None);
         let mut rows = vec![old, row("/b", "2"), row("/a", "3")];
         let before = rows
             .iter()

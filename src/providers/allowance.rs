@@ -31,16 +31,23 @@ impl ProviderAllowance {
         }
     }
     pub(crate) fn legacy(&self) -> Option<String> {
-        self.items.first().map(|item| {
-            if item.unit.as_deref() == Some("%") {
-                format!(
-                    "{}%",
-                    item.value.parse::<f64>().unwrap_or(0.0).round() as u64
-                )
-            } else {
-                item.value.clone()
-            }
-        })
+        let quota = self
+            .items
+            .iter()
+            .filter(|item| item.kind == "quota" && item.unit.as_deref() == Some("%"))
+            .filter_map(|item| {
+                let percent = item.value.trim().parse::<f64>().ok()?;
+                let hours = item.window_hours.filter(|&h| h > 0).unwrap_or(u64::MAX);
+                (0.0..=100.0).contains(&percent).then_some((hours, percent))
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        if let Some((_, percent)) = quota {
+            return Some(format!("{}%", format_quota_percent(percent)));
+        }
+        self.items
+            .first()
+            .filter(|item| item.kind != "quota" && item.unit.as_deref() != Some("%"))
+            .map(|item| item.value.clone())
     }
 }
 pub(crate) fn direct_allowance_provider_for_endpoint(endpoint: &str) -> Option<&'static str> {
@@ -641,6 +648,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(kimi.items[0].value, "13.23");
+    }
+
+    #[test]
+    fn footer_quota_prefers_shortest_valid_window_and_keeps_precision() {
+        let mut value = ProviderAllowance::state("available");
+        for (hours, percent) in [(1, "NaN"), (168, "5"), (5, "75"), (5, "13.23")] {
+            value.items.push(AllowanceItem {
+                kind: "quota".into(),
+                unit: Some("%".into()),
+                window_hours: Some(hours),
+                value: percent.into(),
+                ..Default::default()
+            });
+        }
+        assert_eq!(value.legacy().as_deref(), Some("13.23%"));
+        value.items.truncate(1);
+        assert_eq!(value.legacy(), None);
     }
 
     fn opencode_rolling_sample(start: u64, reset: u64, spent: u64) -> AllowanceSample {

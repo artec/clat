@@ -70,20 +70,20 @@
 #settings-dialog .authorization-credentials { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:12px; padding:15px 18px; border-top:1px solid var(--line); }
 #settings-dialog .authorization-credentials label { display:grid; gap:4px; min-width:0; color:var(--text-soft); font-size:12px; }
 #settings-dialog .authorization-credentials .settings-row-actions { grid-column:1 / -1; }
-#settings-dialog .settings-content :is(input:not([type=radio]):not([type=checkbox]),select,textarea) { min-width:0; min-height:32px; padding:6px 10px; border:1px solid var(--line-strong); border-radius:7px; background:var(--surface); color:var(--text); font:400 var(--text-size-ui)/1.5 var(--font-ui); }
+#settings-dialog .settings-content :is(input:not([type=radio]):not([type=checkbox]):not([type=range]),select,textarea) { min-width:0; min-height:32px; padding:6px 10px; border:1px solid var(--line-strong); border-radius:7px; background:var(--surface); color:var(--text); font:400 var(--text-size-ui)/1.5 var(--font-ui); }
 #settings-dialog .settings-row > :is(input:not([type=checkbox]),select,.settings-language-control) { flex:none; width:min(250px,45%); }
 #settings-dialog .settings-row > input[type=number] { width:100px; text-align:end; }
 #settings-dialog .settings-language-control > label { display:none; }
 #settings-dialog .settings-language-control > select { width:100%; }
-#settings-dialog .settings-content :is(button:not(.icon-button),a.secondary) { min-height:30px; padding:6px 12px; border-radius:7px; font:500 12px/1.5 var(--font-ui); }
+#settings-dialog .settings-content :is(button:not(.icon-button):not(.model-context-tick):not(.model-context-milestone):not(.model-context-value),a.secondary) { min-height:30px; padding:6px 12px; border-radius:7px; font:500 12px/1.5 var(--font-ui); }
 #settings-dialog .settings-content :is(button.secondary,button.ghost) { border:1px solid var(--line); background:var(--surface); color:var(--text-soft); }
 #settings-dialog .settings-nav button { border:0; }
 #settings-dialog button.primary { padding-inline:16px; }
 #settings-dialog :is(input[type=checkbox],input[type=radio]) { accent-color:var(--accent); }
-#settings-dialog input.settings-switch, #settings-dialog .utility-options input[type=checkbox] { appearance:none; position:relative; flex:none; order:2; width:32px; height:19px; min-height:0; margin:0 0 0 auto; padding:0; border:0; border-radius:20px; background:var(--line-strong); cursor:pointer; }
-#settings-dialog input.settings-switch::after, #settings-dialog .utility-options input[type=checkbox]::after { content:''; position:absolute; top:3px; left:3px; width:13px; height:13px; border-radius:50%; background:var(--text); transition:transform .15s ease; }
-#settings-dialog input.settings-switch:checked, #settings-dialog .utility-options input[type=checkbox]:checked { background:var(--accent); }
-#settings-dialog input.settings-switch:checked::after, #settings-dialog .utility-options input[type=checkbox]:checked::after { transform:translateX(13px); background:#fff; }
+#settings-dialog input.settings-switch, #settings-dialog .utility-options input[type=checkbox], .model-profile-dialog input.settings-switch { appearance:none; position:relative; flex:none; order:2; width:32px; height:19px; min-height:0; margin:0 0 0 auto; padding:0; border:0; border-radius:20px; background:var(--line-strong); cursor:pointer; }
+#settings-dialog input.settings-switch::after, #settings-dialog .utility-options input[type=checkbox]::after, .model-profile-dialog input.settings-switch::after { content:''; position:absolute; top:3px; left:3px; width:13px; height:13px; border-radius:50%; background:var(--text); transition:transform .15s ease; }
+#settings-dialog input.settings-switch:checked, #settings-dialog .utility-options input[type=checkbox]:checked, .model-profile-dialog input.settings-switch:checked { background:var(--accent); }
+#settings-dialog input.settings-switch:checked::after, #settings-dialog .utility-options input[type=checkbox]:checked::after, .model-profile-dialog input.settings-switch:checked::after { transform:translateX(13px); background:#fff; }
 #settings-dialog input:disabled { opacity:.45; cursor:default; }
 #settings-dialog .segmented { display:flex; flex:none; width:auto; min-width:0; margin:0; padding:3px; border:1px solid var(--line); border-radius:7px; background:var(--surface); }
 #settings-dialog .segmented legend { display:none; }
@@ -154,9 +154,7 @@
 #settings-dialog .managed-settings-field:has(input[type=checkbox]) { display:flex; align-items:center; gap:10px; }
 #settings-dialog .managed-settings-field > input[type=checkbox] { order:-1; }
 #settings-dialog .managed-settings-fields > :is(.settings-note,.settings-actions) { margin:0; }
-#settings-dialog #model-profile-editor > p { margin-block:16px; color:var(--text-muted); font-size:12px; line-height:1.7; }
-#settings-dialog .model-form-grid { gap:18px; margin:20px 0; }
-#settings-dialog .model-form-grid label, #settings-dialog .settings-advanced label { display:grid; gap:7px; min-width:0; color:var(--text-soft); font-size:12px; }
+#settings-dialog .settings-advanced label { display:grid; gap:7px; min-width:0; color:var(--text-soft); font-size:12px; }
 #settings-dialog .model-vendor-list { display:grid; gap:14px; margin-top:24px; }
 #settings-dialog .model-vendor { padding:18px 20px; }
 #settings-dialog .model-vendor.is-current { border-color:var(--success); }
@@ -177,18 +175,557 @@
 #settings-dialog .model-key-field { display:flex; align-items:center; gap:4px; min-width:0; }
 #settings-dialog .model-form-grid .model-key-field { width:100%; }
 #settings-dialog .model-key-field > input { flex:1 1 auto; width:0; min-width:0; }
+#settings-dialog .model-id-field { display:flex; align-items:center; gap:4px; min-width:0; }
+#settings-dialog .model-id-field > input { flex:1 1 auto; width:0; min-width:0; }
+#settings-dialog .model-id-field > .icon-button { width:28px; height:28px; min-height:28px; padding:4px; flex:none; }
+#settings-dialog .model-id-field > .icon-button svg { width:15px; height:15px; }
 #settings-dialog .model-key-actions { display:inline-flex; align-items:center; flex:none; }
 #settings-dialog .model-key-actions[hidden] { display:none; }
 #settings-dialog .model-key-actions > .icon-button { width:28px; height:28px; min-height:28px; padding:4px; }
 #settings-dialog .model-key-actions > .icon-button svg { width:15px; height:15px; }
-#settings-dialog .model-profiles { margin:0; border:0; }
-#settings-dialog .model-profile-row strong { flex:1;min-width:0;overflow-wrap:anywhere;font-size:13px;font-weight:500; }
-#settings-dialog .model-profile-row { display:flex;align-items:center;gap:8px; margin:0; padding:14px 0; border:0; border-bottom:1px solid var(--line); border-radius:0; background:transparent; }
-#settings-dialog .model-profile-row.is-current { margin-inline:-20px; padding-inline:20px; background:color-mix(in srgb,var(--accent) 14%,transparent); box-shadow:inset 4px 0 0 var(--accent); }
-#settings-dialog .model-profile-row:last-child { border-bottom:0; }
-#settings-dialog #model-profile-editor[hidden] { display:none; }
-#settings-dialog #model-profile-editor .model-form-grid { margin:0; }
-#settings-dialog #model-profile-editor > .model-profile-clear { display:flex; align-items:center; gap:10px; margin:0; color:var(--text-soft); font-size:12px; line-height:1.7; }
+#settings-dialog .model-profiles { display:grid; gap:14px; }
+#settings-dialog .model-profile { padding:18px 20px; }
+#settings-dialog .model-profile.is-current { border-color:var(--success); }
+#settings-dialog .model-profile-tools { display:inline-flex; align-items:center; gap:2px; flex:none; }
+#settings-dialog .model-profile-tools > .icon-button { width:28px; height:28px; min-height:28px; padding:4px; }
+#settings-dialog .model-profile-tools > .icon-button svg { width:15px; height:15px; }
+dialog#model-profile-dialog {
+  --dialog-width:740px;
+  padding:0;
+  overflow:hidden;
+}
+dialog#model-profile-dialog[open] {
+  display:flex;
+  flex-direction:column;
+}
+dialog#model-profile-dialog:modal {
+  overscroll-behavior:contain;
+}
+dialog#model-profile-dialog::backdrop {
+  overflow:hidden;
+  overscroll-behavior:contain;
+}
+#model-profile-dialog > .workbench-dialog-header {
+  flex:none;
+  margin:0;
+  padding:16px 22px 12px;
+  border-bottom:1px solid var(--line);
+}
+#model-profile-dialog > .workbench-dialog-actions {
+  flex:none;
+  margin:0;
+  padding:12px 22px 16px;
+  border-top:1px solid var(--line);
+}
+#model-profile-dialog .model-profile-dialog-body {
+  display:grid;
+  gap:14px;
+  min-height:0;
+  padding:16px 22px 18px;
+  overflow:auto;
+}
+#model-profile-dialog .model-profile-dialog-body > .settings-copy {
+  margin:0;
+  color:var(--text-muted);
+  font-size:12px;
+  line-height:1.55;
+}
+#model-profile-dialog .model-form-grid {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:12px 14px;
+  margin:0;
+}
+#model-profile-dialog .model-form-grid label {
+  display:grid;
+  gap:5px;
+  min-width:0;
+  color:var(--text-soft);
+  font-size:12px;
+}
+#model-profile-dialog .model-form-grid .model-profile-key-row {
+  grid-column:1 / -1;
+}
+#settings-dialog #model-profile-dialog .model-form-grid :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) {
+  min-height:34px;
+  padding:6px 10px;
+  font-size:13px;
+}
+#model-profile-dialog .settings-advanced {
+  margin:0;
+  padding-top:10px;
+  border-top:1px solid var(--line);
+}
+#model-profile-dialog .settings-advanced > summary {
+  font-size:12px;
+  color:var(--text-muted);
+}
+#model-profile-dialog .settings-advanced[open] {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:10px 14px;
+}
+#model-profile-dialog .settings-advanced[open] > summary {
+  grid-column:1 / -1;
+}
+#model-profile-dialog .settings-advanced label {
+  margin-top:0;
+  gap:5px;
+  font-size:12px;
+}
+#model-profile-dialog .model-key-field {
+  display:flex;
+  align-items:center;
+  gap:4px;
+  width:100%;
+  min-width:0;
+}
+#model-profile-dialog .model-key-field > input {
+  flex:1 1 auto;
+  width:0;
+  min-width:0;
+}
+#model-profile-dialog .model-key-actions {
+  display:inline-flex;
+  align-items:center;
+  flex:none;
+}
+#model-profile-dialog .model-key-actions[hidden] { display:none; }
+#model-profile-dialog .model-key-actions > .icon-button {
+  width:28px;
+  height:28px;
+  min-height:28px;
+  padding:4px;
+  flex:none;
+}
+#model-profile-dialog .model-key-actions > .icon-button svg {
+  width:15px;
+  height:15px;
+}
+#model-profile-dialog .model-profile-key-meta {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px 16px;
+}
+#model-profile-dialog .model-profile-clear {
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  margin:0;
+  color:var(--text-soft);
+  font-size:12px;
+  line-height:1.5;
+  cursor:pointer;
+}
+#model-profile-dialog .model-profile-clear input {
+  margin:0;
+  accent-color:var(--accent);
+}
+#model-profile-dialog .model-profile-models-section {
+  display:grid;
+  gap:10px;
+  padding-top:12px;
+  border-top:1px solid var(--line);
+}
+#model-profile-dialog .model-profile-models-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+}
+#model-profile-dialog .model-profile-models-title {
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+}
+#model-profile-dialog .model-profile-models-title h3 {
+  margin:0;
+  color:var(--text);
+  font:600 13px/1.4 var(--font-ui);
+}
+#model-profile-dialog .model-profile-models-count {
+  padding:1px 7px;
+  border-radius:999px;
+  background:var(--surface);
+  border:1px solid var(--line);
+  color:var(--text-muted);
+  font:500 11px/1.5 var(--font-mono,var(--font-ui));
+  font-variant-numeric:tabular-nums;
+}
+#model-profile-dialog .model-profile-add-btn {
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  min-height:28px;
+  padding:4px 10px;
+  font-size:12px;
+}
+#model-profile-dialog .model-profile-add-btn svg {
+  width:13px;
+  height:13px;
+  flex:none;
+}
+#model-profile-dialog .model-profile-models-list {
+  display:grid;
+  gap:10px;
+}
+#model-profile-dialog .model-profile-model-item {
+  display:grid;
+  gap:10px;
+  padding:12px 14px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:color-mix(in srgb,var(--surface) 74%,var(--surface-input));
+}
+#model-profile-dialog .model-profile-model-top {
+  display:grid;
+  grid-template-columns:22px minmax(0,1fr) minmax(150px,auto) auto;
+  align-items:center;
+  gap:8px;
+}
+#model-profile-dialog .model-profile-model-icon {
+  display:grid;
+  place-items:center;
+  width:22px;
+  height:22px;
+  color:var(--text-soft);
+}
+#model-profile-dialog .model-profile-model-icon svg {
+  width:16px;
+  height:16px;
+}
+#settings-dialog #model-profile-dialog .model-profile-model-top > input,
+#settings-dialog #model-profile-dialog .model-profile-model-top > select {
+  min-height:32px;
+  padding:5px 9px;
+  font-size:12px;
+}
+#model-profile-dialog .model-profile-model-remove {
+  width:28px;
+  height:28px;
+  min-height:28px;
+  padding:4px;
+}
+#model-profile-dialog .model-profile-model-remove svg {
+  width:14px;
+  height:14px;
+}
+#model-profile-dialog .model-profile-model-bottom {
+  display:grid;
+  grid-template-columns:auto minmax(220px,1fr);
+  align-items:center;
+  gap:10px 18px;
+}
+#model-profile-dialog .model-profile-model-tuning {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:flex-end;
+  gap:8px 12px;
+}
+#model-profile-dialog .model-profile-switch-field {
+  display:grid;
+  justify-items:start;
+  gap:6px;
+  min-width:0;
+  color:var(--text-soft);
+  font-size:11px;
+  cursor:pointer;
+}
+#model-profile-dialog .model-profile-switch-field > input.settings-switch {
+  order:0;
+  margin:5px 0 6px;
+}
+#model-profile-dialog .model-profile-switch-field > input.settings-switch:checked {
+  background:var(--success);
+}
+#model-profile-dialog .model-profile-inline-field {
+  display:grid;
+  gap:4px;
+  min-width:0;
+  color:var(--text-soft);
+  font-size:11px;
+}
+#settings-dialog #model-profile-dialog .model-profile-inline-field > select,
+#settings-dialog #model-profile-dialog .model-output-field > select {
+  width:auto;
+  min-width:82px;
+  min-height:28px;
+  padding:3px 8px;
+  font-size:12px;
+}
+#settings-dialog #model-profile-dialog .model-output-field {
+  display:flex;
+  align-items:center;
+  gap:5px;
+  min-width:0;
+}
+#settings-dialog #model-profile-dialog .model-output-field > input[type=number] {
+  width:84px;
+  min-height:28px;
+  padding:3px 6px;
+  font-size:12px;
+  text-align:end;
+}
+#model-profile-dialog .model-context-control {
+  display:grid;
+  gap:3px;
+  min-width:0;
+}
+#model-profile-dialog .model-context-header {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  color:var(--text-soft);
+  font-size:11px;
+}
+#model-profile-dialog .model-context-header-meta {
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  min-width:0;
+}
+#settings-dialog #model-profile-dialog button.model-context-value {
+  display:inline-flex;
+  align-items:center;
+  min-height:0;
+  height:20px;
+  padding:0 7px;
+  border:1px solid color-mix(in srgb,var(--success) 24%,var(--line));
+  border-radius:999px;
+  background:color-mix(in srgb,var(--success) 12%,var(--surface));
+  color:var(--text);
+  font:600 11px/1 var(--font-mono,var(--font-ui));
+  font-variant-numeric:tabular-nums;
+  cursor:pointer;
+}
+#settings-dialog #model-profile-dialog button.model-context-value:hover:not(:disabled) {
+  border-color:var(--accent);
+}
+#settings-dialog #model-profile-dialog .model-context-control[data-auto="true"] button.model-context-value {
+  border-color:var(--line);
+  background:var(--surface);
+  color:var(--text-muted);
+  font-weight:500;
+}
+#settings-dialog #model-profile-dialog input.model-context-exact {
+  width:92px;
+  min-height:20px;
+  height:22px;
+  padding:1px 6px;
+  font-size:11px;
+  text-align:end;
+  font-variant-numeric:tabular-nums;
+}
+#model-profile-dialog .model-context-slider {
+  --ctx-ratio:0;
+  --ctx-track-h:12px;
+  --ctx-thumb-w:3px;
+  --ctx-thumb-h:10px;
+  position:relative;
+  display:flex;
+  align-items:center;
+  height:16px;
+}
+#model-profile-dialog .model-context-slider::before,
+#model-profile-dialog .model-context-slider::after {
+  content:'';
+  position:absolute;
+  top:50%;
+  left:0;
+  height:var(--ctx-track-h);
+  transform:translateY(-50%);
+  border-radius:4px;
+  pointer-events:none;
+}
+#model-profile-dialog .model-context-slider::before {
+  width:100%;
+  background:color-mix(in srgb,var(--line-strong) 45%,var(--surface));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--line-strong) 75%,transparent);
+}
+#model-profile-dialog .model-context-slider::after {
+  width:calc(var(--ctx-ratio,0) * 100%);
+  background:linear-gradient(90deg,color-mix(in srgb,var(--success) 42%,var(--surface)),color-mix(in srgb,var(--success) 68%,var(--surface)));
+  transition:width .14s ease;
+}
+#model-profile-dialog .model-context-control[data-auto="true"] .model-context-slider::after {
+  width:0;
+}
+#model-profile-dialog .model-context-control[data-preview="true"] .model-context-slider::after {
+  transition:none;
+}
+#settings-dialog #model-profile-dialog input.model-context-range {
+  appearance:none;
+  -webkit-appearance:none;
+  position:relative;
+  z-index:2;
+  display:block;
+  width:100%;
+  height:16px;
+  min-height:0;
+  margin:0;
+  padding:0;
+  border:0;
+  border-radius:4px;
+  background:transparent;
+  cursor:pointer;
+}
+#model-profile-dialog input.model-context-range::-webkit-slider-runnable-track {
+  height:var(--ctx-track-h);
+  border:0;
+  border-radius:4px;
+  background:transparent;
+}
+#model-profile-dialog input.model-context-range::-webkit-slider-thumb {
+  appearance:none;
+  -webkit-appearance:none;
+  width:var(--ctx-thumb-w);
+  height:var(--ctx-thumb-h);
+  margin-top:calc((var(--ctx-track-h) - var(--ctx-thumb-h)) / 2);
+  border:0;
+  border-radius:999px;
+  background:color-mix(in srgb,var(--success) 82%,#ffffff);
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--success) 55%,transparent);
+  transition:transform .12s ease,background .12s ease;
+}
+#model-profile-dialog input.model-context-range:hover:not(:disabled)::-webkit-slider-thumb,
+#model-profile-dialog input.model-context-range:active:not(:disabled)::-webkit-slider-thumb {
+  transform:scaleY(1.15) scaleX(1.25);
+  background:#ffffff;
+}
+#model-profile-dialog input.model-context-range::-moz-range-track {
+  height:var(--ctx-track-h);
+  border:0;
+  border-radius:4px;
+  background:transparent;
+}
+#model-profile-dialog input.model-context-range::-moz-range-progress {
+  height:var(--ctx-track-h);
+  border-radius:4px;
+  background:transparent;
+}
+#model-profile-dialog input.model-context-range::-moz-range-thumb {
+  width:var(--ctx-thumb-w);
+  height:var(--ctx-thumb-h);
+  border:0;
+  border-radius:999px;
+  background:color-mix(in srgb,var(--success) 82%,#ffffff);
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--success) 55%,transparent);
+  transition:transform .12s ease,background .12s ease;
+}
+#model-profile-dialog input.model-context-range:hover:not(:disabled)::-moz-range-thumb,
+#model-profile-dialog input.model-context-range:active:not(:disabled)::-moz-range-thumb {
+  transform:scaleY(1.15) scaleX(1.25);
+  background:#ffffff;
+}
+#model-profile-dialog input.model-context-range:focus-visible {
+  outline:2px solid var(--accent);
+  outline-offset:2px;
+}
+#model-profile-dialog .model-context-control[data-auto="true"] input.model-context-range::-webkit-slider-thumb {
+  background:var(--text-muted);
+  box-shadow:none;
+}
+#model-profile-dialog .model-context-control[data-auto="true"] input.model-context-range::-moz-range-thumb {
+  background:var(--text-muted);
+  box-shadow:none;
+}
+#model-profile-dialog .model-context-scale {
+  position:relative;
+  height:14px;
+  margin-inline:2px;
+}
+#settings-dialog #model-profile-dialog button.model-context-tick {
+  position:absolute;
+  top:50%;
+  width:1px;
+  height:4px;
+  min-width:0;
+  min-height:0;
+  padding:0;
+  border:0;
+  border-radius:0;
+  background:color-mix(in srgb,var(--text-muted) 36%,transparent);
+  transform:translate(-50%,-50%);
+  cursor:pointer;
+}
+#settings-dialog #model-profile-dialog button.model-context-tick[data-edge="start"] { transform:translate(0,-50%); }
+#settings-dialog #model-profile-dialog button.model-context-tick[data-edge="end"] { transform:translate(-100%,-50%); }
+#settings-dialog #model-profile-dialog button.model-context-tick[data-passed="true"] {
+  background:color-mix(in srgb,var(--success) 62%,var(--text-muted));
+}
+#settings-dialog #model-profile-dialog button.model-context-tick[data-active="true"] {
+  width:2px;
+  height:6px;
+  border-radius:1px;
+  background:var(--text);
+}
+#settings-dialog #model-profile-dialog button.model-context-milestone {
+  position:absolute;
+  top:50%;
+  min-width:0;
+  min-height:0;
+  height:auto;
+  padding:0 2px;
+  border:0;
+  border-radius:3px;
+  background:transparent;
+  color:var(--text-muted);
+  font:500 10px/1.2 var(--font-mono,var(--font-ui));
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+  transform:translate(-50%,-50%);
+  cursor:pointer;
+}
+#settings-dialog #model-profile-dialog button.model-context-milestone[data-edge="end"] {
+  transform:translate(-100%,-50%);
+}
+#settings-dialog #model-profile-dialog button.model-context-milestone:hover:not(:disabled) {
+  color:var(--text);
+}
+#settings-dialog #model-profile-dialog button.model-context-milestone[data-active="true"] {
+  color:var(--text);
+  font-weight:700;
+}
+#settings-dialog #model-profile-dialog button.model-context-milestone:focus-visible,
+#settings-dialog #model-profile-dialog button.model-context-tick:focus-visible,
+#settings-dialog #model-profile-dialog button.model-context-value:focus-visible {
+  outline:2px solid var(--accent);
+  outline-offset:1px;
+}
+#model-profile-dialog .model-profile-models-section > .settings-note,
+#model-profile-dialog .model-profile-key-meta > #model-profile-key-state,
+#model-profile-dialog .model-profile-dialog-body > #model-profile-dialog-error {
+  margin:0;
+  padding:0;
+  font-size:11px;
+}
+#model-profile-dialog .model-profile-key-meta > #model-profile-key-state:empty,
+#model-profile-dialog .model-profile-dialog-body > #model-profile-dialog-error:empty {
+  display:none;
+}
+@media (max-width:640px) {
+  #model-profile-dialog .model-form-grid,
+  #model-profile-dialog .settings-advanced[open],
+  #model-profile-dialog .model-profile-model-bottom {
+    grid-template-columns:minmax(0,1fr);
+  }
+  #model-profile-dialog .model-profile-model-top {
+    grid-template-columns:22px minmax(0,1fr) auto;
+  }
+  #model-profile-dialog .model-profile-model-top > select {
+    grid-column:1 / -1;
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  #model-profile-dialog .model-context-slider::after,
+  #model-profile-dialog input.model-context-range::-webkit-slider-thumb,
+  #model-profile-dialog input.model-context-range::-moz-range-thumb {
+    transition:none;
+  }
+}
 #settings-dialog .settings-advanced { margin:20px 0; padding-top:16px; border-top:1px solid var(--line); }
 #settings-dialog .settings-advanced > summary { color:var(--text-muted); }
 #settings-dialog .settings-action-bar { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-top:16px; }

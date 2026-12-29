@@ -78,11 +78,14 @@ impl ModelFactory for ResponsesFactory {
         config: &ModelConfig,
         credentials: &ProviderCredentials,
     ) -> Result<Box<dyn Model>, ModelError> {
-        Ok(Box::new(OpenAiModel::from_runtime_fields(
-            credentials.values().to_vec(),
-            config.model.trim(),
-            config.endpoint.trim(),
-        )?))
+        Ok(Box::new(
+            OpenAiModel::from_runtime_fields(
+                credentials.values().to_vec(),
+                config.model.trim(),
+                config.endpoint.trim(),
+            )?
+            .with_extra_body(config.extra_body.clone()),
+        ))
     }
 }
 

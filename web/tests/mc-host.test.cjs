@@ -539,9 +539,7 @@ test('copy settings use server state, preserve retention when disabled and roll 
 
 test('ordinary session list returns from a child to the running main session without opening a second owner',async()=>{
   const {api,opened}=hostHarness(async method=>{
-    if(method==='session.routes') return {routes:[]};
-    if(method==='session.info') return {session_id:'main'};
-    throw Error('unexpected '+method);
+    assert.fail('a selected main session should not wait for '+method);
   });
   api.views.set('default',{view:{summary:()=>({running:true}),navigation:()=>({selected:'main'})}});
   await api.openConversation({route_id:'default'},'main',false);

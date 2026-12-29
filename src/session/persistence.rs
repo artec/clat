@@ -1792,7 +1792,9 @@ fn read_validated_stream_header(
     compressed: bool,
     key: &SessionKey,
 ) -> Result<SessionHeader, SessionError> {
-    let Some((header_line, header_newline)) = read_capped_line(reader, HEADER_READ_CAP as usize)?
+    let mut header_line = Vec::new();
+    let Some(header_newline) =
+        read_record_into(reader, HEADER_READ_CAP as usize, &mut header_line)?
     else {
         return Err(SessionError::Corruption("empty session log".into()));
     };
@@ -1843,7 +1845,8 @@ fn stream_v4_job_lines(
 ) -> Result<SessionHeader, SessionError> {
     let header = read_validated_stream_header(reader, compressed, key)?;
     let mut expected_seq = 0u64;
-    while let Some((line, newline)) = read_capped_line(reader, STREAM_RECORD_BYTE_CAP)? {
+    let mut line = Vec::new();
+    while let Some(newline) = read_record_into(reader, STREAM_RECORD_BYTE_CAP, &mut line)? {
         if !newline {
             return Err(if compressed {
                 SessionError::Corruption(
@@ -1910,7 +1913,8 @@ fn stream_plain_lines(
     let mut tracker = crate::session::recovery::RecoveryTracker::default();
     let mut expected_seq = 0u64;
     let mut last_event_type = None;
-    while let Some((line, newline)) = read_capped_line(reader, STREAM_RECORD_BYTE_CAP)? {
+    let mut line = Vec::new();
+    while let Some(newline) = read_record_into(reader, STREAM_RECORD_BYTE_CAP, &mut line)? {
         if !newline {
             return Err(if compressed {
                 SessionError::Corruption(
@@ -1946,40 +1950,31 @@ fn stream_plain_lines(
     Ok((header, tracker, last_event_type))
 }
 
-fn read_capped_line(
+/// Reuse the decoded line buffer across records. The limit includes the
+/// newline. A full buffer without one may be a torn final record at EOF.
+fn read_record_into(
     reader: &mut dyn BufRead,
     cap: usize,
-) -> Result<Option<(Vec<u8>, bool)>, SessionError> {
-    let mut line = Vec::new();
-    loop {
-        let available = reader.fill_buf().map_err(io)?;
-        if available.is_empty() {
-            return if line.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some((line, false)))
-            };
-        }
-        let take = available
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(available.len(), |position| position + 1);
-        if line.len().saturating_add(take) > cap {
-            return Err(SessionError::Corruption(format!(
-                "one session record exceeds the {cap}-byte decoded limit"
-            )));
-        }
-        let newline = available[take - 1] == b'\n';
-        if newline {
-            line.extend_from_slice(&available[..take - 1]);
-        } else {
-            line.extend_from_slice(&available[..take]);
-        }
-        reader.consume(take);
-        if newline {
-            return Ok(Some((line, true)));
-        }
+    line: &mut Vec<u8>,
+) -> Result<Option<bool>, SessionError> {
+    line.clear();
+    let count = reader
+        .take(cap as u64)
+        .read_until(b'\n', line)
+        .map_err(io)?;
+    if count == 0 {
+        return Ok(None);
     }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        return Ok(Some(true));
+    }
+    if count == cap && !reader.fill_buf().map_err(io)?.is_empty() {
+        return Err(SessionError::Corruption(format!(
+            "one session record exceeds the {cap}-byte decoded limit"
+        )));
+    }
+    Ok(Some(false))
 }
 
 pub(crate) fn read_header_from_reader(
@@ -2089,6 +2084,36 @@ mod tests {
     use crate::session::id::SessionId;
     use crate::session::key::ProjectKey;
     use serde_json::json;
+
+    #[test]
+    fn switch_replay_reuses_line_storage_and_keeps_exact_record_limits() {
+        let mut reader = std::io::BufReader::with_capacity(2, &b"abc\n\nend!"[..]);
+        let mut line = Vec::with_capacity(32);
+        let allocation = line.as_ptr();
+        assert_eq!(
+            read_record_into(&mut reader, 4, &mut line).unwrap(),
+            Some(true)
+        );
+        assert_eq!(line, b"abc");
+        assert_eq!(
+            read_record_into(&mut reader, 4, &mut line).unwrap(),
+            Some(true)
+        );
+        assert!(line.is_empty());
+        assert_eq!(
+            read_record_into(&mut reader, 4, &mut line).unwrap(),
+            Some(false)
+        );
+        assert_eq!(line, b"end!");
+        assert_eq!(line.as_ptr(), allocation);
+        assert_eq!(read_record_into(&mut reader, 4, &mut line).unwrap(), None);
+        for mut invalid in [&b"abcd\n"[..], &b"abcde"[..]] {
+            assert!(matches!(
+                read_record_into(&mut invalid, 4, &mut line),
+                Err(SessionError::Corruption(_))
+            ));
+        }
+    }
 
     fn backend(tag: &str) -> (JsonlBackend, PathBuf) {
         let unique = std::time::SystemTime::now()

@@ -72,6 +72,12 @@ impl ConfigStore for ControlCapabilities {
             .map_err(|error| StoreError::new(error.to_string()))
     }
 
+    fn refresh_active_runtime(&self, name: &str) -> Result<Option<()>, StoreError> {
+        self.storage
+            .refresh_active_runtime(name)
+            .map_err(|error| StoreError::new(error.to_string()))
+    }
+
     fn activate_profile(
         &self,
         name: &str,

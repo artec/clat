@@ -1877,9 +1877,16 @@ impl App {
                 self.locale,
             )
         };
-        let left = self.status_left(area.width as usize);
+        let quota_width = self.footer_quota_width(&segments);
+        let width = usize::from(area.width);
+        let hints_width = if quota_width > 0 && width >= quota_width + 2 {
+            width - quota_width - 2
+        } else {
+            width
+        };
+        let left = self.status_left(hints_width);
         let budget = usize::from(area.width).saturating_sub(left.width() + 2);
-        let suffix = self.context_suffix(&segments, budget, area);
+        let suffix = self.context_suffix(&segments, budget, area, quota_width);
         if suffix.spans.is_empty() {
             frame.render_widget(Paragraph::new(left), area);
             return;

@@ -79,8 +79,9 @@ Failed attempts and tool-result pruning do not count. The manual compaction
 button appears only when the Host recommends compaction.
 
 When the provider reports cache usage, a separate bar splits the last
-request's input into cached and uncached tokens. Expand **Usage and allowance
-details** for exact request counts, cumulative usage and available quota.
+request's input into cached and uncached tokens. Expand **Usage details**
+for cumulative token counts and cache hit rate. Open the allowance popover
+in the navigation rail for quota windows and wallet balances.
 
 In an Agent reply, click a web address and select **Open in browser** to open it
 in the system browser. This also works for the default local CLAT Host address.
@@ -112,19 +113,31 @@ In the conversation and terminal sidebars, click the folder to pin or unpin
 a project without opening it or changing its expansion state. A filled folder
 marks a pinned project. The project menu (⋯) offers the same action.
 Click the project name to expand or collapse its rows.
-In the conversation sidebar, clicking a project name opens the project and
-toggles its session list. Double-clicking the name opens Project files.
-While the Host opens a project, its row shows a progress indicator. Once
-the project is available, the sidebar can show its conversations while the
-main pane loads the transcript. If you select several conversations during
-startup, only the latest selection applies when the project is ready.
-Switching away cancels the pending selection.
+In the conversation sidebar, you can browse an unopened project's sessions
+before opening a conversation. Double-click the project name to open Project files.
+Selecting a conversation shows the loading indicator in the main pane immediately,
+including while the Host opens the project or locates a running session.
+The sidebar stays available during history loading. If you select several
+conversations during startup, only the latest selection applies when the project
+is ready. Switching away cancels the pending selection. A failed switch restores
+the previous conversation.
 Hover or focus the row to reveal its menu and new conversation button. On
 touch-only devices these actions stay visible. The active project's menu
 also offers **New external session**. The breadcrumb shows project activity.
 Hover or focus a conversation row to reveal its pin control on the left, aligned
 with the project folder. The running indicator occupies that slot while the
 conversation is running.
+
+Pause over a conversation title or focus it with the keyboard to see its
+last activity, saved summary or recent message excerpt, project, turn and
+message counts, and live status. The card distinguishes a local folder from
+a linked Git worktree and shows the branch currently checked out there or
+detached HEAD. Sessions sharing a directory share its current branch.
+A session with scheduled tasks shows the earliest enabled, unblocked next
+run in local time, or the task state if no run is scheduled. An idle session
+without a timer shows its creation time instead. Missing excerpts leave the
+other details visible. Escape dismisses the card. Hovering never opens a
+project or changes the selected session.
 
 Agent questions show options as a full-width list with descriptions below their
 labels. Select an option and send the answer, or enter a custom answer when
@@ -717,7 +730,7 @@ document headings and table headers retain medium weight (500). Typography is re
 pixel, wording or DOM-layout CI baselines.
 
 The compact workbench composer, extension modules, message timestamps, automatic
-next steps and context/allowance popover are described in [Using CLAT](usage.md#webdesktop-conversation-reading-and-next-steps).
+next steps and the context and allowance popovers are described in [Using CLAT](usage.md#webdesktop-conversation-reading-and-next-steps).
 
 Expand a saved project to see its conversation titles while the project
 opens. Select a conversation immediately to choose which history to display.
@@ -854,12 +867,13 @@ history and model requests.
 
 The panel’s Recent tab lists the last six conversations opened in this desktop
 client across all projects, labeled with conversation title and project name.
-The right side shows how long since that conversation last ended. Less than a
-minute reads as just now. Longer times use the same day, hour and minute form
-as an allowance countdown. The time is read from the open project, so a
-conversation whose project is not currently open has no time.
-Opening a conversation moves it to the top; a title update does not change the
-order. The list is retained in private desktop preferences, independently of
+The right side shows how long ago you opened each conversation on this device.
+The first minute reads as just now. Longer durations use days, hours and minutes.
+Opening a conversation updates its time and moves it to the top. Title changes
+and background work leave both the time and order unchanged. Times remain
+available after a project closes or Desktop restarts. Older entries show
+**Not recorded** until you next open them.
+The list is retained in private desktop preferences, independently of
 session modification times and Agent execution. Newly enabled history accumulates
 as conversations are opened. The native bridge records opened conversations
 through explicitly permitted Tauri commands; bridge failures are reported in

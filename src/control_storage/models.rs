@@ -2,6 +2,10 @@
 //! Multiple project scopes must never observe another scope's half-activation.
 use super::*;
 
+/// 厂商档案的逐模型设置表（模型名 → 设置）。
+pub(crate) type ProfileModelSettingsMap =
+    std::collections::BTreeMap<String, settings::ProfileModelSettings>;
+
 impl ControlStorage {
     /// Setup commits the profile, active route and pointer in one atomic file write.
     pub(crate) fn save_and_activate_profile(
@@ -13,6 +17,7 @@ impl ControlStorage {
         if !valid_profile_name(name) {
             return Err(control_error("invalid profile name"));
         }
+        let config_snapshot = config.clone();
         let (config, runtime) = encode_config_pair(config, credentials)?;
         self.commit(
             self.lock(),
@@ -25,11 +30,21 @@ impl ControlStorage {
                     .get(name)
                     .map(|row| row.created_at.clone())
                     .unwrap_or_else(|| now.clone());
+                let next_model = profile_model_id(&config);
+                let models =
+                    retained_profile_models(state.settings.profiles.get(name), &next_model);
+                let model_settings = retained_profile_model_settings(
+                    state.settings.profiles.get(name),
+                    &config_snapshot,
+                    &next_model,
+                );
                 state.settings.profiles.insert(
                     name.into(),
                     settings::ProfileRow {
                         config: config.clone(),
                         runtime: runtime.clone(),
+                        models,
+                        model_settings,
                         created_at,
                         updated_at: now.clone(),
                     },
@@ -42,6 +57,39 @@ impl ControlStorage {
                 });
             },
         )
+    }
+
+    /// 同槽保存（save ≠ activate，见 host_tests `save does not activate`
+    /// 家族）：活跃槽的运行时凭据跟随档案刷新（密钥轮换不脱钩），
+    /// 但配置一律不动——参数生效只走显式激活。
+    pub(crate) fn refresh_active_runtime(
+        &self,
+        name: &str,
+    ) -> Result<Option<()>, ControlError> {
+        let name = name.trim();
+        let state = self.lock();
+        let active = state
+            .settings
+            .model_state
+            .as_ref()
+            .is_some_and(|row| row.active_profile.as_deref() == Some(name));
+        if !active {
+            return Ok(None);
+        }
+        let Some(profile) = state.settings.profiles.get(name) else {
+            return Ok(None);
+        };
+        let runtime = profile.runtime.clone();
+        self.commit(
+            state,
+            |state| settings::save_settings(&self.dir, &self.root, &state.settings),
+            |state| {
+                if let Some(row) = state.settings.model_state.as_mut() {
+                    row.runtime = runtime;
+                }
+            },
+        )?;
+        Ok(Some(()))
     }
 
     pub(crate) fn activate_profile(
@@ -187,6 +235,89 @@ impl ControlStorage {
 pub(super) fn clear_utility_profile(settings: &mut settings::SettingsFile, removed: &str) {
     if settings.utility.profile.as_deref() == Some(removed) {
         settings.utility.profile = None;
+    }
+}
+
+impl ControlStorage {
+    pub(crate) fn load_profile_catalog(
+        &self,
+        name: &str,
+    ) -> Result<Option<(Vec<String>, ProfileModelSettingsMap)>, ControlError> {
+        let state = self.lock();
+        let Some(row) = state.settings.profiles.get(name.trim()) else {
+            return Ok(None);
+        };
+        Ok(Some((row.models.clone(), row.model_settings.clone())))
+    }
+
+    /// 原子提交自定义厂商配置、凭据及完整逐模型列表和独立参数表。
+    pub(crate) fn save_profile_catalog(
+        &self,
+        name: &str,
+        config: &ModelConfig,
+        runtime: &ProviderCredentials,
+        models: &[String],
+        model_settings: &std::collections::BTreeMap<String, settings::ProfileModelSettings>,
+    ) -> Result<(), ControlError> {
+        let name = name.trim();
+        if !valid_profile_name(name) {
+            return Err(control_error("invalid profile name"));
+        }
+        let (config_value, runtime_value) = encode_config_pair(config, runtime)?;
+        let name = name.to_owned();
+        let models = models.to_vec();
+        let model_settings = model_settings.clone();
+        self.commit(
+            self.lock(),
+            |state| settings::save_settings(&self.dir, &self.root, &state.settings),
+            |state| {
+                let now = timestamp::now_iso8601();
+                let created_at = state
+                    .settings
+                    .profiles
+                    .get(&name)
+                    .map(|row| row.created_at.clone())
+                    .unwrap_or_else(|| now.clone());
+                state.settings.profiles.insert(
+                    name.clone(),
+                    settings::ProfileRow {
+                        config: config_value.clone(),
+                        runtime: runtime_value.clone(),
+                        models: models.clone(),
+                        model_settings: model_settings.clone(),
+                        created_at,
+                        updated_at: now,
+                    },
+                );
+            },
+        )
+    }
+
+    pub(crate) fn set_profile_models(
+        &self,
+        name: &str,
+        models: &[String],
+    ) -> Result<(), ControlError> {
+        let name = name.trim();
+        if !valid_profile_name(name) {
+            return Err(control_error("invalid profile name"));
+        }
+        let models = models.to_vec();
+        let state = self.lock();
+        if !state.settings.profiles.contains_key(name) {
+            return Err(control_error("model profile not found"));
+        }
+        let name = name.to_owned();
+        self.commit(
+            state,
+            |state| settings::save_settings(&self.dir, &self.root, &state.settings),
+            |state| {
+                if let Some(row) = state.settings.profiles.get_mut(&name) {
+                    row.models = models.clone();
+                    row.updated_at = timestamp::now_iso8601();
+                }
+            },
+        )
     }
 }
 

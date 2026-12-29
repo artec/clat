@@ -228,14 +228,18 @@ pub struct ModelConfig {
     /// `/compact` 手动路径不受此限制。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u32>,
-    /// 思考强度档位（DeepSeek/GLM）。`None`（旧配置默认）跟随预设与
-    /// 服务端默认；`Some` 是用户显式选择，加载时经
-    /// [`apply_thinking_level`] 映射进 `extra_body` 后随请求发送。
+    /// 思考强度档位（DeepSeek/GLM 等已知厂商及开启 `custom_thinking` 的自定义模型）。
+    /// `None`（旧配置默认）跟随预设与服务端默认；`Some` 是用户显式选择，加载时经
+    /// [`apply_thinking_level_for_config`] 映射进 `extra_body` 后随请求发送。
     /// 存成一等字段而不是直接放 `extra_body`：`model_state()` 每次加载
     /// 都会 `preset.apply` 整体重置 `extra_body`，只有独立字段能在
     /// 回填后存活。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ThinkingLevel>,
+    /// 自定义模型是否显式开启思考强度参数（仅 `preset.is_none()` 时生效；
+    /// 缺省 `false`，保护历史自定义配置与严格非思考网关不被盲注参数）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub custom_thinking: bool,
     /// per-run token 花费护栏（B1，2026-08-22 定案；BUDGET-1 2026-10-15
     /// 修订缺省语义）：口径 `input_tokens + output_tokens`（缓存命中
     /// 计入 input、不重复计）。`None` = **无本地累计硬顶**（缺省；不再
@@ -425,22 +429,27 @@ impl ModelConfig {
             Override::Inherit => {}
             Override::Set(level) => {
                 let vendor = endpoint_vendor(&self.endpoint);
-                // OC-17：按**该模型**的阶梯门控注入——OpenCode 网关
-                // effort 数组逐模型各异，跨模型携带的档位（如 grok 上
-                // 的 Max）注入即网关 400。阶梯外的 Set 保留预设 stamp
-                // 的 effort 不动（有效 pin 照发）；一等字段仍回填，
-                // effective_thinking_level 同口径回落显示。
-                if crate::model::model_thinking_levels(vendor, &self.model).contains(&level) {
-                    apply_thinking_level(&mut self.extra_body, vendor, &self.model, level);
+                // OC-17：按该配置的有效阶梯门控注入——内置预设严格受厂商/逐模型表约束，
+                // 开启 `custom_thinking` 的自定义模型按统一三档注入对应协议参数。
+                if crate::model::config_thinking_levels(self).contains(&level) {
+                    apply_thinking_level_for_config(
+                        &mut self.extra_body,
+                        vendor,
+                        self.model_family,
+                        self.protocol,
+                        &self.model,
+                        level,
+                    );
                 }
                 // 一等字段回填（UI/持久层继续读它；merge 的唯一事实
                 // 源是 overrides）。
                 self.thinking_level = Some(level);
             }
             Override::Clear => {
-                if let Some(map) = self.extra_body.as_object_mut() {
-                    map.remove("reasoning_effort");
-                }
+                crate::model::clear_injected_thinking(
+                    &mut self.extra_body,
+                    self.preset.is_none() && !self.custom_thinking,
+                );
                 self.thinking_level = None;
             }
         }
@@ -552,6 +561,10 @@ fn historical_preset_window(preset_id: &str) -> &'static [u32] {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl Default for ModelConfig {
     fn default() -> Self {
         Self {
@@ -571,6 +584,7 @@ impl Default for ModelConfig {
             max_context_tokens: None,
             run_token_budget: None,
             thinking_level: None,
+            custom_thinking: false,
             capabilities: ModelCapabilities::default(),
             image_policy: ImageRequestPolicy::default(),
             overrides: ModelOverrides::default(),

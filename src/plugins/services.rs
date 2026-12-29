@@ -195,6 +195,9 @@ pub(crate) trait ConfigStore: Send + Sync {
     fn list_profiles(&self)
     -> Result<Vec<crate::control_storage::ModelProfileSummary>, StoreError>;
     fn delete_profile(&self, name: &str) -> Result<(), StoreError>;
+    /// save ≠ activate：同槽保存后的密钥刷新（活跃槽 runtime 跟随档案，
+    /// 配置不动）；非活跃档案返回 None。参数生效仅走 activate_profile。
+    fn refresh_active_runtime(&self, name: &str) -> Result<Option<()>, StoreError>;
     fn activate_profile(
         &self,
         name: &str,

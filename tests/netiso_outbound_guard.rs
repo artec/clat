@@ -510,6 +510,8 @@ fn legitimate_preset_and_custom_routes_keep_their_sources() {
         auth: None,
         extra_headers: None,
         extra_body: None,
+        // 本编辑不触碰逐模型列表：None = 保留既有（老客户端语义）。
+        models: None,
     })
     .expect("edit model profile");
     let profile = app

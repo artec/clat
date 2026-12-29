@@ -282,6 +282,47 @@ for (const desktop of [false, true]) test(`active archive asks before stopping t
   await expect(entry(page, id)).toBeVisible(LIVE);
 });
 
+test('conversation loading starts before routing and survives the switch until replay', async ({ page }) => {
+  await openWorkbench(page, hostInfo('project-tree'));
+  const loading = page.locator('#conversation-loading');
+  const current = await page.evaluate(() => state.sessionId);
+  const target = group(page, 'default').locator(`[data-session-id]:not([data-session-id="${current}"]) .session-item:visible`).first();
+  const id = await target.locator('..').getAttribute('data-session-id');
+  await expect(loading).toBeHidden();
+  const pending = new Map();
+  const gates = ['session.routes', 'session.switch', 'events'];
+  for (const method of gates) await page.route('**/api/' + method, route => {
+    pending.set(method, route);
+  });
+  expect(await target.evaluate(node => {
+    node.click();
+    return !document.getElementById('conversation-loading').hidden;
+  })).toBe(true);
+  for (const method of gates) {
+    await expect.poll(() => pending.has(method)).toBe(true);
+    await expect(loading).toBeVisible({timeout: 1000});
+    await pending.get(method).continue();
+  }
+  await expect.poll(() => page.evaluate(() => state.sessionId), LIVE).toBe(id);
+  await expect(loading).toBeHidden(LIVE);
+});
+
+test('failed conversation switch restores the previous transcript', async ({ page }) => {
+  await openWorkbench(page, hostInfo('project-tree'));
+  const current = await page.evaluate(() => state.sessionId);
+  const target = group(page, 'default').locator(`[data-session-id]:not([data-session-id="${current}"]) .session-item:visible`).first();
+  const loading = page.locator('#conversation-loading');
+  let failure;
+  await page.route('**/api/session.switch', route => { failure = route; });
+  await target.click();
+  await expect.poll(() => Boolean(failure)).toBe(true);
+  await expect(loading).toBeVisible();
+  await failure.abort();
+  await expect(loading).toBeHidden();
+  await expect(page.locator('#transcript-scroll')).toBeVisible();
+  expect(await page.evaluate(() => state.sessionId)).toBe(current);
+});
+
 test('cold project lists are usable before replay and only the last selection is applied', async ({ page }) => {
   const fixture = hostInfo('project-tree');
   await openWorkbench(page, fixture);
@@ -344,10 +385,11 @@ test('clicking an unopened project shows selectable sessions before mount and re
   const title = page.locator('[data-project-key]').filter({has: page.locator('[data-project-route=""]')})
     .locator('[data-action="open-project"]');
   await title.click();
-  await expect(title).toHaveAttribute('aria-busy', 'true');
   await expect(title).toHaveAttribute('aria-expanded', 'true');
   await expect(entry(page, id)).toBeVisible({timeout: 3000});
-  await entry(page, fixture.secondaryProject.sessions[1]).click();
+  expect(await page.evaluate(() => window.mountRequests)).toBe(0);
+  await entry(page, fixture.secondaryProject.sessions[2]).click();
+  await expect(page.locator('#conversation-loading')).toBeVisible({timeout: 1000});
   await entry(page, id).click();
   await expect(entry(page, id).locator('..')).toHaveAttribute('aria-busy','true');
   expect(await page.evaluate(() => window.mountRequests)).toBe(1);

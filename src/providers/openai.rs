@@ -30,6 +30,8 @@ pub struct OpenAiModel {
     api_key: Option<String>,
     base_url: String,
     model: String,
+    /// 自定义路由额外请求参数（如开启自定义思考后注入的 `reasoning_effort`）。
+    extra_body: Value,
 }
 
 impl OpenAiModel {
@@ -43,11 +45,18 @@ impl OpenAiModel {
             api_key: (!api_key.trim().is_empty()).then_some(api_key),
             base_url: DEFAULT_BASE_URL.into(),
             model: model.into(),
+            extra_body: Value::Object(Default::default()),
         })
     }
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_owned();
+        self
+    }
+
+    /// 挂载配置级 `extra_body`（在 `request.options.provider_options` 之前合并，并自动转译 `reasoning_effort`）。
+    pub fn with_extra_body(mut self, extra_body: Value) -> Self {
+        self.extra_body = extra_body;
         self
     }
 
@@ -110,6 +119,8 @@ impl OpenAiModel {
         if let Some(parallel_tool_calls) = request.options.parallel_tool_calls {
             body.insert("parallel_tool_calls".into(), json!(parallel_tool_calls));
         }
+
+        apply_responses_extra_body(&mut body, &self.extra_body);
 
         if let Value::Object(provider_options) = &request.options.provider_options {
             for (key, value) in provider_options {
@@ -964,6 +975,43 @@ fn parse_usage(value: Option<&Value>) -> Option<Usage> {
     })
 }
 
+/// 将配置级 `extra_body` 合并进 OpenAI Responses 请求体：
+/// - 跳过 CLAT 托管保留键及 Chat Completions 专有键（`stream_options` / `thinking`）；
+/// - 若未显式声明 `reasoning`，将 `reasoning_effort` 映射为标准 `reasoning.effort`。
+fn apply_responses_extra_body(body: &mut Map<String, Value>, extra: &Value) {
+    let Some(map) = extra.as_object() else {
+        return;
+    };
+    let has_explicit_reasoning = map.get("reasoning").is_some_and(|v| !v.is_null());
+    for (key, value) in map {
+        if is_reserved_request_key(key) {
+            continue;
+        }
+        if value.is_null() {
+            body.remove(key);
+            continue;
+        }
+        match key.as_str() {
+            "stream_options" | "thinking" => {}
+            "reasoning_effort" => {
+                if !has_explicit_reasoning
+                    && let Some(effort) = value.as_str()
+                    && !effort.eq_ignore_ascii_case("off")
+                    && !effort.eq_ignore_ascii_case("none")
+                {
+                    body.insert(
+                        "reasoning".into(),
+                        json!({ "effort": effort.to_ascii_lowercase() }),
+                    );
+                }
+            }
+            _ => {
+                body.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
 fn is_reserved_request_key(key: &str) -> bool {
     matches!(
         key,
@@ -1158,6 +1206,71 @@ mod tests {
             json!({"role":"user","content":crate::providers::runtime_tail_fixture(true)})
         );
         assert!(!updated.to_string().contains("FIRST_"));
+    }
+
+    #[test]
+    fn openai_responses_maps_extra_body_reasoning_effort_and_skips_chat_only_keys() {
+        let model = OpenAiModel::new("test-key", "gpt-test")
+            .expect("model")
+            .with_extra_body(json!({
+                "reasoning_effort": "high",
+                "thinking": { "type": "enabled" },
+                "stream_options": { "include_usage": true },
+                "service_tier": "flex"
+            }));
+        let items = [ModelItem::user_text("hi")];
+        let body = model
+            .request_body(ModelRequest {
+                instructions: None,
+                items: &items,
+                tools: &[],
+                options: &ModelOptions::default(),
+                cancel: &CancelToken::new(),
+                session_id: None,
+            })
+            .expect("request body");
+        assert_eq!(body["reasoning"], json!({ "effort": "high" }));
+        assert_eq!(body["service_tier"], "flex");
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("thinking").is_none());
+        assert!(body.get("stream_options").is_none());
+
+        // 显式 reasoning 对象优先；reasoning_effort=none 不注入 reasoning。
+        let explicit = OpenAiModel::new("test-key", "gpt-test")
+            .expect("model")
+            .with_extra_body(json!({
+                "reasoning": { "effort": "low", "summary": "auto" },
+                "reasoning_effort": "max"
+            }));
+        let explicit_body = explicit
+            .request_body(ModelRequest {
+                instructions: None,
+                items: &items,
+                tools: &[],
+                options: &ModelOptions::default(),
+                cancel: &CancelToken::new(),
+                session_id: None,
+            })
+            .expect("explicit body");
+        assert_eq!(
+            explicit_body["reasoning"],
+            json!({ "effort": "low", "summary": "auto" })
+        );
+
+        let off = OpenAiModel::new("test-key", "gpt-test")
+            .expect("model")
+            .with_extra_body(json!({ "reasoning_effort": "none" }));
+        let off_body = off
+            .request_body(ModelRequest {
+                instructions: None,
+                items: &items,
+                tools: &[],
+                options: &ModelOptions::default(),
+                cancel: &CancelToken::new(),
+                session_id: None,
+            })
+            .expect("off body");
+        assert!(off_body.get("reasoning").is_none());
     }
 
     #[test]

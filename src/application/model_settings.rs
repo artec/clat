@@ -23,6 +23,9 @@ pub struct ModelSettingsView {
     pub current: ModelRouteView,
     pub active_profile: Option<String>,
     pub profiles: Vec<String>,
+    /// 设置页档案卡：模型名和是否已有密钥。密钥本身仍只走 reveal。
+    #[serde(default)]
+    pub profile_cards: Vec<ModelProfileCard>,
     #[serde(default)]
     pub profile_image_input: std::collections::BTreeMap<String, bool>,
     pub presets: Vec<ModelPresetView>,
@@ -48,7 +51,43 @@ pub struct ModelSettingsView {
     pub utility: UtilitySettingsView,
 }
 
-/// Whether a built-in vendor slot already has a saved API key.
+/// 自定义模型档案卡片的非敏感摘要信息（含上下文与思考参数）。
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+pub struct ModelProfileCard {
+    pub name: String,
+    pub model: String,
+    /// 该厂商下可选择的模型。至少包含当前模型。
+    #[serde(default)]
+    pub models: Vec<String>,
+    pub credential_set: bool,
+    /// 上下文窗口预算（tokens）；`None` 表示未显式限制。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_tokens: Option<u32>,
+    /// 单次最大输出上限（tokens）；`None` 表示不显式发送上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_limit: Option<u32>,
+    /// 该自定义档案当前是否启用思考强度调节。
+    #[serde(default)]
+    pub thinking_enabled: bool,
+    /// 启用思考时的可用思考强度阶梯。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<crate::ThinkingLevel>,
+    /// 当前生效的思考强度档位。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<crate::ThinkingLevel>,
+}
+
+/// 局部调整自定义档案的上下文与思考参数，不触碰路由、密钥及隐藏头体。
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelProfileParametersEdit {
+    pub name: String,
+    pub max_context_tokens: crate::Override<u32>,
+    pub output_limit: crate::Override<u32>,
+    pub custom_thinking: crate::Override<bool>,
+    pub thinking_level: crate::Override<crate::ThinkingLevel>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
 pub struct PresetKeySlot {
     pub vendor: String,
@@ -129,6 +168,44 @@ pub struct ModelRouteView {
     pub limits: Option<ModelProfileLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuning: Option<ModelProfileTuning>,
+    /// 自定义厂商档案下的逐模型完整列表及独立参数（非敏感）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ProfileModelEntry>,
+}
+
+/// 自定义厂商下单个模型的只读展示条目。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProfileModelEntry {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_family: Option<crate::ModelFamily>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_limit: Option<u32>,
+    #[serde(default)]
+    pub thinking_enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<crate::ThinkingLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<crate::ThinkingLevel>,
+}
+
+/// 自定义厂商弹窗提交的单个模型独立配置。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileModelEntryEdit {
+    pub id: String,
+    #[serde(default)]
+    pub model_family: Option<crate::ModelFamily>,
+    #[serde(default)]
+    pub max_context_tokens: Option<u32>,
+    #[serde(default)]
+    pub output_limit: Option<u32>,
+    #[serde(default)]
+    pub custom_thinking: bool,
+    #[serde(default)]
+    pub thinking_level: Option<crate::ThinkingLevel>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -169,6 +246,7 @@ pub struct ModelProfileEdit {
     pub protocol: ModelProtocol,
     #[serde(default)]
     pub model_family: crate::Override<crate::ModelFamily>,
+    #[serde(default)]
     pub model: String,
     pub endpoint: String,
     pub request_path: String,
@@ -185,6 +263,9 @@ pub struct ModelProfileEdit {
     pub extra_headers: Option<serde_json::Value>,
     /// Whole-object replacement also relinquishes typed thinking ownership.
     pub extra_body: Option<serde_json::Value>,
+    /// 可选的完整逐模型列表（Web/Desktop 自定义厂商编辑弹窗一次提交）。
+    #[serde(default)]
+    pub models: Option<Vec<ProfileModelEntryEdit>>,
 }
 
 impl TrustedProjectApplication {
@@ -193,13 +274,20 @@ impl TrustedProjectApplication {
             let vendor = config.vendor();
             let current =
                 crate::effective_thinking_level(config).unwrap_or(crate::ThinkingLevel::High);
-            // OC-17：按该模型的阶梯循环（网关 effort 数组逐模型收窄）。
-            let next = crate::next_thinking_level_for(vendor, &config.model, current)
+            // OC-17：按完整配置阶梯循环（同时支持内置预设与开启思考的自定义模型）。
+            let next = crate::next_thinking_level_for_config(config, current)
                 .ok_or_else(|| ApplicationError::new("model has no adjustable thinking levels"))?;
             config.thinking_level = Some(next);
             config.overrides_version = Some(1);
             config.overrides.thinking_level = crate::Override::Set(next);
-            crate::apply_thinking_level(&mut config.extra_body, vendor, &config.model, next);
+            crate::apply_thinking_level_for_config(
+                &mut config.extra_body,
+                vendor,
+                config.model_family,
+                config.protocol,
+                &config.model,
+                next,
+            );
             Ok(next)
         })
     }
@@ -214,8 +302,36 @@ impl TrustedProjectApplication {
             .lock()
             .expect("model updates");
         let (mut config, credentials) = self.model_state()?;
+        let original_route = (
+            config.preset.clone(),
+            config.protocol,
+            config.endpoint.clone(),
+            config.request_path.clone(),
+            config.model.clone(),
+        );
         let result = update(&mut config)?;
-        self.save_model_state_locked(&config, &credentials)?;
+        let route_unchanged = original_route
+            == (
+                config.preset.clone(),
+                config.protocol,
+                config.endpoint.clone(),
+                config.request_path.clone(),
+                config.model.clone(),
+            );
+        // 若当前处于某个自定义档案且仅调节覆写/思考强度，则写回该档案并保留活动指针，
+        // 避免输入框滑块调整后丢失「当前模型」关联或切回档案时丢失思考强度。
+        // 这是输入区的显式调参通道：用户拨的就是正在用的模型，写回后对活跃槽
+        // 显式激活立即生效（区别于设置页 edit_model_profile 的纯保存）。
+        if route_unchanged
+            && config.preset.is_none()
+            && let Some(active) = self.active_model_profile()?
+            && self.load_model_profile(&active)?.is_some()
+        {
+            self.save_model_profile_locked(&active, &config, &credentials)?;
+            self.activate_model_profile(&active)?;
+        } else {
+            self.save_model_state_locked(&config, &credentials)?;
+        }
         Ok(result)
     }
     pub(super) fn probe_model_snapshot(
@@ -237,24 +353,12 @@ impl TrustedProjectApplication {
             .expect("model updates");
         let (config, credentials) = self.model_state()?;
         let profiles = self.list_model_profiles()?;
-        let profile_image_input = profiles
-            .iter()
-            .filter_map(|profile| {
-                self.load_model_profile(&profile.name)
-                    .ok()
-                    .flatten()
-                    .map(|(config, _)| {
-                        (
-                            profile.name.clone(),
-                            config.capabilities.accepts_image_input(),
-                        )
-                    })
-            })
-            .collect();
+        let (profile_image_input, profile_cards) = self.profile_catalog(&profiles);
         Ok(ModelSettingsView {
             current: route_view(&config, &credentials),
             active_profile: self.active_model_profile()?,
             profiles: profiles.into_iter().map(|item| item.name).collect(),
+            profile_cards,
             profile_image_input,
             presets: self.visible_presets(),
             preset_keys: credentials::preset_key_slots(self, &config, &credentials),
@@ -290,6 +394,46 @@ impl TrustedProjectApplication {
             hy_tier: self.control.hy_tier().as_str().to_owned(),
             utility: self.utility_settings_view_locked()?,
         })
+    }
+
+    fn profile_catalog(
+        &self,
+        profiles: &[crate::control_storage::ModelProfileSummary],
+    ) -> (
+        std::collections::BTreeMap<String, bool>,
+        Vec<ModelProfileCard>,
+    ) {
+        let mut image_input = std::collections::BTreeMap::new();
+        let mut cards = Vec::new();
+        for profile in profiles {
+            let Ok(Some((config, credentials))) = self.load_model_profile(&profile.name) else {
+                continue;
+            };
+            let normalized = config.clone().normalized();
+            // INV-MM2-2：图片能力位读原始保存值，不走 normalized()——
+            // 预设重推导会把用户显式保存的 image_input_verified=false
+            // 盖回 true（2026-12-29 run 回归，基线即原始值语义）。
+            image_input.insert(
+                profile.name.clone(),
+                config.capabilities.accepts_image_input(),
+            );
+            let current = normalized.model.clone();
+            let thinking_levels = crate::config_thinking_levels(&normalized).to_vec();
+            let thinking_level = crate::effective_thinking_level(&normalized);
+            let thinking_enabled = !thinking_levels.is_empty() && thinking_level.is_some();
+            cards.push(ModelProfileCard {
+                name: profile.name.clone(),
+                model: current.clone(),
+                models: profile_model_choices(&profile.models, &current),
+                credential_set: credentials.value(0).is_some_and(|key| !key.is_empty()),
+                max_context_tokens: normalized.max_context_tokens,
+                output_limit: normalized.output_limit,
+                thinking_enabled,
+                thinking_levels,
+                thinking_level,
+            });
+        }
+        (image_input, cards)
     }
 
     fn visible_presets(&self) -> Vec<ModelPresetView> {
@@ -367,13 +511,95 @@ impl TrustedProjectApplication {
         Ok(())
     }
 
+    pub fn add_profile_model(&self, name: &str, model: &str) -> Result<(), ApplicationError> {
+        let model = profile_model_id(model)?;
+        let _update = self
+            .host_storage
+            .model_updates
+            .lock()
+            .expect("model updates");
+        let Some((config, _)) = self.load_model_profile(name)? else {
+            return Err(ApplicationError::new("model profile not found"));
+        };
+        let mut models = profile_model_choices(
+            &self
+                .list_model_profiles()?
+                .into_iter()
+                .find(|profile| profile.name == name.trim())
+                .map(|profile| profile.models)
+                .unwrap_or_default(),
+            &config.model,
+        );
+        if models.iter().any(|item| item == &model) {
+            return Ok(());
+        }
+        if models.len() >= 32 {
+            return Err(ApplicationError::new(
+                "a profile can list at most 32 models",
+            ));
+        }
+        models.push(model);
+        self.control
+            .set_profile_models(name, &models)
+            .map_err(|error| ApplicationError::new(error.to_string()))?;
+        self.host_storage.publish_model_settings();
+        Ok(())
+    }
+
+    pub fn activate_profile_model(
+        &self,
+        name: &str,
+        model: Option<&str>,
+    ) -> Result<Option<(ModelConfig, ProviderCredentials)>, ApplicationError> {
+        if let Some(model) = model {
+            self.select_profile_model(name, model)?;
+        }
+        self.activate_model_profile(name)
+    }
+
+    fn select_profile_model(&self, name: &str, model: &str) -> Result<(), ApplicationError> {
+        let model = profile_model_id(model)?;
+        let _update = self
+            .host_storage
+            .model_updates
+            .lock()
+            .expect("model updates");
+        let Some((mut config, credentials)) = self.load_model_profile(name)? else {
+            return Err(ApplicationError::new("model profile not found"));
+        };
+        let (saved_models, model_settings) = self
+            .control
+            .load_profile_catalog(name)
+            .map_err(|error| ApplicationError::new(error.to_string()))?
+            .unwrap_or_default();
+        let models = profile_model_choices(&saved_models, &config.model);
+        if !models.iter().any(|item| item == &model) {
+            return Err(ApplicationError::new("unknown profile model"));
+        }
+        if config.model == model {
+            return Ok(());
+        }
+        // 按目标模型自己的独立配置投影，避免跨系列串味（如 DeepSeek 家族或思考参数带给其他模型）。
+        let target_settings = model_settings.get(&model).cloned().unwrap_or_default();
+        target_settings.apply_to(&mut config, &model);
+        self.save_model_profile_locked(name, &config, &credentials)
+    }
+
     pub fn model_profile_view(
         &self,
         name: &str,
     ) -> Result<Option<ModelRouteView>, ApplicationError> {
-        Ok(self
-            .load_model_profile(name)?
-            .map(|(config, credentials)| route_view(&config, &credentials)))
+        let Some((config, credentials)) = self.load_model_profile(name)? else {
+            return Ok(None);
+        };
+        let (saved_models, model_settings) = self
+            .control
+            .load_profile_catalog(name)
+            .map_err(|error| ApplicationError::new(error.to_string()))?
+            .unwrap_or_default();
+        let mut view = route_view(&config, &credentials);
+        view.models = build_profile_model_entries(&config, &saved_models, &model_settings);
+        Ok(Some(view))
     }
 
     pub fn select_model_preset(
@@ -561,14 +787,156 @@ impl TrustedProjectApplication {
         self.host_storage.publish_model_settings();
         Ok(())
     }
+    /// 局部调整已保存自定义档案的上下文窗口、最大输出和思考强度；
+    /// 保留原有路由、密钥、隐藏请求头/请求体与花费预算；若该档案处于激活状态则同步更新实时模型槽。
+    pub fn update_model_profile_parameters(
+        &self,
+        edit: ModelProfileParametersEdit,
+    ) -> Result<(), ApplicationError> {
+        let name = edit.name.trim();
+        if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+            return Err(ApplicationError::new("profile name is invalid"));
+        }
+        if let crate::Override::Set(value) = edit.max_context_tokens
+            && value < 4096
+        {
+            return Err(ApplicationError::new("invalid model limits"));
+        }
+        if matches!(edit.output_limit, crate::Override::Set(0)) {
+            return Err(ApplicationError::new("invalid model limits"));
+        }
+        let _update = self
+            .host_storage
+            .model_updates
+            .lock()
+            .expect("model updates");
+        let Some((mut config, credentials)) = self.load_model_profile(name)? else {
+            return Err(ApplicationError::new("model profile not found"));
+        };
+        config.preset = None;
+        config.migrate_legacy_overrides();
+        match edit.max_context_tokens {
+            crate::Override::Inherit => {}
+            crate::Override::Set(value) => {
+                config.max_context_tokens = Some(value);
+                config.overrides.max_context_tokens = crate::Override::Set(value);
+            }
+            crate::Override::Clear => {
+                config.max_context_tokens = None;
+                config.overrides.max_context_tokens = crate::Override::Clear;
+            }
+        }
+        match edit.output_limit {
+            crate::Override::Inherit => {}
+            crate::Override::Set(value) => {
+                config.output_limit = Some(value);
+                config.overrides.output_limit = crate::Override::Set(value);
+            }
+            crate::Override::Clear => {
+                config.output_limit = None;
+                config.overrides.output_limit = crate::Override::Clear;
+            }
+        }
+        ModelProfileTuning {
+            custom_thinking: edit.custom_thinking,
+            thinking_level: edit.thinking_level,
+            ..Default::default()
+        }
+        .apply(&mut config);
+        self.save_model_profile_locked(name, &config, &credentials)?;
+        // parameters RPC 是输入区显式调参通道：编辑的就是正在用的模型，
+        // 保存后对活跃档案显式激活立即生效（设置页保存走纯 save 不渗）。
+        if self.active_model_profile()?.as_deref() == Some(name) {
+            self.activate_model_profile(name)?;
+        }
+        Ok(())
+    }
+
     pub fn edit_model_profile(&self, edit: ModelProfileEdit) -> Result<(), ApplicationError> {
         let _update = self
             .host_storage
             .model_updates
             .lock()
             .expect("model updates");
+        if edit.models.is_some() {
+            let (name, config, credentials, models, model_settings) =
+                self.prepare_model_profile_catalog(edit)?;
+            return self.save_model_profile_catalog_locked(
+                &name,
+                &config,
+                &credentials,
+                &models,
+                &model_settings,
+            );
+        }
         let (name, config, credentials) = self.prepare_model_profile(edit)?;
         self.save_model_profile_locked(&name, &config, &credentials)
+    }
+
+    fn prepare_model_profile_catalog(
+        &self,
+        edit: ModelProfileEdit,
+    ) -> Result<
+        (
+            String,
+            ModelConfig,
+            ProviderCredentials,
+            Vec<String>,
+            crate::control_storage::ProfileModelSettingsMap,
+        ),
+        ApplicationError,
+    > {
+        validate_edit(&edit)?;
+        let entries = edit.models.expect("checked by caller");
+        let old = self.load_model_profile(&edit.name)?;
+        // 厂商级连接未变（协议/端点/路径一致）时保留既有凭据与高级头体，增删模型不再抹掉密钥。
+        let same_connection = old.as_ref().is_some_and(|(config, _)| {
+            config.protocol == edit.protocol
+                && config.endpoint == edit.endpoint
+                && config.request_path == edit.request_path
+        });
+        let previous_model = old
+            .as_ref()
+            .map(|(config, _)| config.model.clone())
+            .unwrap_or_default();
+        let (mut config, mut credentials) = if same_connection {
+            old.expect("existing unchanged connection")
+        } else {
+            (
+                ModelConfig::default(),
+                ProviderCredentials::for_protocol(edit.protocol),
+            )
+        };
+        config.preset = None;
+        config.protocol = edit.protocol;
+        config.endpoint = edit.endpoint;
+        config.request_path = edit.request_path;
+        if let Some(headers) = edit.extra_headers {
+            config.extra_headers = headers;
+        }
+        if let Some(auth) = edit.auth {
+            auth.apply(&mut config);
+        }
+        if let Some(body) = edit.extra_body {
+            body::apply(body, &mut config);
+        }
+        if let Some(key) = edit.api_key {
+            credentials.set_value(0, key);
+        }
+        let (models, model_settings) = build_saved_model_catalog(entries)?;
+        let requested_model = edit.model.trim();
+        let active_model =
+            if !previous_model.is_empty() && models.iter().any(|m| m == &previous_model) {
+                previous_model
+            } else if !requested_model.is_empty() && models.iter().any(|m| m == requested_model) {
+                requested_model.to_owned()
+            } else {
+                models[0].clone()
+            };
+        if let Some(active_settings) = model_settings.get(&active_model) {
+            active_settings.apply_to(&mut config, &active_model);
+        }
+        Ok((edit.name, config, credentials, models, model_settings))
     }
 
     fn prepare_model_profile(
@@ -623,10 +991,36 @@ impl TrustedProjectApplication {
     }
 }
 
+fn profile_model_id(model: &str) -> Result<String, ApplicationError> {
+    let model = model.trim();
+    if model.is_empty() || model.len() > 256 || model.chars().any(char::is_control) {
+        return Err(ApplicationError::new(
+            "model id must be 1 to 256 characters",
+        ));
+    }
+    Ok(model.to_owned())
+}
+
+fn profile_model_choices(saved: &[String], current: &str) -> Vec<String> {
+    let mut models = Vec::new();
+    for model in saved {
+        let model = model.trim();
+        if model.is_empty() || models.iter().any(|item| item == model) {
+            continue;
+        }
+        models.push(model.to_owned());
+    }
+    let current = current.trim();
+    if !current.is_empty() && !models.iter().any(|item| item == current) {
+        models.insert(0, current.to_owned());
+    }
+    models
+}
+
 fn route_view(config: &ModelConfig, credentials: &ProviderCredentials) -> ModelRouteView {
     ModelRouteView {
-        // OC-17：逐模型阶梯（网关 effort 数组按模型收窄）。
-        thinking_levels: crate::model_thinking_levels(config.vendor(), &config.model).to_vec(),
+        // OC-17：按完整配置阶梯返回可调思考档位（兼顾内置预设实证表与自定义思考开关）。
+        thinking_levels: crate::config_thinking_levels(config).to_vec(),
         thinking_level: crate::effective_thinking_level(config),
         auth_edit_supported: true,
         extra_headers_edit_supported: true,
@@ -637,6 +1031,7 @@ fn route_view(config: &ModelConfig, credentials: &ProviderCredentials) -> ModelR
             max_context_tokens: config.max_context_tokens,
             run_token_budget: config.run_token_budget,
         }),
+        models: Vec::new(),
         route_redacted: public_url(&config.endpoint) != config.endpoint
             || config.request_path.contains(['?', '#']),
         image_input: config.capabilities.accepts_image_input(),
@@ -762,10 +1157,9 @@ fn validate_key(key: Option<&str>) -> Result<(), ApplicationError> {
 fn validate_edit(edit: &ModelProfileEdit) -> Result<(), ApplicationError> {
     if let Some(value) = &edit.extra_body {
         body::validate(value)?;
-        if edit
-            .tuning
-            .is_some_and(|tuning| !tuning.thinking_level.is_inherit())
-        {
+        if edit.tuning.is_some_and(|tuning| {
+            !tuning.thinking_level.is_inherit() || !tuning.custom_thinking.is_inherit()
+        }) {
             return Err(ApplicationError::new(
                 "save Extra Body and thinking changes separately",
             ));
@@ -784,12 +1178,17 @@ fn validate_edit(edit: &ModelProfileEdit) -> Result<(), ApplicationError> {
     if let Some(tuning) = &edit.tuning {
         tuning.validate()?;
     }
+    if let Some(entries) = &edit.models {
+        validate_profile_model_entries(entries)?;
+    } else if edit.model.trim().is_empty()
+        || edit.model.len() > 256
+        || edit.model.chars().any(char::is_control)
+    {
+        return Err(ApplicationError::new("profile name or model is invalid"));
+    }
     if edit.name.trim().is_empty()
         || edit.name.len() > 128
-        || edit.model.trim().is_empty()
-        || edit.model.len() > 256
         || edit.name.chars().any(char::is_control)
-        || edit.model.chars().any(char::is_control)
     {
         return Err(ApplicationError::new("profile name or model is invalid"));
     }
@@ -815,4 +1214,97 @@ fn validate_edit(edit: &ModelProfileEdit) -> Result<(), ApplicationError> {
 
 fn automatic_followups_default() -> bool {
     true
+}
+
+fn validate_profile_model_entries(
+    entries: &[ProfileModelEntryEdit],
+) -> Result<(), ApplicationError> {
+    if entries.is_empty() {
+        return Err(ApplicationError::new("at least one model is required"));
+    }
+    if entries.len() > 32 {
+        return Err(ApplicationError::new(
+            "a profile can list at most 32 models",
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for entry in entries {
+        let id = profile_model_id(&entry.id)?;
+        if !seen.insert(id) {
+            return Err(ApplicationError::new("duplicate model id in profile"));
+        }
+        if entry.max_context_tokens.is_some_and(|value| value < 4096)
+            || entry.output_limit == Some(0)
+        {
+            return Err(ApplicationError::new("invalid model limits"));
+        }
+    }
+    Ok(())
+}
+
+fn build_saved_model_catalog(
+    entries: Vec<ProfileModelEntryEdit>,
+) -> Result<
+    (
+        Vec<String>,
+        std::collections::BTreeMap<String, crate::control_storage::settings::ProfileModelSettings>,
+    ),
+    ApplicationError,
+> {
+    let mut models = Vec::with_capacity(entries.len());
+    let mut settings = std::collections::BTreeMap::new();
+    for entry in entries {
+        let id = profile_model_id(&entry.id)?;
+        let item = crate::control_storage::settings::ProfileModelSettings {
+            model_family: entry.model_family,
+            max_context_tokens: entry.max_context_tokens,
+            output_limit: entry.output_limit,
+            custom_thinking: entry.custom_thinking,
+            thinking_level: if entry.custom_thinking {
+                entry.thinking_level.or(Some(crate::ThinkingLevel::Max))
+            } else {
+                None
+            },
+        };
+        settings.insert(id.clone(), item);
+        models.push(id);
+    }
+    Ok((models, settings))
+}
+
+fn build_profile_model_entries(
+    base_config: &ModelConfig,
+    saved_models: &[String],
+    saved_settings: &std::collections::BTreeMap<
+        String,
+        crate::control_storage::settings::ProfileModelSettings,
+    >,
+) -> Vec<ProfileModelEntry> {
+    let ids = profile_model_choices(saved_models, &base_config.model);
+    ids.into_iter()
+        .map(|id| {
+            let item = if let Some(found) = saved_settings.get(&id) {
+                found.clone()
+            } else if id == base_config.model {
+                crate::control_storage::settings::ProfileModelSettings::from_config(base_config)
+            } else {
+                crate::control_storage::settings::ProfileModelSettings::default()
+            };
+            let mut probe = base_config.clone();
+            item.apply_to(&mut probe, &id);
+            let probe = probe.normalized();
+            let thinking_levels = crate::config_thinking_levels(&probe).to_vec();
+            let thinking_level = crate::effective_thinking_level(&probe);
+            let thinking_enabled = !thinking_levels.is_empty() && thinking_level.is_some();
+            ProfileModelEntry {
+                id,
+                model_family: item.model_family,
+                max_context_tokens: item.max_context_tokens,
+                output_limit: item.output_limit,
+                thinking_enabled,
+                thinking_levels,
+                thinking_level,
+            }
+        })
+        .collect()
 }

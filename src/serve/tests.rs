@@ -4081,6 +4081,8 @@ fn web_assets_reference_only_explicit_public_destinations() {
 }
 
 const PUBLIC_WEB_DESTINATIONS: &[&str] = &[
+    // web 单测夹具里的厂商端点样例（.invalid 保留域），非运行时目的地。
+    "https://profile-card.invalid/api/llm/v1",
     "https://pi.at.cn",
     "https://pi.at.cn/catalog.json",
     // ATLink 绑定的默认 Hub 与设备管理页回退（用户可见静态目的地；

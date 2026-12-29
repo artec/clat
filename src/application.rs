@@ -111,7 +111,8 @@ mod parallel;
 mod plugin_control;
 mod rewind;
 pub use model_settings::{
-    ModelProfileEdit, ModelRouteView, ModelSettingsView, ModelSetupOperation, ModelSetupView,
+    ModelProfileEdit, ModelProfileParametersEdit, ModelRouteView, ModelSettingsView,
+    ModelSetupOperation, ModelSetupView, ProfileModelEntry, ProfileModelEntryEdit,
     UtilitySettingsEdit, UtilitySettingsView,
 };
 use plugin_control::missing_builtin;

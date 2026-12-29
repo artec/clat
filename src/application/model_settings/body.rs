@@ -25,6 +25,7 @@ fn bounded_depth(value: &Value, depth: usize) -> bool {
 pub(super) fn apply(value: Value, config: &mut ModelConfig) {
     config.migrate_legacy_overrides();
     config.thinking_level = None;
+    config.custom_thinking = false;
     config.overrides.thinking_level = crate::Override::Inherit;
     config.extra_body = value;
 }

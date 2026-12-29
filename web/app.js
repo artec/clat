@@ -1178,13 +1178,19 @@ async function openStream() {
   throw Object.assign(new Error('event stream ended'), { code: 'stream-ended' });
 }
 
+function syncConversationLoading() {
+  const stateName = dom['conn-status'].dataset.state;
+  const loading = document.getElementById('conversation-loading');
+  loading.hidden = !state.openingConversation && !state.switching
+    && (stateName === 'live' || Number.isSafeInteger(state.selectionGeneration));
+  CLATI18n.bind(loading, 'textContent', () => CLATI18n.msg(stateName === 'reconnecting'
+    ? 'web.reconnecting' : 'web.loading_conversation'));
+}
+
 function setConnStatus(text, stateName) {
   CLATI18n.bind(dom['conn-status'], "textContent", () => text);
   dom['conn-status'].dataset.state = stateName;
-  const loading = document.getElementById('conversation-loading');
-  loading.hidden = stateName === 'live' || (state.sessionsLoaded && !state.switching);
-  CLATI18n.bind(loading, 'textContent', () => CLATI18n.msg(stateName === 'reconnecting'
-    ? 'web.reconnecting' : 'web.loading_conversation'));
+  syncConversationLoading();
   dom['conn-status'].dispatchEvent(new Event('clat:connection-state'));
   dom['sidebar-footnote'].dataset.state = stateName;
   const alert=document.getElementById('context-connection');
@@ -3712,7 +3718,6 @@ function renderSessions() {
     const button = el('button', 'session-item');
     button.type = 'button';
     button.disabled = state.switching || state.compactionActive;
-    CLATI18n.bind(button, "title", () => session.title || CLATI18n.msg("web.untitled_session", {}, "Untitled session"));
     const title = session.title || CLATI18n.msg("web.untitled_session", {}, "Untitled session");
     const glyph = el('span', 'session-glyph', () => (String(title).trim().slice(0, 1).toLocaleUpperCase() || '·'));
     const copy = el('span', 'session-copy');
@@ -3862,6 +3867,7 @@ window.addEventListener('resize', () => {
 
 function setSwitching(active) {
   state.switching = active;
+  syncConversationLoading();
   renderConversationSummary();
   if(active)conversationRounds.stop();else conversationRounds.tick();
   syncInteractionControls();
@@ -4377,14 +4383,40 @@ modelField('profile-protocol').addEventListener('change', () => {
     pathInput.value = defaultPathForProtocol(modelField('profile-protocol').value);
   }
 });
+let modelProfileModelsEditor = null;
+
+function ensureModelProfileModelsEditor() {
+  if (modelProfileModelsEditor) return modelProfileModelsEditor;
+  const host = document.getElementById('model-profile-models-list');
+  const count = document.getElementById('model-profile-models-count');
+  if (!host) return null;
+  modelProfileModelsEditor = createProfileModelListEditor(host, count, {
+    onChange: () => { modelProfileGeneration++; },
+  });
+  const addBtn = document.getElementById('model-profile-add-model-row');
+  if (addBtn && !addBtn.querySelector('svg')) addBtn.prepend(svgIcon('plus'));
+  addBtn?.addEventListener('click', () => {
+    modelProfileGeneration++;
+    modelProfileModelsEditor.addModel({}, true);
+  });
+  return modelProfileModelsEditor;
+}
+
 modelField('profile-new').addEventListener('click', () => {
   modelProfileGeneration++;
-  for (const field of ['name', 'model', 'endpoint', 'key']) modelField('profile-' + field).value = '';
+  for (const field of ['name', 'endpoint', 'key']) modelField('profile-' + field).value = '';
   modelField('profile-protocol').value = 'open_ai_compatible';
-  modelField('profile-family').value = '';
-  modelField('profile-family').dataset.initialFamily = '';
   modelField('profile-path').value = '/chat/completions';
   modelField('profile-clear-key').checked = false;
+  ensureModelProfileModelsEditor()?.reset([{
+    id: '',
+    model_family: null,
+    max_context_tokens: 128_000,
+    output_limit: 32_768,
+    thinking_enabled: false,
+    thinking_levels: CUSTOM_THINKING_LEVELS,
+    thinking_level: 'max',
+  }]);
   resetProfileKeyField();
   syncProfileKeyActions(false);
   CLATI18n.bind(modelField('profile-key-state'), "textContent", () => '');
@@ -4404,8 +4436,7 @@ async function refreshModelSettings() {
     renderModelPicker(view);
     renderSettingsPresets(view);
     const savedProfiles = view.profiles || [];
-    modelField('profiles').replaceChildren();
-    for (const name of savedProfiles) renderModelProfile(name, name === view.active_profile, view.profile_image_input?.[name]);
+    renderSettingsProfiles(view);
     document.getElementById('model-saved-profiles').hidden = savedProfiles.length === 0;
     // 表单代次围栏（与 profile 编辑器同款）：正在实时保存或用户刚修改过的表单
     // 不被迟到的后台读取重绘——策态（#suggest 门）仍随最新数据更新。
@@ -4531,32 +4562,49 @@ function renderUtilitySettings(settings) {
   }
 }
 
-function setProfileEditorOpen(open, editing = false) {
-  const editor = modelField('profile-editor');
-  if (!editor) return;
-  editor.hidden = !open;
-  modelField('profile-new').hidden = open;
-  const heading = document.getElementById('model-profile-heading');
-  if (heading) CLATI18n.bind(heading, 'textContent', () => CLATI18n.msg(editing ? 'web.edit_short' : 'web.new_profile', {}, editing ? 'Edit' : 'New profile'));
-  if (open) editor.closest('.settings-group-block')?.scrollIntoView({ block: 'nearest' });
+function setProfileDialogError(message) {
+  const target = document.getElementById('model-profile-dialog-error');
+  if (target) CLATI18n.bind(target, 'textContent', () => message || '');
 }
 
-function renderModelProfile(name, active, imageInput) {
-  const row = el('div', 'model-profile-row' + (active ? ' is-current' : ''));
-  row.appendChild(el('strong', '', () => modelCapabilityName(name, imageInput) + (active ? CLATI18n.t('web.active_suffix') : '')));
-  for (const action of ['Edit','Delete']) {
-    const label=CLATI18n.msg(action==='Edit'?'web.edit_short':'web.delete_short',{},action);
-    const button = el('button', 'ghost', () => (label));
-    button.type = 'button';
-    CLATI18n.attribute(button,'aria-label',()=>CLATI18n.msg("web.line_value_profile_value",{value1:(label),value2:(name)},"{value1} profile {value2}"));
-    button.addEventListener('click', () => modelAction(button, async () => {
-      if (action === 'Edit') return loadModelProfile(name);
-      if (action === 'Delete' && !await CLATDialog.confirm(CLATI18n.msg("web.line_delete_profile_value_an_active_profile_falls_back_to_the_next_saved_profile_or_an_unconfigured_model",{value1:(name)},"Delete profile “{value1}”? An active profile falls back to the next saved profile, or an unconfigured model."))) return;
-      await rpc('model.profile.delete', { name });
-    }));
-    row.appendChild(button);
+const modelProfileDialog = document.getElementById('model-profile-dialog');
+if (modelProfileDialog) {
+  const outsideDialog = (event) => {
+    const rect = modelProfileDialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+  };
+  let pressedOutside = false;
+  modelProfileDialog.addEventListener('keydown', (event) => { event.stopPropagation(); });
+  modelProfileDialog.addEventListener('pointerdown', (event) => { pressedOutside = outsideDialog(event); });
+  modelProfileDialog.addEventListener('pointerup', (event) => {
+    if (pressedOutside && outsideDialog(event)) modelProfileDialog.close();
+    pressedOutside = false;
+  });
+  modelProfileDialog.addEventListener('close', () => {
+    modelProfileGeneration++;
+    concealModelKeys();
+    setProfileDialogError('');
+  });
+}
+document.getElementById('model-profile-close')?.addEventListener('click', () => {
+  setProfileEditorOpen(false);
+});
+
+function setProfileEditorOpen(open, editing = false, profileName = '') {
+  const dialog = document.getElementById('model-profile-dialog');
+  if (!dialog) return;
+  const heading = document.getElementById('model-profile-heading');
+  if (heading) {
+    CLATI18n.bind(heading, 'textContent', () => editing
+      ? (profileName ? CLATI18n.msg('web.edit_short', {}, 'Edit') + ' · ' + profileName : CLATI18n.msg('web.edit_short', {}, 'Edit'))
+      : CLATI18n.msg('web.new_profile', {}, 'New profile'));
   }
-  modelField('profiles').appendChild(row);
+  if (open) {
+    setProfileDialogError('');
+    if (!dialog.open) dialog.showModal();
+  } else if (dialog.open) {
+    dialog.close();
+  }
 }
 
 async function loadModelProfile(name) {
@@ -4565,18 +4613,31 @@ async function loadModelProfile(name) {
   if (generation !== modelProfileGeneration || !pageIsOpen(dom['settings-dialog'])) return;
   if (!view) throw CLATI18n.error(CLATI18n.msg("web.profile_no_longer_exists", {}, "Profile no longer exists"));
   modelField('profile-name').value = name;
-  for (const [field, key] of [['protocol', 'protocol'], ['model', 'model'], ['endpoint', 'endpoint'], ['path', 'request_path']]) {
+  for (const [field, key] of [['protocol', 'protocol'], ['endpoint', 'endpoint'], ['path', 'request_path']]) {
     modelField('profile-' + field).value = view[key];
   }
-  const familyValue = view.model_family || '';
-  modelField('profile-family').value = familyValue;
-  modelField('profile-family').dataset.initialFamily = familyValue;
+  const fallbackThinkingEnabled = Boolean(
+    view.tuning?.custom_thinking?.set ?? (Array.isArray(view.thinking_levels) && view.thinking_levels.length > 0 && Boolean(view.thinking_level)),
+  );
+  const models = Array.isArray(view.models) && view.models.length
+    ? view.models
+    : [{
+      id: view.model || '',
+      model_family: view.model_family || null,
+      max_context_tokens: view.limits?.max_context_tokens ?? null,
+      output_limit: view.limits?.output_limit ?? null,
+      thinking_enabled: fallbackThinkingEnabled,
+      thinking_levels: view.thinking_levels?.length ? view.thinking_levels : CUSTOM_THINKING_LEVELS,
+      thinking_level: view.thinking_level || view.tuning?.thinking_level?.set || 'max',
+    }];
+  ensureModelProfileModelsEditor()?.reset(models);
   modelField('profile-key').value = '';
   modelField('profile-clear-key').checked = false;
   resetProfileKeyField();
   syncProfileKeyActions(Boolean(view.credential_set));
   CLATI18n.bind(modelField('profile-key-state'), "textContent", () => CLATI18n.msg("web.line_key_valuevalue",{value1:((view.credential_set ? CLATI18n.msg("web.key_set",{},"is set") : CLATI18n.msg("web.is_not_set", {}, "is not set"))),value2:((view.advanced_settings_present ? CLATI18n.msg("web.advanced_settings_are_retained_only_on_an_unchanged_route", {}, " · Advanced settings are retained only on an unchanged route.") : ''))},"Key {value1}{value2}"));
-  setProfileEditorOpen(true, true);
+  setProfileEditorOpen(true, true, name);
+  modelField('profile-name').focus();
 }
 
 async function modelAction(button, action) {
@@ -4592,34 +4653,35 @@ async function modelAction(button, action) {
 }
 
 modelField('profile-save').addEventListener('click', (event) => modelAction(event.currentTarget, async () => {
-  const params = {};
-  for (const [field, key] of [['name', 'name'], ['protocol', 'protocol'], ['model', 'model'], ['endpoint', 'endpoint'], ['path', 'request_path']]) {
-    params[key] = modelField('profile-' + field).value.trim();
-  }
-  const familySelect = modelField('profile-family');
-  if (familySelect) {
-    const nextFamily = familySelect.value.trim();
-    const initialFamily = familySelect.dataset.initialFamily || '';
-    if (nextFamily !== initialFamily) {
-      params.model_family = nextFamily ? { set: nextFamily } : 'clear';
+  setProfileDialogError('');
+  try {
+    const params = {};
+    for (const [field, key] of [['name', 'name'], ['protocol', 'protocol'], ['endpoint', 'endpoint'], ['path', 'request_path']]) {
+      params[key] = modelField('profile-' + field).value.trim();
     }
+    const models = ensureModelProfileModelsEditor()?.read();
+    if (models) {
+      params.models = models;
+      params.model = models[0].id;
+    }
+    if (modelField('profile-clear-key').checked) params.api_key = '';
+    else if (modelField('profile-key').value) params.api_key = modelField('profile-key').value;
+    modelField('profile-key').value = '';
+    const section = modelField('profile-editor').closest('[data-settings-panel]'), token = settingsSaveToken(section);
+    await rpc('model.profile.save', params);
+    acknowledgeSettingsSave(section, token);
+    setProfileEditorOpen(false);
+    CLATI18n.bind(modelField('settings-saved'), "textContent", () => CLATI18n.msg("web.profile_saved_choose_use_to_activate_it", {}, "Profile saved. Choose Use to activate it."));
+  } catch (error) {
+    setProfileDialogError(error.message);
+    throw error;
   }
-  if (modelField('profile-clear-key').checked) params.api_key = '';
-  else if (modelField('profile-key').value) params.api_key = modelField('profile-key').value;
-  modelField('profile-key').value = '';
-  const section=modelField('profile-editor').closest('[data-settings-panel]'), token=settingsSaveToken(section);
-  await rpc('model.profile.save', params);
-  acknowledgeSettingsSave(section,token);
-  CLATI18n.bind(modelField('settings-saved'), "textContent", () => CLATI18n.msg("web.profile_saved_choose_use_to_activate_it", {}, "Profile saved. Choose Use to activate it."));
 }));
 
 modelField('profile-cancel').addEventListener('click', () => {
-  modelProfileGeneration++;
-  concealModelKeys();
   setProfileEditorOpen(false);
   CLATI18n.bind(modelField('settings-saved'), "textContent", () => '');
   CLATI18n.bind(modelField('settings-error'), "textContent", () => '');
-  modelField('profile-new').focus();
 });
 
 dom['settings-dialog'].addEventListener('clat:page-leave', () => {

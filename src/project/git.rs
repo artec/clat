@@ -68,3 +68,59 @@ fn disable_filters(project: &Project, process: &mut Command) -> Result<(), Strin
     }
     Ok(())
 }
+
+/// Query only repository metadata. Neither command reads worktree content,
+/// invokes filters nor needs a status scan. Compare the Git directories so
+/// submodules and separate Git directories aren't mistaken for linked trees.
+pub(crate) fn checkout_info(project: &Project) -> Option<CheckoutInfo> {
+    let mut dirs = base_command(project);
+    dirs.args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-dir",
+        "--git-common-dir",
+        "--is-inside-work-tree",
+    ]);
+    let result = capture_command(dirs, 32768, Duration::from_millis(750)).ok()?;
+    if !result.status.success() {
+        // No repository is a normal local project. Don't guess for a broken checkout.
+        return (!project
+            .root()
+            .ancestors()
+            .any(|dir| dir.join(".git").exists()))
+        .then(CheckoutInfo::default);
+    }
+    let output = std::str::from_utf8(&result.stdout).ok()?;
+    let mut lines = output.lines();
+    let git_dir = lines.next()?;
+    let common = lines.next()?;
+    if lines.next()? != "true" || lines.next().is_some() {
+        return None;
+    }
+    let mut head = base_command(project);
+    head.args(["symbolic-ref", "--quiet", "HEAD"]);
+    let head = capture_command(head, 4096, Duration::from_millis(750)).ok()?;
+    let branch = match head.status.code() {
+        Some(0) => Some(
+            std::str::from_utf8(&head.stdout)
+                .ok()?
+                .trim_end()
+                .strip_prefix("refs/heads/")?
+                .to_owned(),
+        ),
+        Some(1) => None,
+        _ => return None,
+    };
+    Some(CheckoutInfo {
+        linked: git_dir != common,
+        detached: branch.is_none(),
+        branch,
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct CheckoutInfo {
+    pub(crate) linked: bool,
+    pub(crate) detached: bool,
+    pub(crate) branch: Option<String>,
+}

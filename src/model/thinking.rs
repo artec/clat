@@ -300,6 +300,41 @@ pub fn model_thinking_levels(vendor: ModelVendor, model: &str) -> &'static [Thin
     }
 }
 
+/// 自定义模型显式开启思考后提供的统一思考强度阶梯。
+const CUSTOM_THINKING_LEVELS: &[ThinkingLevel] =
+    &[ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max];
+
+/// 按完整模型配置解析可用的思考强度阶梯：
+/// - 内置预设（`preset.is_some()`）严格沿用厂商/逐模型实证表；
+/// - 自定义模型（`preset.is_none()`）开启 `custom_thinking` 后，若命中已知厂商阶梯则沿用，
+///   否则提供通用三档 `Low / High / Max`；
+/// - 自定义模型显式关闭思考（`!custom_thinking && overrides.thinking_level == Clear`）返回空阶梯。
+pub fn config_thinking_levels(config: &ModelConfig) -> &'static [ThinkingLevel] {
+    let vendor_levels = model_thinking_levels(config.vendor(), &config.model);
+    if config.preset.is_some() {
+        return vendor_levels;
+    }
+    if config.custom_thinking {
+        return if vendor_levels.is_empty() {
+            CUSTOM_THINKING_LEVELS
+        } else {
+            vendor_levels
+        };
+    }
+    if matches!(config.overrides.thinking_level, Override::Clear) {
+        return &[];
+    }
+    vendor_levels
+}
+
+/// 按完整配置循环切换下一档思考强度（同时支持内置预设与开启思考的自定义模型）。
+pub fn next_thinking_level_for_config(
+    config: &ModelConfig,
+    current: ThinkingLevel,
+) -> Option<ThinkingLevel> {
+    wrap_level(config_thinking_levels(config), current)
+}
+
 /// 循环切换的下一档；`Other` 厂商返回 `None`（按键无效）。当前档位
 /// 不在厂商列表（未来厂商列表收窄时的历史遗留状态）时从首档起步——
 /// Shift+Tab 永不静默失效。
@@ -341,13 +376,37 @@ pub fn apply_thinking_level(
     model: &str,
     level: ThinkingLevel,
 ) {
+    apply_thinking_level_for_config(
+        extra_body,
+        vendor,
+        None,
+        ModelProtocol::OpenAiCompatible,
+        model,
+        level,
+    );
+}
+
+/// 按配置完整元数据（厂商、权重家族与协议）写入线上思考强度参数：
+/// - DeepSeek/GLM 厂商、DeepSeek 模型家族或 DeepSeek Messages 协议同步开启 `thinking.type = "enabled"`；
+/// - `reasoning_effort` 统一按厂商/模型映射写入（OpenAI Responses 与 DeepSeek Messages 适配器在发前转译为各自原生字段）。
+pub fn apply_thinking_level_for_config(
+    extra_body: &mut Value,
+    vendor: ModelVendor,
+    model_family: Option<ModelFamily>,
+    protocol: ModelProtocol,
+    model: &str,
+    level: ThinkingLevel,
+) {
     if !extra_body.is_object() {
         *extra_body = Value::Object(Default::default());
     }
     let Some(map) = extra_body.as_object_mut() else {
         return;
     };
-    if matches!(vendor, ModelVendor::DeepSeek | ModelVendor::Glm) {
+    let needs_thinking_object = matches!(vendor, ModelVendor::DeepSeek | ModelVendor::Glm)
+        || model_family == Some(ModelFamily::DeepSeek)
+        || protocol == ModelProtocol::DeepSeekMessages;
+    if needs_thinking_object {
         let thinking = map
             .entry("thinking")
             .or_insert_with(|| Value::Object(Default::default()));
@@ -362,6 +421,28 @@ pub fn apply_thinking_level(
         "reasoning_effort".into(),
         Value::String(level.wire_effort_for(vendor, model).into()),
     );
+}
+
+/// 清除由 CLAT 注入的思考强度参数，同时保留用户手工编写的其他 `extra_body` 字段。
+pub fn clear_injected_thinking(extra_body: &mut Value, clear_enabled_thinking_object: bool) {
+    let Some(map) = extra_body.as_object_mut() else {
+        return;
+    };
+    map.remove("reasoning_effort");
+    if clear_enabled_thinking_object
+        && map
+            .get("thinking")
+            .and_then(Value::as_object)
+            .is_some_and(|obj| {
+                obj.len() == 1
+                    && obj
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| kind.eq_ignore_ascii_case("enabled"))
+            })
+    {
+        map.remove("thinking");
+    }
 }
 
 /// 该模型阶梯的最高档位（默认选择）。无档位模型返回 `None`。
@@ -380,7 +461,7 @@ pub fn default_thinking_level(vendor: ModelVendor, model: &str) -> Option<Thinki
 /// 一律 `None`。
 pub fn effective_thinking_level(config: &ModelConfig) -> Option<ThinkingLevel> {
     let vendor = config.vendor();
-    let levels = model_thinking_levels(vendor, &config.model);
+    let levels = config_thinking_levels(config);
     if levels.is_empty() {
         return None;
     }
@@ -489,7 +570,7 @@ pub(crate) fn internal_text_config(config: &ModelConfig) -> ModelConfig {
     }
     let vendor = shaped.vendor();
     let supports_low = vendor == ModelVendor::Other
-        || model_thinking_levels(vendor, &shaped.model).contains(&ThinkingLevel::Low);
+        || config_thinking_levels(&shaped).contains(&ThinkingLevel::Low);
     if let Some(body) = shaped.extra_body.as_object_mut() {
         body.remove("thinking");
         if supports_low && body.contains_key("reasoning_effort") {

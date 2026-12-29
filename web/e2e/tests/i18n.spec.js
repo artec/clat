@@ -76,17 +76,27 @@ test('translated model actions keep their stable edit and delete semantics',asyn
     modelAction=(_,action)=>action();
     loadModelProfile=name=>calls.push(['edit',name]);
     rpc=async(method,params)=>calls.push([method,params.name]);
-    const originalConfirm=window.confirm;window.confirm=()=>true;
+    const originalConfirm=CLATDialog.confirm;CLATDialog.confirm=async()=>true;
     try{
-      const container=modelField('profiles');container.replaceChildren();renderModelProfile('test-profile',true);
-      const buttons=container.querySelectorAll('button');
-      const labels=[...buttons].map(b=>b.textContent);
-      buttons[0].click();buttons[1].click();
+      const container=modelField('profiles');container.replaceChildren();
+      renderSettingsProfiles({active_profile:'test-profile',profile_cards:[
+        {name:'test-profile',model:'SCNet-Max',credential_set:true},
+        {name:'other-profile',model:'other',credential_set:false},
+      ]});
+      const card=container.firstElementChild;
+      const tools=[...card.querySelector('.model-profile-tools').querySelectorAll('button')];
+      const use=card.querySelector('button.secondary');
+      tools[0].click();tools[1].click();use.click();
       await Promise.resolve();
-      return {calls,labels};
-    }finally{modelAction=originalAction;loadModelProfile=originalLoad;rpc=originalRpc;window.confirm=originalConfirm;}
+      return {calls,use:use.textContent,model:card.querySelector('select').value,className:card.className,idle:container.lastElementChild.className,key:Boolean(card.querySelector('input'))};
+    }finally{modelAction=originalAction;loadModelProfile=originalLoad;rpc=originalRpc;CLATDialog.confirm=originalConfirm;}
   });
-  expect(result.calls).toEqual([['edit','test-profile'],['model.profile.delete','test-profile']]);
+  expect(result.calls).toEqual([['edit','test-profile'],['model.profile.delete','test-profile'],['model.profile.activate','test-profile']]);
+  expect(result.use).toBe(catalog('zh-Hant','settings_ui.apply_preset'));
+  expect(result.model).toBe('SCNet-Max');
+  expect(result.key).toBe(true);
+  expect(result.className).toBe('settings-card model-profile is-current');
+  expect(result.idle).toBe('settings-card model-profile');
 });
 
 test('interface languages stay local and preserve the current draft, composition and selection',async({page,browser})=>{

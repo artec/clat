@@ -1054,6 +1054,7 @@ impl ModelPreset {
             .and_then(preset_by_id)
             .map(|preset| preset.context_window);
         config.preset = Some(self.id.to_owned());
+        config.custom_thinking = false;
         config.model_family = self.model_family;
         config.protocol = self.protocol;
         config.model = self.model.to_owned();

@@ -132,11 +132,18 @@ impl App {
         }
     }
 
+    pub(super) fn sync_monitor_status(&mut self) {
+        if let Some(app) = &self.application {
+            self.balance = app.monitor_status();
+        }
+    }
+
     /// 请求核心 Monitor 插件立即重新查询一次。用于配置变更与模型
     /// 运行结束（额度刚被消耗）。
     pub(super) fn refresh_balance_now(&mut self) {
         if let Some(application) = &self.application {
             application.refresh_monitor();
+            self.sync_monitor_status();
         }
     }
 
@@ -255,9 +262,8 @@ impl App {
             return;
         }
         let vendor = self.config.vendor();
-        // OC-17：按**该模型**的阶梯（OpenCode 网关 effort 数组逐模型
-        // 收窄——grok/gemini 无 max、kimi-k3 仅 max、minimax 无档位）。
-        if crate::model_thinking_levels(vendor, &self.config.model).is_empty() {
+        // OC-17：按完整配置阶梯（同时兼容内置预设实证表与开启自定义思考的档案）。
+        if crate::config_thinking_levels(&self.config).is_empty() {
             // TC-3：Tencent Hy 思考服务端常开（标题栏 Thinking · Server）
             // ——按键如实告知不可调；其它未知端点本就无档位。
             self.flash_status(if vendor == ModelVendor::Tencent {
@@ -272,22 +278,36 @@ impl App {
         // 当前生效档位：一等字段优先，其次解析 extra_body；手工编辑成
         // disabled 视为关闭，从 High 起步一键恢复。
         let current = effective_thinking_level(&self.config).unwrap_or(ThinkingLevel::High);
-        let Some(next) = next_thinking_level_for(vendor, &self.config.model, current) else {
+        let Some(next) = crate::next_thinking_level_for_config(&self.config, current) else {
             return;
         };
         let previous = self.config.clone();
         self.config.thinking_level = Some(next);
+        self.config.overrides_version = Some(1);
+        self.config.overrides.thinking_level = crate::Override::Set(next);
         let vendor = self.config.vendor();
-        apply_thinking_level(
+        crate::apply_thinking_level_for_config(
             &mut self.config.extra_body,
             vendor,
+            self.config.model_family,
+            self.config.protocol,
             &self.config.model,
             next,
         );
         let saved = match self.application.as_ref() {
-            Some(application) => application
-                .save_model_state(&self.config, &self.credentials)
-                .map_err(|error| error.to_string()),
+            Some(application) => {
+                if self.config.preset.is_none()
+                    && let Ok(Some(active)) = application.active_model_profile()
+                {
+                    application
+                        .save_model_profile(&active, &self.config, &self.credentials)
+                        .map_err(|error| error.to_string())
+                } else {
+                    application
+                        .save_model_state(&self.config, &self.credentials)
+                        .map_err(|error| error.to_string())
+                }
+            }
             // 未确权阶段没有项目应用：只改内存配置，确权后落盘。
             None => Ok(()),
         };

@@ -235,6 +235,25 @@ Save activates the profile immediately. `Esc` cancels the current editor and
 returns to the exact picker row it came from; it does not collapse the entire
 dialog chain.
 
+In **Settings → Models** (Web/Desktop), each saved custom profile card stays
+aligned with the built-in vendor cards (vendor/profile name, model selector, API
+key, and Use model). Clicking the card's **Edit** button (or **New profile**)
+opens the vendor modal dialog, split cleanly into:
+
+- **Vendor connection** (shared by every model under this custom vendor):
+  profile name, endpoint URL, API key, and collapsed Advanced transport fields
+  (protocol and request path). Adding, removing, or editing models without
+  changing the vendor connection preserves stored credentials and headers.
+- **Models list** (up to 32 models per custom vendor, configured individually):
+  each model entry owns its own model ID, **Model family** (`Generic` for GLM,
+  Qwen, Kimi, MiniMax, and open-source models, or `DeepSeek` for DeepSeek-family
+  optimizations), **Thinking** toggle, **Thinking intensity** (`Low` / `High` /
+  `Max`), **Max output** (`Default`, `4K`–`512K`, or custom tokens), and
+  graduated **Context window** slider (`Auto`, `32K`–`2M`, clickable milestones,
+  and click-to-edit exact tokens ≥ 4,096). Switching models under the same
+  custom vendor loads that model's own family, context budget, output limit, and
+  thinking state without leaking parameters across models.
+
 ## Editor controls
 
 Press `Enter`, click, or type on a text field to open its input. `Enter`
@@ -258,9 +277,15 @@ Numeric settings use bounded choice rows before a custom input:
 
 The profile Thinking row offers Low, High, Max, and Off. Off sends no inferred
 reasoning parameter and follows the endpoint's own behavior. Known vendor
-domains receive the vendor-native mapping; unknown domains retain the saved
-selection for display but do not receive an injected parameter because strict
-gateways may reject it. Configure unknown endpoints through Extra Body.
+domains receive the vendor-native mapping. For custom profiles on unknown or
+self-hosted endpoints, turning on the explicit **Thinking** switch opts the
+profile into the `Low` / `High` / `Max` intensity ladder so CLAT sends the
+protocol-appropriate parameter (`reasoning_effort` on OpenAI Compatible,
+`reasoning.effort` on OpenAI Responses, and `thinking.type: "enabled"` +
+`output_config.effort` on DeepSeek Messages / DeepSeek-family routes) and
+enables the composer thinking slider and `Shift+Tab` when active. Legacy custom
+profiles with the switch off remain fail-closed and send no injected reasoning
+parameter unless configured through Extra Body.
 
 Preset defaults select the highest tier available for the model's ladder:
 
@@ -272,10 +297,10 @@ Preset defaults select the highest tier available for the model's ladder:
 - all presets keep a context-window value so automatic compaction works on the
   first long conversation.
 
-`Shift+Tab` changes the active runtime configuration for the next run. For a
-named profile this deliberately does not rewrite the saved row: the `●` marker
-drops until you switch away and reactivate the profile. To persist the change
-inside that profile, edit its Thinking row.
+`Shift+Tab` (and the Web/Desktop composer thinking slider) changes the active
+runtime configuration for the next run. When an active custom profile is
+selected and the route is unchanged, the new thinking intensity is written back
+to that saved profile while keeping the active profile pointer intact.
 
 The ladder is per model where the endpoint says so: on the OpenCode Go gateway
 each model's effort array decides which levels are offered (Kimi K3.2 Flash
@@ -377,8 +402,9 @@ into Save key and stores the new key. In a custom
 profile, a blank key preserves the old key only if the full route is unchanged.
 Changing protocol, model, endpoint, or request path starts with clean
 credentials and advanced settings. The clear-key checkbox still removes a key
-when the profile is saved. Saving a profile does not activate it: choose
-**Use** afterwards.
+when the profile is saved. Saving a profile does not switch the active route.
+Choose **Use model** on that profile to activate it. Saving the profile that is
+already active also writes its key and route into the live model slot.
 
 The custom-profile editor stays closed until **New profile** or **Edit**, using
 the same open, save, and cancel arrangement as Skills and MCP. **Save profile**
@@ -389,7 +415,15 @@ The saved-profiles list stays hidden until at least one profile exists.
 Delayed profile reads cannot replace newer form input or reopen an editor
 after settings have been closed.
 
-The vendor card for the active model has a green border. A saved key is shown
+The vendor card for the active model has a green border. A saved profile uses
+the same card and the same green border while it is the active route. Its
+heading carries edit and delete icons. The row below lists every model saved
+for that profile, then its API key and the show, copy, and clear controls,
+followed by **Use model**. **Add model** sits beside the model ID inside that
+profile's editor. It keeps the same endpoint and key and adds another model ID.
+The composer picker lists those models under the
+profile name, in the same vendor-and-model layout as a built-in provider.
+A saved key is shown
 as asterisks in its field. Qwen's two entries share one key, so both are marked
 when that key is saved.
 
@@ -500,7 +534,9 @@ is not presented as a successfully verified connection.
 Setup writes carry `expected_revision` and a UUID `operation_id`. The revision
 includes the Host lifetime as well as its shared model revision. Applying a
 custom profile saves that profile, its active route and active pointer in one
-settings-file commit; the older profile-save method still only saves. Root-wide
+settings-file commit. Saving an already-active profile through the older
+profile-save method also updates that live route. Saving any other profile
+still leaves the active route unchanged. Root-wide
 serialization, existing route checks and secret handling remain in core. On a
 concurrent edit, refresh the configuration before applying the retained form.
 

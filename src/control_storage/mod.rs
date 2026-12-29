@@ -14,6 +14,7 @@ pub(crate) mod im;
 pub(crate) mod json_file;
 mod library;
 mod models;
+pub(crate) use models::ProfileModelSettingsMap;
 pub(crate) mod projcache;
 pub(crate) mod prompts;
 mod remote;
@@ -52,6 +53,7 @@ pub struct ModelProfileSummary {
     /// 拒列表——摘要为空即可）。
     pub endpoint: String,
     pub model: String,
+    pub models: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -815,11 +817,21 @@ impl ControlStorage {
                     .get(&name)
                     .map(|row| row.created_at.clone())
                     .unwrap_or_else(|| now.clone());
+                let next_model = profile_model_id(&config_value);
+                let models =
+                    retained_profile_models(state.settings.profiles.get(&name), &next_model);
+                let model_settings = retained_profile_model_settings(
+                    state.settings.profiles.get(&name),
+                    config,
+                    &next_model,
+                );
                 state.settings.profiles.insert(
                     name.clone(),
                     settings::ProfileRow {
                         config: config_value.clone(),
                         runtime: runtime_value.clone(),
+                        models,
+                        model_settings,
                         created_at,
                         updated_at: now,
                     },
@@ -863,6 +875,7 @@ impl ControlStorage {
                     .and_then(|value| value.as_str())
                     .unwrap_or_default()
                     .to_owned(),
+                models: row.models.clone(),
             });
         }
         Ok(profiles)
@@ -1146,6 +1159,49 @@ impl ControlStorage {
             },
         )
     }
+}
+
+fn profile_model_id(config: &serde_json::Value) -> String {
+    config
+        .get("model")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// 保留同厂商下其余模型的独立配置，并将当前 `config` 的模型级参数同步回写到当前模型条目。
+fn retained_profile_model_settings(
+    previous: Option<&settings::ProfileRow>,
+    config: &ModelConfig,
+    next_model: &str,
+) -> std::collections::BTreeMap<String, settings::ProfileModelSettings> {
+    let mut map = previous
+        .map(|row| row.model_settings.clone())
+        .unwrap_or_default();
+    if !next_model.is_empty() {
+        map.insert(
+            next_model.to_owned(),
+            settings::ProfileModelSettings::from_config(config),
+        );
+    }
+    map
+}
+
+/// 保存路由时留下已添加的模型。切换当前模型不删其余条目；编辑出一个新 ID 时追加。
+fn retained_profile_models(
+    previous: Option<&settings::ProfileRow>,
+    next_model: &str,
+) -> Vec<String> {
+    let Some(previous) = previous else {
+        return Vec::new();
+    };
+    let mut models = previous.models.clone();
+    if models.is_empty() || next_model.is_empty() || models.iter().any(|item| item == next_model) {
+        return models;
+    }
+    models.push(next_model.to_owned());
+    models
 }
 
 fn encode_config_pair(

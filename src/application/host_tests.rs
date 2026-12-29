@@ -63,8 +63,70 @@ fn model_settings_image_capability_matches_preset_and_saved_profile() {
     );
     assert_eq!(view.profile_image_input.get("vision"), Some(&true));
     assert_eq!(view.profile_image_input.get("unverified"), Some(&false));
+    let vision = view
+        .profile_cards
+        .iter()
+        .find(|card| card.name == "vision")
+        .unwrap();
+    assert_eq!(vision.model, preset.model);
+    assert!(!vision.credential_set);
+    assert!(!serde_json::to_string(&view).unwrap().contains("sk-"));
     drop(app);
     drop(host);
+    crate::test_support::cleanup_tree(&root);
+}
+
+#[test]
+fn a_custom_profile_keeps_every_model_added_for_its_vendor() {
+    let (root, mut host, first, _) = fixture("profile-model-catalog");
+    let project = host.attach(first).unwrap();
+    let app = project.lock().unwrap();
+    let config = crate::ModelConfig {
+        model: "SCNet-Max".into(),
+        endpoint: "https://api.scnet.cn/api/llm/v1".into(),
+        request_path: "/chat/completions".into(),
+        ..crate::ModelConfig::default()
+    };
+    let credentials = crate::ProviderCredentials::for_protocol(config.protocol);
+    app.save_model_profile("SCNET", &config, &credentials)
+        .unwrap();
+    app.add_profile_model("SCNET", "SCNet-Lite").unwrap();
+    app.add_profile_model("SCNET", "SCNet-Lite").unwrap();
+    let models = |app: &crate::TrustedProjectApplication| {
+        app.model_settings_view()
+            .unwrap()
+            .profile_cards
+            .into_iter()
+            .find(|card| card.name == "SCNET")
+            .unwrap()
+    };
+    let card = models(&app);
+    assert_eq!(card.model, "SCNet-Max");
+    assert_eq!(
+        card.models,
+        vec!["SCNet-Max".to_owned(), "SCNet-Lite".to_owned()]
+    );
+    app.activate_profile_model("SCNET", Some("SCNet-Lite"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(app.model_state().unwrap().0.model, "SCNet-Lite");
+    let mut config = app.load_model_profile("SCNET").unwrap().unwrap().0;
+    config.endpoint = "https://api.scnet.cn/api/llm/v1".into();
+    app.save_model_profile("SCNET", &config, &credentials)
+        .unwrap();
+    let card = models(&app);
+    assert_eq!(card.model, "SCNet-Lite");
+    assert_eq!(
+        card.models,
+        vec!["SCNet-Max".to_owned(), "SCNet-Lite".to_owned()]
+    );
+    assert!(
+        app.activate_profile_model("SCNET", Some("missing"))
+            .is_err()
+    );
+    drop(app);
+    drop(project);
+    host.close().unwrap();
     crate::test_support::cleanup_tree(&root);
 }
 
@@ -338,6 +400,7 @@ fn model_profile_read_edit_preserves_exact_endpoint_and_credentials() {
             extra_body: None,
             limits: None,
             tuning: None,
+            models: None,
         })
         .unwrap();
         let view = a.model_profile_view("roundtrip").unwrap().unwrap();
@@ -359,6 +422,7 @@ fn model_profile_read_edit_preserves_exact_endpoint_and_credentials() {
             extra_body: None,
             limits: None,
             tuning: None,
+            models: None,
         })
         .unwrap();
         assert!(
@@ -475,6 +539,7 @@ fn model_changes_notify_every_project_and_never_return_secrets() {
             extra_body: None,
             limits: None,
             tuning: None,
+            models: None,
         };
         a.edit_model_profile(edit(
             "https://example.invalid/v1",
@@ -933,6 +998,340 @@ fn model_profile_family_roundtrip_set_preserve_and_clear() {
         save(&params).unwrap();
         let view = app.model_profile_view("third-party-ds").unwrap().unwrap();
         assert_eq!(view.model_family, None);
+    }
+    drop(project);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&root);
+}
+
+#[test]
+fn custom_profile_parameters_and_thinking_roundtrip_and_sync_active_slot() {
+    let (root, mut host, first, _) = fixture("profile-params-thinking");
+    let project = host.attach(first).unwrap();
+    {
+        let app = project.lock().unwrap();
+        let config = crate::ModelConfig {
+            model: "SCNet-Max".into(),
+            endpoint: "https://api.scnet.cn/api/llm/v1".into(),
+            run_token_budget: Some(500_000),
+            extra_headers: serde_json::json!({"X-Private": "secret-hdr"}),
+            extra_body: serde_json::json!({"top_p": 0.85}),
+            ..Default::default()
+        };
+        let mut credentials = crate::ProviderCredentials::for_protocol(config.protocol);
+        credentials.set_value(0, "sk-scnet-secret".into());
+        app.save_model_profile("SCNet", &config, &credentials)
+            .unwrap();
+        app.activate_model_profile("SCNet").unwrap().unwrap();
+
+        app.update_model_profile_parameters(model_settings::ModelProfileParametersEdit {
+            name: "SCNet".into(),
+            max_context_tokens: crate::Override::Set(400_000),
+            output_limit: crate::Override::Set(65_536),
+            custom_thinking: crate::Override::Set(true),
+            thinking_level: crate::Override::Set(crate::ThinkingLevel::High),
+        })
+        .unwrap();
+
+        let view = app.model_settings_view().unwrap();
+        let card = view
+            .profile_cards
+            .iter()
+            .find(|item| item.name == "SCNet")
+            .unwrap();
+        assert_eq!(card.max_context_tokens, Some(400_000));
+        assert_eq!(card.output_limit, Some(65_536));
+        assert!(card.thinking_enabled);
+        assert_eq!(card.thinking_level, Some(crate::ThinkingLevel::High));
+        assert_eq!(
+            card.thinking_levels,
+            vec![
+                crate::ThinkingLevel::Low,
+                crate::ThinkingLevel::High,
+                crate::ThinkingLevel::Max
+            ]
+        );
+        assert_eq!(view.current.thinking_levels, card.thinking_levels);
+        assert_eq!(
+            view.current.thinking_level,
+            Some(crate::ThinkingLevel::High)
+        );
+
+        // 实时槽与档案同步保留隐藏凭据、请求头、其他请求体与花费预算。
+        let (live, live_cred) = app.model_state().unwrap();
+        assert_eq!(live_cred.value(0), Some("sk-scnet-secret"));
+        assert_eq!(live.run_token_budget, Some(500_000));
+        assert_eq!(live.extra_headers["X-Private"], "secret-hdr");
+        assert_eq!(live.extra_body["top_p"], 0.85);
+        assert_eq!(live.extra_body["reasoning_effort"], "high");
+
+        // 输入区循环切换思考强度时写回活动自定义档案且不丢失 active_profile 指针。
+        assert_eq!(
+            app.cycle_model_thinking().unwrap(),
+            crate::ThinkingLevel::Max
+        );
+        assert_eq!(
+            app.active_model_profile().unwrap().as_deref(),
+            Some("SCNet")
+        );
+        let saved = app.load_model_profile("SCNet").unwrap().unwrap().0;
+        assert_eq!(saved.thinking_level, Some(crate::ThinkingLevel::Max));
+        assert_eq!(saved.extra_body["reasoning_effort"], "max");
+
+        // 非法窗口/输出被拒绝，既有值不受损。
+        assert!(
+            app.update_model_profile_parameters(model_settings::ModelProfileParametersEdit {
+                name: "SCNet".into(),
+                max_context_tokens: crate::Override::Set(2048),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            app.update_model_profile_parameters(model_settings::ModelProfileParametersEdit {
+                name: "SCNet".into(),
+                output_limit: crate::Override::Set(0),
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        // 关闭思考开关后清空注入参数并保留 top_p。
+        app.update_model_profile_parameters(model_settings::ModelProfileParametersEdit {
+            name: "SCNet".into(),
+            custom_thinking: crate::Override::Set(false),
+            ..Default::default()
+        })
+        .unwrap();
+        let after = app.model_state().unwrap().0;
+        assert!(!after.custom_thinking);
+        assert_eq!(after.thinking_level, None);
+        assert!(after.extra_body.get("reasoning_effort").is_none());
+        assert_eq!(after.extra_body["top_p"], 0.85);
+        assert!(
+            app.model_settings_view()
+                .unwrap()
+                .current
+                .thinking_levels
+                .is_empty()
+        );
+    }
+    drop(project);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&root);
+}
+
+#[test]
+fn custom_vendor_profile_isolates_per_model_family_context_output_and_thinking() {
+    let (root, mut host, first, _) = fixture("profile-per-model-catalog");
+    let project = host.attach(first).unwrap();
+    {
+        let app = project.lock().unwrap();
+        let entry = |id: &str,
+                     family: Option<crate::ModelFamily>,
+                     ctx: Option<u32>,
+                     out: Option<u32>,
+                     thinking: bool,
+                     level: Option<crate::ThinkingLevel>| {
+            model_settings::ProfileModelEntryEdit {
+                id: id.into(),
+                model_family: family,
+                max_context_tokens: ctx,
+                output_limit: out,
+                custom_thinking: thinking,
+                thinking_level: level,
+            }
+        };
+        let mut models = vec![
+            entry(
+                "DeepSeek-V4",
+                Some(crate::ModelFamily::DeepSeek),
+                Some(1_000_000),
+                Some(131_072),
+                true,
+                Some(crate::ThinkingLevel::Max),
+            ),
+            entry(
+                "GLM-5.3",
+                None,
+                Some(400_000),
+                Some(65_536),
+                true,
+                Some(crate::ThinkingLevel::High),
+            ),
+            entry(
+                "Qwen3.8-Flash",
+                None,
+                Some(200_000),
+                Some(32_768),
+                false,
+                None,
+            ),
+        ];
+        app.edit_model_profile(ModelProfileEdit {
+            name: "SCNET".into(),
+            protocol: crate::ModelProtocol::OpenAiCompatible,
+            model_family: crate::Override::Inherit,
+            model: "DeepSeek-V4".into(),
+            endpoint: "https://api.scnet.cn/api/llm/v1".into(),
+            request_path: "/chat/completions".into(),
+            api_key: Some("sk-scnet-multi".into()),
+            limits: None,
+            tuning: None,
+            auth: None,
+            extra_headers: Some(serde_json::json!({"X-Vendor": "scnet"})),
+            extra_body: None,
+            models: Some(models.clone()),
+        })
+        .unwrap();
+
+        let view = app.model_profile_view("SCNET").unwrap().unwrap();
+        assert_eq!(view.models.len(), 3);
+        assert_eq!(view.models[0].id, "DeepSeek-V4");
+        assert_eq!(
+            view.models[0].model_family,
+            Some(crate::ModelFamily::DeepSeek)
+        );
+        assert_eq!(view.models[1].id, "GLM-5.3");
+        assert_eq!(view.models[1].model_family, None);
+        assert_eq!(view.models[2].id, "Qwen3.8-Flash");
+        assert!(!view.models[2].thinking_enabled);
+
+        // 激活 DeepSeek-V4：携带 DeepSeek 家族、1M 窗口与 thinking.enabled + max。
+        app.activate_profile_model("SCNET", Some("DeepSeek-V4"))
+            .unwrap()
+            .unwrap();
+        let (ds, cred) = app.model_state().unwrap();
+        assert_eq!(cred.value(0), Some("sk-scnet-multi"));
+        assert_eq!(ds.model_family, Some(crate::ModelFamily::DeepSeek));
+        assert_eq!(ds.max_context_tokens, Some(1_000_000));
+        assert_eq!(ds.output_limit, Some(131_072));
+        assert_eq!(ds.extra_body["thinking"]["type"], "enabled");
+        assert_eq!(ds.extra_body["reasoning_effort"], "max");
+
+        // 切到同厂商 GLM-5.3：DeepSeek 家族与 thinking 对象绝不串味，保留厂商密钥与头。
+        app.activate_profile_model("SCNET", Some("GLM-5.3"))
+            .unwrap()
+            .unwrap();
+        let (glm, cred) = app.model_state().unwrap();
+        assert_eq!(cred.value(0), Some("sk-scnet-multi"));
+        assert_eq!(glm.extra_headers["X-Vendor"], "scnet");
+        assert_eq!(glm.model_family, None);
+        assert_eq!(glm.max_context_tokens, Some(400_000));
+        assert_eq!(glm.output_limit, Some(65_536));
+        assert!(glm.extra_body.get("thinking").is_none());
+        assert_eq!(glm.extra_body["reasoning_effort"], "high");
+
+        // 切到 Qwen3.8-Flash（思考关闭）：彻底清理思考字段且输入区无档位。
+        app.activate_profile_model("SCNET", Some("Qwen3.8-Flash"))
+            .unwrap()
+            .unwrap();
+        let qwen = app.model_state().unwrap().0;
+        assert!(!qwen.custom_thinking);
+        assert!(qwen.extra_body.get("reasoning_effort").is_none());
+        assert!(
+            app.model_settings_view()
+                .unwrap()
+                .current
+                .thinking_levels
+                .is_empty()
+        );
+
+        // 切回 DeepSeek-V4 并通过输入区循环把思考强度从 Max 切到 Low，不影响 GLM-5.3。
+        app.activate_profile_model("SCNET", Some("DeepSeek-V4"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            app.cycle_model_thinking().unwrap(),
+            crate::ThinkingLevel::Low
+        );
+        app.activate_profile_model("SCNET", Some("GLM-5.3"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            app.model_state().unwrap().0.thinking_level,
+            Some(crate::ThinkingLevel::High)
+        );
+        app.activate_profile_model("SCNET", Some("DeepSeek-V4"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            app.model_state().unwrap().0.thinking_level,
+            Some(crate::ThinkingLevel::Low)
+        );
+
+        // 仅新增第 4 个模型（Kimi-K3.1）且连接地址未变时，厂商密钥必须原样保留。
+        models.push(entry(
+            "Kimi-K3.1",
+            None,
+            Some(256_000),
+            Some(65_536),
+            true,
+            Some(crate::ThinkingLevel::Low),
+        ));
+        app.edit_model_profile(ModelProfileEdit {
+            name: "SCNET".into(),
+            protocol: crate::ModelProtocol::OpenAiCompatible,
+            model_family: crate::Override::Inherit,
+            model: String::new(),
+            endpoint: "https://api.scnet.cn/api/llm/v1".into(),
+            request_path: "/chat/completions".into(),
+            api_key: None,
+            limits: None,
+            tuning: None,
+            auth: None,
+            extra_headers: None,
+            extra_body: None,
+            models: Some(models),
+        })
+        .unwrap();
+        assert_eq!(
+            app.load_model_profile("SCNET").unwrap().unwrap().1.value(0),
+            Some("sk-scnet-multi")
+        );
+
+        // 重复模型 ID 与空模型列表均被拒绝。
+        assert!(
+            app.edit_model_profile(ModelProfileEdit {
+                name: "SCNET".into(),
+                protocol: crate::ModelProtocol::OpenAiCompatible,
+                model_family: crate::Override::Inherit,
+                model: String::new(),
+                endpoint: "https://api.scnet.cn/api/llm/v1".into(),
+                request_path: "/chat/completions".into(),
+                api_key: None,
+                limits: None,
+                tuning: None,
+                auth: None,
+                extra_headers: None,
+                extra_body: None,
+                models: Some(vec![]),
+            })
+            .is_err()
+        );
+        assert!(
+            app.edit_model_profile(ModelProfileEdit {
+                name: "SCNET".into(),
+                protocol: crate::ModelProtocol::OpenAiCompatible,
+                model_family: crate::Override::Inherit,
+                model: String::new(),
+                endpoint: "https://api.scnet.cn/api/llm/v1".into(),
+                request_path: "/chat/completions".into(),
+                api_key: None,
+                limits: None,
+                tuning: None,
+                auth: None,
+                extra_headers: None,
+                extra_body: None,
+                models: Some(vec![
+                    entry("dup", None, None, None, false, None),
+                    entry("dup", None, None, None, false, None),
+                ]),
+            })
+            .is_err()
+        );
     }
     drop(project);
     host.close().unwrap();

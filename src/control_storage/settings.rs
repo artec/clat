@@ -188,6 +188,10 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl Default for UtilitySettingsRow {
     fn default() -> Self {
         Self {
@@ -215,10 +219,83 @@ pub(crate) struct ModelStateRow {
     pub updated_at: String,
 }
 
+/// 同一自定义厂商下单个模型的独立参数配置（与厂商连接/凭据解耦）。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ProfileModelSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_family: Option<crate::ModelFamily>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub custom_thinking: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<crate::ThinkingLevel>,
+}
+
+impl ProfileModelSettings {
+    /// 从当前配置提取模型级参数快照（用于同步回写当前模型条目）。
+    pub(crate) fn from_config(config: &crate::ModelConfig) -> Self {
+        let normalized = config.clone().normalized();
+        let levels = crate::config_thinking_levels(&normalized);
+        let level = crate::effective_thinking_level(&normalized);
+        let thinking_enabled = !levels.is_empty() && level.is_some();
+        Self {
+            model_family: normalized.model_family,
+            max_context_tokens: normalized.max_context_tokens,
+            output_limit: normalized.output_limit,
+            custom_thinking: normalized.custom_thinking || thinking_enabled,
+            thinking_level: if thinking_enabled { level } else { None },
+        }
+    }
+
+    /// 将单个模型的专属参数投影到厂商基础 `ModelConfig`，保留端点、密钥、隐藏头体与花费预算。
+    pub(crate) fn apply_to(&self, config: &mut crate::ModelConfig, model_id: &str) {
+        config.preset = None;
+        config.migrate_legacy_overrides();
+        config.model = model_id.to_owned();
+        config.model_family = self.model_family;
+        config.max_context_tokens = self.max_context_tokens;
+        config.overrides.max_context_tokens = self
+            .max_context_tokens
+            .map_or(crate::Override::Clear, crate::Override::Set);
+        config.output_limit = self.output_limit;
+        config.overrides.output_limit = self
+            .output_limit
+            .map_or(crate::Override::Clear, crate::Override::Set);
+        // 切换模型前清理上个模型由 CLAT 注入的思考字段，防止跨系列参数串味。
+        crate::clear_injected_thinking(&mut config.extra_body, true);
+        if self.custom_thinking {
+            config.custom_thinking = true;
+            let chosen = self
+                .thinking_level
+                .or_else(|| crate::config_thinking_levels(config).last().copied())
+                .unwrap_or(crate::ThinkingLevel::Max);
+            config.overrides.thinking_level = crate::Override::Set(chosen);
+        } else {
+            config.custom_thinking = false;
+            config.overrides.thinking_level = crate::Override::Clear;
+        }
+        config.apply_overrides();
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ProfileRow {
     pub config: serde_json::Value,
     pub runtime: serde_json::Value,
+    /// 同一自定义厂商下可切换的模型 ID。空表示只有 config.model 一个。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// 逐模型独立参数映射（key = model ID）；旧配置缺省为空。
+    #[serde(
+        default,
+        rename = "modelSettings",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub model_settings: BTreeMap<String, ProfileModelSettings>,
     #[serde(rename = "createdAt")]
     pub created_at: String,
     #[serde(rename = "updatedAt")]

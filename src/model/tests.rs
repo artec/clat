@@ -1210,6 +1210,58 @@ fn effective_thinking_level_prefers_the_field_then_parses_extra_body() {
 }
 
 #[test]
+fn custom_thinking_enables_ladder_and_wire_projection_without_breaking_legacy_fail_closed() {
+    let mut config = ModelConfig {
+        endpoint: "https://api.scnet.cn/api/llm/v1".into(),
+        model: "SCNet-Max".into(),
+        extra_body: json!({"top_p": 0.9}),
+        ..ModelConfig::default()
+    };
+    config.overrides_version = Some(1);
+    config.overrides.thinking_level = Override::Set(ThinkingLevel::High);
+    config.apply_overrides();
+    // 历史未开启 custom_thinking 的未知端点：fail-closed，不暴露阶梯也不注入参数。
+    assert!(config_thinking_levels(&config).is_empty());
+    assert_eq!(effective_thinking_level(&config), None);
+    assert!(config.extra_body.get("reasoning_effort").is_none());
+
+    // 显式开启 custom_thinking：提供 Low/High/Max 三档并写入线缆参数。
+    config.custom_thinking = true;
+    config.apply_overrides();
+    assert_eq!(
+        config_thinking_levels(&config),
+        &[ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max]
+    );
+    assert_eq!(effective_thinking_level(&config), Some(ThinkingLevel::High));
+    assert_eq!(config.extra_body["reasoning_effort"], "high");
+    assert!(config.extra_body.get("thinking").is_none());
+    assert_eq!(config.extra_body["top_p"], 0.9);
+
+    // 标记 DeepSeek 家族或 DeepSeek Messages 协议时，同步开启 thinking 对象。
+    config.model_family = Some(ModelFamily::DeepSeek);
+    config.apply_overrides();
+    assert_eq!(config.extra_body["thinking"], json!({"type": "enabled"}));
+
+    // 关闭自定义思考后清理 CLAT 注入的思考字段，但保留用户手写键。
+    config.custom_thinking = false;
+    config.overrides.thinking_level = Override::Clear;
+    config.apply_overrides();
+    assert!(config_thinking_levels(&config).is_empty());
+    assert_eq!(effective_thinking_level(&config), None);
+    assert!(config.extra_body.get("reasoning_effort").is_none());
+    assert!(config.extra_body.get("thinking").is_none());
+    assert_eq!(config.extra_body["top_p"], 0.9);
+
+    // 内置无阶梯预设（如 Hy 4）切换时强制清零 custom_thinking，保持厂商 fail-closed 纪律。
+    config.custom_thinking = true;
+    crate::presets::preset_by_id("hy4")
+        .unwrap()
+        .apply(&mut config);
+    assert!(!config.custom_thinking);
+    assert!(config_thinking_levels(&config).is_empty());
+}
+
+#[test]
 fn thinking_level_serializes_snake_case_for_the_config_blob() {
     let config = ModelConfig {
         thinking_level: Some(ThinkingLevel::Max),

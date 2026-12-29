@@ -142,3 +142,109 @@ test('folder clicks toggle the current project pin through the existing director
     ['workspace.update', { projectId: 'p', edit: { pinned: false } }],
   ]);
 });
+
+test('project row defers pointer single-click and makes single-click and double-click mutually exclusive', async () => {
+  let now = 1000;
+  let nextTimerId = 1;
+  const timers = new Map();
+  let filesOpened = 0;
+  const element = () => {
+    const clicks = [];
+    return {
+      dataset: {},
+      append() {},
+      setAttribute() {},
+      closest: () => null,
+      addEventListener(type, fn) { if (type === 'click') clicks.push(fn); },
+      click(event) { clicks.forEach(fn => fn(event)); },
+    };
+  };
+  const scope = {
+    Date: { now: () => now },
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      timers.set(id, { fn, due: now + ms });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    CLATI18n: { bind() {}, attribute() {} },
+    document: {
+      createElement: element,
+      createElementNS: element,
+      getElementById: (id) => id === 'files-open' ? { click() { filesOpened++; } } : null,
+    },
+  };
+  const advance = (ms) => {
+    now += ms;
+    for (const [id, entry] of [...timers.entries()]) {
+      if (entry.due <= now) {
+        timers.delete(id);
+        entry.fn();
+      }
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../project-tree.js'), 'utf8'), scope);
+  const opened = [];
+  const context = { route: 'a' };
+  const rowA = { root: '/a', route_id: 'a' };
+  const rowB = { root: '/b', route_id: 'b' };
+  const host = {
+    active: context,
+    organization: { folderPin: element, menuButton: element, bind() {} },
+    render() {},
+    async open(project) {
+      opened.push(project.route_id);
+      context.route = project.route_id;
+      return context;
+    },
+  };
+  const tree = scope.CLATProjectTree.create(host);
+  const groupA = tree.createGroup(rowA, context);
+  const groupB = tree.createGroup(rowB, context);
+  const branchA = tree.state(rowA);
+  const branchB = tree.state(rowB);
+  assert.equal(branchA.expanded, true);
+  assert.equal(branchB.expanded, true);
+
+  // 1. 双击当前活动项目 A：仅打开文件页，绝不收缩/展开列表。
+  groupA.title.click({ detail: 1 });
+  assert.equal(branchA.expanded, true, 'first click waits for double-click window');
+  assert.equal(filesOpened, 0);
+  now += 120;
+  groupA.title.click({ detail: 2 });
+  assert.equal(filesOpened, 1, 'double-click opens project files');
+  assert.equal(branchA.expanded, true, 'double-click must not toggle expansion');
+  advance(500);
+  assert.equal(branchA.expanded, true, 'cancelled single-click must never fire later');
+  assert.equal(opened.length, 0);
+
+  // 2. 鼠标单击项目 A：等待双击窗口结束后仅触发一次收缩，不打开文件页。
+  groupA.title.click({ detail: 1 });
+  assert.equal(branchA.expanded, true);
+  advance(260);
+  assert.equal(branchA.expanded, false);
+  assert.equal(filesOpened, 1);
+
+  // 3. 双击非当前活动项目 B：先激活 B 再打开文件页，同样不切换 B 的展开态。
+  context.route = 'a';
+  opened.length = 0;
+  groupB.title.click({ detail: 1 });
+  now += 100;
+  groupB.title.click({ detail: 2 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(opened, ['b']);
+  assert.equal(branchB.expanded, true, 'double-clicking inactive project keeps its expansion unchanged');
+  assert.equal(filesOpened, 2);
+  advance(500);
+  assert.equal(branchB.expanded, true);
+
+  // 4. 快速依次单击两个不同项目 A -> B：A 的单击立即兑现不被吞掉，B 随后到期兑现。
+  groupA.title.click({ detail: 1 });
+  now += 80;
+  groupB.title.click({ detail: 1 });
+  assert.equal(branchA.expanded, true, 'clicking another project flushes previous project single-click');
+  assert.equal(branchB.expanded, true);
+  advance(260);
+  assert.equal(branchB.expanded, false);
+  assert.equal(filesOpened, 2);
+});

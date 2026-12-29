@@ -402,6 +402,7 @@ mod tests {
             auth: None,
             extra_headers: None,
             extra_body: None,
+            models: None,
         })
         .unwrap();
         let encoded = serde_json::to_string(&app.model_profile_view("Local").unwrap()).unwrap();
@@ -429,6 +430,72 @@ mod tests {
             .as_deref(),
             Some("glm-domestic-secret")
         );
+    }
+
+    #[test]
+    fn saving_a_key_on_the_active_profile_updates_the_live_slot() {
+        let (root, mut host, first, _) =
+            crate::application::host_tests::fixture("active-profile-key");
+        let project = host.attach(first).unwrap();
+        let app = project.lock().unwrap();
+        let edit = |key: Option<&str>| ModelProfileEdit {
+            name: "SCNet".into(),
+            protocol: crate::ModelProtocol::OpenAiCompatible,
+            model_family: crate::Override::Inherit,
+            model: "SCNet-Max".into(),
+            endpoint: "https://api.scnet.cn/api/llm/v1".into(),
+            request_path: "/chat/completions".into(),
+            api_key: key.map(str::to_owned),
+            limits: None,
+            tuning: None,
+            auth: None,
+            extra_headers: None,
+            extra_body: None,
+            models: None,
+        };
+        app.edit_model_profile(edit(None)).unwrap();
+        app.activate_model_profile("SCNet").unwrap().unwrap();
+        assert_eq!(app.model_state().unwrap().1.value(0), Some(""));
+        app.edit_model_profile(edit(Some("sk-active-slot")))
+            .unwrap();
+        assert_eq!(
+            app.load_model_profile("SCNet").unwrap().unwrap().1.value(0),
+            Some("sk-active-slot")
+        );
+        assert_eq!(
+            app.model_state().unwrap().1.value(0),
+            Some("sk-active-slot"),
+            "the active route must receive the key saved on its profile"
+        );
+        assert_eq!(
+            app.active_model_profile().unwrap().as_deref(),
+            Some("SCNet")
+        );
+        app.edit_model_profile(ModelProfileEdit {
+            name: "Other".into(),
+            protocol: crate::ModelProtocol::OpenAiCompatible,
+            model_family: crate::Override::Inherit,
+            model: "other".into(),
+            endpoint: "https://example.invalid/v1".into(),
+            request_path: "/chat/completions".into(),
+            api_key: Some("sk-other".into()),
+            limits: None,
+            tuning: None,
+            auth: None,
+            extra_headers: None,
+            extra_body: None,
+            models: None,
+        })
+        .unwrap();
+        assert_eq!(
+            app.model_state().unwrap().1.value(0),
+            Some("sk-active-slot"),
+            "saving a different profile must not replace the live key"
+        );
+        drop(app);
+        drop(project);
+        host.close().unwrap();
+        crate::test_support::cleanup_tree(&root);
     }
 
     #[test]

@@ -1,10 +1,7 @@
 //! Status panel beside the menu-bar or taskbar icon. Both buttons open the same window.
 use super::{Recent, allowance, panel_rows};
-use clat_core::client_ports::host::HostClient;
 use clat_core::client_ports::presentation::{Locale, LocaleContext, UiMessage};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{
@@ -345,7 +342,7 @@ pub struct RecentView {
     id: String,
     title: String,
     project: String,
-    ended: String,
+    opened: String,
 }
 
 #[derive(Serialize)]
@@ -381,7 +378,6 @@ pub fn desktop_tray_panel_snapshot(window: WebviewWindow) -> Result<Snapshot, Ui
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    let ends = recent_ends(&context.recents);
     Ok(Snapshot {
         subtitle: subtitle(
             locale,
@@ -399,56 +395,22 @@ pub fn desktop_tray_panel_snapshot(window: WebviewWindow) -> Result<Snapshot, Ui
         recents: context
             .recents
             .iter()
-            .map(|row| recent_view(locale, row, ends.get(&super::item_id(row)).copied(), now))
+            .map(|row| recent_view(locale, row, now))
             .collect(),
         texts: texts(locale),
     })
 }
 
-fn recent_view(locale: LocaleContext, row: &Recent, ended: Option<i64>, now: u64) -> RecentView {
+fn recent_view(locale: LocaleContext, row: &Recent, now: u64) -> RecentView {
     RecentView {
         id: super::item_id(row),
         title: super::recent_title(&locale, row),
         project: super::project_name(row),
-        ended: ended
+        opened: row
+            .opened_at_ms
+            .filter(|at| *at > 0)
             .map(|at| panel_rows::elapsed(locale, at, now))
-            .unwrap_or_default(),
-    }
-}
-
-fn recent_ends(rows: &[Recent]) -> BTreeMap<String, i64> {
-    let mut ends = BTreeMap::new();
-    let Ok(Some(host)) = HostClient::local_host() else {
-        return ends;
-    };
-    let mut roots = BTreeSet::new();
-    for row in rows {
-        if roots.insert(row.root.clone()) {
-            record_ends(&host, rows, &row.root, &mut ends);
-        }
-    }
-    ends
-}
-
-fn record_ends(host: &HostClient, rows: &[Recent], root: &str, ends: &mut BTreeMap<String, i64>) {
-    let Ok(scoped) = host.for_mounted_project(Path::new(root), LocaleContext::new(Locale::English))
-    else {
-        return;
-    };
-    let Ok(sessions) = scoped.sessions() else {
-        return;
-    };
-    for session in sessions {
-        let Some(at) = panel_rows::activity_end(session.message_count, session.last_activity_ms)
-        else {
-            continue;
-        };
-        for row in rows
-            .iter()
-            .filter(|row| row.root == root && row.session == session.id.as_str())
-        {
-            ends.insert(super::item_id(row), at);
-        }
+            .unwrap_or_else(|| locale.text("desktop.tray_recent_unrecorded").into()),
     }
 }
 
@@ -738,6 +700,24 @@ mod tests {
         assert_eq!(panel_width((0.0, 0.0, 10.0, 900.0)), 1.0);
         assert_eq!(physical_size(320.0, 200.0, 1.25), (400, 250));
         assert_eq!(physical_position(-100.4, 20.6, 1.5), (-151, 31));
+    }
+
+    #[test]
+    fn recent_time_comes_from_the_visit_even_without_a_host() {
+        let locale = LocaleContext::new(Locale::English);
+        let mut row: Recent = serde_json::from_value(serde_json::json!({
+            "root":"/offline","session":"unmounted","title":"example"
+        }))
+        .unwrap();
+        assert_eq!(
+            recent_view(locale, &row, 181_000).opened,
+            locale.text("desktop.tray_recent_unrecorded")
+        );
+        row.opened_at_ms = Some(1_000);
+        assert_eq!(
+            recent_view(locale, &row, 181_000).opened,
+            panel_rows::elapsed(locale, 1_000, 181_000)
+        );
     }
 
     #[test]

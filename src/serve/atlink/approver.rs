@@ -120,6 +120,7 @@ impl AtlinkDualApprover {
             },
         ];
         BackendPermissionRequest {
+            raw_input: None,
             perm_request_id: Some(perm_id.to_owned()),
             session_id: self.session_id.clone(),
             tool_call_id: request.call_id.clone(),

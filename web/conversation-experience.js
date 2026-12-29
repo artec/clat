@@ -200,9 +200,9 @@ function positionUsagePopover(popup, trigger, alignment = 'center') {
     : Math.max(inset, Math.min(desired, innerWidth - popup.offsetWidth - inset));
   popup.style.left = `${left}px`;
   popup.style.bottom = `${innerHeight - anchor.top + 12}px`;
-  // 2026-12-05 负责人令：0.65 在小尺寸笔记本屏上不够（列表出滚动条），
-  // 提到 0.75；大屏上本就取上方空间项，不受影响。
-  popup.style.maxHeight = `${Math.max(0, Math.min(innerHeight * .75, anchor.top - 24))}px`;
+  // Leave room for the last usage row without changing other composer popovers.
+  const extra = popup.classList.contains('context-usage-popover') ? 32 : 0;
+  popup.style.maxHeight = `${Math.max(0, Math.min(innerHeight * .75 + extra, anchor.top - 24))}px`;
 }
 function installUsagePopover(actions) {
   const seat = el('div', 'usage-seat');
@@ -400,49 +400,27 @@ function renderUsage(popup,ring) {
     renderUsageParts(section, cache, value.last_request.input_tokens, opened);
     popup.append(section);
   }
-  if (value && !value.unavailable) {
+  const scope = value?.route ? 'route' : 'session';
+  if (!value?.unavailable && value?.[scope]) {
     const details = usageDisclosure('totals',el('summary','usage-label',()=>experienceText('usage_details')),opened);
-    renderUsageTotals(details, value);
+    renderUsageTotals(details, scope, value[scope]);
     popup.append(details);
   }
   if (focus) popup.querySelector('details[data-part="' + focus + '"] > summary')?.focus({preventScroll:true});
 }
-function renderUsageTotals(popup, value) {
-  const row = (label, text) => rowText(() => experienceText(label), text);
-  // 已渲染好的标签文本（额度窗口行复用 rail-allowance 的 railWindowLabel
-  // 分类：5 小时额度/每周额度/每月额度），不经 experienceText。
-  const rowText=(label,text) => { const node=el('div','usage-row');node.append(el('span','',label),el('span','',text));popup.append(node); };
-  const currentModel = state.workbench?.model?.model || '';
-  // 累计区块二选一：当前模型已有路由累计时只展示 route，仅在切到尚无请求的新模型时由 session 接管，
-  // 避免同时竖排两份相似的 4 行累计表把弹框撑出滚动条。
-  const usageSections = [
-    ['last_request', 'last_request'],
-    value?.route ? ['route', 'route'] : ['session', 'session'],
-  ];
-  for(const [scope,key] of usageSections) {
-    const usage=value?.[scope];if(!usage)continue;
-    popup.append(el('h3','',()=>experienceText(key)));
-    // 切换模型后若最近一次请求来自原模型，显式标出模型名，既保留信息又杜绝串台误解。
-    if (scope === 'last_request' && usage.model && currentModel && usage.model !== currentModel) {
-      row('source_model', usage.model);
-    }
-    for(const [field,label] of [['input_tokens','input'],['output_tokens','output'],['cached_input_tokens','cached']]) {
-      if(usage[field]!=null)row(label,Number(usage[field]).toLocaleString(CLATI18n.locale));
-    }
-    const cacheBase = usage.cache_rate_input_tokens ?? usage.input_tokens;
-    if(cacheBase>0 && usage.cached_input_tokens!=null){
-      const rate=Math.max(0,Math.min(100,100*usage.cached_input_tokens/cacheBase));
-      row('cache_rate',rate.toFixed(1)+'%');
-    }
+function renderUsageTotals(popup, scope, usage) {
+  const row = (label, text) => {
+    const node = el('div', 'usage-row');
+    node.append(el('span', '', () => experienceText(label)), el('span', '', text));
+    popup.append(node);
+  };
+  popup.append(el('h3', '', () => experienceText(scope)));
+  for(const [field,label] of [['input_tokens','input'],['output_tokens','output'],['cached_input_tokens','cached']]) {
+    if(usage[field]!=null)row(label,Number(usage[field]).toLocaleString(CLATI18n.locale));
   }
-  const quota=value?.allowance;
-  popup.append(el('h3','',()=>experienceText('allowance')));
-  if(quota?.status==='available') {
-    for(const item of quota.items){
-      if(item.kind==='money'){row('wallet',`${item.value} ${item.unit || experienceText('unit_unknown')}`.trim());continue;}
-      const window=railWindowLabel(Number(item.window_hours),(key,args)=>CLATI18n.t('rail.'+key,args));
-      rowText(window,`${item.value} ${item.unit || experienceText('unit_unknown')}`.trim());
-    }
-  } else row('status',experienceText(quota?.status || 'unavailable'));
-  if(quota?.updated_at)row('updated',new Date(quota.updated_at).toLocaleString(CLATI18n.locale));
+  const cacheBase = usage.cache_rate_input_tokens ?? usage.input_tokens;
+  if(cacheBase>0 && usage.cached_input_tokens!=null){
+    const rate=Math.max(0,Math.min(100,100*usage.cached_input_tokens/cacheBase));
+    row('cache_rate',rate.toFixed(1)+'%');
+  }
 }

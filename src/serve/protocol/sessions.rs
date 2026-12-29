@@ -89,7 +89,7 @@ fn select(id: Option<String>, shared: &Arc<ServeShared>) -> Result<Value, RpcErr
     let switching = id.is_some();
     let outcome = with_app(shared, |app| {
         let outcome = match id {
-            Some(id) => app.switch_session(SessionId::new(id)).map(|_| ()),
+            Some(id) => app.select_session_for_stream(SessionId::new(id)),
             None => app.new_session(),
         };
         // Publish under the same application lock used for draft admission,

@@ -51,6 +51,7 @@ workbench language chooser. [Language settings](docs/localization.md).
 | WeChat remote | Official iLink text, image, steering, and approvals | `clat serve --im wechat` |
 | ATLink remote | Open reverse-dial live session sync and dual-surface approvals | `clat link bind` / `clat serve --im atlink` |
 | Feishu remote | Enterprise self-built app, private-chat text | Settings → Remote → Start receiving |
+| Telegram remote | Bot long-polling private-chat text | Settings → Remote → Start receiving |
 | DSH client | Using CLAT's TUI with a local DeepSeek Harness host | `clat dsh` |
 | Plugin manager | Browsing the signed market; installing, updating, auditing, or rolling back packages | `clat plugin` / [pi.at.cn](https://pi.at.cn) |
 | Offline demo | Verifying the core loop without credentials | `clat demo` |
@@ -88,9 +89,11 @@ The optional ATLink remote sync natively embeds the open ATLink v0 reverse-dial 
 
 ## What is included
 
-- **Agent workflow** — an unbounded model → tool → model loop, in-run
-  steering, user questions, per-session todos, automatic titles, and context
-  compaction that preserves the original journal.
+- **Agent workflow** — an unbounded model → tool → model loop, live prose
+  progress with folded internal steps, instant in-run interjection triage,
+  user questions, per-session todos, automatic titles, and context
+  compaction (including structured context-overflow recovery) that preserves
+  the original journal.
 - **Workflow intelligence** — durable Plan Mode with structurally filtered tool
   access; bundled/user/project Markdown skills with lazy bounded loading;
   optional user-configured read-only LSP navigation (`definition`, `references`,
@@ -105,12 +108,13 @@ The optional ATLink remote sync natively embeds the open ATLink v0 reverse-dial 
   continuation; and depth-1 explorer/reviewer delegation confined to three
   project-relative read tools, available by default in trusted projects.
 - **Models** — built-in DeepSeek, GLM, Qwen, Kimi, Tencent Hy, OpenCode Go,
-  Volcengine Ark (VA) Token Plan and MiniMax M Plan
-  presets; named custom
-  profiles; OpenAI Responses and OpenAI-compatible protocols; reasoning,
-  usage, cache, context, and quota telemetry. Vision-capable routes use
-  a structured TUI image draft with multi-path selection, explicit clipboard
-  import, image-only prompts, and in-run image steering.
+  Volcengine Ark (VA) Token Plan and MiniMax M Plan presets; named custom
+  profiles; native DeepSeek Messages, OpenAI Responses and OpenAI-compatible
+  protocols; opt-in model failover with pre-switch compaction; reasoning,
+  usage, cache, context, and quota telemetry. Vision-capable routes support
+  WebP ingest, cached image previews, structured TUI image drafts with
+  multi-path selection, explicit clipboard import, image-only prompts, and
+  in-run image steering.
 - **Conversation sharing** — attach all or recent turns from another active or
   archived conversation in the same project using the composer or `/share-session`.
 - **macOS and Windows application controls** — inspect Accessibility trees, wait for
@@ -118,7 +122,8 @@ The optional ATLink remote sync natively embeds the open ATLink v0 reverse-dial 
   application decisions with `/ui-consents`. [Permissions](docs/permissions.md#macos-application-interface-permissions)
 - **Native tools** — bounded Git-aware literal/regex/glob search, file listing
   and reading, capability-gated visual inspection, atomic writes, exact edits,
-  single-file multi-hunk patches, and
+  single-file multi-hunk patches, a pluggable tool-output shield with BM25
+  recall (`tool_output_search`), and
   run-owned command sessions with incremental output, stdin, PTY and owned
   process-group cleanup. macOS commands use functionally probed Seatbelt write/network
   confinement outside Full Access. Windows uses a restricted-token ACL sandbox
@@ -128,8 +133,11 @@ The optional ATLink remote sync natively embeds the open ATLink v0 reverse-dial 
 - **Permissions** — Read Only, Project Write, and Full Access modes; full argument review for
   prompted calls, sandbox-bound native Execute without prompts in Project Write
   on macOS/Windows; project trust; path fences; fail-closed headless behavior.
-- **Sessions** — crash-resilient, append-only, DSH-compatible journals under
-  `~/.clat`, with local replay and per-project resume state.
+- **Sessions & parallel worktrees** — crash-resilient, append-only,
+  DSH-compatible journals under `~/.clat` with local replay and per-project
+  resume state, plus parallel Host session routes (`session-routes-v1`),
+  sidebar session previews and activity polling, and managed detached
+  worktree copies with review and handoff controls.
 - **ACP external Agents** — run a trusted, locally installed ACP v1 Agent in a
   separate conversation or delegate a task from the composer. CLAT can pick up
   a successful result in the original conversation. See [ACP integration](docs/acp.md).

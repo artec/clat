@@ -447,33 +447,51 @@
       </div>
       <p id="model-current" class="mono-detail" role="status"></p>
       <div id="model-presets" class="model-vendor-list"></div>
-      <section id="model-saved-profiles" class="settings-group-block" hidden><h4 data-i18n="web.saved_profiles">Saved profiles</h4><div class="settings-card settings-form">
+      <section id="model-saved-profiles" class="settings-group-block" hidden><h4 data-i18n="web.saved_profiles">Saved profiles</h4>
       <div id="model-profiles" class="model-profiles" aria-label="Saved model profiles" data-i18n-aria-label="web.saved_model_profiles"></div>
-      </div></section>
+      </section>
       <section class="settings-group-block">
-      <h4 id="model-profile-heading" data-i18n="web.new_profile">New profile</h4>
+      <h4 data-i18n="web.new_profile">New profile</h4>
       <div class="settings-card settings-form managed-settings-editor">
-      <button id="model-profile-new" class="primary" type="button" data-i18n="web.new_profile">New profile</button>
-      <div id="model-profile-editor" class="managed-settings-fields" hidden>
-        <p class="settings-copy" data-i18n="web.keys_are_write_only_blank_keeps_a_key_only_on_an_unchanged_route_changing_the_rout">A saved key can be shown, copied, or cleared. Leaving the field blank keeps the saved key. Changing the route resets advanced settings and credentials.</p>
-        <div class="model-form-grid">
-          <label><span data-i18n="web.profile_name">Profile name</span><input id="model-profile-name" maxlength="128" autocomplete="off"></label>
-          <label><span data-i18n="web.protocol">Protocol</span><select id="model-profile-protocol"><option value="open_ai_compatible">OpenAI Compatible</option><option value="open_ai_responses">OpenAI Responses</option><option value="deepseek_messages">DeepSeek Messages</option></select></label>
-          <label><span data-i18n="web.model_family">Model family</span><select id="model-profile-family"><option value="" data-i18n="web.model_family_none">None (Generic)</option><option value="deepseek">DeepSeek</option></select></label>
-          <label><span data-i18n="web.model_id">Model ID</span><input id="model-profile-model" maxlength="256" autocomplete="off"></label>
-          <label><span data-i18n="web.endpoint">Endpoint</span><input id="model-profile-endpoint" type="url" autocomplete="off" placeholder="Provider base URL" data-i18n-placeholder="web.provider_base_url"></label>
-          <label><span data-i18n="web.request_path">Request path</span><input id="model-profile-path" value="/chat/completions" autocomplete="off"></label>
-          <label><span data-i18n="web.api_key">API key</span><span class="model-key-field"><input id="model-profile-key" type="password" autocomplete="new-password" placeholder="Not returned by the host" data-i18n-placeholder="web.not_returned_by_the_host"><span id="model-profile-key-actions" class="model-key-actions" hidden></span></span></label>
-        </div>
-        <label class="model-profile-clear"><input id="model-profile-clear-key" type="checkbox"> <span data-i18n="web.clear_the_stored_api_key">Clear the stored API key</span></label>
-        <p id="model-profile-key-state" role="status"></p>
-        <div class="settings-actions">
-          <button id="model-profile-save" class="primary" type="button" data-i18n="web.save_profile">Save profile</button>
-          <button id="model-profile-cancel" class="secondary" type="button" data-i18n="web.cancel">Cancel</button>
-        </div>
-      </div>
+        <button id="model-profile-new" class="primary" type="button" data-i18n="web.new_profile">New profile</button>
       </div>
       </section>
+      <dialog id="model-profile-dialog" class="workbench-dialog model-profile-dialog" aria-labelledby="model-profile-heading">
+        <header class="workbench-dialog-header">
+          <h2 id="model-profile-heading" data-i18n="web.new_profile">New profile</h2>
+          <button id="model-profile-close" class="icon-button workbench-dialog-close" type="button" data-i18n-aria-label="common.close" aria-label="Close">×</button>
+        </header>
+        <div id="model-profile-editor" class="managed-settings-fields model-profile-dialog-body">
+          <p class="settings-copy" data-i18n="web.keys_are_write_only_blank_keeps_a_key_only_on_an_unchanged_route_changing_the_rout">A saved key can be shown, copied, or cleared. Leaving the field blank keeps the saved key. Changing the route resets advanced settings and credentials.</p>
+          <div class="model-form-grid">
+            <label><span data-i18n="web.profile_name">Profile name</span><input id="model-profile-name" maxlength="128" autocomplete="off"></label>
+            <label><span data-i18n="web.endpoint">Endpoint</span><input id="model-profile-endpoint" type="url" autocomplete="off" placeholder="Provider base URL" data-i18n-placeholder="web.provider_base_url"></label>
+            <label><span data-i18n="web.protocol">Protocol</span><select id="model-profile-protocol"><option value="open_ai_compatible">OpenAI Compatible</option><option value="open_ai_responses">OpenAI Responses</option><option value="deepseek_messages">DeepSeek Messages</option></select></label>
+            <label><span data-i18n="web.request_path">Request path</span><input id="model-profile-path" value="/chat/completions" autocomplete="off"></label>
+            <label class="model-profile-key-row"><span data-i18n="web.api_key">API key</span><span class="model-key-field"><input id="model-profile-key" type="password" autocomplete="new-password" placeholder="Not returned by the host" data-i18n-placeholder="web.not_returned_by_the_host"><span id="model-profile-key-actions" class="model-key-actions" hidden></span></span></label>
+          </div>
+          <div class="model-profile-key-meta">
+            <label class="model-profile-clear"><input id="model-profile-clear-key" type="checkbox"> <span data-i18n="web.clear_the_stored_api_key">Clear the stored API key</span></label>
+            <p id="model-profile-key-state" class="settings-note" role="status"></p>
+          </div>
+          <section class="model-profile-models-section">
+            <div class="model-profile-models-head">
+              <div class="model-profile-models-title">
+                <h3 data-i18n="web.model_profile_models_heading">Models</h3>
+                <span id="model-profile-models-count" class="model-profile-models-count"></span>
+              </div>
+              <button id="model-profile-add-model-row" class="secondary model-profile-add-btn" type="button" data-i18n="web.add_model">Add model</button>
+            </div>
+            <div id="model-profile-models-list" class="model-profile-models-list"></div>
+            <p class="settings-note" data-i18n="web.model_profile_parameters_hint">Context window enables automatic compaction and usage tracking. Turn on Thinking only for models that accept reasoning parameters.</p>
+          </section>
+          <p id="model-profile-dialog-error" class="error" role="alert"></p>
+        </div>
+        <footer class="workbench-dialog-actions">
+          <button id="model-profile-cancel" class="secondary" type="button" data-i18n="web.cancel">Cancel</button>
+          <button id="model-profile-save" class="primary" type="button" data-i18n="web.save_profile">Save profile</button>
+        </footer>
+      </dialog>
       <p id="model-settings-error" class="error" role="alert"></p>
       <p id="model-settings-saved" role="status"></p>
     </section>
@@ -688,6 +706,7 @@
 <script src="/dialog-host.js"></script>
 <script src="/project-organization.js"></script>
 <script src="/project-directory-watch.js"></script>
+<script src="/session-hover.js"></script>
 <script src="/project-tree.js"></script>
 <script src="/project-workbench.js"></script>
 <script src="/project-host.js"></script>

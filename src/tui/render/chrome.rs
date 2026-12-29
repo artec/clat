@@ -545,11 +545,46 @@ fn context_gauge_spans(
 }
 
 impl App {
+    pub(super) fn footer_quota_width(&self, segments: &[String]) -> usize {
+        if self.dsh.is_none()
+            && self
+                .balance
+                .as_deref()
+                .is_some_and(|value| value.ends_with('%'))
+            && self.native_vendor().unwrap_or_else(|| self.config.vendor())
+                != crate::ModelVendor::Other
+        {
+            return segments.first().map_or(0, |segment| segment.width());
+        }
+        0
+    }
+
+    fn telemetry_prefix(&self, text: String, quota_width: usize) -> Line<'static> {
+        if text.is_empty() {
+            return Line::default();
+        }
+        // Split on the exact monitor value so labels and cache statistics keep their own style.
+        if quota_width > 0
+            && let Some(value) = self.balance.as_deref()
+            && let Some(percent) = value.strip_suffix('%').and_then(|v| v.parse::<f64>().ok())
+            && let Some((label, rest)) = text.split_once(value)
+        {
+            let color = theme::quota_color(percent, &theme::current());
+            return Line::from(vec![
+                Span::raw(label.to_owned()),
+                Span::styled(value.to_owned(), Style::default().fg(color)),
+                Span::raw(rest.to_owned()),
+            ]);
+        }
+        Line::from(text)
+    }
+
     pub(super) fn context_suffix(
         &self,
         segments: &[String],
         budget: usize,
         bar_area: Rect,
+        quota_width: usize,
     ) -> Line<'static> {
         let numbers = if self.dsh.is_some() {
             self.dsh_context()
@@ -570,17 +605,18 @@ impl App {
         };
         let Some(((used, total), (context, other))) = numbers.zip(segments.split_last()) else {
             self.layout.context_usage.set(Rect::default());
-            let text = fit_status_suffix(segments, budget);
-            return if text.is_empty() {
-                Line::default()
-            } else {
-                Line::from(text)
-            };
+            return self.telemetry_prefix(fit_status_suffix(segments, budget), quota_width);
         };
         let context_w = context.width();
-        if context_w > budget {
+        // Keep the quota visible even when the context gauge must yield.
+        let reserved = if quota_width > 0 { quota_width + 3 } else { 0 };
+        if context_w + reserved > budget {
             self.layout.context_usage.set(Rect::default());
-            return Line::default();
+            return if quota_width > 0 && quota_width <= budget {
+                self.telemetry_prefix(other[0].clone(), quota_width)
+            } else {
+                Line::default()
+            };
         }
         let fraction = (used as f64 / total.max(1) as f64).clamp(0.0, 1.0);
         let pct_text = format!(" {:.1}%", fraction * 100.0);
@@ -591,22 +627,16 @@ impl App {
         let hit_w = context_w.max(gauge_w).min(usize::from(bar_area.width)) as u16;
         let hit_rect = Rect::new(bar_area.right().saturating_sub(hit_w), bar_area.y, hit_w, 1);
         self.layout.context_usage.set(hit_rect);
-        let hovered = gauge_w <= budget
+        let hovered = gauge_w + reserved <= budget
             && self
                 .layout
                 .pointer
                 .is_some_and(|point| hit_rect.contains(point.into()));
 
         let rendered_w = if hovered { gauge_w } else { context_w };
-        let full_prefix = other.join(" · ");
-        let prefix = if full_prefix.width() + rendered_w + 3 <= budget {
-            full_prefix
-        } else {
-            String::new()
-        };
-        let mut spans = Vec::new();
-        if !prefix.is_empty() {
-            spans.push(Span::raw(prefix));
+        let prefix = fit_status_suffix(other, budget.saturating_sub(rendered_w + 3));
+        let mut spans = self.telemetry_prefix(prefix, quota_width).spans;
+        if !spans.is_empty() {
             spans.push(Span::styled(" · ", theme::style(theme::Role::Faint)));
         }
         let color = context_color(fraction);
@@ -623,6 +653,58 @@ impl App {
 mod tests {
     use super::*;
     use crate::tui::snapshot_tests::Harness;
+
+    #[test]
+    fn footer_quota_tracks_warning_and_critical_transitions() {
+        for (width, window) in [(48, Some(128_000)), (128, Some(128_000)), (128, None)] {
+            let mut harness = Harness::trusted("footer-quota-level", width, 24);
+            harness.app.config.endpoint = "https://open.bigmodel.cn/api/coding/paas/v4".into();
+            harness.app.config.max_context_tokens = window;
+            let mut color = |value: &str| {
+                harness.app.balance = Some(value.to_owned());
+                harness.draw_projection();
+                let buf = harness.terminal.backend().buffer();
+                let cells = buf
+                    .content
+                    .windows(value.len())
+                    .rev()
+                    .find(|cells| {
+                        cells.iter().map(|cell| cell.symbol()).collect::<String>() == value
+                    })
+                    .expect("quota rendered");
+                assert!(cells.iter().all(|cell| cell.fg == cells[0].fg));
+                cells[0].fg
+            };
+            let normal = color("20.01%");
+            let warning = color("20%");
+            assert_ne!(normal, warning);
+            assert_eq!(warning, color("5.01%"));
+            let critical = color("5%");
+            assert_ne!(warning, critical);
+            assert_eq!(critical, color("0%"));
+            assert_eq!(normal, color("72%"));
+        }
+    }
+
+    #[test]
+    fn footer_quota_survives_shortcut_and_cache_pressure() {
+        for width in [48, 80, 128] {
+            let mut harness = Harness::trusted("footer-quota", width, 24);
+            harness.app.config.endpoint = "https://open.bigmodel.cn/api/coding/paas/v4".into();
+            harness.app.config.max_context_tokens = Some(128_000);
+            harness.app.balance = Some("73.25%".into());
+            harness.draw_projection();
+            let buf = harness.terminal.backend().buffer();
+            let row = (0..buf.area.height)
+                .rev()
+                .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+                .find(|line| !line.trim().is_empty())
+                .unwrap();
+            assert!(row.contains("73.25%"), "{width}: {row}");
+            harness.app.balance = None;
+            assert!(!harness.draw_projection().contains("73.25%"));
+        }
+    }
 
     #[test]
     fn hovering_context_usage_switches_to_fractional_gauge_and_percentage() {

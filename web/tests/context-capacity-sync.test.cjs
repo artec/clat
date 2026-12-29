@@ -22,7 +22,7 @@ class FakeNode {
   replaceChildren() { this.children = []; }
 }
 
-function fixture() {
+function fixture(stats = {}) {
   const state = {
     sessionId: 'old-session', selectionGeneration: 1, connected: true,
     runActive: false, compactionActive: false, switching: false,
@@ -67,7 +67,7 @@ function fixture() {
     rpc: async method => {
       assert.equal(method, 'conversation.stats');
       return { context: { used: 12000, capacity }, compaction_count: compactionCount,
-        last_request: { input_tokens: 680765 }, compaction_recommended: recommended };
+        last_request: { input_tokens: 680765 }, compaction_recommended: recommended, ...stats };
     },
   };
   const source = fs.readFileSync('web/conversation-experience.js', 'utf8');
@@ -92,6 +92,25 @@ function fixture() {
       vm.runInContext(`contextUsageTone(${JSON.stringify(p)}, ${JSON.stringify(used)}, ${JSON.stringify(threshold)})`, scope),
   };
 }
+
+test('usage details keep only cumulative counts while the rail alone receives the balance', async () => {
+  const allowance = { status: 'available', items: [{ kind: 'money', value: '42.75', unit: 'USD' }] };
+  const app = fixture({ allowance, route: { input_tokens: 900000 } });
+  app.state.sessionId = app.state.workbench.session.id;
+  await app.refreshUsage();
+  assert.equal(app.updates.at(-1).allowance, allowance);
+  const details = app.popup.all.find(node => node.dataset.part === 'totals');
+  assert.ok(details.all.some(node => node.text === '900,000'));
+  assert.ok(!details.all.some(node => node.text === '680,765'));
+  assert.ok(!details.all.some(node => String(node.text).includes('42.75')));
+
+  const empty = fixture({ allowance, last_request: { input_tokens: 500, cached_input_tokens: 200 } });
+  empty.state.sessionId = empty.state.workbench.session.id;
+  await empty.refreshUsage();
+  assert.equal(empty.updates.at(-1).allowance, allowance);
+  assert.ok(empty.popup.all.some(node => node.css === 'usage-cache'));
+  assert.ok(!empty.popup.all.some(node => node.dataset.part === 'totals'));
+});
 
 test('composer context row follows the current Host model when session and model change', async () => {
   const app = fixture();
@@ -122,8 +141,8 @@ test('composer context row follows the current Host model when session and model
   assert.match(app.firstRow(), /12,000 \/ 131,072/);
 });
 
-test('badge tracks session compactions independently of request usage', async () => {
-  const app = fixture();
+test('badge tracks session compactions independently of cumulative usage', async () => {
+  const app = fixture({ session: { input_tokens: 680765 } });
   app.state.sessionId = 'new-session';
   for (const count of [undefined, 0, 1, 2, 2, 0]) {
     app.setCompactionCount(count);
@@ -216,7 +235,7 @@ test('route cache rate uses cache_rate_input_tokens denominator and clamps to 0.
     outputSpeed: { hydrate() {} },
     rpc: async () => ({
       context: { used: 20000, capacity: 200000, compaction_threshold: 172600, calibrated: true },
-      last_request: { input_tokens: 20000, output_tokens: 400, cached_input_tokens: 18000 },
+      last_request: { input_tokens: 10000, output_tokens: 400, cached_input_tokens: 8000 },
       // 累计 input 含一笔未上报缓存的 20,000 请求；纯上报分母为 20,000，命中率应为 90.0% 而非 45.0%。
       route: { input_tokens: 40000, output_tokens: 800, cached_input_tokens: 18000, cache_rate_input_tokens: 20000 },
       compaction_recommended: false,
@@ -230,7 +249,10 @@ test('route cache rate uses cache_rate_input_tokens denominator and clamps to 0.
   const cacheRows = popup.all
     .filter(child => child.css === 'usage-row' && child.children[0]?.text === 'cache_rate')
     .map(child => child.children[1].text);
-  assert.deepEqual(cacheRows, ['90.0%', '90.0%']);
+  assert.deepEqual(cacheRows, ['90.0%']);
+  const cache = popup.all.find(node => node.css === 'usage-cache');
+  assert.deepEqual(cache.all.filter(node => node.css === 'usage-share').map(node => node.text),
+    ['80.0%', '20.0%']);
 });
 
 test('refreshUsage ignores stale workbench generation on reconnect and popover open retries after failure', async () => {
@@ -325,7 +347,7 @@ test('refreshUsage ignores stale workbench generation on reconnect and popover o
   assert.equal(calls, 1);
   assert.match(popup.children.find(c => c.css === 'usage-total').children[1].text, /8,000 \/ 200,000/);
 
-  // 2. 切换新模型（route: null）：不输出多余空路由提示，而是展示带来源模型的 last_request 与全会话 session 累计。
+  // 2. 新模型还没有路由累计，明细展示会话累计，缓存区保留上次请求的来源模型。
   state.workbench = {
     selection_generation: 2,
     session: { id: 'reconnected-session' },
@@ -333,11 +355,12 @@ test('refreshUsage ignores stale workbench generation on reconnect and popover o
   };
   await vm.runInContext('refreshUsage()', scope);
   const headings = popup.all.filter(c => c.tag === 'h3').map(c => c.text);
-  assert.deepEqual(headings, ['last_request', 'session', 'allowance']);
-  assert.ok(
-    popup.all.some(c => c.css === 'usage-row' && c.children[0]?.text === 'source_model' && c.children[1]?.text === 'model-a'),
-    'switched model popover must label source_model for last_request'
-  );
+  assert.deepEqual(headings, ['session']);
+  const cache = popup.all.find(node => node.css === 'usage-cache');
+  assert.ok(cache.all.some(node => node.text === 'model-a'));
+  const totals = () => popup.all.find(node => node.dataset.part === 'totals').all
+    .filter(node => node.css === 'usage-row').map(node => node.children[1].text);
+  assert.deepEqual(totals(), ['16,000', '400', '6,000', '75.0%']);
 
   // 3. 当当前路由已有统计且与全会话累计不同时，只展示 route 不再叠第二份 session 表，防止撑高出滚动条。
   const origRpc = scope.rpc;
@@ -351,8 +374,9 @@ test('refreshUsage ignores stale workbench generation on reconnect and popover o
   await vm.runInContext('refreshUsage()', scope);
   assert.deepEqual(
     popup.all.filter(c => c.tag === 'h3').map(c => c.text),
-    ['last_request', 'route', 'allowance']
+    ['route']
   );
+  assert.deepEqual(totals(), ['12,000', '300', '6,000', '75.0%']);
   scope.rpc = origRpc;
 
   // 4. 若一次拉取因重启瞬断失败，超过节流窗口后悬停打开弹框必须自动触发补拉并恢复数据。

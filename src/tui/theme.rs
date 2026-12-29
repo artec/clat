@@ -75,6 +75,17 @@ pub(crate) fn current_mode() -> ThemeMode {
 pub(crate) fn current() -> Palette {
     PALETTE.get()
 }
+
+pub(super) fn quota_color(remaining: f64, p: &Palette) -> Color {
+    if remaining <= 5.0 {
+        p.accent_error
+    } else if remaining <= 20.0 {
+        p.accent_warning
+    } else {
+        p.accent_brand
+    }
+}
+
 pub(crate) fn set_mode(mode: ThemeMode) {
     ACTIVE.set(mode);
     PALETTE.set(Palette::new(mode, level()));

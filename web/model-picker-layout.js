@@ -2,6 +2,7 @@
 let compactPickerView = null;
 let compactPickerMode = null;
 let compactPickerSource = null;
+let compactPickerProfile = null;
 
 function compactPresetName(preset) {
   return preset.name.replace(/\s+\((?:OpenCode Go|Hy Common)\)$/, '');
@@ -103,6 +104,7 @@ function compactPickerRender(view) {
   if (!modelPickerOpen()) {
     compactPickerMode = null;
     compactPickerSource = null;
+    compactPickerProfile = null;
   }
   compactPickerView = view;
   compactPickerCurrent(view);
@@ -129,14 +131,45 @@ function compactPickerRender(view) {
   const sourceScrollTop = sources.scrollTop;
   sources.replaceChildren();
   if (compactPickerMode === 'custom') {
-    heading.textContent = '';
-    const profiles = (view.profiles || []).map(name => ({
-      label: name, model: view.profile_models?.[name], active: view.active_profile === name,
-      method: 'model.profile.activate', params: { name },
-      preset: false, imageInput: view.profile_image_input?.[name],
+    const profiles = new Map();
+    const cards = view.profile_cards || (view.profiles || []).map(name => ({
+      name, model: name, models: [name],
     }));
-    compactPickerRows(profiles);
-    if (!profiles.length) {
+    for (const card of cards) {
+      const models = card.models?.length ? card.models : [card.model || card.name];
+      profiles.set(card.name, { models, image: view.profile_image_input?.[card.name] });
+    }
+    if (!compactPickerProfile || !profiles.has(compactPickerProfile)) {
+      compactPickerProfile = view.active_profile && profiles.has(view.active_profile)
+        ? view.active_profile
+        : profiles.keys().next().value || null;
+    }
+    for (const [vendor, group] of profiles) {
+      const button = el('button', 'model-picker-source');
+      button.type = 'button';
+      button.dataset.modelSource = vendor;
+      button.setAttribute('aria-pressed', String(vendor === compactPickerProfile));
+      button.append(el('span', 'model-picker-source-name', vendor),
+        el('span', 'model-picker-source-count', String(group.models.length)));
+      button.addEventListener('click', () => {
+        compactPickerProfile = vendor;
+        compactPickerRender(compactPickerView);
+      });
+      sources.append(button);
+    }
+    sources.scrollTop = sourceScrollTop;
+    heading.textContent = compactPickerProfile || '';
+    const selected = profiles.get(compactPickerProfile);
+    compactPickerRows((selected?.models || []).map(model => ({
+      label: model,
+      model,
+      active: view.active_profile === compactPickerProfile && view.current.model === model,
+      method: 'model.profile.activate',
+      params: { name: compactPickerProfile, model },
+      preset: false,
+      imageInput: Boolean(selected?.image),
+    })));
+    if (!profiles.size) {
       dom['model-picker-list'].append(el('p', 'model-picker-empty',
         () => CLATI18n.msg('tui.no_custom_models_yet_create_the_first_one')));
     }
@@ -182,6 +215,7 @@ new MutationObserver(() => {
   if (compactPickerTrigger.getAttribute('aria-expanded') === 'false') {
     compactPickerMode = null;
     compactPickerSource = null;
+    compactPickerProfile = null;
   }
 }).observe(compactPickerTrigger, { attributes: true, attributeFilter: ['aria-expanded'] });
 document.getElementById('model-picker-builtins').addEventListener('click', () => {

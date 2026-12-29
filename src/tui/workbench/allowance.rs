@@ -230,7 +230,7 @@ fn append_quota_block(
     locale: LocaleContext,
 ) {
     let p = theme::current();
-    let accent = quota_color(item.remaining, &p);
+    let accent = theme::quota_color(item.remaining, &p);
     let label = window_label(item.window_hours, locale);
     let pct_text = format!("{}%", item.value_text);
     rows.push(fact_line(
@@ -255,16 +255,6 @@ fn append_quota_block(
             theme::style(theme::Role::Dim),
             width,
         ));
-    }
-}
-
-fn quota_color(remaining: f64, p: &theme::Palette) -> ratatui::style::Color {
-    if remaining <= 5.0 {
-        p.accent_error
-    } else if remaining <= 20.0 {
-        p.accent_warning
-    } else {
-        p.accent_brand
     }
 }
 
@@ -403,9 +393,9 @@ mod tests {
     #[test]
     fn allowance_sorts_shortest_window_first_and_applies_color_thresholds() {
         let p = theme::current();
-        assert_eq!(quota_color(4.5, &p), p.accent_error);
-        assert_eq!(quota_color(15.0, &p), p.accent_warning);
-        assert_eq!(quota_color(80.0, &p), p.accent_brand);
+        assert_eq!(theme::quota_color(4.5, &p), p.accent_error);
+        assert_eq!(theme::quota_color(15.0, &p), p.accent_warning);
+        assert_eq!(theme::quota_color(80.0, &p), p.accent_brand);
 
         let payload = serde_json::json!({
             "items": [

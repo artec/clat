@@ -51,6 +51,7 @@ clat upgrade --check
 | 微信远程控制 | 官方 iLink 文本、图片、插话与审批 | `clat serve --im wechat` |
 | ATLink 远程互联 | 开放反向拨号同会话实时同屏与双面审批 | `clat link bind` / `clat serve --im atlink` |
 | 飞书远程控制 | 企业自建应用的单聊文本 | 设置 → 远程 → 开始接收 |
+| Telegram 远程控制 | 机器人长轮询的单聊文本 | 设置 → 远程 → 开始接收 |
 | DSH 客户端 | 用 CLAT TUI 连接本地 DeepSeek Harness 宿主 | `clat dsh` |
 | 插件管理器 | 浏览签名市场，安装、更新、审计或回滚插件包 | `clat plugin` / [pi.at.cn](https://pi.at.cn) |
 | 离线演示 | 无凭据验证核心循环 | `clat demo` |
@@ -85,7 +86,8 @@ Authenticode 签名（发布者 Artec Inc.），SmartScreen 信誉会随分发�
 ## 已包含的能力
 
 - **智能体工作流**——无固定轮次上限的 模型 → 工具 → 模型 循环、运行中
-  插话、向用户提问、每会话 todo、自动标题，以及保留原始日志的上下文压缩。
+  实时正文进度与默认折叠内部步骤、即时插话分诊、向用户提问、每会话 todo、
+  自动标题，以及保留原始日志的上下文压缩与溢出恢复。
 - **工作流智能**——持久化 Plan Mode 与结构化工具过滤，bundled/user/project
   三层 Markdown skills 的惰性有界加载，可选的用户级只读 LSP 导航
   （`definition`、`references`、`implementation`、`hover`，经 CLAT 管理的沙箱 stdio），
@@ -95,8 +97,8 @@ Authenticode 签名（发布者 Artec Inc.），SmartScreen 信誉会随分发�
   每会话一个带 CAS 的持久 goal 及仅由用户显式开启的持续续跑；可信项目默认
   可用的只读探索与审查委派，深度为 1，子 Agent 只拥有三个项目相对只读工具。
 - **模型**——DeepSeek、GLM、Qwen、Kimi、腾讯混元、OpenCode Go、火山方舟（VA Token Plan）、MiniMax M Plan 内置预设，命名自定义档案，
-  OpenAI Responses 与 OpenAI 兼容协议，思考/用量/缓存/上下文/配额遥测；
-  具备视觉输入能力的路由支持结构化 TUI 图片草稿、多路径选择、显式剪贴板
+  原生 DeepSeek Messages、OpenAI Responses 与 OpenAI 兼容协议，可选模型故障转移与切换前自动压缩，思考/用量/缓存/上下文/配额遥测；
+  具备视觉输入能力的路由支持 WebP 接入、图片预览缓存、结构化 TUI 图片草稿、多路径选择、显式剪贴板
   导入、纯图片消息与运行中图片插话。
 - **会话内容共享**——从输入框或用 `/share-session` 引用同项目其他活动或归档会话的
   全部或最近若干轮对话。
@@ -104,15 +106,16 @@ Authenticode 签名（发布者 Artec Inc.），SmartScreen 信誉会随分发�
   使用 `/ui-consents` 管理应用同意。[权限说明](docs/permissions.md#macos-application-interface-permissions)
 - **原生工具**——有界且理解 gitignore 的字面量/正则/glob 搜索、文件列表与
   读取、按模型能力门控的视觉检查、原子写入、精确编辑、单文件多 hunk
-  补丁，以及支持增量输出、stdin、
+  补丁、带 BM25 召回（`tool_output_search`）的可插拔工具输出护盾，以及支持增量输出、stdin、
   PTY 和受管进程组清理的 run 级命令会话。macOS 在 Full Access 之外使用功能
   探测过的 Seatbelt 写入/网络强制隔离；Windows 使用 restricted-token
   ACL 沙盒，如实报告部分写隔离、读取与网络开放；Linux 报告受监督 fallback；
   成功文件工具触及嵌套路径后，会刷新对应作用域的项目指令。
 - **权限**——Read Only、Project Write、Full Access 三档，审批时完整参数审查；
   macOS/Windows 的 Project Write 原生命令绑定实际沙盒后免审；项目信任、路径围栏，以及无头场景的失败关闭。
-- **会话**——`~/.clat` 下可从崩溃恢复的追加式 DSH 兼容日志、本地 replay
-  与按项目恢复当前会话。
+- **会话与并行工作树**——`~/.clat` 下可从崩溃恢复的追加式 DSH 兼容日志、
+  本地 replay 与按项目恢复当前会话；同时支持 Host 并行会话路由（`session-routes-v1`）、
+  侧边栏会话预览与活动状态轮询，以及带审阅与带回/建分支交接的托管独立 worktree 副本。
 - **ACP 外部 Agent**——从输入框手动委派任务，或新建独立外部会话。
   外协成功后，CLAT 可在原会话继续处理。支持范围见 [ACP 接入](docs/acp.md)。
 - **MCP 服务器与技能（Skills）**——在 PWA/桌面版的**设置**中分别管理，

@@ -5,6 +5,16 @@ pub(crate) struct QueryReader {
     sessions: std::sync::Weak<SessionService>,
 }
 impl SessionService {
+    /// Best-effort presentation only. A missing checkpoint never triggers a replay.
+    pub(crate) fn checkpoint_excerpt(&self, key: &SessionKey) -> Option<String> {
+        let header = self.backend.header_snapshot(key).ok()?;
+        let record = self.checkpoints.load(key)?;
+        if !record.identity_matches(&CheckpointIdentity::of(&header)) {
+            return None;
+        }
+        record.conversation_excerpt()
+    }
+
     pub(crate) fn query_reader(self: &Arc<Self>) -> QueryReader {
         QueryReader {
             backend: self.backend.clone(),

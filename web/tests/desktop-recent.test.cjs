@@ -1,0 +1,31 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+test('returning from a fresh conversation records a visit, title refreshes do not', async () => {
+  const source = path => fs.readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+  const bridge = source('desktop/ui/bridge.js');
+  const hostSource = source('web/project-host.js');
+  const writes = [];
+  const window = new EventTarget();
+  window.top = window;
+  window.__TAURI__ = {core:{invoke:(_, {row, opened}) => writes.push([row.session, opened])}};
+  const row = {id:'saved',title:'original'};
+  const nav = {ready:true, selected:row.id, items:[row]};
+  const view = {navigation:()=>nav,summary:()=>({root:'/project'})};
+  const host = {active:{view},organization:new Map()};
+  const scope = {window,CustomEvent,host,tree:{render(){}},directory:[],views:new Map(),activity:new Map(),projectSummaries(){}};
+  const render = hostSource.slice(hostSource.indexOf('  function render()'),hostSource.indexOf("  window.addEventListener('clat-desktop-open-conversation'"));
+  vm.runInNewContext(bridge.slice(0,bridge.indexOf('  let integratedShow'))+'})();\n'+render,scope);
+  scope.render();
+  scope.render();
+  row.title = 'renamed';
+  scope.render();
+  nav.selected = null;
+  scope.render();
+  nav.selected = row.id;
+  scope.render();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(writes,[['saved',true],['saved',false],['saved',true]]);
+});

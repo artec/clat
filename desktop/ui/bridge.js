@@ -7,6 +7,10 @@
   const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
   let recentKey=null, recentSignature=null, recentLane=Promise.resolve(), recentError=null;
   window.addEventListener('clat-desktop-conversation',event=>{
+    if (!event.detail?.session) {
+      recentKey = recentSignature = null;
+      return;
+    }
     const row=event.detail,key=JSON.stringify([row.root,row.session]),opened=key!==recentKey;
     const signature=JSON.stringify(row);if(!opened&&signature===recentSignature)return;
     recentSignature=signature;

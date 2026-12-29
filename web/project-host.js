@@ -200,6 +200,7 @@ function installTransientScrollbars() {
   host.currentRoute = currentRoute;
   const message = key => CLATI18n.msg('workbench.' + key);
   const blocked = () => nativeLocked || CLATWorkbenchState.snapshot().composing;
+  host.sessionHover = installSessionHover(host, hostRpc);
   const tree = CLATProjectTree.create(host);
   host.organization=CLATProjectOrganization.create({request:hostRpc,refresh,icon:host.icon});
   const watchDirectory=createProjectDirectoryWatch(()=>refresh(true));
@@ -399,6 +400,15 @@ function installTransientScrollbars() {
 
   async function openConversation(row, session, fresh, isolated = false) {
     if (blocked()) return;
+    const finish = session && !fresh ? host.active?.view?.beginConversationOpen() : null;
+    try {
+      return await routeConversation(row, session, fresh, isolated);
+    } finally {
+      finish?.();
+    }
+  }
+
+  async function routeConversation(row, session, fresh, isolated) {
     if (!row.route_id && row.root) {
       const token = ++navigation;
       const mounted = await mountProject(row.root, !fresh ? session : null);
@@ -410,13 +420,13 @@ function installTransientScrollbars() {
       const token = ++navigation, prefix = '/workspace/' + row.route_id;
       const chat = {expectedNavigation:token,hash:'#/workbench'};
       const primary = views.get(row.route_id)?.view;
+      if (!fresh && session && primary?.navigation()?.selected === session && !isolated) {
+        return open(row,chat);
+      }
       const running = primary?.summary()?.running ?? row.run_active;
       const supported = isolated || host.active?.sessionRoute || host.active?.parallelSessions;
       const routes = supported ? await hostRpc('session.routes',{},prefix) : null;
       if (token !== navigation || blocked()) return;
-      if (!fresh && session && primary?.navigation()?.selected === session && !isolated) {
-        return open(row,chat);
-      }
       const match = !fresh && session && routes?.routes.find(r=>r.session_id === session || r.bound_id === session);
       let next = match;
       if (!next && session && !fresh && (isolated || !primary)) {
@@ -463,6 +473,10 @@ function installTransientScrollbars() {
     if (host.active) tree.render(host.active, directory, projectSummaries(views,host.active,directory,activity));
     if (window.__TAURI__ && host.active?.view) {
       const nav=host.active.view.navigation(), root=host.active.view.summary().root;
+      if (nav.ready && !nav.selected) {
+        window.dispatchEvent(new CustomEvent('clat-desktop-conversation', {detail:null}));
+        return;
+      }
       const row=nav.items.find(row=>row.id===nav.selected);
       if(nav.ready&&root&&row)window.dispatchEvent(new CustomEvent('clat-desktop-conversation',{detail:{root,session:row.id,title:row.title||'',project_title:host.organization.get(root)?.title||''}}));
     }

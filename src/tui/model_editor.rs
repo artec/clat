@@ -169,6 +169,8 @@ pub(crate) struct ModelEditor {
     /// 必须原样带回用户已选档位；切换预设时归位 `None`（新模型跟随
     /// 预设默认）。
     thinking_level: Option<ThinkingLevel>,
+    /// 自定义模型思考开关（非预设档案持久值，原样带回）。
+    custom_thinking: bool,
     /// INV-MM2-1：能力快照与图片策略不设编辑行（W2 的 text/image/auto
     /// 选择 UI 归下一切片）——跟随来源配置原样带回；选预设时随
     /// preset-managed 默认切换（model_state 加载时 apply 再 stamp，
@@ -242,6 +244,7 @@ impl ModelEditor {
                 .map(|value| value.to_string())
                 .unwrap_or_default(),
             thinking_level: config.thinking_level,
+            custom_thinking: config.custom_thinking,
             model_family: config.model_family,
             capabilities: config.capabilities.clone(),
             image_policy: config.image_policy.clone(),
@@ -1471,6 +1474,11 @@ impl ModelEditor {
                 // INV-M6：档案携带思考档位（枚举行的持久事实源）；预设
                 // 态维持既有语义（隐藏一等字段，TUI-L01 纪律照旧）。
                 thinking_level: self.thinking_level,
+                custom_thinking: if self.profile.is_some() {
+                    self.custom_thinking
+                } else {
+                    false
+                },
                 // INV-MM2-1：能力快照原样带回（无编辑行；预设态在
                 // model_state 加载时被 apply 再 stamp，custom 态保留
                 // 持久值）。

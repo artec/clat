@@ -7,6 +7,7 @@ use std::sync::Weak;
 pub(crate) struct WorkspaceSessionReader {
     control: Weak<super::ControlStorage>,
     sessions: Weak<super::SessionService>,
+    scheduler: Option<Weak<crate::scheduler::SchedulerService>>,
 }
 
 impl TrustedProjectApplication {
@@ -14,13 +15,31 @@ impl TrustedProjectApplication {
         WorkspaceSessionReader {
             control: std::sync::Arc::downgrade(&self.control),
             sessions: std::sync::Arc::downgrade(&self.sessions),
+            scheduler: self.scheduler.as_ref().map(std::sync::Arc::downgrade),
         }
     }
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct SessionPreview {
+    excerpt: Option<String>,
+    environment: Option<&'static str>,
+    branch: Option<String>,
+    detached: bool,
+    schedule: Option<SessionTimer>,
+}
+
+#[derive(serde::Serialize)]
+struct SessionTimer {
+    state: &'static str,
+    next_at: Option<i64>,
+}
+
 impl WorkspaceSessionReader {
-    pub(crate) fn preview(&self, project_id: &str) -> Option<Vec<crate::SessionSummary>> {
-        let control = self.control.upgrade()?;
+    fn trusted_record(
+        control: &super::ControlStorage,
+        project_id: &str,
+    ) -> Option<crate::control_storage::workspace::WorkspaceRecord> {
         let (_, record) = control
             .workspace_infos()
             .into_iter()
@@ -30,6 +49,70 @@ impl WorkspaceSessionReader {
         {
             return None;
         }
+        Some(record)
+    }
+
+    /// The project of the selected row owns the checkout, even if another
+    /// view is active. Missing derived text must not hide checkout or timer data.
+    pub(crate) fn detail(&self, project_id: &str, session_id: &str) -> Option<SessionPreview> {
+        let control = self.control.upgrade()?;
+        let record = Self::trusted_record(&control, project_id)?;
+        let id = record.session_ids.iter().find(|id| *id == session_id)?;
+        let key = crate::session::key::SessionKey {
+            project: crate::session::key::ProjectKey::from_cwd(&record.path),
+            id: crate::SessionId::new(id),
+        };
+        let excerpt = self.sessions.upgrade()?.checkpoint_excerpt(&key);
+        let checkout = crate::project::git::checkout_info(&crate::Project::new(&record.path));
+        Some(SessionPreview {
+            excerpt,
+            environment: checkout
+                .as_ref()
+                .map(|info| if info.linked { "worktree" } else { "local" }),
+            detached: checkout.as_ref().is_some_and(|info| info.detached),
+            branch: checkout.and_then(|info| info.branch),
+            schedule: self.session_timer(&record.path, id),
+        })
+    }
+
+    fn session_timer(&self, project: &str, session: &str) -> Option<SessionTimer> {
+        use crate::scheduler::{RulePhase, Trigger};
+        let scheduler = self.scheduler.as_ref()?.upgrade()?;
+        let rules = scheduler.list(project).ok()?;
+        let timers = rules.iter().filter(|rule| {
+            rule.scope.session == session && matches!(rule.spec.trigger, Trigger::Time { .. })
+        });
+        // Prefer the earliest actionable timer. A paused rule can still carry
+        // its former next_at and must never advertise it as a future run.
+        let rule = timers.min_by_key(|rule| match rule.phase {
+            RulePhase::Enabled if rule.blocked.is_none() && rule.next_at.is_some() => {
+                (0, rule.next_at)
+            }
+            RulePhase::Enabled => (1, None),
+            RulePhase::Paused => (2, None),
+            RulePhase::Draft => (3, None),
+            RulePhase::Exhausted => (4, None),
+        })?;
+        let state = match rule.phase {
+            RulePhase::Enabled if rule.blocked.is_some() => "blocked",
+            RulePhase::Enabled => "enabled",
+            RulePhase::Paused => "paused",
+            RulePhase::Draft => "draft",
+            RulePhase::Exhausted => "ended",
+        };
+        Some(SessionTimer {
+            state,
+            next_at: if state == "enabled" {
+                rule.next_at
+            } else {
+                None
+            },
+        })
+    }
+
+    pub(crate) fn preview(&self, project_id: &str) -> Option<Vec<crate::SessionSummary>> {
+        let control = self.control.upgrade()?;
+        let record = Self::trusted_record(&control, project_id)?;
         let mut rows = control
             .cached_session_list(project_id, &record.session_ids)
             .filter(|rows| !rows.is_empty())

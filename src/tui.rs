@@ -53,8 +53,7 @@ use crate::{
     ModelConfig, ModelEvent, ModelVendor, PermissionDecision, PermissionMode, PermissionRequest,
     Project, ProjectAuthorization, ProviderCredentials, ProviderDescriptor, RenameOutcome,
     RunEvent, RunHandle, SkillsOverviewDto, SteerOutcome, ThinkingLevel, TrustedProjectApplication,
-    Usage, apply_thinking_level, effective_thinking_level, next_thinking_level_for,
-    thinking_display,
+    Usage, effective_thinking_level, thinking_display,
 };
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, Event, KeyCode, KeyEvent,
@@ -1113,7 +1112,7 @@ impl App {
                 }
             }
         });
-        application.refresh_monitor();
+        self.refresh_balance_now();
     }
 
     /// 从已挂载的 application 读取项目快照并重置前端状态。

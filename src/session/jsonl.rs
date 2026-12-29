@@ -81,8 +81,15 @@ fn decode_record_value(
         let decoded = crate::session::event::decode_source_event_seqs(&encoded, seq)?;
         value["sourceEventSeqs"] = serde_json::json!(decoded);
     }
-    let event: SessionEvent =
+    // data is already a Value. Move it around envelope decoding so serde
+    // does not rebuild every nested array and object in long tool results.
+    // Only replace an existing field so missing data still fails validation.
+    let data = value.get_mut("data").map(serde_json::Value::take);
+    let mut event: SessionEvent =
         serde_json::from_value(value).map_err(|error| format!("{subject}: {error}"))?;
+    if let Some(data) = data {
+        event.data = data;
+    }
     Ok(vec![event])
 }
 
@@ -386,6 +393,25 @@ mod tests {
     use crate::session::event::{SessionEvent, payloads};
     use crate::session::id::SessionId;
     use serde_json::json;
+
+    #[test]
+    fn switch_replay_reuses_the_parsed_payload_with_envelope_validation() {
+        let record = json!({
+            "seq": 1, "time": 10, "type": "extension", "ignorable": true,
+            "data": {"blocks": [{"text": "nested"}]}, "extraField": 7
+        });
+        let expected = record.clone();
+        let blocks = record["data"]["blocks"].as_array().unwrap().as_ptr();
+        let events = decode_record_value(record, 4).unwrap();
+        assert_eq!(serde_json::to_value(&events[0]).unwrap(), expected);
+        assert_eq!(
+            events[0].data["blocks"].as_array().unwrap().as_ptr(),
+            blocks
+        );
+        let mut missing = expected;
+        missing.as_object_mut().unwrap().remove("data");
+        assert!(decode_record_value(missing, 4).is_err());
+    }
 
     #[test]
     fn append_respects_decoder_limits_before_writing() {

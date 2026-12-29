@@ -27,6 +27,9 @@ pub(crate) fn dispatch(
     if method.starts_with("model.credential.") {
         return credential(method, params, &app);
     }
+    if method.starts_with("model.profile.") {
+        return profile(method, params, &app);
+    }
     match method {
         "model.thinking.cycle" => {
             if !params.is_empty() {
@@ -50,6 +53,16 @@ pub(crate) fn dispatch(
             app.edit_utility_settings(edit).map_err(failure)?;
             Ok(json!({"saved": true}))
         }
+        _ => Err(RpcError::bad_request("unknown model method")),
+    }
+}
+
+fn profile(
+    method: &str,
+    params: &serde_json::Map<String, Value>,
+    app: &crate::application::TrustedProjectApplication,
+) -> Result<Value, RpcError> {
+    match method {
         "model.profile.get" => {
             serde_json::to_value(app.model_profile_view(name(params)?).map_err(failure)?)
                 .map_err(|_| RpcError::internal("model profile unavailable"))
@@ -60,11 +73,27 @@ pub(crate) fn dispatch(
             app.edit_model_profile(edit).map_err(failure)?;
             Ok(json!({"saved": true}))
         }
+        "model.profile.parameters.set" => {
+            let edit = serde_json::from_value(Value::Object(params.clone()))
+                .map_err(|_| RpcError::bad_request("invalid model profile parameters"))?;
+            app.update_model_profile_parameters(edit).map_err(failure)?;
+            Ok(json!({"saved": true}))
+        }
         "model.profile.activate" => {
-            app.activate_model_profile(name(params)?)
+            let model = optional_text(params, "model")?;
+            app.activate_profile_model(name(params)?, model.as_deref())
                 .map_err(failure)?
                 .ok_or_else(|| RpcError::not_found("model profile not found"))?;
             Ok(json!({"activated": true}))
+        }
+        "model.profile.model.add" => {
+            let model = params
+                .get("model")
+                .and_then(Value::as_str)
+                .ok_or_else(|| RpcError::bad_request("model id required"))?;
+            app.add_profile_model(name(params)?, model)
+                .map_err(failure)?;
+            Ok(json!({"added": true}))
         }
         "model.profile.delete" => {
             app.delete_model_profile_with_fallback(name(params)?)
@@ -344,6 +373,70 @@ mod tests {
                     .is_none()
             );
         }
+        drop(shared);
+        let application = Arc::try_unwrap(app)
+            .ok()
+            .expect("sole application owner")
+            .into_inner()
+            .unwrap();
+        application.close().unwrap();
+        crate::test_support::cleanup_tree(storage.parent().unwrap());
+    }
+
+    #[test]
+    fn profile_parameters_rpc_is_registered_and_updates_card() {
+        assert!(protocol::RPC_METHODS.contains(&"model.profile.parameters.set"));
+        let (storage, project_root) = crate::test_support::roots("profile-params-rpc");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::create_dir_all(&project_root).unwrap();
+        let application =
+            crate::BootstrapApplication::open(crate::Project::new(&project_root), storage.clone())
+                .unwrap()
+                .with_permission_modes()
+                .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin {
+                    behavior: TestBehavior::Success,
+                }))
+                .unwrap();
+        let app = Arc::new(Mutex::new(application));
+        let shared = Arc::new(ServeShared::new(Arc::clone(&app), "unit".into(), 0));
+        protocol::dispatch(
+            "model.profile.save",
+            &json!({
+                "name": "LocalLLM",
+                "protocol": "open_ai_compatible",
+                "model": "qwen-local",
+                "endpoint": "https://local.example.invalid/v1",
+                "request_path": "/chat/completions",
+                "api_key": "sk-rpc-hidden"
+            }),
+            &shared,
+        )
+        .unwrap();
+        protocol::dispatch(
+            "model.profile.parameters.set",
+            &json!({
+                "name": "LocalLLM",
+                "max_context_tokens": {"set": 200000},
+                "output_limit": {"set": 32768},
+                "custom_thinking": {"set": true},
+                "thinking_level": {"set": "high"}
+            }),
+            &shared,
+        )
+        .unwrap();
+        let settings = protocol::dispatch("model.settings.get", &json!({}), &shared).unwrap();
+        assert!(!settings.to_string().contains("sk-rpc-hidden"));
+        let card = settings["profile_cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "LocalLLM")
+            .unwrap();
+        assert_eq!(card["max_context_tokens"], 200_000);
+        assert_eq!(card["output_limit"], 32_768);
+        assert_eq!(card["thinking_enabled"], true);
+        assert_eq!(card["thinking_level"], "high");
+        assert_eq!(card["thinking_levels"], json!(["low", "high", "max"]));
         drop(shared);
         let application = Arc::try_unwrap(app)
             .ok()
