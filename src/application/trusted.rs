@@ -1680,6 +1680,15 @@ impl TrustedProjectApplication {
             .model_updates
             .lock()
             .expect("model updates");
+        self.activate_model_profile_locked(name)
+    }
+
+    /// 调用方已持有 `model_updates` 锁时的激活体（同 `save_model_profile_locked`
+    /// 分层）：锁内再调 `activate_model_profile` 会自锁死（2026-12-29 CI 双超时案）。
+    pub(super) fn activate_model_profile_locked(
+        &self,
+        name: &str,
+    ) -> Result<Option<(ModelConfig, ProviderCredentials)>, ApplicationError> {
         let Some((config, credentials)) =
             self.config.activate_profile(name).map_err(store_error)?
         else {

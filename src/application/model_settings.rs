@@ -328,7 +328,7 @@ impl TrustedProjectApplication {
             && self.load_model_profile(&active)?.is_some()
         {
             self.save_model_profile_locked(&active, &config, &credentials)?;
-            self.activate_model_profile(&active)?;
+            self.activate_model_profile_locked(&active)?;
         } else {
             self.save_model_state_locked(&config, &credentials)?;
         }
@@ -847,7 +847,7 @@ impl TrustedProjectApplication {
         // parameters RPC 是输入区显式调参通道：编辑的就是正在用的模型，
         // 保存后对活跃档案显式激活立即生效（设置页保存走纯 save 不渗）。
         if self.active_model_profile()?.as_deref() == Some(name) {
-            self.activate_model_profile(name)?;
+            self.activate_model_profile_locked(name)?;
         }
         Ok(())
     }

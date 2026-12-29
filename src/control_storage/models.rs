@@ -62,10 +62,7 @@ impl ControlStorage {
     /// 同槽保存（save ≠ activate，见 host_tests `save does not activate`
     /// 家族）：活跃槽的运行时凭据跟随档案刷新（密钥轮换不脱钩），
     /// 但配置一律不动——参数生效只走显式激活。
-    pub(crate) fn refresh_active_runtime(
-        &self,
-        name: &str,
-    ) -> Result<Option<()>, ControlError> {
+    pub(crate) fn refresh_active_runtime(&self, name: &str) -> Result<Option<()>, ControlError> {
         let name = name.trim();
         let state = self.lock();
         let active = state
