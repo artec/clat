@@ -2172,11 +2172,8 @@ fn bell_host1_approval_ring_survives_and_settled_adds_exactly_one_more() {
 }
 
 fn bell_probe_command(marker: &std::path::Path) -> String {
-    // Git sh accepts C:/ paths; quoting preserves spaces and shell metacharacters.
-    let path = marker.to_string_lossy();
-    #[cfg(windows)]
-    let path = path.replace('\\', "/");
-    format!("printf bell >> '{}'", path.replace('\'', "'\"'\"'"))
+    // 平台执行器差异（cmd.exe /D /C vs sh -c）统一在 bell_marker_command。
+    super::bell::bell_marker_command(marker)
 }
 
 #[test]

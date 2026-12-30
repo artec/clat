@@ -2178,7 +2178,7 @@ fn dsh_turn_end_rings_the_bell_except_when_aborted() {
             .as_nanos()
     ));
     let (mut app, _task_rx) = dsh_app();
-    app.bell = BellMode::Command(format!("printf ok > {:?}", marker));
+    app.bell = BellMode::Command(crate::tui::bell::bell_marker_command(&marker));
     // 后台（B-1 三态：失焦必响）。
     app.focused = Some(false);
     // 用户取消：不响。

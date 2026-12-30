@@ -1684,7 +1684,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let command = format!("printf ok > {:?}", marker);
+        let command = bell_marker_command(&marker);
         let started = std::time::Instant::now();
         ring_bell(&BellMode::Command(command), None);
         assert!(
@@ -1761,7 +1761,7 @@ mod tests {
                 .as_nanos()
         ));
         let mut app = App::open_dsh(3080).expect("dsh app opens");
-        app.bell = BellMode::Command(format!("printf ok > {:?}", marker));
+        app.bell = BellMode::Command(bell_marker_command(&marker));
         app.handle_ui_event(UiEvent::Terminal(Event::FocusGained));
         app.notify();
         std::thread::sleep(Duration::from_millis(300));

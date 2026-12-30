@@ -87,6 +87,22 @@ pub(super) fn load_completion_sound(path: Option<&std::path::Path>) -> String {
     parse_saved_sound(saved_sound_name(path).as_deref())
 }
 
+/// 铃探针 marker 命令（测试专用）：必须与生产 `ring_bell` 的平台执行
+/// 器说同一种话——Windows 走 `cmd.exe /D /C`（642d8711），`printf`/
+/// 单引号是 sh 语法 cmd 不认（2026-12-30 run 52709226009 Windows 腿
+/// 10 个铃测试全红）；其余平台走 `sh -c`。引号按各自 shell 的规则。
+#[cfg(test)]
+pub(super) fn bell_marker_command(marker: &std::path::Path) -> String {
+    let path = marker.to_string_lossy();
+    if cfg!(windows) {
+        // cmd：' $ ` 不是元字符，双引号包住空格即可；echo 是内建。
+        format!("echo bell>> \"{path}\"")
+    } else {
+        // sh：单引号防展开，路径里的单引号用 '"'"' 转义。
+        format!("printf bell >> '{}'", path.replace('\'', "'\"'\"'"))
+    }
+}
+
 fn saved_sound_name(path: Option<&std::path::Path>) -> Option<String> {
     path.and_then(|path| {
         clat_core::client_ports::presentation::load_ui_preferences(path)
