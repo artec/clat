@@ -45,6 +45,7 @@ and queued work remain in place. Permission or plugin-consent content that
 requires review must be reviewed again after its layout changes.
 
 Terminal preferences live at `~/.clat/ui/terminal.json` with a separate lock.
+The shared completion-sound choice lives at `~/.clat/ui/notifications.json`.
 Desktop UI preferences merge language and automatic-update preferences in its
 existing app configuration file. Browser preferences extend
 `clat.presentation.v1` in local storage. None of these settings is a shared

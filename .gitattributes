@@ -97,6 +97,8 @@ tests/fixtures/upgrade-progress.tar.gz -text
 desktop/icons/*.png -text
 desktop/icons/*.icns -text
 desktop/icons/*.ico -text
+# Windows completion sounds are include_bytes! WAV assets.
+desktop/sounds/*.wav -text
 
 # v2.1.2 compact release envelope and disposable public verification keys.
 tests/fixtures/release-index* -text

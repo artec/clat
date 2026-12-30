@@ -2187,7 +2187,10 @@ fn bell_host1_probe_preserves_shell_sensitive_marker_path() {
         .with_extension("space ' dollar $ backtick ` directory");
     std::fs::create_dir_all(&directory).unwrap();
     probe.marker = directory.join("bell ' $ ` marker");
-    super::bell::ring_bell(&super::BellMode::Command(bell_probe_command(&probe.marker)));
+    super::bell::ring_bell(
+        &super::BellMode::Command(bell_probe_command(&probe.marker)),
+        None,
+    );
     probe.wait_for_rings(1);
     std::fs::remove_dir_all(directory).unwrap();
 }

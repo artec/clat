@@ -387,7 +387,8 @@ readable error text surfaced ahead of raw recovery payloads); permission
 denials, interactive prompts, and failed or cancelled turns stay visible.
 
 Terminal appearance, the clock on today's question timestamps, wheel scroll
-lines, reduced motion, and completion sounds are local to the TUI. The clock
+lines, and reduced motion are local to the TUI. The completion-sound switch
+is also local; the tone itself follows the Desktop notification sound setting. The clock
 is 24-hour by default. 12-hour form adds a localized morning or afternoon
 marker, and questions from earlier days stay relative. Trackpad and wheel
 input normalize per-terminal
@@ -1773,8 +1774,9 @@ host-attached sessions alike: a run settling on the background host — even one
 driven from another client such as the web workbench — rings once in an
 unfocused terminal, while runs you cancel yourself stay silent. Set
 `CLAT_NO_BELL=1` to disable it, or `CLAT_BELL_COMMAND` to a detached shell
-command that should provide the sound. When native system audio is unavailable,
-CLAT falls back to the terminal bell.
+command that should provide the sound. The tone is the same completion sound
+selected in Desktop settings (default `Funk` on macOS, `Chime` on Windows).
+When native system audio is unavailable, CLAT falls back to the terminal bell.
 
 ### Model and usage status
 

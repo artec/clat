@@ -3,7 +3,9 @@ use clat_core::client_ports::presentation::{UiMessage, load_ui_preferences, save
 use serde_json::{Value, json};
 #[cfg(target_os = "macos")]
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::Manager;
@@ -89,8 +91,71 @@ pub fn default_sound() -> &'static str {
     }
     #[cfg(windows)]
     {
-        "Default"
+        "Chime"
     }
+}
+
+#[cfg(any(test, windows))]
+struct BundledSound {
+    name: &'static str,
+    file_name: &'static str,
+    bytes: &'static [u8],
+}
+
+/// Windows completion sounds bundled from Mixkit notification effects.
+/// Names stay short English labels, matching the macOS system-sound picker.
+#[cfg(any(test, windows))]
+const WINDOWS_SOUNDS: &[BundledSound] = &[
+    BundledSound {
+        name: "Chime",
+        file_name: "Chime.wav",
+        bytes: include_bytes!("../sounds/Chime.wav"),
+    },
+    BundledSound {
+        name: "Glass",
+        file_name: "Glass.wav",
+        bytes: include_bytes!("../sounds/Glass.wav"),
+    },
+    BundledSound {
+        name: "Bell",
+        file_name: "Bell.wav",
+        bytes: include_bytes!("../sounds/Bell.wav"),
+    },
+    BundledSound {
+        name: "Pop",
+        file_name: "Pop.wav",
+        bytes: include_bytes!("../sounds/Pop.wav"),
+    },
+    BundledSound {
+        name: "Guitar",
+        file_name: "Guitar.wav",
+        bytes: include_bytes!("../sounds/Guitar.wav"),
+    },
+];
+
+#[cfg(any(test, windows))]
+fn bundled_windows_sound(name: &str) -> Option<&'static BundledSound> {
+    WINDOWS_SOUNDS.iter().find(|sound| sound.name == name)
+}
+
+#[cfg(any(test, windows))]
+fn windows_sound_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("clat-desktop-sounds")
+}
+
+#[cfg(any(test, windows))]
+fn materialize_windows_sound(sound: &BundledSound) -> Option<PathBuf> {
+    let dir = windows_sound_cache_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(sound.file_name);
+    let needs_write = match std::fs::read(&path) {
+        Ok(existing) => existing != sound.bytes,
+        Err(_) => true,
+    };
+    if needs_write {
+        std::fs::write(&path, sound.bytes).ok()?;
+    }
+    Some(path)
 }
 
 pub fn is_safe_sound_name(name: &str) -> bool {
@@ -152,7 +217,10 @@ pub fn available_sounds() -> Vec<String> {
     }
     #[cfg(windows)]
     {
-        vec![default_sound().to_owned()]
+        WINDOWS_SOUNDS
+            .iter()
+            .map(|sound| sound.name.to_owned())
+            .collect()
     }
 }
 
@@ -212,13 +280,9 @@ pub fn playback_command(name: &str) -> Option<(PathBuf, Vec<String>)> {
     }
     #[cfg(windows)]
     {
-        if name != default_sound() {
-            return None;
-        }
-        let wav = "C:\\Windows\\Media\\Windows Notify System Generic.wav";
-        if !Path::new(wav).exists() {
-            return None;
-        }
+        let sound = bundled_windows_sound(name)?;
+        let path = materialize_windows_sound(sound)?;
+        let wav = path.display().to_string().replace('\'', "''");
         Some((
             PathBuf::from("powershell"),
             vec![
@@ -230,10 +294,14 @@ pub fn playback_command(name: &str) -> Option<(PathBuf, Vec<String>)> {
     }
 }
 
+fn is_known_sound(sound: &str) -> bool {
+    is_safe_sound_name(sound) && available_sounds().iter().any(|item| item == sound)
+}
+
 pub fn parse_saved_sound(value: Option<&str>) -> String {
     match value {
         Some(sound) if sound == OFF => OFF.to_owned(),
-        Some(sound) if is_safe_sound_name(sound) => sound.to_owned(),
+        Some(sound) if is_known_sound(sound) => sound.to_owned(),
         _ => default_sound().to_owned(),
     }
 }
@@ -259,11 +327,47 @@ pub fn parse_preferences(prefs: Option<&Value>) -> NotificationPreferences {
     }
 }
 
+pub fn sound_from_stores(shared: Option<&Value>, desktop: Option<&Value>) -> String {
+    if let Some(sound) = shared
+        .and_then(|value| value.get(PREFERENCE_KEY))
+        .and_then(Value::as_str)
+    {
+        return parse_saved_sound(Some(sound));
+    }
+    parse_saved_sound(
+        desktop
+            .and_then(|value| value.get(PREFERENCE_KEY))
+            .and_then(Value::as_str),
+    )
+}
+
+fn shared_sound_path() -> Result<PathBuf, String> {
+    clat_core::client_ports::presentation::notification_preferences_path()
+}
+
 pub fn load(app: &tauri::AppHandle) -> NotificationPreferences {
-    let saved = crate::localization::path(app)
+    let desktop = crate::localization::path(app)
         .and_then(|path| load_ui_preferences(&path))
         .ok();
-    parse_preferences(saved.as_ref())
+    let shared_path = shared_sound_path().ok();
+    let shared = shared_path
+        .as_ref()
+        .and_then(|path| load_ui_preferences(path).ok());
+    let mut prefs = parse_preferences(desktop.as_ref());
+    prefs.sound = sound_from_stores(shared.as_ref(), desktop.as_ref());
+    if shared
+        .as_ref()
+        .and_then(|value| value.get(PREFERENCE_KEY))
+        .is_none()
+        && desktop
+            .as_ref()
+            .and_then(|value| value.get(PREFERENCE_KEY))
+            .is_some()
+        && let Some(path) = shared_path
+    {
+        let _ = save_ui_preferences(&path, &json!({ PREFERENCE_KEY: prefs.sound }));
+    }
+    prefs
 }
 
 fn validate_choice(sound: &str, available: &[String]) -> Result<String, UiMessage> {
@@ -359,6 +463,10 @@ pub async fn desktop_set_notification_sound(
             next.sound_when_banner_off = enabled;
         }
         save_ui_preferences(
+            &shared_sound_path()?,
+            &json!({ PREFERENCE_KEY: next.sound }),
+        )?;
+        save_ui_preferences(
             &crate::localization::path(&app)?,
             &json!({
                 PREFERENCE_KEY: next.sound,
@@ -418,14 +526,15 @@ mod tests {
         assert_eq!(parse_saved_sound(Some("off")), "off");
         assert_eq!(parse_saved_sound(Some("Glass")), "Glass");
         assert_eq!(parse_preferences(None), NotificationPreferences::default());
+        let saved = if cfg!(windows) { "Bell" } else { "Ping" };
         assert_eq!(
             parse_preferences(Some(&json!({
-                PREFERENCE_KEY: "Ping",
+                PREFERENCE_KEY: saved,
                 BANNER_PREFERENCE_KEY: false,
                 SOUND_WHEN_BANNER_OFF_KEY: true,
             }))),
             NotificationPreferences {
-                sound: "Ping".to_owned(),
+                sound: saved.to_owned(),
                 banner_enabled: false,
                 sound_when_banner_off: true,
             }
@@ -448,6 +557,78 @@ mod tests {
                 "/System/Library/Sounds/Glass.aiff".to_owned(),
             ]
         );
+        assert!(playback_command("off").is_none());
+    }
+
+    #[test]
+    fn bundled_windows_sounds_are_pcm_wav_assets() {
+        assert_eq!(WINDOWS_SOUNDS[0].name, "Chime");
+        assert_eq!(
+            bundled_windows_sound("Chime").map(|sound| sound.file_name),
+            Some("Chime.wav")
+        );
+        assert!(WINDOWS_SOUNDS.iter().any(|sound| sound.name == "Glass"));
+        assert!(WINDOWS_SOUNDS.iter().any(|sound| sound.name == "Bell"));
+        assert!(WINDOWS_SOUNDS.iter().any(|sound| sound.name == "Pop"));
+        assert!(WINDOWS_SOUNDS.iter().any(|sound| sound.name == "Guitar"));
+        for sound in WINDOWS_SOUNDS {
+            assert!(
+                sound.bytes.starts_with(b"RIFF") && sound.bytes.get(8..12) == Some(&b"WAVE"[..]),
+                "{} must stay a PCM WAV",
+                sound.name
+            );
+            assert!(sound.bytes.len() > 44, "{} is truncated", sound.name);
+        }
+        let path = materialize_windows_sound(&WINDOWS_SOUNDS[0]).expect("cache bundled wav");
+        assert_eq!(std::fs::read(&path).unwrap(), WINDOWS_SOUNDS[0].bytes);
+        assert!(
+            !path
+                .display()
+                .to_string()
+                .contains("Windows Notify System Generic.wav")
+        );
+    }
+
+    #[test]
+    fn saved_legacy_windows_default_falls_back_to_the_platform_default() {
+        assert_eq!(parse_saved_sound(Some("Default")), default_sound());
+    }
+
+    #[test]
+    fn shared_notification_sound_wins_over_legacy_desktop_preferences() {
+        let named = if cfg!(windows) { "Bell" } else { "Ping" };
+        assert_eq!(
+            sound_from_stores(
+                Some(&json!({ PREFERENCE_KEY: named })),
+                Some(&json!({ PREFERENCE_KEY: "Glass" })),
+            ),
+            named
+        );
+        assert_eq!(
+            sound_from_stores(None, Some(&json!({ PREFERENCE_KEY: "Glass" }))),
+            "Glass"
+        );
+        assert_eq!(sound_from_stores(None, None), default_sound());
+        assert_eq!(
+            sound_from_stores(Some(&json!({ PREFERENCE_KEY: "off" })), None),
+            "off"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_playback_uses_bundled_wav_instead_of_the_system_generic_sound() {
+        let sounds = available_sounds();
+        assert_eq!(default_sound(), "Chime");
+        assert_eq!(sounds, vec!["Chime", "Glass", "Bell", "Pop", "Guitar"]);
+        let (program, args) = playback_command("Glass").expect("bundled Glass");
+        assert_eq!(program, PathBuf::from("powershell"));
+        assert!(args.iter().any(|arg| arg.contains("Glass.wav")));
+        assert!(
+            args.iter()
+                .all(|arg| !arg.contains("Windows Notify System Generic.wav"))
+        );
+        assert!(playback_command("Default").is_none());
         assert!(playback_command("off").is_none());
     }
 }

@@ -68,6 +68,7 @@ Files appear lazily, so a fresh installation may contain only a subset.
 ├── console-credentials.json     # encrypted-at-rest quota console credentials (Qianwen/Bailian/Tencent)
 ├── ui-consents.json             # macOS/Windows application-control consent decisions
 ├── ui/terminal.json             # terminal language preference (own ui/terminal.lock)
+├── ui/notifications.json        # shared Desktop/TUI completion sound (own lock)
 ├── development/<canonical-root-hash>/ # per-project developer state (see Development workspace)
 ├── web-token                    # clat serve Bearer credential (0600)
 ├── host-endpoint.json            # private host discovery hint, not proof of liveness

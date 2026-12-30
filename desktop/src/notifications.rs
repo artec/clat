@@ -489,9 +489,10 @@ mod tests {
             sound_mode_from_sources(None, None, "off"),
             DesktopSoundMode::Off
         );
+        let named = if cfg!(windows) { "Bell" } else { "Ping" };
         assert_eq!(
-            sound_mode_from_sources(Some("0".into()), None, "Ping"),
-            DesktopSoundMode::Sound("Ping".into())
+            sound_mode_from_sources(Some("0".into()), None, named),
+            DesktopSoundMode::Sound(named.into())
         );
         for flag in ["1", "true", "yes", "on", " 1 "] {
             assert_eq!(
@@ -501,8 +502,8 @@ mod tests {
             );
         }
         assert_eq!(
-            sound_mode_from_sources(None, Some("   ".into()), "Hero"),
-            DesktopSoundMode::Sound("Hero".into())
+            sound_mode_from_sources(None, Some("   ".into()), "Glass"),
+            DesktopSoundMode::Sound("Glass".into())
         );
         assert_eq!(
             sound_mode_from_sources(None, Some("afplay ~/ding.aiff".into()), "Glass"),

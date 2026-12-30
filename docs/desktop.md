@@ -400,10 +400,15 @@ suppressed while the main window is visible and focused, and are configured
 under a single **Notifications** section in **Settings → General & appearance**
 (replacing the browser-only online page notifications control in Desktop).
 Desktop sends system notification banners silently and plays the selected
-completion sound directly (default `Funk` on macOS, `Default` on Windows;
+completion sound directly (default `Funk` on macOS, `Chime` on Windows;
 configurable with live preview or muted) when CLAT is in the background, hidden,
 or minimized, so Do Not Disturb or a disabled banner toggle does not silence the
-alert when **Play sound when desktop notifications are off** is enabled. Set
+alert when **Play sound when desktop notifications are off** is enabled.
+The terminal plays that same selected sound.
+Windows ships five short bundled tones (`Chime`, `Glass`, `Bell`, `Pop`,
+`Guitar`) instead of the system generic notification WAV. Those files come
+from Mixkit notification effects under the Mixkit Sound Effects Free License
+and are used only as in-app completion sounds. Set
 `CLAT_NO_BELL=1` to mute notification audio or `CLAT_BELL_COMMAND` for a custom
 detached sound command. Clicking a notification opens its project and admitted
 session.

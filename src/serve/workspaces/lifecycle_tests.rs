@@ -1528,14 +1528,17 @@ fn parallel_session_cold_restart_restores_default_without_losing_sibling() {
     drop((sibling, root));
     host.close().unwrap();
     drop(host);
-    let bootstrap = crate::test_support::reopen_after_close(|| {
-        crate::BootstrapApplication::open(Project::new(&project), storage.clone())
+    // 租约可见性窗口不止 open 一层：into_trusted 的 mount 会再次取存
+    // 储根租约，满载下同样可能撞上旧 Host 拆尾未释（2026-12-30
+    // release-box-r2 本测试 1538 行 HELD；同容器隔离复跑 3/3 绿）。
+    // 助手整体包住 bootstrap + trusted 两层——只重试这一专属错误，其
+    // 余错误与预算耗尽立即 panic，真实他人持有不会被轮询掩盖。
+    let app = crate::test_support::reopen_after_close(|| {
+        crate::BootstrapApplication::open(Project::new(&project), storage.clone())?
+            .into_trusted_with_provider(Arc::new(TestProviderPlugin {
+                behavior: TestBehavior::Success,
+            }))
     });
-    let app = bootstrap
-        .into_trusted_with_provider(Arc::new(TestProviderPlugin {
-            behavior: TestBehavior::Success,
-        }))
-        .unwrap();
     let next = WorkspaceHost::new(
         app,
         "fixture".into(),

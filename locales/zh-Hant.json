@@ -845,7 +845,7 @@
   "desktop.notification_sound": "背景完成提示音",
   "desktop.notification_sound_env_command": "目前由環境變數 CLAT_BELL_COMMAND 接管。",
   "desktop.notification_sound_env_muted": "目前已由環境變數 CLAT_NO_BELL 靜音。",
-  "desktop.notification_sound_hint": "CLAT 在背景執行時任務完成後播放，切換選項即可試聽。",
+  "desktop.notification_sound_hint": "背景任務完成時，桌面版與終端播放這個提示音。",
   "desktop.notification_sound_off": "靜音",
   "desktop.notification_sound_preview": "試聽",
   "desktop.notification_sound_section": "通知",

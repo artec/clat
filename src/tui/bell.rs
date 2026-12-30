@@ -4,11 +4,13 @@ use super::*;
 /// 前）。run 结束（用户主动取消除外）、权限与 ask 弹框打开时响一声。
 ///
 /// 四种模式：
-/// - `Sound`（默认，2026-08-21）：系统播放器放一段系统提示音——macOS
-///   `afplay` 放 `Funk.aiff`（`-v 2.0` 略放大），Linux 依次试
-///   `paplay`/`aplay`，Windows 走 PowerShell SoundPlayer。零音频依赖
-///   （cpal 在 Linux 要 ALSA 头文件，会破坏"Rust 工具链是唯一要求"）；
-///   播放器或声音文件不存在时**回落 BEL**；
+/// - `Sound`（默认，2026-08-21）：系统播放器放一段提示音——macOS
+///   `afplay` 放桌面版设置里选中的系统声音（默认 `Funk.aiff`，
+///   `-v 2.0` 略放大），Linux 依次试 `paplay`/`aplay`，Windows 走
+///   PowerShell SoundPlayer 播放桌面版设置里选中的内置 WAV（默认
+///   `Chime.wav`）。零音频依赖（cpal 在 Linux 要 ALSA 头文件，会破坏
+///   "Rust 工具链是唯一要求"）；播放器或声音文件不存在时**回落 BEL**；
+///   共享偏好为 `off` 时与桌面版一起静音；
 /// - `Terminal`（BEL `\x07`）：声音由终端模拟器决定——应用只能触发，
 ///   换音效去终端设置改（iTerm2/Warp 等支持自选铃声音效文件）；
 /// - `Off`（`CLAT_NO_BELL=1`）：静音；
@@ -50,26 +52,158 @@ pub(super) fn bell_for_app_build(no_bell: Option<String>, command: Option<String
     bell_mode_from_env(no_bell, command)
 }
 
-/// 平台默认提示音（路线 A：系统播放器 + 系统自带声音，零新依赖）。
-/// 返回 `(程序, 参数)`；播放器对应的声音文件不存在（或平台未适配）
-/// 时返回 `None`——调用方回落 BEL。提示是尽力而为。
-pub(super) fn system_sound_command() -> Option<(std::path::PathBuf, Vec<String>)> {
-    let exists = |path: &str| std::path::Path::new(path).exists();
+pub(super) const SOUND_OFF: &str = "off";
+const SOUND_PREFERENCE_KEY: &str = "notificationSound";
+
+pub(super) fn default_sound() -> &'static str {
     #[cfg(target_os = "macos")]
     {
-        // Funk：比 iTerm 默认 Boop 长且低沉；`-v 2.0` 略放大（>1.0 是
-        // 放大区间，截断失真由用户经 CLAT_BELL_COMMAND 自调）。
-        let sound = "/System/Library/Sounds/Funk.aiff";
-        if !exists(sound) {
-            return None;
+        "Funk"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Chime"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "Funk"
+    }
+}
+
+pub(super) fn completion_sound_path(
+    terminal_prefs: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    terminal_prefs
+        .and_then(|path| path.parent())
+        .map(|dir| dir.join("notifications.json"))
+        .or_else(|| clat_core::client_ports::presentation::notification_preferences_path().ok())
+}
+
+// 调用方（tui.rs 的共享完成音/系统音测试）都是 macos/windows 门控：
+// Linux 测试构建编译不出任何调用方，裸 `#[cfg(test)]` 会 dead_code
+// （2026-12-30 release-box-r1 clippy 腿，-D dead_code）。
+#[cfg(all(test, any(target_os = "macos", windows)))]
+pub(super) fn load_completion_sound(path: Option<&std::path::Path>) -> String {
+    parse_saved_sound(saved_sound_name(path).as_deref())
+}
+
+fn saved_sound_name(path: Option<&std::path::Path>) -> Option<String> {
+    path.and_then(|path| {
+        clat_core::client_ports::presentation::load_ui_preferences(path)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get(SOUND_PREFERENCE_KEY)
+                    .and_then(|item| item.as_str())
+                    .map(str::to_owned)
+            })
+    })
+}
+
+pub(super) fn resolve_ring_sound(shared: Option<&str>, legacy: Option<&str>) -> String {
+    parse_saved_sound(shared.or(legacy))
+}
+
+pub(super) fn load_completion_sound_for_ring(path: Option<&std::path::Path>) -> String {
+    let shared = saved_sound_name(path);
+    let legacy = crate::upgrade::discovery::desktop_preferences_path();
+    resolve_ring_sound(
+        shared.as_deref(),
+        saved_sound_name(legacy.as_deref()).as_deref(),
+    )
+}
+
+fn parse_saved_sound(value: Option<&str>) -> String {
+    match value {
+        Some(sound) if sound == SOUND_OFF => SOUND_OFF.to_owned(),
+        Some(sound) if is_known_sound(sound) => sound.to_owned(),
+        _ => default_sound().to_owned(),
+    }
+}
+
+fn is_safe_sound_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && trimmed == name
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains("..")
+}
+
+fn is_known_sound(sound: &str) -> bool {
+    is_safe_sound_name(sound) && available_sounds().iter().any(|item| item == sound)
+}
+
+fn available_sounds() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        discover_macos_sounds()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        WINDOWS_SOUNDS
+            .iter()
+            .map(|sound| sound.name.to_owned())
+            .collect()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        vec![default_sound().to_owned()]
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn discover_macos_sounds() -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    if let Ok(entries) = std::fs::read_dir("/System/Library/Sounds") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+                continue;
+            };
+            if !matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "aiff" | "aifc" | "wav" | "caf" | "m4a"
+            ) {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+                && is_safe_sound_name(stem)
+                && stem != SOUND_OFF
+            {
+                names.insert(stem.to_owned());
+            }
         }
+    }
+    if names.is_empty() {
+        names.insert(default_sound().to_owned());
+    }
+    names.into_iter().collect()
+}
+
+/// 平台提示音（系统播放器；macOS 用桌面版所选系统声音，Windows
+/// 播放桌面版所选内置 WAV。零新依赖）。
+/// 返回 `(程序, 参数)`；播放器对应的声音文件不存在（或平台未适配）
+/// 时返回 `None`——调用方回落 BEL。提示是尽力而为。
+pub(super) fn playback_command(name: &str) -> Option<(std::path::PathBuf, Vec<String>)> {
+    if !is_safe_sound_name(name) || name == SOUND_OFF {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let path = resolve_macos_sound(name)?;
         Some((
             std::path::PathBuf::from("afplay"),
-            vec!["-v".into(), "2.0".into(), sound.into()],
+            vec!["-v".into(), "2.0".into(), path],
         ))
     }
     #[cfg(target_os = "linux")]
     {
+        let _ = name;
+        let exists = |path: &str| std::path::Path::new(path).exists();
         // freedktop 主题音优先（paplay）；ALSA 样例 wav 兜底（aplay）。
         let ogg = "/usr/share/sounds/freedesktop/stereo/complete.oga";
         if exists(ogg) {
@@ -83,10 +217,10 @@ pub(super) fn system_sound_command() -> Option<(std::path::PathBuf, Vec<String>)
     }
     #[cfg(target_os = "windows")]
     {
-        let wav = "C:\\Windows\\Media\\Windows Notify System Generic.wav";
-        if !exists(wav) {
-            return None;
-        }
+        let exists = |path: &str| std::path::Path::new(path).exists();
+        let sound = bundled_windows_sound(name)?;
+        let path = materialize_windows_sound(sound.name)?;
+        let wav = path.display().to_string().replace('\'', "''");
         let program = windows_sound_shell(&exists);
         Some((
             program,
@@ -100,8 +234,102 @@ pub(super) fn system_sound_command() -> Option<(std::path::PathBuf, Vec<String>)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
+        let _ = name;
         None
     }
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_sound(name: &str) -> Option<String> {
+    // Funk：比 iTerm 默认 Boop 长且低沉；`-v 2.0` 略放大（>1.0 是
+    // 放大区间，截断失真由用户经 CLAT_BELL_COMMAND 自调）。
+    macos_sound_file(name).or_else(|| macos_sound_file(default_sound()))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_sound_file(name: &str) -> Option<String> {
+    let Ok(entries) = std::fs::read_dir("/System/Library/Sounds") else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+            continue;
+        };
+        if matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "aiff" | "aifc" | "wav" | "caf" | "m4a"
+        ) && path.file_stem().and_then(|stem| stem.to_str()) == Some(name)
+        {
+            return Some(path.display().to_string());
+        }
+    }
+    None
+}
+
+#[cfg(any(test, target_os = "windows"))]
+struct BundledSound {
+    name: &'static str,
+    file_name: &'static str,
+    bytes: &'static [u8],
+}
+
+#[cfg(any(test, target_os = "windows"))]
+const WINDOWS_SOUNDS: &[BundledSound] = &[
+    BundledSound {
+        name: "Chime",
+        file_name: "Chime.wav",
+        bytes: include_bytes!("../../desktop/sounds/Chime.wav"),
+    },
+    BundledSound {
+        name: "Glass",
+        file_name: "Glass.wav",
+        bytes: include_bytes!("../../desktop/sounds/Glass.wav"),
+    },
+    BundledSound {
+        name: "Bell",
+        file_name: "Bell.wav",
+        bytes: include_bytes!("../../desktop/sounds/Bell.wav"),
+    },
+    BundledSound {
+        name: "Pop",
+        file_name: "Pop.wav",
+        bytes: include_bytes!("../../desktop/sounds/Pop.wav"),
+    },
+    BundledSound {
+        name: "Guitar",
+        file_name: "Guitar.wav",
+        bytes: include_bytes!("../../desktop/sounds/Guitar.wav"),
+    },
+];
+
+#[cfg(any(test, target_os = "windows"))]
+fn bundled_windows_sound(name: &str) -> Option<&'static BundledSound> {
+    WINDOWS_SOUNDS.iter().find(|sound| sound.name == name)
+}
+
+#[cfg(any(test, target_os = "windows"))]
+pub(super) fn materialize_windows_sound(sound_name: &str) -> Option<std::path::PathBuf> {
+    let sound = bundled_windows_sound(sound_name)?;
+    let dir = std::env::temp_dir().join("clat-sounds");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(sound.file_name);
+    let needs_write = match std::fs::read(&path) {
+        Ok(existing) => existing != sound.bytes,
+        Err(_) => true,
+    };
+    if needs_write {
+        std::fs::write(&path, sound.bytes).ok()?;
+    }
+    Some(path)
+}
+
+#[cfg(test)]
+pub(super) fn windows_sound_bytes(name: &str) -> Option<&'static [u8]> {
+    bundled_windows_sound(name).map(|sound| sound.bytes)
 }
 
 #[cfg(target_os = "windows")]
@@ -128,7 +356,7 @@ fn windows_sound_shell(exists: &impl Fn(&str) -> bool) -> std::path::PathBuf {
 /// 响一声。BEL 直写 stdout：raw 模式只改输入侧，模拟器收到 BEL 按
 /// 自己的铃设置发声（或视觉闪铃）。声音/命令模式 detached spawn
 /// （不 wait、不接管 stdio）。
-pub(super) fn ring_bell(mode: &BellMode) {
+pub(super) fn ring_bell(mode: &BellMode, sound_prefs: Option<&std::path::Path>) {
     match mode {
         BellMode::Off => {}
         BellMode::Command(command) => {
@@ -137,14 +365,22 @@ pub(super) fn ring_bell(mode: &BellMode) {
             #[cfg(not(target_os = "windows"))]
             spawn_detached_and_reap("sh", vec!["-c".to_owned(), command.clone()]);
         }
-        BellMode::Sound => match system_sound_command() {
-            Some((program, args)) => spawn_detached_and_reap(&program.display().to_string(), args),
-            // 播放器/声音不可用：回落终端铃（用户侧仍可换终端音效）。
-            None => {
-                let _ = write!(stdout(), "\x07");
-                let _ = stdout().flush();
+        BellMode::Sound => {
+            let selected = load_completion_sound_for_ring(sound_prefs);
+            if selected == SOUND_OFF {
+                return;
             }
-        },
+            match playback_command(&selected) {
+                Some((program, args)) => {
+                    spawn_detached_and_reap(&program.display().to_string(), args)
+                }
+                // 播放器/声音不可用：回落终端铃（用户侧仍可换终端音效）。
+                None => {
+                    let _ = write!(stdout(), "\x07");
+                    let _ = stdout().flush();
+                }
+            }
+        }
     }
 }
 

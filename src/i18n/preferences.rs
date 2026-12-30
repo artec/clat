@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 pub fn terminal_preferences_path() -> Result<PathBuf, String> {
     Ok(crate::control_storage::sentinel::default_storage_root()?.join("ui/terminal.json"))
 }
+pub fn notification_preferences_path() -> Result<PathBuf, String> {
+    Ok(crate::control_storage::sentinel::default_storage_root()?.join("ui/notifications.json"))
+}
 fn check_regular(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() || !m.is_file() => {

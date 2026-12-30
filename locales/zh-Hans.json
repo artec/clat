@@ -845,7 +845,7 @@
   "desktop.notification_sound": "后台完成提示音",
   "desktop.notification_sound_env_command": "当前由环境变量 CLAT_BELL_COMMAND 接管。",
   "desktop.notification_sound_env_muted": "当前已由环境变量 CLAT_NO_BELL 静音。",
-  "desktop.notification_sound_hint": "CLAT 在后台运行时任务完成后播放，切换选项即可试听。",
+  "desktop.notification_sound_hint": "后台任务完成时，桌面版和终端播放这个提示音。",
   "desktop.notification_sound_off": "静音",
   "desktop.notification_sound_preview": "试听",
   "desktop.notification_sound_section": "通知",

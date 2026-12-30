@@ -100,7 +100,7 @@ function installDesktopNotifications() {
   const soundCopy = el('span', 'settings-row-copy');
   soundCopy.append(
     el('strong', '', () => CLATI18n.msg('desktop.notification_sound', {}, 'Completion sound')),
-    el('small', '', () => CLATI18n.msg('desktop.notification_sound_hint', {}, 'Played when a task completes while CLAT is in the background.')),
+    el('small', '', () => CLATI18n.msg('desktop.notification_sound_hint', {}, 'Desktop and the terminal play this sound when a background task completes.')),
   );
   const soundRow = el('div', 'settings-row'); soundRow.append(soundCopy, controls);
   const status = el('p', 'picker-hint'); status.id = 'desktop-notification-sound-status'; status.setAttribute('role', 'status');

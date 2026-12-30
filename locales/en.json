@@ -845,7 +845,7 @@
   "desktop.notification_sound": "Completion sound",
   "desktop.notification_sound_env_command": "Overridden by the CLAT_BELL_COMMAND environment variable.",
   "desktop.notification_sound_env_muted": "Muted by the CLAT_NO_BELL environment variable.",
-  "desktop.notification_sound_hint": "Played when a task completes while CLAT is in the background.",
+  "desktop.notification_sound_hint": "Desktop and the terminal play this sound when a background task completes.",
   "desktop.notification_sound_off": "Muted",
   "desktop.notification_sound_preview": "Preview",
   "desktop.notification_sound_section": "Notifications",

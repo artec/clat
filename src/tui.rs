@@ -1400,7 +1400,10 @@ impl App {
     /// 都走这一扇门，两模式同判。
     fn notify(&self) {
         if self.should_ring() {
-            ring_bell(&self.bell);
+            ring_bell(
+                &self.bell,
+                completion_sound_path(self.appearance.path.as_deref()).as_deref(),
+            );
         }
     }
 
@@ -1588,7 +1591,10 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn system_sound_uses_funk_with_modest_volume_boost() {
-        let (program, args) = system_sound_command().expect("macOS ships afplay and Funk.aiff");
+        let missing = std::env::temp_dir().join("clat-missing-notifications.json");
+        assert_eq!(load_completion_sound(Some(&missing)), default_sound());
+        let (program, args) =
+            playback_command(default_sound()).expect("macOS ships afplay and Funk.aiff");
         assert_eq!(program, std::path::PathBuf::from("afplay"));
         assert_eq!(
             args,
@@ -1597,6 +1603,73 @@ mod tests {
                 "2.0".to_owned(),
                 "/System/Library/Sounds/Funk.aiff".to_owned()
             ]
+        );
+    }
+
+    /// TUI 必须播放桌面版设置里选中的完成提示音。
+    #[test]
+    #[cfg(any(target_os = "macos", windows))]
+    fn tui_plays_the_shared_desktop_completion_sound() {
+        let root = std::env::temp_dir().join(format!(
+            "clat-sound-pref-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ui = root.join("ui");
+        std::fs::create_dir_all(&ui).unwrap();
+        let terminal = ui.join("terminal.json");
+        let prefs = completion_sound_path(Some(&terminal)).unwrap();
+        let selected = "Glass";
+        clat_core::client_ports::presentation::save_ui_preferences(
+            &prefs,
+            &serde_json::json!({"notificationSound": selected}),
+        )
+        .unwrap();
+        assert_eq!(load_completion_sound(Some(&prefs)), selected);
+        #[cfg(target_os = "macos")]
+        {
+            let (_program, args) = playback_command(selected).expect("Glass exists on macOS");
+            assert!(args.iter().any(|arg| arg.ends_with("Glass.aiff")));
+        }
+        #[cfg(windows)]
+        {
+            let (_program, args) = playback_command(selected).expect("bundled Glass");
+            assert!(args.iter().any(|arg| arg.contains("Glass.wav")));
+        }
+        clat_core::client_ports::presentation::save_ui_preferences(
+            &prefs,
+            &serde_json::json!({"notificationSound": SOUND_OFF}),
+        )
+        .unwrap();
+        assert_eq!(load_completion_sound(Some(&prefs)), SOUND_OFF);
+        assert!(playback_command(SOUND_OFF).is_none());
+        assert_eq!(resolve_ring_sound(Some("Glass"), Some("Funk")), "Glass");
+        assert_eq!(resolve_ring_sound(None, Some("Glass")), "Glass");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Windows TUI 内置完成音必须是 PCM WAV。
+    #[test]
+    fn windows_bundled_sounds_are_pcm_wav() {
+        for name in ["Chime", "Glass", "Bell", "Pop", "Guitar"] {
+            let bytes = windows_sound_bytes(name).expect(name);
+            assert!(bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(&b"WAVE"[..]));
+            let path = materialize_windows_sound(name).expect("cache bundled wav");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn system_sound_uses_bundled_chime_instead_of_the_system_generic_wav() {
+        let (_program, args) = playback_command(default_sound())
+            .expect("Windows TUI ships a bundled completion chime");
+        assert!(args.iter().any(|arg| arg.contains("Chime.wav")));
+        assert!(
+            args.iter()
+                .all(|arg| !arg.contains("Windows Notify System Generic.wav"))
         );
     }
 
@@ -1613,7 +1686,7 @@ mod tests {
         ));
         let command = format!("printf ok > {:?}", marker);
         let started = std::time::Instant::now();
-        ring_bell(&BellMode::Command(command));
+        ring_bell(&BellMode::Command(command), None);
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "ring_bell returns without waiting for the command"
