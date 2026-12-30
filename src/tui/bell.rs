@@ -377,9 +377,23 @@ pub(super) fn ring_bell(mode: &BellMode, sound_prefs: Option<&std::path::Path>) 
         BellMode::Off => {}
         BellMode::Command(command) => {
             #[cfg(target_os = "windows")]
-            spawn_detached_and_reap("cmd.exe", vec!["/D".into(), "/C".into(), command.clone()]);
+            {
+                // cmd.exe 不吃 std 的 CRT 风格引号转义：含空格/引号的
+                // 命令被包一层引号、内层变 `\"`，cmd 剥首尾引号后重定向
+                // 路径残缺，命令静默不执行（stdio 全断，无迹可查——
+                // 2026-12-30 run 52715971796 Windows 腿铃测试二连红）。
+                // 整条命令经 raw_arg 原样入命令行，/C 吃掉余下整行；
+                // /D /C 无空格引号，arg() 与 raw 同形。
+                use std::os::windows::process::CommandExt;
+                spawn_detached_and_reap(
+                    std::process::Command::new("cmd.exe")
+                        .arg("/D")
+                        .arg("/C")
+                        .raw_arg(command),
+                );
+            }
             #[cfg(not(target_os = "windows"))]
-            spawn_detached_and_reap("sh", vec!["-c".to_owned(), command.clone()]);
+            spawn_detached_and_reap(std::process::Command::new("sh").arg("-c").arg(command));
         }
         BellMode::Sound => {
             let selected = load_completion_sound_for_ring(sound_prefs);
@@ -387,9 +401,9 @@ pub(super) fn ring_bell(mode: &BellMode, sound_prefs: Option<&std::path::Path>) 
                 return;
             }
             match playback_command(&selected) {
-                Some((program, args)) => {
-                    spawn_detached_and_reap(&program.display().to_string(), args)
-                }
+                Some((program, args)) => spawn_detached_and_reap(
+                    std::process::Command::new(program.display().to_string()).args(args),
+                ),
                 // 播放器/声音不可用：回落终端铃（用户侧仍可换终端音效）。
                 None => {
                     let _ = write!(stdout(), "\x07");
@@ -403,10 +417,9 @@ pub(super) fn ring_bell(mode: &BellMode, sound_prefs: Option<&std::path::Path>) 
 /// detached spawn + 专属收割线程。Child drop 是 detach 不是 reap：不
 /// wait 的话每次响铃留一个僵尸到进程退出（对抗审计 2026-08-19）。提
 /// 醒命令都是短命进程，一个收割线程足够。spawn 失败静默（提醒尽力
-/// 而为）。
-fn spawn_detached_and_reap(program: &str, args: Vec<String>) {
-    if let Ok(mut child) = std::process::Command::new(program)
-        .args(&args)
+/// 而为）。调用方自备 Command（cmd.exe 需 raw_arg 透传，见上）。
+fn spawn_detached_and_reap(spawn: &mut std::process::Command) {
+    if let Ok(mut child) = spawn
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
