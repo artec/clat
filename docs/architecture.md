@@ -1166,6 +1166,18 @@ Trusted projects also receive:
 
 `ProcessService` is the only agent-command spawn seam. One Trusted Project
 owns the service; each active Run binds a fresh generation and session id.
+On Windows, shell commands resolve PowerShell 7+ (`pwsh.exe`, probing `PATH`
+and standard installation roots such as `%ProgramFiles%\PowerShell\7\pwsh.exe`)
+before falling back to `powershell.exe` and `cmd.exe`, with explicit override
+via `CLAT_SHELL` / `CLAT_WINDOWS_SHELL`. PowerShell invocations use
+`-NoLogo -NoProfile -NonInteractive -EncodedCommand` (UTF-16LE Base64) with a
+silent UTF-8 console/output bootstrap and exact `$LASTEXITCODE` propagation so
+non-ASCII paths, quotes and Windows ACL sandbox wrapping stay lossless;
+non-UTF-8 child bytes (such as CP936/GBK diagnostics) strictly fall back through
+Windows console/ANSI/OEM code pages before lossy decoding. The resolved host
+`environment` (`os`, `shell`, `shellPath`, `shellVersion`, `encoding`) is
+published once in the stable `clatRuntimeContext` prefix and witnessed in
+`request/header`.
 Process ids never cross that boundary, at most eight jobs run concurrently,
 and run cancellation/terminal, TTL, explicit termination and Application
 close all terminate the owned process group and ordinary descendants. Each

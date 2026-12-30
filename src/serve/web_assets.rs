@@ -475,6 +475,11 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
         "application/javascript",
     ),
     (
+        "/composer-menu.js",
+        include_bytes!("../../web/composer-menu.js"),
+        "application/javascript",
+    ),
+    (
         "/composer-draft.js",
         include_bytes!("../../web/composer-draft.js"),
         "application/javascript",
@@ -718,6 +723,7 @@ const PROJECT_MODULES: &[&str] = &[
     "/workbench-shell.js",
     "/project-lifecycle.js",
     "/app.js",
+    "/composer-menu.js",
     "/model-picker-layout.js",
 ];
 

@@ -24,20 +24,11 @@ pub(super) fn choices() -> Vec<String> {
     }
     #[cfg(windows)]
     {
-        for shell in ["pwsh.exe", "powershell.exe", "cmd.exe", "bash.exe"] {
-            if let Some(path) = find(shell) {
-                result.push(path);
-            }
-        }
+        // 复用进程层的 Windows Shell 发现逻辑（含 Program Files 下的 PowerShell 7 兜底），
+        // 保证开发面板终端与模型执行工具对 pwsh 7 的发现一致。
+        result.extend(crate::process::windows_terminal_shells());
     }
     result
-}
-#[cfg(windows)]
-fn find(name: &str) -> Option<String> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(name))
-        .find(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned())
 }
 pub(super) fn args(shell: &str) -> Vec<String> {
     let name = Path::new(shell)

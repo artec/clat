@@ -632,6 +632,9 @@ const ICON_PATHS = {
   open: ['M7 17 17 7M7 7h10v10'],
   'external-link': ['M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6', 'M15 3h6v6', 'M10 14 21 3'],
   copy: ['M9 9h12v12H9z', 'M5 15H3V3h12v2'],
+  cut: ['M6 7a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z', 'M6 22a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z', 'M8.5 8.5 20 20', 'M8.5 15.5 20 4'],
+  paste: ['M8 4h8v3H8z', 'M7 6H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-1'],
+  'select-all': ['M4 8V5h3', 'M17 5h3v3', 'M20 16v3h-3', 'M7 19H4v-3', 'M8 12h8'],
   pin: ['M8 3h8a1.5 1.5 0 0 1 0 3H15v4.5l3 2.5v2.5H6V13l3-2.5V6H8a1.5 1.5 0 0 1 0-3Z', 'M12 15.5V21'],
   unpin: ['M9 3h7a1.5 1.5 0 0 1 0 3H15v4.5l3 2.5v.75M9 10.5 6 13v2.5h7m-1 0V21', 'M3 3l18 18'],
   archive: ['M3 4h18v4H3z', 'M5 8v12h14V8M10 12h4'],
@@ -5581,13 +5584,27 @@ dom['composer-shell'].addEventListener('drop', async (event) => {
   event.preventDefault();
   await addDraftFiles(event.dataTransfer.files);
 });
+async function acceptComposerPasteFiles(files) {
+  const list = Array.from(files || []).filter(Boolean);
+  if (list.length === 0) return false;
+  if (!builtinReady('builtin.draft_images')) {
+    updateRunState(CLATI18n.view(() => builtinUnavailableReason('builtin.draft_images')));
+    return true;
+  }
+  await addDraftFiles(list);
+  return true;
+}
 dom.prompt.addEventListener('paste', async (event) => {
   const items = Array.from(event.clipboardData ? event.clipboardData.items : []);
-  if(items.some(item=>item.kind==='file')&&!builtinReady('builtin.draft_images')){event.preventDefault();updateRunState(CLATI18n.view(()=>builtinUnavailableReason('builtin.draft_images')));return;}
+  if (items.some(item => item.kind === 'file') && !builtinReady('builtin.draft_images')) {
+    event.preventDefault();
+    updateRunState(CLATI18n.view(() => builtinUnavailableReason('builtin.draft_images')));
+    return;
+  }
   const files = items.filter((item) => item.kind === 'file').map((item) => item.getAsFile()).filter(Boolean);
   if (files.length === 0) return;
   event.preventDefault();
-  await addDraftFiles(files);
+  await acceptComposerPasteFiles(files);
 });
 
 dom.cancel.addEventListener('click', async () => {
@@ -5675,6 +5692,7 @@ async function boot() {
   }
 }
 installComposerGuard();
+installComposerEditMenu();
 installConversationExperience();
 const mcHost = typeof createMcHost === 'function' ? createMcHost() : null;
 boot();

@@ -339,6 +339,7 @@ impl ContextSources {
                 memory: memory.instructions,
                 plugins: prompts.context,
                 model: Some(serving_model),
+                environment: Some(crate::process::runtime_environment()),
                 todo,
                 working_directory: packs.working_directory,
                 time_context: packs.time_context,

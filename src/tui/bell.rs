@@ -87,9 +87,11 @@ pub(super) fn system_sound_command() -> Option<(std::path::PathBuf, Vec<String>)
         if !exists(wav) {
             return None;
         }
+        let program = windows_sound_shell(&exists);
         Some((
-            std::path::PathBuf::from("powershell"),
+            program,
             vec![
+                "-NoLogo".into(),
                 "-NoProfile".into(),
                 "-Command".into(),
                 format!("(New-Object System.Media.SoundPlayer '{wav}').PlaySync()"),
@@ -102,6 +104,27 @@ pub(super) fn system_sound_command() -> Option<(std::path::PathBuf, Vec<String>)
     }
 }
 
+#[cfg(target_os = "windows")]
+fn windows_sound_shell(exists: &impl Fn(&str) -> bool) -> std::path::PathBuf {
+    for candidate in [
+        "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+        "C:\\Program Files\\PowerShell\\7-preview\\pwsh.exe",
+    ] {
+        if exists(candidate) {
+            return std::path::PathBuf::from(candidate);
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let pwsh = dir.join("pwsh.exe");
+            if pwsh.is_file() {
+                return pwsh;
+            }
+        }
+    }
+    std::path::PathBuf::from("powershell")
+}
+
 /// 响一声。BEL 直写 stdout：raw 模式只改输入侧，模拟器收到 BEL 按
 /// 自己的铃设置发声（或视觉闪铃）。声音/命令模式 detached spawn
 /// （不 wait、不接管 stdio）。
@@ -109,6 +132,9 @@ pub(super) fn ring_bell(mode: &BellMode) {
     match mode {
         BellMode::Off => {}
         BellMode::Command(command) => {
+            #[cfg(target_os = "windows")]
+            spawn_detached_and_reap("cmd.exe", vec!["/D".into(), "/C".into(), command.clone()]);
+            #[cfg(not(target_os = "windows"))]
             spawn_detached_and_reap("sh", vec!["-c".to_owned(), command.clone()]);
         }
         BellMode::Sound => match system_sound_command() {

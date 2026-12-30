@@ -774,6 +774,9 @@ label and arrow together with consistent spacing.
 
 Desktop suppresses the WebView's default context menu across the welcome page and
 workbench. Application context menus continue to receive right-click events.
+On the conversation composer, right-click or Shift+F10 opens Cut, Copy, Paste and
+Select All. Paste uses the same text and image path as Ctrl+V. Other text fields
+still have no edit menu. Browser workbenches keep the system context menu.
 Visual focus rings are hidden; DOM focus, text carets and keyboard navigation remain.
 
 ### Menu bar and tray navigation

@@ -138,4 +138,4 @@ windows = { version = "0.62.2", features = [
     "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_Pipes", "Wdk_Storage_FileSystem"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_Pipes", "Wdk_Storage_FileSystem"] }

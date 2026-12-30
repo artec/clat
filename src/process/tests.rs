@@ -710,3 +710,54 @@ fn background_commands_cannot_borrow_run_scratch_and_are_told_the_alternative() 
     service.close().unwrap();
     crate::test_support::cleanup_tree(&root);
 }
+
+#[test]
+#[cfg(windows)]
+fn windows_default_shell_preserves_chinese_paths_utf8_output_and_exit_codes() {
+    let (root, service) = fixture("windows-utf8-shell", ProcessLimits::default());
+    let generation = bind(&service);
+    let target = root.join("火花家教-测试.txt");
+    std::fs::write(&target, "中文内容OK").unwrap();
+
+    // 中文文件名读取与 UTF-8 输出保真（不依赖 ANSI/GBK 代码页）。
+    let read_cmd = match shell::host_shell().kind {
+        shell::ShellKind::Pwsh | shell::ShellKind::WindowsPowerShell => {
+            "Get-Content -Raw '火花家教-测试.txt'"
+        }
+        _ => "type \"火花家教-测试.txt\"",
+    };
+    let read_out = service
+        .run_compat(
+            read_cmd,
+            Duration::from_secs(10),
+            false,
+            SandboxRequest::Auto,
+        )
+        .unwrap();
+    assert_eq!(read_out.exit_code, Some(0), "stderr: {}", read_out.stderr);
+    assert!(
+        read_out.stdout.contains("中文内容OK"),
+        "expected UTF-8 Chinese stdout, got: {:?} (lossy={})",
+        read_out.stdout,
+        read_out.stdout_lossy
+    );
+
+    // 精确透传非零退出码（避免 PowerShell 吞掉原生进程退出码或折叠为 1）。
+    let fail_cmd = match shell::host_shell().kind {
+        shell::ShellKind::Pwsh | shell::ShellKind::WindowsPowerShell => "cmd.exe /c \"exit 7\"",
+        _ => "exit /b 7",
+    };
+    let fail_out = service
+        .run_compat(
+            fail_cmd,
+            Duration::from_secs(10),
+            false,
+            SandboxRequest::Auto,
+        )
+        .unwrap();
+    assert_eq!(fail_out.exit_code, Some(7), "stderr: {}", fail_out.stderr);
+
+    service.unbind_run(generation).unwrap();
+    service.close().unwrap();
+    crate::test_support::cleanup_tree(&root);
+}

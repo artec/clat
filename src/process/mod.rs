@@ -27,6 +27,7 @@ mod playwright;
 mod playwright_json;
 mod receipt;
 mod recovery;
+mod shell;
 mod supervised_child;
 mod terminal;
 #[cfg(unix)]
@@ -41,6 +42,9 @@ pub(crate) use capture::capture_command;
 pub(crate) use capture::{Captured, capture_command_cancellable};
 pub(crate) use outcome::{CommandOutcome, classify_tool_error};
 pub(crate) use receipt::{Format, VerificationSpec, invocation_digest};
+pub(crate) use shell::runtime_environment;
+#[cfg(windows)]
+pub(crate) use shell::windows_terminal_shells;
 
 /// Non-interactive process group. A windowless Windows host must not let a
 /// console-subsystem child such as `git.exe` allocate its own terminal.
@@ -250,7 +254,7 @@ impl ManagedStdioLease {
         let mut truncated = bytes.len() > limit
             || !state.stdout.starts_line_at(0)
             || !state.stderr.starts_line_at(0);
-        let mut text = String::from_utf8_lossy(&bytes).into_owned();
+        let mut text = output::decode_platform_bytes(&bytes).0;
         if text.len() > limit {
             truncated = true;
             let mut start = text.len() - limit;
@@ -618,7 +622,7 @@ impl ProcessService {
     ) -> Result<PreparedProcess, ProcessError> {
         let owner = self.current_owner()?;
         let workdir = self.resolve_workdir(request.workdir.as_deref())?;
-        let (shell, args) = shell_command(&request.command);
+        let (shell, args) = shell::shell_command(&request.command);
         let planned = self
             .sandbox
             .plan(shell, args, request.sandbox, request.network)?;
@@ -1293,7 +1297,7 @@ impl ProcessEntry {
         let mut bytes = state.stderr.snapshot();
         bytes.push(b'\n');
         bytes.extend(state.pty.snapshot());
-        String::from_utf8_lossy(&bytes).into_owned()
+        output::decode_platform_bytes(&bytes).0
     }
 
     fn consume_limits(
@@ -1683,7 +1687,24 @@ fn piped_command(
     if strip {
         strip_credential_shaped_env(&mut process);
     }
+    #[cfg(windows)]
+    apply_windows_utf8_env(&mut process);
     process
+}
+
+#[cfg(windows)]
+fn apply_windows_utf8_env(process: &mut std::process::Command) {
+    // 仅为未显式设定的变量补齐 UTF-8 与无噪默认值，不覆盖用户自定义环境。
+    for (key, value) in [
+        ("PYTHONUTF8", "1"),
+        ("PYTHONIOENCODING", "utf-8"),
+        ("POWERSHELL_TELEMETRY_OPTOUT", "1"),
+        ("POWERSHELL_UPDATECHECK", "Off"),
+    ] {
+        if std::env::var_os(key).is_none() {
+            process.env(key, value);
+        }
+    }
 }
 
 fn background_piped_command(
@@ -1943,17 +1964,6 @@ fn monitor_process(
             cancelled: terminal.cancelled,
             terminated: terminal.terminated,
         });
-    }
-}
-
-fn shell_command(command: &str) -> (OsString, Vec<OsString>) {
-    #[cfg(unix)]
-    {
-        (OsString::from("/bin/sh"), vec!["-c".into(), command.into()])
-    }
-    #[cfg(windows)]
-    {
-        (OsString::from("cmd.exe"), vec!["/C".into(), command.into()])
     }
 }
 
