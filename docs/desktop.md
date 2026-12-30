@@ -501,12 +501,13 @@ time the background starts, each saved **Start receiving** choice connects
 again.
 
 - Closing the window hides it; restore through the tray/Dock or launch again.
-- **Quit desktop** quits the GUI. The app menu (including ⌘Q on macOS) and settings
-  check the shared Host for work across projects and ask for confirmation
-  if any work is in progress or the status is unavailable. The confirmation names
-  each project and what is still going on — an open terminal, a running conversation,
-  a Git operation, a background job — and where to close it. Quitting the desktop
-  leaves that work running. The Host and its tasks continue if you confirm.
+  The shared Host keeps running.
+- **Quit desktop** from the app menu, ⌘Q on macOS, or Settings stops the shared
+  Host and then quits the GUI. If any work is in progress or the status is
+  unavailable, CLAT asks for confirmation first. The confirmation names each
+  project and what is still going on — an open terminal, a running conversation,
+  a Git operation, a background job. Confirming interrupts that work. Saved
+  conversations and project files are not deleted.
 - **Stop shared background** explicitly stops the shared Host and affects all clients.
 - Uninstalling the GUI does not delete shared data, the independent CLI or an
   already running backend.
@@ -782,8 +783,9 @@ Visual focus rings are hidden; DOM focus, text carets and keyboard navigation re
 ### Menu bar and tray navigation
 
 On macOS, the menu bar icon follows the local shared Host after Desktop has
-launched in the current login session. It stays visible when you quit Desktop
-and disappears after the Host stops. On Windows, the same panel is the CLAT
+launched in the current login session. Closing the desktop window leaves the
+icon visible. Quitting from the app menu or ⌘Q stops the Host, so the icon
+disappears. On Windows, the same panel is the CLAT
 tray icon in the taskbar. Either mouse button opens that panel beside the icon.
 The panel is placed on the icon’s current position, and its height is fitted
 to the current rows, before it is shown. On Windows, WebView CSS pixels are
@@ -838,14 +840,14 @@ confirmation when work is running, naming the project and the work. Confirming
 interrupts running conversations, closes open terminal processes, and stops
 unfinished background jobs and scheduled runs. Saved conversations and project
 files are not deleted. Older Hosts use their reported readiness for this check
-and keep the shorter confirmation. Closing or quitting from the desktop app
-itself lets the Host keep running.
+and keep the shorter confirmation. Closing the desktop window lets the Host
+keep running. Quitting from the app menu, ⌘Q, or Settings also stops the Host.
 The panel runs in a windowless helper with its own app identity, so closing or
 updating the desktop app can leave the Host and panel running. When a different
 desktop build opens, its helper takes over the icon without stopping the Host.
 
-On Windows, both clicks open the same panel. **Quit** follows the normal desktop
-exit checks and does not stop the shared Host by itself. Some third-party docks
+On Windows, both clicks open the same panel. **Quit** follows the same checks as
+quitting from Settings and stops the shared Host. Some third-party docks
 forward a click without an icon rectangle; the panel still opens beside the pointer.
 
 When the local Host uses Computer Use, macOS shows a separate screen icon. Click

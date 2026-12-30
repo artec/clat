@@ -23,7 +23,7 @@ pub fn request(app: &tauri::AppHandle) -> Result<(), UiMessage> {
     tauri::async_runtime::spawn(async move {
         let status = host_status(&app).await;
         let confirmed = confirm_if_needed(status, |prompt| confirm(&app, prompt)).await;
-        finish(&app, confirmed);
+        finish(&app, confirmed).await;
     });
     Ok(())
 }
@@ -73,10 +73,7 @@ async fn confirm_if_needed<F: Future<Output = bool>>(
 async fn confirm(app: &tauri::AppHandle, prompt: QuitPrompt) -> bool {
     crate::app::show(app);
     let l = crate::localization::context(app);
-    let message = match &prompt {
-        QuitPrompt::Busy(value) => crate::quit_notice::notice(l, value, false),
-        QuitPrompt::Unknown => l.text("desktop.quit_status_unavailable").to_string(),
-    };
+    let message = quit_confirmation_text(l, &prompt);
     let title = l.text("desktop.quit");
     let mut dialog = app
         .dialog()
@@ -97,13 +94,84 @@ async fn confirm(app: &tauri::AppHandle, prompt: QuitPrompt) -> bool {
     response.await.unwrap_or(false)
 }
 
-fn finish(app: &tauri::AppHandle, confirmed: bool) {
-    if confirmed && prepare_exit(app).is_ok() {
-        app.exit(0);
+fn quit_confirmation_text(
+    locale: clat_core::client_ports::presentation::LocaleContext,
+    prompt: &QuitPrompt,
+) -> String {
+    match prompt {
+        QuitPrompt::Busy(value) => crate::quit_notice::notice(locale, value, true),
+        QuitPrompt::Unknown => locale.text("desktop.quit_status_unavailable").to_string(),
+    }
+}
+
+fn quit_stops_host_after_confirm(confirmed: bool) -> bool {
+    confirmed
+}
+
+async fn finish(app: &tauri::AppHandle, confirmed: bool) {
+    if quit_stops_host_after_confirm(confirmed) {
+        match stop_host_for_quit(app).await {
+            Ok(()) if prepare_exit(app).is_ok() => app.exit(0),
+            Ok(()) => {}
+            Err(error) => {
+                let locale = crate::localization::context(app);
+                let _ = app
+                    .dialog()
+                    .message(locale.render(&error))
+                    .title(locale.text("desktop.quit"))
+                    .kind(MessageDialogKind::Error)
+                    .blocking_show();
+            }
+        }
     }
     app.state::<Desktop>()
         .quit_pending
         .store(false, Ordering::Release);
+}
+
+async fn stop_host_for_quit(app: &tauri::AppHandle) -> Result<(), UiMessage> {
+    if crate::app::smoke_mode() {
+        return Ok(());
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || stop_host_for_quit_blocking(&app))
+        .await
+        .map_err(|_| UiMessage::new("desktop.stop_worker_failed"))?
+}
+
+fn stop_host_for_quit_blocking(app: &tauri::AppHandle) -> Result<(), UiMessage> {
+    let state = app.state::<Desktop>();
+    let _connection = state
+        .connection
+        .lock()
+        .map_err(|_| UiMessage::new("desktop.state_unavailable"))?;
+    state.startup.cancel();
+    if let Some(backend) = state.backend.as_ref() {
+        if let Err(error) = backend.stop_host()
+            && host_still_running()
+        {
+            return Err(UiMessage::new("desktop.tray_stop_failed").arg("reason", error));
+        }
+    } else if let Some((client, _)) = HostClient::local_runtime_observation()
+        .map_err(|error| UiMessage::new("desktop.tray_stop_failed").arg("reason", error))?
+    {
+        client
+            .stop_host()
+            .map_err(|error| UiMessage::new("desktop.tray_stop_failed").arg("reason", error))?;
+    }
+    state
+        .host
+        .lock()
+        .map_err(|_| UiMessage::new("desktop.state_unavailable"))?
+        .take();
+    Ok(())
+}
+
+fn host_still_running() -> bool {
+    HostClient::local_runtime_observation()
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 /// Commit desktop exit without repeating the Host check after a menu quit.
@@ -165,5 +233,36 @@ mod tests {
                 .await
             );
         }
+    }
+
+    #[test]
+    fn menu_quit_confirmation_says_the_shared_backend_will_stop() {
+        let locale = clat_core::client_ports::presentation::LocaleContext::new(
+            clat_core::client_ports::presentation::Locale::English,
+        );
+        let status = json!({"ready":false,"activity":[{"project":"WXRD","items":[{"kind":"terminal","name":"zsh","running":true}]}]});
+        let text = quit_confirmation_text(locale, &QuitPrompt::Busy(status.clone()));
+        assert_eq!(
+            text,
+            crate::quit_notice::notice(locale, &status, true),
+            "{text}"
+        );
+        assert_ne!(
+            text,
+            crate::quit_notice::notice(locale, &status, false),
+            "{text}"
+        );
+        let unknown = quit_confirmation_text(locale, &QuitPrompt::Unknown);
+        assert_eq!(unknown, locale.text("desktop.quit_status_unavailable"));
+        assert!(
+            unknown.contains("stop") || unknown.contains("Stop"),
+            "{unknown}"
+        );
+    }
+
+    #[test]
+    fn confirmed_menu_quit_stops_the_shared_backend_before_exit() {
+        assert!(quit_stops_host_after_confirm(true));
+        assert!(!quit_stops_host_after_confirm(false));
     }
 }
