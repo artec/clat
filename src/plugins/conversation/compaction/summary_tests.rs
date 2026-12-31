@@ -322,6 +322,7 @@ fn compact_with_capacity(
         credentials: &ProviderCredentials::for_protocol(config.protocol),
         nodes: &nodes,
         measured_input: None,
+        workflow_kind: &|_| None,
         protected_boundaries: Vec::new(),
         active_checkpoints: active.then_some(&[]),
         active_protected_floor: None,
@@ -462,6 +463,37 @@ fn summary_job_small_window_bounds_generation_and_recovery_together() {
 }
 
 #[test]
+fn shorter_guidance_cannot_force_a_complete_source_into_multiple_requests() {
+    let config = ModelConfig {
+        max_context_tokens: Some(17_920),
+        ..Default::default()
+    };
+    let source = ModelItem::user_text(format!("{}END_OF_SOURCE", "data".repeat(5000)));
+    for prefix in ["p".repeat(1600), "p".repeat(80)] {
+        let factory = factory(Reply::Thinking);
+        let mut model = Attempt {
+            factory: factory.clone(),
+            config: config.clone(),
+        };
+        let cancel = CancelToken::new();
+        let mut run =
+            summary::SummaryRun::new(&mut model, &cancel, summary::Policy::new(&config).unwrap());
+        run.summarize_context(std::slice::from_ref(&source), false, &prefix, &[])
+            .unwrap();
+        assert_eq!(
+            factory.calls.load(Ordering::SeqCst),
+            1,
+            "prefix bytes {}",
+            prefix.len()
+        );
+        assert_eq!(
+            factory.inputs.lock().unwrap()[0],
+            format!("{}END_OF_SOURCE", "data".repeat(5000))
+        );
+    }
+}
+
+#[test]
 fn summary_job_leaves_room_for_effective_guidance_and_source_on_small_windows() {
     let window = 16_384;
     let config = ModelConfig {
@@ -525,7 +557,7 @@ fn summary_job_splits_large_history_without_a_job_request_limit() {
         assert!(reconstructed.contains(&format!("TAIL_{index}_")));
     }
     assert_eq!(reconstructed.matches("证🙂").count(), pairs * 800);
-    assert!(!reconstructed.contains("[user] recent"));
+    assert!(!reconstructed.contains("recent"));
     assert!(
         map_inputs
             .iter()
@@ -556,14 +588,17 @@ fn summary_job_reduces_large_history_even_with_small_or_unknown_windows() {
             .iter()
             .step_by(2)
             .take_while(|text| !text.starts_with("## Part"));
-        assert_eq!(
-            maps.cloned()
-                .collect::<Vec<_>>()
-                .concat()
-                .matches("证🙂")
-                .count(),
-            100_000
-        );
+        let restored = maps
+            .flat_map(|s| s.lines())
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<String>();
+        assert_eq!(restored, "证🙂".repeat(100_000));
         assert!(
             inputs
                 .iter()
@@ -620,11 +655,11 @@ fn summary_job_resummarizes_complete_oversized_output_without_truncating_it() {
         );
         assert_eq!(factory.calls.load(Ordering::SeqCst), 2);
         let inputs = factory.inputs.lock().unwrap();
-        assert_eq!(
-            inputs[1],
-            crate::test_support::checkpoint(&"证据".repeat(40000)),
+        assert!(
+            inputs[1].ends_with(&crate::test_support::checkpoint(&"证据".repeat(40000))),
             "recovery preserves the complete candidate summary"
         );
+        assert!(inputs[1].starts_with("Generated checkpoint"));
     }
     let (outcome, factory, _) = compact(Reply::LongAlways, false);
     assert!(outcome.summary.is_none());

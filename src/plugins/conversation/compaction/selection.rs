@@ -102,8 +102,8 @@ fn prior_history_range(
     if selected.len() == 1 && nodes[selected.start].checkpoint {
         return None;
     }
-    // 过短的旧对话前缀即使套上最短合法 8 节骨架与证据框架也无法缩短原文；
-    // 直接放弃并把压缩机会让给当前轮可缩短的旧工具交互，避免浪费一次摘要调用。
+    // Prefer older tool exchanges when even the requested empty checkpoint
+    // and source evidence would cost as much as this short history.
     let source = &nodes[selected.clone()];
     let source_items: Vec<_> = source.iter().map(|node| node.item.clone()).collect();
     let source_tokens = crate::model::estimate_items_tokens_for_config(
@@ -112,12 +112,9 @@ fn prior_history_range(
         !request.tool_definitions.is_empty(),
         None,
     );
-    if super::evidence::frame(
-        super::structure::MIN_VALID_SUMMARY_FLOOR,
-        source,
-        None,
-        &|_| None,
-    )
+    if super::evidence::frame(&super::structure::empty_checkpoint(), source, None, &|_| {
+        None
+    })
     .is_ok_and(|framed| estimate_item(&ModelItem::user_text(framed)) as u64 >= source_tokens)
     {
         return None;
@@ -200,7 +197,28 @@ fn choose_idle_range(
             Some((request.config, has_tools)),
         )
     };
-    protected_segment(request.nodes, range, &request.protected_boundaries, false)
+    let select =
+        |part| protected_segment(request.nodes, part, &request.protected_boundaries, false);
+    if request.intent == CompactionIntent::Manual
+        && let Some(index) = request.nodes.iter().rposition(|node| {
+            !node.checkpoint
+                && matches!(node.item, ModelItem::User { .. })
+                && (request.workflow_kind)(node.seq).is_none()
+        })
+        && range.contains(&index)
+    {
+        // A later answer or workflow round must not displace the last correction.
+        return [range.start..index, index + 1..range.end]
+            .into_iter()
+            .filter_map(select)
+            .max_by_key(|span| {
+                request.nodes[span.clone()]
+                    .iter()
+                    .map(|node| estimate_item(&node.item))
+                    .sum::<usize>()
+            });
+    }
+    select(range)
 }
 
 fn protected_segment(
@@ -492,6 +510,7 @@ mod tests {
             credentials: &crate::ProviderCredentials::default(),
             nodes: &nodes,
             measured_input: None,
+            workflow_kind: &|_| None,
             protected_boundaries: vec![1, 3],
             active_checkpoints: None,
             active_protected_floor: None,

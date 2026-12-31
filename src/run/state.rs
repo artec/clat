@@ -29,6 +29,7 @@ pub(super) struct EvidenceTracker {
     /// Consecutive shell read-probes (`grep`/`find`/…). Diversity across
     /// families yields reminders only — it does not hard-stop the Run.
     shell_read_streak: u32,
+    shell_advised: bool,
     /// Exact no-new hits that already produced `Correct` in this fuse window.
     exact_corrections: u32,
     /// Consecutive yielded wait of one still-running command with no new bytes.
@@ -205,12 +206,14 @@ impl EvidenceTracker {
         if command.probe.is_some() {
             self.shell_read_streak = self.shell_read_streak.saturating_add(1);
         } else {
-            self.shell_read_streak = 0;
+            self.reset_shell_streak();
         }
         if exact_repeat {
             return self.correct_exact_repeat();
         }
-        if repeated_probe || self.shell_read_streak > MAX_SHELL_READ_STREAK {
+        if !self.shell_advised && (repeated_probe || self.shell_read_streak > MAX_SHELL_READ_STREAK)
+        {
+            self.shell_advised = true;
             return EvidenceDecision::Advise;
         }
         if command.probe.is_none() && command.exact.is_some() && !is_barren(output) {
@@ -228,7 +231,13 @@ impl EvidenceTracker {
         }
     }
 
+    fn reset_shell_streak(&mut self) {
+        self.shell_read_streak = 0;
+        self.shell_advised = false;
+    }
+
     fn reset_corrections(&mut self) {
+        self.reset_shell_streak();
         self.exact_corrections = 0;
         self.barren_scopes.clear();
         self.barren_order.clear();
@@ -274,11 +283,12 @@ impl EvidenceTracker {
         }
     }
 
-    /// A claimed human input re-arms the correction fuse only: repeated
+    /// A claimed human input re-arms the advisory and correction fuse: repeated
     /// evidence still corrects on its next occurrence, but the escalation to
     /// Stalled must not cross a fresh user message. The seen ledger stays.
     /// The quiet-wait budget restarts too, so one interjection is not a stop.
     pub(super) fn note_user_input(&mut self) {
+        self.reset_shell_streak();
         self.exact_corrections = 0;
         self.quiet_wait_ms = 0;
         self.quiet_reminded = false;
@@ -291,7 +301,7 @@ impl EvidenceTracker {
         self.barren_order.clear();
         self.read_ranges.clear();
         self.read_path_order.clear();
-        self.shell_read_streak = 0;
+        self.reset_shell_streak();
         self.exact_corrections = 0;
         self.reset_quiet_poll();
     }
@@ -1337,10 +1347,16 @@ mod evidence_tests {
     fn shell_evidence_multiline_audit_probes_remind_without_stalling() {
         let mut tracker = EvidenceTracker::default();
         let out = json!({"exit_code": 0, "stdout": "same collected facts"});
-        for (index, query) in ["group_id", "try_wait", "signal", "kill"]
-            .into_iter()
-            .enumerate()
-        {
+        for (query, expected) in [
+            ("group_id", EvidenceDecision::Fresh),
+            ("try_wait", EvidenceDecision::Advise),
+            ("signal", EvidenceDecision::Fresh),
+            ("kill", EvidenceDecision::Fresh),
+            ("new_query", EvidenceDecision::Advise),
+        ] {
+            if query == "new_query" {
+                tracker.note_user_input();
+            }
             let cmd = format!(
                 "cd /repo\nCG=$(ls -d /deps/command-group-* | head -1)\necho 'checking process groups'\ngrep -n '{query}' \"$CG/src/child.rs\" | head -20"
             );
@@ -1350,16 +1366,7 @@ mod evidence_tests {
                 &out,
                 crate::ToolEffect::Execute,
             );
-            if index == 0 {
-                assert_eq!(decision, EvidenceDecision::Fresh);
-            } else {
-                assert_ne!(decision, EvidenceDecision::Fresh, "{query} should remind");
-                assert_ne!(
-                    decision,
-                    EvidenceDecision::Stalled,
-                    "{query} remains advisory"
-                );
-            }
+            assert_eq!(decision, expected, "{query}");
         }
     }
 
@@ -1528,11 +1535,19 @@ mod evidence_tests {
                 "{cmd}"
             );
         }
-        // Ninth+ consecutive shell read-probes: remind only, never Stall.
-        for cmd in ["cat src/b.rs", "tree src", "rg beta src", "file src/c.rs"] {
+        assert_eq!(
+            tracker.observe(
+                "exec_command",
+                &json!({"cmd":"cat src/b.rs"}),
+                &out,
+                execute
+            ),
+            EvidenceDecision::Advise
+        );
+        for cmd in ["tree src", "rg beta src", "file src/c.rs"] {
             assert_eq!(
                 tracker.observe("exec_command", &json!({"cmd": cmd}), &out, execute),
-                EvidenceDecision::Advise,
+                EvidenceDecision::Fresh,
                 "{cmd}"
             );
         }

@@ -58,6 +58,30 @@ pub(super) fn run(app: &mut TrustedProjectApplication, resume: TaskResume) -> Ap
     handle.join().unwrap();
     result
 }
+fn assert_task_receipt(items: &[ModelItem], tail: &str) {
+    if let Some(saved) = items.iter().rev().find_map(|item| match item {
+        ModelItem::ToolResult(result) if result.tool_name == "update_task" => Some(&result.output),
+        _ => None,
+    }) {
+        let live = tail
+            .lines()
+            .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .unwrap();
+        assert_eq!(live["revision"], saved["revision"]);
+        assert_eq!(
+            saved["progress_from_call"],
+            json!(["steps", "questions", "next"])
+        );
+        assert!(saved["progress"].get("steps").is_none());
+        assert_eq!(live["progress"]["next"], "review totals");
+        assert_eq!(
+            saved["progress"]["artifacts"],
+            live["progress"]["artifacts"]
+        );
+        assert_eq!(live["progress"]["summary"], saved["progress"]["summary"]);
+    }
+}
+
 struct ReportScript {
     step: AtomicUsize,
     resumed: bool,
@@ -79,19 +103,7 @@ impl TestModelScript for ReportScript {
         let tail = r.options.request_tail.as_deref().unwrap_or_default();
         assert!(!instructions.contains("Task recovery state"));
         assert!(tail.contains("Task recovery state"));
-        if let Some(saved) = r.items.iter().rev().find_map(|item| match item {
-            ModelItem::ToolResult(result) if result.tool_name == "update_task" => {
-                Some(&result.output)
-            }
-            _ => None,
-        }) {
-            let live = tail
-                .lines()
-                .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                .unwrap();
-            assert_eq!(live["revision"], saved["revision"]);
-            assert_eq!(live["progress"]["summary"], saved["progress"]["summary"]);
-        }
+        assert_task_receipt(r.items, tail);
         let (name, args) = match (self.resumed, step) {
             (false, 0) => ("read_file", json!({"path":"materials.txt"})),
             (false, 1) => ("write_file", json!({"path":"table.csv","content":TABLE})),
@@ -204,6 +216,9 @@ fn ga1_local_report_exit_reopen_check_explicit_continue_preserves_existing_outpu
         ))
     });
     assert_eq!(app.task_state().unwrap().unwrap(), before);
+    let history = format!("{:?}", app.current_model_history().unwrap());
+    assert!(!history.contains("Checkpoint semantic progress with update_task"));
+    assert!(history.contains("table saved"));
     let check = app.task_check().unwrap();
     assert_eq!(check.artifacts[0]["status"], "unchanged");
     assert_eq!(second.step.load(Ordering::SeqCst), 0);

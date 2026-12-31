@@ -324,14 +324,7 @@ impl ActiveContext {
                 )?;
                 break;
             };
-            if !self.apply(
-                items,
-                &nodes,
-                summary,
-                &outcome,
-                !definitions.is_empty(),
-                cost,
-            )? {
+            if !self.apply(items, &nodes, summary, &outcome, definitions, cost)? {
                 self.count_summary_failure();
                 break;
             }
@@ -369,6 +362,7 @@ impl ActiveContext {
                 credentials: &self.credentials,
                 nodes,
                 measured_input: Some(measured_input),
+                workflow_kind: &|seq| self.sessions.workflow_kind(seq),
                 protected_boundaries: self
                     .sessions
                     .compaction_boundaries()
@@ -400,16 +394,16 @@ impl ActiveContext {
         range: std::ops::Range<usize>,
         summary: &str,
         outcome: &CompactionOutcome,
-        has_tools: bool,
+        definitions: &[ToolDefinition],
         cost: &dyn Fn(&[ModelItem]) -> u64,
     ) -> Result<Option<(crate::plugins::CompactionCandidate<'a>, Vec<ModelItem>)>, String> {
         let plan = crate::plugins::CompactionPlan::new_for_config(
             nodes,
             range.clone(),
             &self.config,
-            has_tools,
+            !definitions.is_empty(),
         )?;
-        let candidate = match source_candidate(&self.sessions, &plan, summary) {
+        let candidate = match source_candidate(&self.sessions, &plan, summary, definitions) {
             Ok(candidate) => candidate,
             Err(error) => {
                 self.record_unapplied(outcome, &error)?;
@@ -443,7 +437,7 @@ impl ActiveContext {
         nodes: &[CompactionNode],
         summary: &str,
         outcome: &CompactionOutcome,
-        has_tools: bool,
+        definitions: &[ToolDefinition],
         cost: &dyn Fn(&[ModelItem]) -> u64,
     ) -> Result<bool, String> {
         let range = outcome.shadowed_start
@@ -468,7 +462,7 @@ impl ActiveContext {
         }
         let session = self.sessions.active_id();
         let Some((candidate, updated)) =
-            self.prepare_replacement(items, nodes, range, summary, outcome, has_tools, cost)?
+            self.prepare_replacement(items, nodes, range, summary, outcome, definitions, cost)?
         else {
             return Ok(false);
         };

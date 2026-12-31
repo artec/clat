@@ -156,7 +156,7 @@ impl ToolOutputShield for DefaultOutputShield {
             return None;
         }
         let header = build_header(input, original_bytes, Some(total_lines));
-        let footer = build_footer(input, original_bytes, Some(total_lines), Some(chunks.len()));
+        let footer = build_footer(input, Some(chunks.len()));
         let body_budget = cap.saturating_sub(header.len() + footer.len() + 2);
         if body_budget < 256 {
             return None;
@@ -180,7 +180,7 @@ fn shield_oversized(
     cap: usize,
 ) -> Option<Vec<Value>> {
     let header = build_header(input, original_bytes, None);
-    let footer = build_footer(input, original_bytes, None, None);
+    let footer = build_footer(input, None);
     let body_budget = cap.saturating_sub(header.len() + footer.len() + 2);
     if body_budget < 256 {
         return None;
@@ -246,18 +246,10 @@ fn build_header(input: &ShieldInput<'_>, bytes: usize, lines: Option<usize>) -> 
     head
 }
 
-fn build_footer(
-    input: &ShieldInput<'_>,
-    bytes: usize,
-    lines: Option<usize>,
-    total_chunks: Option<usize>,
-) -> String {
-    let stats = match (lines, total_chunks) {
-        (Some(lines), Some(chunks)) => format!("{bytes} B, {lines} lines, {chunks} chunks"),
-        _ => format!("{bytes} B"),
-    };
+fn build_footer(input: &ShieldInput<'_>, total_chunks: Option<usize>) -> String {
+    let stats = total_chunks.map_or_else(String::new, |chunks| format!(" ({chunks} chunks)"));
     format!(
-        "{SHIELD_MARKER} Full output archived ({stats}). Only if the request needs omitted content, call {TOOL_NAME} with {{\"event_seq\":{},\"query\":\"<keywords>\"}} to search omitted lines, or omit query and pass offset to page (session_id: {}).",
+        "{SHIELD_MARKER} Full output archived{stats}. Only if the request needs omitted content, call {TOOL_NAME} with {{\"event_seq\":{},\"query\":\"<keywords>\"}} to search omitted lines, or omit query and pass offset to page (session_id: {}).",
         input.event_seq, input.session_id
     )
 }

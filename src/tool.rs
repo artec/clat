@@ -435,6 +435,7 @@ pub trait Tool: Send + Sync {
 }
 
 mod prepared;
+mod receipts;
 pub(crate) use prepared::PreparedApproval;
 pub use prepared::PreparedTool;
 pub(crate) use prepared::prepare_tool;

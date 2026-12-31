@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 mod prompt;
 use prompt::render_round_prompt;
-pub(crate) use prompt::{GoalRoundDisplay, LEGACY_GOAL_TITLE, goal_round_display};
+pub(crate) use prompt::{
+    GoalRoundDisplay, LEGACY_GOAL_TITLE, goal_round_display, historical_round,
+};
 
 const MAX_OBJECTIVE_BYTES: usize = 16 * 1024;
 const MAX_RESULT_BYTES: usize = 16 * 1024;

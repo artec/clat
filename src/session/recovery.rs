@@ -11,8 +11,16 @@ use serde_json::{Value, json};
 pub(crate) const TOOL_NOT_STARTED: &str = "TOOL_NOT_STARTED";
 pub(crate) const TOOL_OUTCOME_UNKNOWN: &str = "TOOL_OUTCOME_UNKNOWN";
 
-pub(crate) const OUTCOME_UNKNOWN_TEXT: &str = "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly.";
-pub(crate) const NOT_STARTED_TEXT: &str = "The tool call was interrupted before the Harness recorded it as started. Retry it if it is still needed.";
+pub(crate) const OUTCOME_UNKNOWN_TEXT: &str = "TOOL_OUTCOME_UNKNOWN: A call was recorded without a durable result. Its effects are unknown. This record does not authorize verification, repair or repetition. Follow the current request.";
+pub(crate) const NOT_STARTED_TEXT: &str = "TOOL_NOT_STARTED: No start was recorded for the interrupted call. This record does not authorize another attempt. Follow the current request.";
+
+pub(super) fn historical_outcome(data: &Value) -> Option<&'static str> {
+    match data.pointer("/error/code")?.as_str()? {
+        TOOL_OUTCOME_UNKNOWN => Some(OUTCOME_UNKNOWN_TEXT),
+        TOOL_NOT_STARTED => Some(NOT_STARTED_TEXT),
+        _ => None,
+    }
+}
 
 /// Durable error result for a call that will not receive a real tool output.
 pub(crate) fn interrupted_tool_result(
@@ -221,6 +229,29 @@ mod tests {
             .enumerate()
             .map(|(seq, (kind, data))| SessionEvent::new(kind, seq as u64, 100 + seq as i64, data))
             .collect()
+    }
+
+    #[test]
+    fn interrupted_history_preserves_machine_outcome_without_retry_instructions() {
+        for started in [false, true] {
+            let mut data = interrupted_tool_result(1, 1, "call", started);
+            let code = data["error"]["code"].as_str().unwrap().to_owned();
+            for legacy in [false, true] {
+                if legacy {
+                    data["message"]["content"][0]["text"] =
+                        json!("Retry it if it is still needed.");
+                }
+                let crate::ModelItem::ToolResult(result) =
+                    crate::session::adapter::model_tool_result(&data).unwrap()
+                else {
+                    unreachable!()
+                };
+                assert!(result.is_error);
+                let text = result.output.to_string();
+                assert!(text.contains(&code));
+                assert!(!text.contains("Retry it") && !text.contains("Decide whether to retry"));
+            }
+        }
     }
 
     #[test]

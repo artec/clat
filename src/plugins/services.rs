@@ -795,6 +795,8 @@ pub(crate) struct CompactionRequest<'a> {
     pub nodes: &'a [CompactionNode],
     pub measured_input: Option<u64>,
     pub protected_boundaries: Vec<usize>,
+    /// Trusted journal origin for synthetic workflow requests, keyed by event seq.
+    pub workflow_kind: &'a dyn Fn(u64) -> Option<String>,
     /// Some enables complete-exchange cuts; only these checkpoint users may be replaced.
     pub active_checkpoints: Option<&'a [u64]>,
     /// 活动路径下本轮已接纳用户消息的 seq 地板：其之前的已完成历史轮次允许整体压透，

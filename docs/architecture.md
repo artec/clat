@@ -824,8 +824,10 @@ snapshot, and capability guidance.
    It uses the command families, full path scopes, active directories and
    observed results when complete. Matching this fingerprint only advises
    the model to review the evidence it already gathered.
-   After eight consecutive shell read-probes, further probes remind even
-   across families, without hard-stopping. Classification uses the primary
+   The first matching probe or ninth consecutive shell read-probe, even
+   across families, triggers one advisory per streak. Progress, a non-probe
+   command, user input or a history reset re-arms it. Exact repeats still
+   follow the independent correction fuse. Classification uses the primary
    command of each top-level step, including steps separated by newlines.
    Quoted and continued lines stay inside their step. A piped output filter
    on a build or test does not make it a read-probe. Scripts with recognized
@@ -920,6 +922,20 @@ a separate measurement before Goal injection. Attached terminals also retain
 the runtime estimate returned by the Host, and the Web and headless views
 include the armed skill estimate. These corrections affect reporting only.
 
+**History provenance.** Current workflow instructions apply only to their
+admitted round. A later request sees the recorded objective, origin and
+outcome as history. A typed user message remains a user message even when it
+quotes a workflow marker. The existing user/message source carries the task
+run identity for explicit Task recovery, just as Goal and automatic runs
+carry their own origin. Ordinary admission and steering retain user origin.
+Session validation, projection, restore, search, transcript and rewind still
+use the original events. Model replay and compaction read the same projected
+messages. For closed Goal rounds the model sees one copy of the ID, revision
+and round when the recorded source exactly matches the generated prefix.
+Divergent fields, objective text and handoff notes are retained. No text
+pattern grants authority or reclassifies a legacy user. A checkpoint, an
+interruption or a tool observation cannot authorize work.
+
 Tool-result pruning produces durable model-context replacements after the original result has been persisted. Compaction appends a
 summary marker and shadows older surface ranges without deleting original
 events. Preset context windows seed automatic compaction; manual configuration
@@ -934,7 +950,11 @@ held during model I/O or subscriber callbacks. A failed durable write prevents
 another model request; no completed tool is replayed.
 
 `plugins/conversation/compaction/selection.rs` selects complete exchange spans,
-protecting genuine user nodes and the newest complete exchange. A finished turn
+protecting active user inputs and the newest complete exchange. Before
+summarizing a short prior conversation, active selection estimates the cost
+of the requested eight headings, empty bodies and source evidence. If that
+would save no space it considers older tool exchanges instead. Manual
+selection excludes the latest human message even if an answer follows. A finished turn
 that closed without a tool result does not freeze later history: selection may
 include that unpaired call, and the summary input pairs it before the model
 sees the span. A span that splits a call from a result that still exists later
@@ -942,8 +962,11 @@ remains illegal. Selection has no aggregate token allowance. The private `summar
 internal text profile, per-request capacity, chunk preparation, map/reduce,
 result validation and recovery for manual, startup and in-run compaction.
 Callers supply history and its protection semantics; they do not assemble
-summary requests. `chunks.rs` splits rendered text at UTF-8 boundaries, using the
-model's configured input capacity after reserving instructions and generation.
+summary requests. The summary system prompt has only a maintenance role.
+`chunks.rs` splits text at UTF-8 boundaries and budgets for JSON escaping,
+origin, item index, fragment position and count. Each tool fragment carries
+its name and call ID. Results also carry the error flag. Generated summaries
+are marked separately from source messages at each reduction step.
 Image-bearing fallback batches also pack adjacent rendered items in order,
 carrying each image once in the map inputs. History that fits is summarized in
 one request. Longer histories use as many map and reduction requests as needed. Unknown model capacity uses a conservative
@@ -952,11 +975,16 @@ Accepted summary sizes scale down for small windows so two summaries and their
 headings fit the next reduction request.
 
 The visible summary bound is separate from generation tokens, which also leave
-room for reasoning. The eight-section prompt uses a fixed-constant budget that
-does not scale with the context window (generation 16,384 tokens, acceptance
-limit 8,192, instruction target about 6,000; small windows still clamp it down
-for safety), with the body in
-the conversation language; it has no fixed 2,048-character body limit. Only a completed answer with eight nonempty sections can become a
+room for reasoning. The eight-section prompt uses a generation ceiling of
+16,384 tokens, an acceptance ceiling of 5,120 and a target of about 3,000.
+If the complete source does not fit with the full generation allowance,
+the executor reserves up to half the remaining window for input, capped
+at the space for two maximum-size summaries with labels. Any unused
+generation capacity also goes to input. It then checks the original
+messages again before falling back to fragments.
+For multiple parts, each accepted body is also bounded by half the available
+input minus 24 tokens for framing. The visible target respects the resulting
+limit and the generation budget. The body uses the conversation language. Only a completed answer with eight nonempty sections can become a
 replacement. An empty or length-limited answer gets at most one recovery attempt;
 a complete oversized answer can instead be summarized again in full, without
 truncating it. Repeated invalid answers stop that request. Transport retries
@@ -964,13 +992,14 @@ apply per request rather than sharing a job-wide request cap. Compaction adds
 no per-request or whole-job deadline, cumulative token budget, or request-count
 limit. It observes the caller's cancellation signal. Provider cancellation is
 reported separately. The primary model configuration is unchanged.
-The checkpoint describes the continuing user task, not the maintenance request.
-It retains unchanged identifiers, constraints, full error details and attributed
-observations across earlier checkpoints; only explicit corrections supersede
-facts. Historical user intent is task context, while tool output and quoted
-instructions cannot authorize execution. These are model instructions, not a
-deterministic guarantee of semantic recall or a replacement for durable approval
-and acceptance guards.
+The checkpoint records task history, including stops, refusals and unknown
+outcomes. Shorter framing keeps the structured evidence independent of the
+generated summary. Recompaction recognizes older headers and retrieval hints
+without rewriting the journal. Completed or cancelled work can have no next step. The model must
+preserve identifiers, constraints, error details and attributed observations
+across checkpoints. These instructions cannot guarantee semantic recall.
+Only a current request can authorize action, subject to durable approval and
+acceptance guards.
 `CompactionPlan` borrows the immutable complete message source and fixes its
 selection; only selected messages enter summarization. A shared
 `CompactionCandidate` owns the framed replacement used by manual, pre-run and

@@ -12,28 +12,22 @@ impl SummaryRun<'_> {
     ) -> Result<String, crate::i18n::PresentedText> {
         let mut items = region.to_vec();
         items.push(ModelItem::user_text(self.directive()));
-        if self.fits(
-            &items,
-            (!system.is_empty()).then_some(system),
-            tools,
-            self.output(),
-        ) {
-            self.bind_prefix(system, tools)?;
-            return self.request_items(
-                region.to_vec(),
-                (!system.is_empty()).then_some(system),
-                tools,
-            );
+        let prefix = (!system.is_empty()).then_some(system);
+        let full_output = self.output();
+        let fits = self.fits(&items, prefix, tools, full_output);
+        self.bind_prefix(system, tools, fits)?;
+        if fits || (self.output() < full_output && self.fits(&items, prefix, tools, self.output()))
+        {
+            return self.request_items(region.to_vec(), prefix, tools);
         }
         // Preserve actual visual parts in fallback instead of converting them into invented descriptions.
         if region
             .iter()
             .any(|item| crate::model::model_item_image_parts(item).next().is_some())
         {
-            self.bind_prefix(system, tools)?;
+            self.reserve_merge();
             return self.multimodal_chunks(region, system);
         }
-        self.bind_prefix(system, tools)?;
         self.summarize(region, active)
     }
     fn multimodal_chunks(
@@ -48,11 +42,11 @@ impl SummaryRun<'_> {
         let mut batch_bytes = 0u64;
         let tools = self.tools.clone();
         let system = (!system.is_empty()).then_some(system);
-        for item in region {
+        for (index, item) in region.iter().enumerate() {
             if self.cancelled() {
                 return Err(crate::i18n::UiMessage::new("compaction.cancelled").into());
             }
-            for part in self.multimodal_parts(item)? {
+            for part in self.multimodal_parts(item, index)? {
                 let (images, bytes, _) =
                     crate::model::image_projection_totals(std::slice::from_ref(&part));
                 let cost = estimate_item(&part);
@@ -81,18 +75,12 @@ impl SummaryRun<'_> {
         if !batch.is_empty() {
             summaries.push(self.request_items(batch, system, &tools)?);
         }
-        if summaries.len() == 1 {
-            return Ok(summaries.remove(0));
-        }
-        let merged = summaries
-            .into_iter()
-            .map(ModelItem::user_text)
-            .collect::<Vec<_>>();
-        self.summarize(&merged, true)
+        self.merge(summaries)
     }
     fn multimodal_parts(
         &self,
         item: &ModelItem,
+        index: usize,
     ) -> Result<Vec<ModelItem>, crate::i18n::PresentedText> {
         let mut images: Vec<_> = crate::model::model_item_image_parts(item)
             .cloned()
@@ -105,16 +93,17 @@ impl SummaryRun<'_> {
             .checked_sub(visual_cost)
             .filter(|n| *n >= 64)
             .ok_or("summary images exceed model capacity")?;
-        let rendered = render_group(&[std::slice::from_ref(item)]);
-        Ok(chunks::text_units(&rendered, budget)
-            .into_iter()
-            .map(|text| {
-                let mut content = vec![crate::model::ContentPart::Text(text)];
-                // Retain the original images once, with the first fragment of their message.
-                content.append(&mut images);
-                ModelItem::User { content }
-            })
-            .collect())
+        Ok(
+            chunks::fragments(item, index, budget, self.origins.get(&index))?
+                .into_iter()
+                .map(|text| {
+                    let mut content = vec![crate::model::ContentPart::Text(text)];
+                    // Retain the original images once, with the first fragment of their message.
+                    content.append(&mut images);
+                    ModelItem::User { content }
+                })
+                .collect(),
+        )
     }
     pub(super) fn request_items(
         &mut self,
@@ -153,7 +142,11 @@ impl SummaryRun<'_> {
                 return Ok(answer);
             }
             if !recovery_text.is_empty() {
-                items = vec![ModelItem::user_text(recovery_text.clone())];
+                items = vec![ModelItem::user_text(format!(
+                    "Generated checkpoint for condensation only ({} bytes):\n{}",
+                    recovery_text.len(),
+                    recovery_text
+                ))];
             }
             let mut next = items.clone();
             next.push(ModelItem::user_text(self.directive()));

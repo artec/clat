@@ -6,6 +6,8 @@ use crate::model::{ModelCapabilities, ModelItem};
 use crate::session::event::SessionEvent;
 use crate::session::surface::Surface;
 use serde_json::Value;
+mod history;
+pub(crate) use history::workflow_kind;
 
 /// 能力驱动的历史投影结果（PR-08）：
 /// - `Head + Full` 路由与既有 `surface_to_model_items_with_seq` 完全等价；
@@ -38,6 +40,7 @@ pub(crate) fn surface_to_model_items_with_seq(
     surface: &Surface,
 ) -> Result<Vec<(u64, ModelItem)>, String> {
     let mut items = Vec::new();
+    let closed = history::last_closed(events);
     for seq in &surface.nodes {
         let event = events
             .get(*seq as usize)
@@ -51,7 +54,7 @@ pub(crate) fn surface_to_model_items_with_seq(
                 items.push((
                     *seq,
                     ModelItem::User {
-                        content: content_parts(&data["content"]),
+                        content: history::user_content(data, *seq < closed),
                     },
                 ));
             }
@@ -92,6 +95,7 @@ pub(crate) fn surface_to_model_items_for_capabilities(
         });
     }
     let mut projection = InHistoryProjection::default();
+    let closed = history::last_closed(events);
     for seq in &surface.nodes {
         let event = events
             .get(*seq as usize)
@@ -103,7 +107,7 @@ pub(crate) fn surface_to_model_items_for_capabilities(
                 projection.items.push((
                     *seq,
                     ModelItem::User {
-                        content: content_parts(&data["content"]),
+                        content: history::user_content(data, *seq < closed),
                     },
                 ));
             }
@@ -384,7 +388,13 @@ pub(crate) fn model_tool_result(data: &Value) -> Result<ModelItem, String> {
             .ok_or("tool-result block without toolCallId")?
             .to_owned(),
         tool_name: String::new(),
-        output: output_text.into(),
+        output: if result["isError"] == true {
+            crate::session::recovery::historical_outcome(data)
+                .unwrap_or(&output_text)
+                .into()
+        } else {
+            output_text.into()
+        },
         is_error: result
             .get("isError")
             .and_then(Value::as_bool)

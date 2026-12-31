@@ -93,6 +93,7 @@ fn active_compaction_selection_requires_an_exchange_after_a_protected_boundary()
         credentials: &crate::ProviderCredentials::default(),
         nodes: &nodes,
         measured_input: None,
+        workflow_kind: &|_| None,
         protected_boundaries: vec![2],
         active_checkpoints: Some(&[]),
         active_protected_floor: None,
@@ -142,21 +143,39 @@ fn active_compaction_text_chunks_preserve_utf8_tail_and_tool_error_identity() {
     output.is_error = true;
     output.output = json!({"diagnostic":format!("{}TAIL_EVIDENCE_最后", "中🙂abc".repeat(8000))});
     let items = vec![call("last-evidence"), ModelItem::ToolResult(output)];
-    let full = render_group(&[&items]);
-    let chunks = chunks::full_units(&items, 700);
+    let full = chunks::rendered_units(&items, true);
+    let chunks = chunks::units(&items, 700).unwrap();
     assert!(chunks.len() > 10);
     assert!(chunks.iter().all(|text| estimate_tokens_str(text) <= 700));
     assert_eq!(
-        chunks.concat(),
-        full,
+        reassemble(&chunks),
+        reassemble(&full),
         "no 2000-character prefix truncation or UTF-8 loss"
     );
     assert!(
-        full.contains("TAIL_EVIDENCE_最后")
-            && full.contains("id=last-evidence")
-            && full.contains("is_error=true")
+        full[1].contains("TAIL_EVIDENCE_最后")
+            && full[1].contains(r#""id":"last-evidence""#)
+            && full[1].contains(r#""is_error":true"#)
     );
     assert!(chunks::groups(chunks, 700).is_ok());
+}
+
+fn reassemble(requests: &[String]) -> Vec<String> {
+    let mut restored = Vec::<String>::new();
+    for line in requests
+        .iter()
+        .flat_map(|s| s.lines())
+        .filter(|line| !line.is_empty())
+    {
+        let fragment: serde_json::Value = serde_json::from_str(line).unwrap();
+        let index = fragment["item"].as_u64().unwrap() as usize;
+        if index == restored.len() {
+            restored.push(String::new());
+        }
+        assert_eq!(index + 1, restored.len());
+        restored[index].push_str(fragment["text"].as_str().unwrap());
+    }
+    restored
 }
 
 struct SummaryTranscript(Arc<Mutex<Vec<String>>>);
@@ -198,7 +217,7 @@ fn history_compaction_splits_an_oversized_turn_without_losing_rendered_evidence(
         region.push(ModelItem::ToolResult(output));
     }
     region.push(ModelItem::assistant_text("TASK_END"));
-    let rendered = render_group(&[&region]);
+    let rendered = chunks::rendered_units(&region, false).join("\n");
     assert!(estimate_tokens_str(&rendered) > FALLBACK_INPUT_TOKENS * 2);
     let config = ModelConfig {
         max_context_tokens: None,
@@ -210,6 +229,7 @@ fn history_compaction_splits_an_oversized_turn_without_losing_rendered_evidence(
         credentials: &credentials,
         nodes: &[],
         measured_input: None,
+        workflow_kind: &|_| None,
         protected_boundaries: Vec::new(),
         active_checkpoints: None,
         active_protected_floor: None,
@@ -236,8 +256,8 @@ fn history_compaction_splits_an_oversized_turn_without_losing_rendered_evidence(
             .all(|text| estimate_tokens_str(text) <= FALLBACK_INPUT_TOKENS)
     );
     assert_eq!(
-        inputs[..inputs.len() - 1].concat(),
-        rendered,
+        reassemble(&inputs[..inputs.len() - 1]),
+        reassemble(std::slice::from_ref(&rendered)),
         "map inputs must preserve every rendered character in order"
     );
     for index in 0..36 {
@@ -410,6 +430,7 @@ fn active_compaction_prioritizes_multi_turn_prior_history_before_floor_and_prote
         credentials: &credentials,
         nodes: &nodes,
         measured_input: None,
+        workflow_kind: &|_| None,
         protected_boundaries: vec![],
         active_checkpoints: Some(&[]),
         active_protected_floor: Some(10),
@@ -464,6 +485,7 @@ fn drain_intent_continues_above_drain_target_and_stops_at_low_watermark() {
         credentials: &credentials,
         nodes: &nodes,
         measured_input: Some(measured),
+        workflow_kind: &|_| None,
         protected_boundaries: vec![],
         active_checkpoints: Some(&[]),
         active_protected_floor: None,
@@ -517,6 +539,7 @@ fn tiny_unshrinkable_prior_history_yields_to_active_tool_exchange() {
         credentials: &credentials,
         nodes: &nodes,
         measured_input: None,
+        workflow_kind: &|_| None,
         protected_boundaries: vec![],
         active_checkpoints: Some(&[]),
         active_protected_floor: Some(3),

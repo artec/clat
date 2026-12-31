@@ -31,6 +31,9 @@ pub(crate) trait ProjectionUnit: Send {
     fn original_tool_result(&self, _seq: u64) -> Option<(u64, crate::tool::ToolResult)> {
         None
     }
+    fn workflow_kind(&self, _seq: u64) -> Option<&str> {
+        None
+    }
     fn archived_tool_result(&self, _seq: u64) -> Option<(u64, crate::tool::ToolResult)> {
         None
     }
@@ -87,6 +90,10 @@ impl ProjectionRegistry {
             .iter()
             .find_map(|unit| unit.maintenance_events())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn workflow_kind(&self, seq: u64) -> Option<&str> {
+        self.units.iter().find_map(|unit| unit.workflow_kind(seq))
     }
 
     pub(crate) fn original_tool_result(&self, seq: u64) -> Option<(u64, crate::tool::ToolResult)> {
@@ -913,6 +920,11 @@ impl ProjectionUnit for SurfaceUnit {
                 .collect(),
         )
     }
+    fn workflow_kind(&self, seq: u64) -> Option<&str> {
+        let event = self.events.get(usize::try_from(seq).ok()?)?;
+        crate::session::adapter::workflow_kind(&event.data)
+    }
+
     fn original_tool_result(&self, seq: u64) -> Option<(u64, crate::tool::ToolResult)> {
         crate::session::adapter::original_tool_result(&self.events, seq)
     }

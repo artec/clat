@@ -76,12 +76,17 @@ fn source_candidate<'a>(
     sessions: &SessionService,
     plan: &crate::plugins::CompactionPlan<'a>,
     summary: &str,
+    definitions: &[crate::tool::ToolDefinition],
 ) -> Result<crate::plugins::CompactionCandidate<'a>, String> {
     let session = sessions.active_id();
     plan.candidate_with_sources(
         summary,
         session.as_ref().map(crate::SessionId::as_str),
         &|seq| sessions.original_tool_result(seq),
+        &|seq| sessions.workflow_kind(seq),
+        definitions
+            .iter()
+            .any(|tool| tool.name == "session_event_read"),
     )
 }
 

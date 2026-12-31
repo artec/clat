@@ -8,6 +8,7 @@ impl TrustedProjectApplication {
         &mut self,
         message: &PendingMessage,
         goal_round: Option<&crate::goal::GoalRound>,
+        task_source: Option<Value>,
     ) -> Result<PreparedRun, ApplicationError> {
         // Reject unsupported images before materializing a fresh session.
         self.validate_pending_images(message)?;
@@ -61,7 +62,11 @@ impl TrustedProjectApplication {
             crate::wire::share_frames::validate(&self.project, message, &content, true)?;
         }
         let (birth, plan_birth) = self.run_birth_events(materialized.is_some(), pending_goal);
-        let origin = goal_round.map_or(AdmissionOrigin::User, AdmissionOrigin::Goal);
+        let origin = match (goal_round, task_source) {
+            (Some(round), _) => AdmissionOrigin::Goal(round),
+            (None, Some(source)) => AdmissionOrigin::Automatic(source),
+            (None, None) => AdmissionOrigin::User,
+        };
         let admitted =
             RunAdmission::new(id, turn, journal).commit(message, &images, birth, origin)?;
         self.project_run_admission(&admitted, materialized.as_ref(), plan_birth)?;

@@ -159,25 +159,7 @@ impl TestModelScript for GoalScript {
             }
             2 => {
                 assert!(has_tool_result);
-                let result = request.items.iter().find_map(|item| match item {
-                    crate::ModelItem::ToolResult(result) if result.tool_name == "update_goal" => {
-                        Some(result)
-                    }
-                    _ => None,
-                });
-                let saved = &result.unwrap().output["goal"];
-                assert_eq!(saved["phase"], "complete");
-                let live = request.options.request_tail.as_deref().unwrap();
-                assert!(live.contains(&format!(
-                    "revision={} phase=complete armed=false",
-                    saved["revision"]
-                )));
-                assert!(
-                    !request
-                        .instructions
-                        .unwrap_or_default()
-                        .contains("Use update_goal")
-                );
+                assert_completed_goal_receipt(&request);
                 events.emit(crate::ModelEvent::TextDelta {
                     delta: "goal complete".into(),
                 });
@@ -191,6 +173,33 @@ impl TestModelScript for GoalScript {
             _ => Err(crate::ModelError::request("unexpected goal model step")),
         }
     }
+}
+
+fn assert_completed_goal_receipt(request: &crate::ModelRequest<'_>) {
+    let result = request.items.iter().find_map(|item| match item {
+        crate::ModelItem::ToolResult(result) if result.tool_name == "update_goal" => Some(result),
+        _ => None,
+    });
+    let saved = &result.unwrap().output["goal"];
+    assert_eq!(saved["phase"], "complete");
+    assert_eq!(saved["lastResultFrom"], "summary");
+    assert!(saved.get("lastResult").is_none());
+    assert!(request.items.iter().any(|item| matches!(
+        item,
+        crate::ModelItem::ToolCall(c) if c.id == "goal-complete"
+            && c.arguments["summary"] == "acceptance file is present"
+    )));
+    let live = request.options.request_tail.as_deref().unwrap();
+    assert!(live.contains(&format!(
+        "revision={} phase=complete armed=false",
+        saved["revision"]
+    )));
+    assert!(
+        !request
+            .instructions
+            .unwrap_or_default()
+            .contains("Use update_goal")
+    );
 }
 
 fn response(
@@ -456,6 +465,11 @@ fn explicit_goal_run_continues_durably_until_the_registered_verifier_completes()
         .collect();
     assert_eq!(replay, [objective]);
     assert_eq!(reopened.sessions.recent_inputs(10).unwrap(), [objective]);
+    let history = reopened.current_model_history().unwrap();
+    let historical = format!("{history:?}");
+    assert!(!historical.contains("Continue the goal. Use update_goal"));
+    assert!(history.iter().any(|item| matches!(item, crate::ModelItem::User{content}
+        if content.iter().any(|part|matches!(part,crate::ContentPart::Text(text) if text.contains(objective))))));
     reopened.close().unwrap();
     crate::test_support::cleanup_tree(storage_root.parent().unwrap());
 }

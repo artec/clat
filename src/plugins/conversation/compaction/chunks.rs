@@ -1,47 +1,109 @@
 //! Lossless, UTF-8 safe splitting before summarization; no per-item prefix truncation.
 use super::*;
 
-pub(super) fn rendered_units(items: &[ModelItem], active: bool) -> Vec<String> {
-    if active {
-        items
-            .iter()
-            .map(|item| render_group(&[std::slice::from_ref(item)]))
-            .collect()
-    } else {
-        split_turns(items)
-            .iter()
-            .map(|turn| render_group(&[*turn]))
-            .collect()
-    }
+use serde_json::{Value, json};
+
+/// Each line is independently attributable, including continuation fragments.
+/// Count the JSON escaping before slicing, not just the source characters.
+pub(super) fn fragments(
+    item: &ModelItem,
+    index: usize,
+    budget: usize,
+    origin: Option<&String>,
+) -> Result<Vec<String>, String> {
+    let (mut record, text) = match item {
+        ModelItem::User { content } => (
+            json!({"role":origin.map_or("user",String::as_str)}),
+            content_text(content),
+        ),
+        ModelItem::Assistant { content, .. } => {
+            (json!({"role":"assistant"}), content_text(content))
+        }
+        ModelItem::ToolCall(call) => (
+            json!({"role":"tool_call","name":call.name,"id":call.id}),
+            call.arguments.to_string(),
+        ),
+        ModelItem::ToolResult(result) => {
+            let mut text = result
+                .output
+                .as_str()
+                .map_or_else(|| result.output.to_string(), str::to_owned);
+            if !result.image_parts.is_empty() {
+                text.push('\n');
+                text.push_str(&content_text(&result.image_parts));
+            }
+            (
+                json!({"role":"tool_result","name":result.tool_name,"id":result.call_id,"is_error":result.is_error}),
+                text,
+            )
+        }
+        ModelItem::ProviderState(state) => (
+            json!({"role":"state","provider":state.provider}),
+            String::new(),
+        ),
+    };
+    record["item"] = index.into();
+    record["part"] = 0.into();
+    record["parts"] = 0.into();
+    record["text"] = Value::String(String::new());
+    let available = budget
+        .checked_sub(estimate_tokens_str(&record.to_string()) + 24)
+        .filter(|n| *n >= 2)
+        .ok_or("summary fragment metadata exceeds capacity")?;
+    let slices = split_text(&text, available);
+    record["parts"] = slices.len().into();
+    Ok(slices
+        .into_iter()
+        .enumerate()
+        .map(|(part, s)| {
+            record["part"] = (part + 1).into();
+            record["text"] = s.into();
+            record.to_string()
+        })
+        .collect())
 }
 
-#[cfg(test)]
-pub(super) fn full_units(items: &[ModelItem], budget: usize) -> Vec<String> {
-    rendered_units(items, true)
-        .iter()
-        .flat_map(|text| text_units(text, budget))
-        .collect()
-}
-
-pub(super) fn text_units(rendered: &str, budget: usize) -> Vec<String> {
-    // Four bytes per ASCII token, one token per other scalar, plus framing headroom.
-    let limit = budget.saturating_sub(32).max(1);
-    let mut units = Vec::new();
-    let mut start = 0;
+fn split_text(text: &str, budget: usize) -> Vec<&str> {
+    let mut parts = Vec::new();
     let mut cost = 0;
-    for (index, ch) in rendered.char_indices() {
-        let next = if ch.is_ascii() { 1 } else { 4 };
-        if cost + next > limit.saturating_mul(4) && index > start {
-            units.push(rendered[start..index].to_owned());
+    let mut start = 0;
+    for (index, ch) in text.char_indices() {
+        let next = match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' => 2,
+            ch if ch < ' ' => 6,
+            ch if ch.is_ascii() => 1,
+            _ => 4,
+        };
+        if cost + next > budget.saturating_mul(4) {
+            parts.push(&text[start..index]);
             start = index;
             cost = 0;
         }
         cost += next;
     }
-    if start < rendered.len() {
-        units.push(rendered[start..].to_owned());
+    parts.push(&text[start..]);
+    parts
+}
+
+#[cfg(test)]
+pub(super) fn units(items: &[ModelItem], budget: usize) -> Result<Vec<String>, String> {
+    attributed_units(items, budget, &Default::default())
+}
+pub(super) fn attributed_units(
+    items: &[ModelItem],
+    budget: usize,
+    origins: &std::collections::HashMap<usize, String>,
+) -> Result<Vec<String>, String> {
+    let mut units = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        units.extend(fragments(item, index, budget, origins.get(&index))?);
     }
-    units
+    Ok(units)
+}
+
+#[cfg(test)]
+pub(super) fn rendered_units(items: &[ModelItem], _active: bool) -> Vec<String> {
+    units(items, usize::MAX / 8).unwrap()
 }
 
 pub(super) fn groups(units: Vec<String>, budget: usize) -> Result<Vec<Vec<String>>, String> {

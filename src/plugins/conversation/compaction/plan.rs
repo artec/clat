@@ -61,6 +61,32 @@ impl<'a> CompactionPlan<'a> {
     pub fn items(&self) -> Vec<ModelItem> {
         pair_dangling_calls(self.nodes, self.range.clone())
     }
+    /// Compaction may insert a synthetic result but never an extra user.
+    /// Bind the durable identity to each resulting message position.
+    pub(super) fn origins(
+        &self,
+        items: &[ModelItem],
+        workflow: &dyn Fn(u64) -> Option<String>,
+    ) -> std::collections::HashMap<usize, String> {
+        let users = self.nodes[self.range.clone()]
+            .iter()
+            .filter(|node| matches!(node.item, ModelItem::User { .. }));
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| matches!(item, ModelItem::User { .. }))
+            .zip(users)
+            .filter_map(|((i, _), node)| {
+                let role = if node.checkpoint {
+                    "checkpoint".to_owned()
+                } else {
+                    workflow(node.seq).map(|kind| format!("workflow:{kind}"))?
+                };
+                Some((i, role))
+            })
+            .collect()
+    }
+
     pub fn range(&self) -> Range<usize> {
         self.range.clone()
     }
@@ -74,7 +100,7 @@ impl<'a> CompactionPlan<'a> {
         &self,
         summary: &str,
     ) -> Result<super::candidate::CompactionCandidate<'a>, String> {
-        self.candidate_with_sources(summary, None, &|_| None)
+        self.candidate_with_sources(summary, None, &|_| None, &|_| None, false)
     }
 
     pub(crate) fn candidate_with_sources(
@@ -82,14 +108,23 @@ impl<'a> CompactionPlan<'a> {
         summary: &str,
         session_id: Option<&str>,
         recover: &dyn Fn(u64) -> Option<(u64, crate::tool::ToolResult)>,
+        workflow: &dyn Fn(u64) -> Option<String>,
+        can_read: bool,
     ) -> Result<super::candidate::CompactionCandidate<'a>, String> {
+        let framed = super::evidence::frame_with_origins(
+            summary,
+            &self.nodes[self.range.clone()],
+            session_id,
+            recover,
+            workflow,
+            can_read,
+        )?;
         super::candidate::CompactionCandidate::new(
             self.nodes,
             self.range.clone(),
             self.tokens,
             summary,
-            session_id,
-            recover,
+            framed,
         )
     }
 }
@@ -160,9 +195,25 @@ pub(super) fn compactable_range(all: &[CompactionNode], range: Range<usize>) -> 
 fn pair_dangling_calls(all: &[CompactionNode], range: Range<usize>) -> Vec<ModelItem> {
     let dangling = dangling_call_indices(all);
     let mut items = Vec::new();
+    let mut names = std::collections::HashMap::new();
     for (offset, node) in all[range.clone()].iter().enumerate() {
         let index = range.start + offset;
-        items.push(node.item.clone());
+        let mut item = node.item.clone();
+        match &mut item {
+            ModelItem::ToolCall(call) => {
+                names.insert(call.id.clone(), call.name.clone());
+            }
+            ModelItem::ToolResult(result) => {
+                if let Some(name) = names.remove(&result.call_id)
+                    && result.tool_name.is_empty()
+                {
+                    result.tool_name = name;
+                }
+            }
+            ModelItem::User { .. } => names.clear(),
+            _ => {}
+        }
+        items.push(item);
         if let ModelItem::ToolCall(call) = &node.item
             && dangling.contains(&index)
         {

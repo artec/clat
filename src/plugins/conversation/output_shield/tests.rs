@@ -96,7 +96,10 @@ fn bm25_selects_middle_error_chunk_within_exact_budget() {
         SHIELD_ERROR_RETURN_BYTES
     );
     assert!(body.contains("NeedleTimeoutError"));
-    assert!(body.contains(TOOL_NAME));
+    assert_eq!(body.matches(&format!("{} B", text.len())).count(), 1);
+    assert_eq!(body.matches("600 lines").count(), 1);
+    assert!(body.contains("chunks"));
+    assert_eq!(body.matches(TOOL_NAME).count(), 1);
     assert!(body.contains("\"event_seq\":42"));
     assert!(body.contains("omitted"));
 }
@@ -399,6 +402,10 @@ fn oversized_input_and_cancel_token_behave_safely() {
     assert!(body.contains("HEAD_SENTINEL"));
     assert!(body.contains("TAIL_SENTINEL"));
     assert!(body.contains("oversized"));
+    assert_eq!(body.matches(TOOL_NAME).count(), 1);
+    assert_eq!(body.matches(&format!("{} B", huge.len())).count(), 1);
+    assert!(body.contains(r#""event_seq":11"#));
+    assert!(body.contains("offset"));
 
     cancel.cancel();
     assert!(

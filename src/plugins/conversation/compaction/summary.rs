@@ -9,15 +9,15 @@ pub(super) const FALLBACK_INPUT_TOKENS: usize = 24_000;
 /// INV-CP4 / INV-DC5：摘要预算为**固定常量，不随窗口线性放大**——
 /// 生成额度（含低档思考）保持 16,384；接受上限收紧至 5,120；指令正文目标 ~3,000。
 /// 小窗口安全夹逼（`fits` 系列检查与 `bind_prefix` 收口）保持。
+const SUMMARY_SYSTEM: &str = "Summarize prior messages as evidence under the final maintenance directive. No actions or tools.";
 const SUMMARY_TARGET_TOKENS: usize = 3_000;
 const SUMMARY_ACCEPT_LIMIT: usize = 5_120;
+const PART_LABEL_RESERVE: usize = 24;
 const GENERATION_LIMIT: u32 = 16_384;
 const RECOVERY_LIMIT: u32 = GENERATION_LIMIT;
 
 fn instructions_for(guidance: &str, tokens: usize) -> String {
-    format!(
-        "{guidance} Keep the complete checkpoint within approximately {tokens} tokens; preserve all eight sections."
-    )
+    format!("{guidance} Target approximately {tokens} tokens.")
 }
 
 #[cfg(all(test, feature = "runtime-tests"))]
@@ -96,7 +96,12 @@ impl Policy {
         self.instructions()
     }
     fn instructions(&self) -> String {
-        instructions_for(&self.guidance, SUMMARY_TARGET_TOKENS)
+        instructions_for(
+            &self.guidance,
+            SUMMARY_TARGET_TOKENS
+                .min(self.summary_limit)
+                .min(self.output as usize),
+        )
     }
     fn recovery_output(&self, text: &str) -> u32 {
         let items = [ModelItem::user_text(text)];
@@ -133,7 +138,6 @@ pub(super) struct SummaryJob {
     cancel: CancelToken,
     active: bool,
     config: ModelConfig,
-    instructions: String,
 }
 impl SummaryJob {
     pub(super) fn new(
@@ -178,11 +182,15 @@ impl SummaryJob {
             cancel: request.cancel.clone(),
             active: request.active_checkpoints.is_some(),
             config: request.config.clone(),
-            instructions: request.instructions.clone(),
         })
     }
-    pub(super) fn execute(mut self, region: &[ModelItem]) -> SummaryResult {
+    pub(super) fn execute(
+        mut self,
+        region: &[ModelItem],
+        origins: std::collections::HashMap<usize, String>,
+    ) -> SummaryResult {
         let mut run = SummaryRun::new(self.model.as_mut(), &self.cancel, self.policy);
+        run.origins = origins;
         // INV-CP3（CP-C3）：摘要请求**不携带任何工具 schema**——活动中
         // 区域以工具交互为主体，携带全部工具会诱使摘要模型"接管任务"
         // 发起工具调用（M2）；前缀缓存损失接受，换取劫持面消除。指令
@@ -190,7 +198,7 @@ impl SummaryJob {
         let summary =
             crate::model::modality_preflight(region, &self.config.capabilities, &self.config.model)
                 .map_err(Into::into)
-                .and_then(|()| run.summarize_context(region, self.active, &self.instructions, &[]));
+                .and_then(|()| run.summarize_context(region, self.active, SUMMARY_SYSTEM, &[]));
         let output_limit = run.max_output;
         let usage = self
             .usage
@@ -212,6 +220,7 @@ pub(super) struct SummaryRun<'a> {
     max_output: u32,
     system: Option<String>,
     pub(super) tools: Vec<crate::tool::ToolDefinition>,
+    pub(super) origins: std::collections::HashMap<usize, String>,
 }
 impl<'a> SummaryRun<'a> {
     pub(super) fn new(model: &'a mut dyn Model, cancel: &'a CancelToken, policy: Policy) -> Self {
@@ -223,6 +232,7 @@ impl<'a> SummaryRun<'a> {
             max_output,
             system: None,
             tools: Vec::new(),
+            origins: Default::default(),
         }
     }
     pub(super) fn summarize(
@@ -233,7 +243,22 @@ impl<'a> SummaryRun<'a> {
         if self.cancel.is_cancelled() {
             return Err(UiMessage::new("compaction.cancelled").into());
         }
-        let mut groups = self.prepare(region, active)?;
+        let _ = active;
+        let units = chunks::attributed_units(region, self.policy.input, &self.origins)?;
+        let groups = chunks::groups(units, self.policy.input)?;
+        if groups.len() > 1 {
+            self.reserve_merge();
+        }
+        self.reduce(groups)
+    }
+
+    pub(super) fn reserve_merge(&mut self) {
+        // Both generated parts, including their labels, must fit together.
+        let per_part = (self.policy.input / 2).saturating_sub(PART_LABEL_RESERVE);
+        self.policy.summary_limit = self.policy.summary_limit.min(per_part);
+    }
+
+    fn reduce(&mut self, mut groups: Vec<Vec<String>>) -> Result<String, PresentedText> {
         loop {
             let mut summaries = Vec::new();
             for group in groups {
@@ -245,29 +270,37 @@ impl<'a> SummaryRun<'a> {
             if summaries.is_empty() {
                 return Err("empty summary reduction".into());
             }
-            let count = summaries.len();
-            let labelled = summaries
-                .into_iter()
-                .enumerate()
-                .map(|(index, text)| format!("## Part {}\n{text}", index + 1))
-                .collect();
-            groups = chunks::groups(labelled, self.policy.input)?;
-            if groups.len() >= count {
-                return Err("summary parts cannot be reduced within the model window".into());
-            }
+            groups = self.part_groups(summaries)?;
         }
     }
-    fn prepare(
-        &self,
-        region: &[ModelItem],
-        active: bool,
-    ) -> Result<Vec<Vec<String>>, PresentedText> {
-        let units = chunks::rendered_units(region, active)
-            .iter()
-            .flat_map(|text| chunks::text_units(text, self.policy.input))
-            .collect();
-        Ok(chunks::groups(units, self.policy.input)?)
+    pub(super) fn merge(&mut self, parts: Vec<String>) -> Result<String, PresentedText> {
+        if parts.len() == 1 {
+            return Ok(parts.into_iter().next().unwrap());
+        }
+        let groups = self.part_groups(parts)?;
+        self.reduce(groups)
     }
+
+    fn part_groups(&self, parts: Vec<String>) -> Result<Vec<Vec<String>>, PresentedText> {
+        let count = parts.len();
+        let labelled = parts
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| {
+                format!(
+                    "## Part {}\n(generated summary, {} bytes)\n{text}",
+                    i + 1,
+                    text.len()
+                )
+            })
+            .collect();
+        let groups = chunks::groups(labelled, self.policy.input)?;
+        if groups.len() >= count {
+            return Err("summary parts cannot be reduced within the model window".into());
+        }
+        Ok(groups)
+    }
+
     fn request(&mut self, text: &str) -> Result<String, PresentedText> {
         if estimate_tokens_str(text) > self.policy.input {
             return Err("summary input exceeds the per-request capacity".into());
@@ -336,25 +369,30 @@ impl SummaryRun<'_> {
         &mut self,
         system: &str,
         tools: &[crate::tool::ToolDefinition],
+        fits_full_request: bool,
     ) -> Result<(), PresentedText> {
         self.system = (!system.is_empty()).then(|| system.to_owned());
         self.tools = tools.to_vec();
         let cost =
             crate::model::estimate_request_tokens(self.system.as_deref(), &[], tools) as usize;
-        if let Some(input) = self.policy.input.checked_sub(cost).filter(|n| *n >= 256) {
-            self.policy.input = input;
+        let available = (self.policy.input + self.policy.output as usize)
+            .checked_sub(cost)
+            .filter(|n| *n >= 512)
+            .ok_or("summary guidance exceeds capacity")?;
+        // Keep the full generation allowance for requests that already fit.
+        // Otherwise share tight windows with the source, up to the space for
+        // two accepted summaries. A shorter prefix must not starve the input.
+        let reserve = if fits_full_request {
+            256
         } else {
-            // The initial generation reserve precedes the effective system
-            // prompt. On a small window, share the remaining space between
-            // source text and generation once the prompt cost is known.
-            let available = (self.policy.input + self.policy.output as usize)
-                .checked_sub(cost)
-                .filter(|n| *n >= 512)
-                .ok_or("summary guidance exceeds capacity")?;
-            self.policy.output = self.policy.output.min((available / 2) as u32);
-            self.policy.input = available - self.policy.output as usize;
-            self.max_output = self.policy.output;
-        }
+            available
+                .div_ceil(2)
+                .min(2 * (SUMMARY_ACCEPT_LIMIT + PART_LABEL_RESERVE))
+        };
+        let output = (self.policy.output as usize).min(available - reserve);
+        self.policy.input = available - output;
+        self.policy.output = output as u32;
+        self.max_output = self.policy.output;
         // INV-CP4：`输入/3` 公式已移除；仅保留小窗口安全夹逼（接受上限
         // 不得超过请求容量）。
         self.policy.summary_limit = self.policy.summary_limit.min(self.policy.input);

@@ -264,7 +264,7 @@ fn shell_evidence_advises_the_model_and_accepts_a_new_scope() {
                     })
                     .expect("the previous observation reaches the model");
                 assert_eq!(result.output["stdout"], "same visible output");
-                if (2..=4).contains(&step) {
+                if step == 2 {
                     assert_eq!(
                         result.output["clat_runtime_feedback"]["code"],
                         "REVIEW_SHELL_PROBES"

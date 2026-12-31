@@ -67,6 +67,7 @@ impl IdleCompaction<'_> {
                     )
                     .input,
             ),
+            workflow_kind: &|seq| self.sessions.workflow_kind(seq),
             protected_boundaries: self
                 .sessions
                 .compaction_boundaries()
@@ -116,7 +117,7 @@ impl IdleCompaction<'_> {
             self.config,
             !self.definitions.is_empty(),
         )?;
-        let candidate = source_candidate(self.sessions, &plan, summary)?;
+        let candidate = source_candidate(self.sessions, &plan, summary, &self.definitions)?;
         let shadowed = candidate.shadowed();
         if self
             .sessions

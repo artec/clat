@@ -170,10 +170,14 @@ impl TrustedProjectApplication {
         if !config.is_configured() {
             return Err(ApplicationError::new("model is not configured"));
         }
-        let ready = self.prepare_admission(false, false)?;
+        let mut ready = self.prepare_admission(false, false)?;
         self.task_service()?
             .begin(&resume, &check, config.effective_run_token_budget())
             .map_err(ApplicationError::new)?;
+        ready.task_source = Some(serde_json::json!({
+            "kind":"task-recovery", "taskId":resume.task_id, "revision":resume.revision,
+            "runId":self.task_port().binding_run(), "acceptedChanges":resume.accept_changes,
+        }));
         let prompt = format!(
             "Continue task {} after the explicitly authorized recovery check. Preserve confirmed results. Checkpoint semantic progress with update_task. {}",
             check.task.id,

@@ -16,6 +16,7 @@ pub(crate) struct ReadyRun {
     config: crate::ModelConfig,
     credentials: crate::ProviderCredentials,
     permit: parallel::Permit,
+    pub(super) task_source: Option<serde_json::Value>,
 }
 
 impl TrustedProjectApplication {
@@ -32,6 +33,7 @@ impl TrustedProjectApplication {
         let (config, credentials) = self.configured_run_route(goal)?;
         let permit = self.reserve_worker(confirmed)?;
         Ok(ReadyRun {
+            task_source: None,
             config,
             credentials,
             permit,
@@ -127,6 +129,7 @@ impl TrustedProjectApplication {
         ready: ReadyRun,
     ) -> Result<RunHandle, ApplicationError> {
         let ReadyRun {
+            task_source,
             permit,
             config,
             credentials,
@@ -166,7 +169,8 @@ impl TrustedProjectApplication {
         let handle = waiting_execution.start(
             || {
                 // Freeze workflow context only after Fresh birth events commit.
-                let prepared = self.admit_run(&request_message, goal_round.as_ref())?;
+                let prepared =
+                    self.admit_run(&request_message, goal_round.as_ref(), task_source)?;
                 self.commit_initial_input(&request_message);
                 let start = pending_context.admitted(self, prepared)?;
                 self.resume_pending_after_admission(goal_round.is_none());

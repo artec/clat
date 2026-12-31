@@ -94,6 +94,7 @@ fn live_glm_checkpoint_retains_global_facts() {
                 credentials: &credentials,
                 nodes: &nodes,
                 measured_input: None,
+                workflow_kind: &|_| None,
                 protected_boundaries: vec![],
                 active_checkpoints: None,
                 active_protected_floor: None,

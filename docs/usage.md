@@ -1154,16 +1154,23 @@ exact provider billing. The numbers come from the same estimator used by
 model-request budgeting and compaction; the command does not call a model,
 write a session event, or start a live monitor.
 
+When a successful built-in update repeats its own arguments, the model can
+receive a shorter receipt referencing the matching call. This applies to
+unchanged todo lists, goal result summaries and task steps, questions or
+next actions. The original result stays in the session. Live context still
+supplies the current state, which can differ from an earlier receipt.
+
 CLAT publishes complete schemas for all tools currently allowed by the frozen
 Run policy. It does not require discovering or promoting a hidden tool before
 calling it. To reduce cold-start cost, CLAT keeps commonly used schemas first
 and concise project instructions in the prompt; applicable extended project
 rules remain available as normal project files. During a Run, recurring shell
-inspections, including multi-line scripts, can prompt the model to review the
-evidence it has already collected. Exact repeats can stop the Run after two
-corrections. A command requires the same invocation and complete observed result
-to count as an exact repeat. A denial means the action did not run. It
-does not authorize an equivalent operation through another tool. Valid
+inspections, including multi-line scripts, can prompt the model once per
+streak to review the evidence it has already collected. Exact repeats can
+stop the Run after two corrections. A command requires the same invocation
+and complete observed result to count as an exact repeat. A denial means
+the action did not run. It does not authorize an equivalent operation
+through another tool. Valid
 waits and polls remain exempt from the static-evidence rule. Repeated
 identical errors, including an invalid process ID, can trigger corrections.
 For running commands, any new stdout, stderr or terminal bytes reset the
@@ -1490,17 +1497,26 @@ sections: Primary Request and Intent, Key Technical Concepts, Files and Code,
 Errors and Fixes, Pending Jobs, Current Work, Next Step, and Critical Context.
 Its body follows the conversation language and preserves exact paths, commands,
 errors, important quotations and completion evidence. A checkpoint also carries
-bounded source excerpts separately from the generated summary: CLAT keeps the
-original root user request plus the newest user excerpts (up to 12 items / 6 KB)
-and structured tool facts prioritizing verification receipts and non-zero exit
-codes (up to 16 items / 6 KB), capped at 12 KB total across re-compactions.
-Evicted older excerpts fold into a single `omitted` index with sequence bounds
-and session identity so the model can retrieve full originals on demand via
-`session_event_read`. Excerpts count toward context size, so CLAT declines a
+bounded source excerpts separately from the generated summary. Within 12 items
+and 6 KB, the first and most recent human inputs take priority over workflow
+excerpts. Long excerpts include the head, tail and omitted byte count.
+Structured tool facts prioritize verification receipts and failures within
+16 items and 6 KB. The combined cap is 12 KB across repeated compactions.
+Evicted records contribute to an `omitted` index with sequence bounds.
+When available and needed for this request, `session_event_read` can retrieve
+visible originals by session and event sequence. Gaps never grant permission. Excerpts count toward context size, so CLAT declines a
 replacement that would fail to shrink the request. Summarization remains lossy
 and the journal keeps the full originals. Images in summarized exchanges remain
 actual image parts when sent to a compatible summary model; already offloaded
 images retain their durable notices.
+
+When a workflow round closes, its recorded origin distinguishes Goal, Task
+recovery and other automatic requests from human input. The history retains
+the objective and handoff facts without directing another round. Matching Goal
+identifiers appear once per closed round in model history. Older Task
+messages without recorded provenance remain unchanged. Interrupted calls
+distinguish an unrecorded start from an unknown outcome. Neither authorizes
+a retry or a follow-up investigation.
 
 Internal summary attempts share the run's cancellation signal. Compaction has
 no CLAT-added time limit, cumulative token budget, request-count limit or fixed
@@ -1521,8 +1537,8 @@ recent-tail budget while no run is active. The span stays balanced except for a
 closed-turn tool call whose result is absent from the whole history. The span can exceed one summary
 request's capacity. CLAT summarizes it in bounded requests when necessary,
 merges the parts, and publishes one checkpoint after the complete summary is
-ready. The final node group and protected system boundaries remain outside the
-selection. Automatic maintenance keeps its pressure-based selection policy.
+ready. The final node group, the latest human input and protected system
+boundaries remain outside the selection, even after an assistant reply. Automatic maintenance keeps its pressure-based selection policy.
 Only one manual compaction can be active in a project. Repeating the request is
 rejected immediately; it does not wait for the first request to finish. Host
 state and cancellation are shared across clients regardless of which core entry
@@ -1533,16 +1549,21 @@ not silently retry or replace history with a partial result.
 All compaction modes use the same summary executor. It derives a low-effort
 internal text profile without changing the conversation's model settings and
 reserves generation space for reasoning as well as the summary. The summary
-budget is a fixed constant, not a window fraction: 16,384 tokens of generation
-(including low-effort reasoning), a 5,120-token acceptance limit and an
-instruction target of roughly 3,000 tokens — small windows still clamp the
-budget for safety. An empty or length-limited answer can be retried once. A
+budget allows up to 16,384 generation tokens including reasoning, a 5,120-token
+acceptance limit and a target of roughly 3,000 tokens. If the full generation
+reserve crowds out the source, CLAT adjusts the reserve and checks whether
+the original messages fit together before splitting them.
+An empty or length-limited answer can be retried once. A
 complete answer that exceeds the summary size limit can be condensed once
 using its full text; CLAT never clips an answer to make it fit. Repeated
 invalid answers stop the request; incomplete text is never accepted as the
 replacement summary.
-Summary requests carry no tool schemas: the instruction states before and
-after that the model must not call tools and must only output the checkpoint.
+For multipart histories CLAT lowers the accepted size and target as needed
+to fit two summaries and their labels into the next request. Each text fragment
+identifies its origin and position. Tool fragments carry the call ID and name,
+and result fragments retain the error flag. Internal summary requests have a
+dedicated maintenance instruction and no tools. Normal agent requests retain
+the full schemas of all permitted tools.
 If a provider still hallucinates a tool call, CLAT discards the response and
 retries the same source once; a persistent hallucination degrades this
 compaction attempt instead of failing the run.

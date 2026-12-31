@@ -141,12 +141,24 @@ impl Run<'_> {
                 items: Vec::new(),
             });
         }
-        let (items, _) = crate::model::project_items_for_image_budget(
+        self.finish_request(state, instructions, snapshot, options, definitions)
+    }
+
+    fn finish_request(
+        &self,
+        state: &StepState,
+        instructions: Option<String>,
+        snapshot: crate::plugins::services::RuntimeSnapshot,
+        mut options: ModelOptions,
+        definitions: Vec<crate::tool::ToolDefinition>,
+    ) -> Result<RequestInputs, String> {
+        let (mut items, _) = crate::model::project_items_for_image_budget(
             &state.items,
             instructions.as_deref(),
             &definitions,
             &options,
         )?;
+        self.tools.project_receipts(&mut items);
         crate::model::modality_preflight(&items, &self.capabilities, self.active_model_id())?;
         self.fit_request_output(&mut options, instructions.as_deref(), &items, &definitions);
         Ok(RequestInputs {
@@ -196,21 +208,7 @@ impl Run<'_> {
             || self.tools.definitions_for(&self.tool_access),
             |defs| defs.to_vec(),
         );
-        let (items, _) = crate::model::project_items_for_image_budget(
-            &state.items,
-            instructions.as_deref(),
-            &definitions,
-            &options,
-        )?;
-        crate::model::modality_preflight(&items, &self.capabilities, self.active_model_id())?;
-        self.fit_request_output(&mut options, instructions.as_deref(), &items, &definitions);
-        Ok(RequestInputs {
-            instructions,
-            snapshot,
-            options,
-            definitions,
-            items,
-        })
+        self.finish_request(state, instructions, snapshot, options, definitions)
     }
 
     pub(super) fn reserve_request(&self, request: &RequestInputs) -> Result<(), String> {

@@ -71,13 +71,29 @@ impl TestModelScript for LongTask {
                 FinishReason::Completed,
             ));
         }
-        if request.items.last().is_some_and(|item|matches!(item, ModelItem::User {content} if matches!(content.first(),Some(crate::model::ContentPart::Text(text)) if text.contains("context compaction")))) {
-            assert_eq!(request.options.request_tail, None, "summarization only consumes carried history");
-            assert!(request.tools.is_empty(),
-                "the internal summary must never inherit the main agent's published tools");
+        if crate::test_support::is_summary_request(&request) {
+            assert_eq!(
+                request.options.request_tail, None,
+                "summarization only consumes carried history"
+            );
+            assert!(
+                request.tools.is_empty(),
+                "the internal summary must never inherit the main agent's published tools"
+            );
             self.summaries.fetch_add(1, Ordering::SeqCst);
-            if matches!(self.mode, SummaryMode::ImageTurn | SummaryMode::FailureThenCapacity) {
-                assert_eq!(request.items.iter().flat_map(crate::model::model_item_image_parts).count(), 0, "the just-admitted images belong to the main request, not the summary");
+            if matches!(
+                self.mode,
+                SummaryMode::ImageTurn | SummaryMode::FailureThenCapacity
+            ) {
+                assert_eq!(
+                    request
+                        .items
+                        .iter()
+                        .flat_map(crate::model::model_item_image_parts)
+                        .count(),
+                    0,
+                    "the just-admitted images belong to the main request, not the summary"
+                );
             }
             assert!(
                 self.main.load(Ordering::SeqCst) >= 2,
@@ -148,19 +164,21 @@ impl TestModelScript for LongTask {
                     sessions
                         .journal()
                         .expect("journal")
-                        .append_atomic_durable(&[crate::session::run_journal::NewSessionEvent::new(
-                            "job/registered",
-                            json!({
-                                "jobId":"concurrent-probe",
-                                "label":"probe",
-                                "owner":"test",
-                                "kind":"process",
-                                "command":["sleep","0"],
-                                "cwd":"/tmp",
-                                "startedAt":0,
-                            }),
-                        )
-                        .log_only()])
+                        .append_atomic_durable(&[
+                            crate::session::run_journal::NewSessionEvent::new(
+                                "job/registered",
+                                json!({
+                                    "jobId":"concurrent-probe",
+                                    "label":"probe",
+                                    "owner":"test",
+                                    "kind":"process",
+                                    "command":["sleep","0"],
+                                    "cwd":"/tmp",
+                                    "startedAt":0,
+                                }),
+                            )
+                            .log_only(),
+                        ])
                         .expect("concurrent log-only append lands inside the summary window");
                 }
                 SummaryMode::SpanRewrite if self.span_rewritten.swap(true, Ordering::SeqCst) => {}
@@ -181,21 +199,22 @@ impl TestModelScript for LongTask {
                     *data
                         .pointer_mut("/message/content")
                         .expect("result content") = json!([{
-                            "type": "text",
-                            "text": "rewritten by a concurrent prune",
-                        }]);
+                        "type": "text",
+                        "text": "rewritten by a concurrent prune",
+                    }]);
                     sessions
                         .journal()
                         .expect("journal")
-                        .append_atomic_durable(&[crate::session::run_journal::NewSessionEvent::new(
-                            "tool/result",
-                            data,
-                        )
-                        .replace(target.seq, target.seq, vec![target.seq])])
+                        .append_atomic_durable(&[
+                            crate::session::run_journal::NewSessionEvent::new("tool/result", data)
+                                .replace(target.seq, target.seq, vec![target.seq]),
+                        ])
                         .expect("in-span rewrite lands inside the summary window");
                 }
                 SummaryMode::SweepPressure => {
-                    panic!("paid summary reached: the model-free sweep must absorb the pressure first");
+                    panic!(
+                        "paid summary reached: the model-free sweep must absorb the pressure first"
+                    );
                 }
                 SummaryMode::Normal | SummaryMode::ImageTurn => {}
             }
@@ -205,7 +224,9 @@ impl TestModelScript for LongTask {
                 FinishReason::Completed
             };
             return Ok(crate::test_support::response(
-                &crate::test_support::checkpoint("Read observations preserved; continue remaining reads."),
+                &crate::test_support::checkpoint(
+                    "Read observations preserved; continue remaining reads.",
+                ),
                 finish,
             ));
         }

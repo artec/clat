@@ -1,7 +1,14 @@
 //! Validate the requested checkpoint shape without fixing wording or language.
-/// 任意能通过 [`valid`] 校验的 8 节非空检查点摘要的数学最小长度下界。
-pub(super) const MIN_VALID_SUMMARY_FLOOR: &str =
-    "## 1\nx\n## 2\nx\n## 3\nx\n## 4\nx\n## 5\nx\n## 6\nx\n## 7\nx\n## 8\nx";
+/// Estimate the requested eight-section response, including empty bodies.
+/// Acceptance remains language-independent and validates the actual response.
+pub(super) fn empty_checkpoint() -> String {
+    super::SUMMARY_INSTRUCTIONS
+        .lines()
+        .filter(|line| line.starts_with("## "))
+        .map(|heading| format!("{heading}\n(none)"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 pub(crate) fn valid(text: &str) -> bool {
     let mut sections = 0;
@@ -54,7 +61,7 @@ mod tests {
         let valid_text = (0..8)
             .map(|i| format!("## 節 {i}\n(none)\n"))
             .collect::<String>();
-        assert!(valid(MIN_VALID_SUMMARY_FLOOR));
+        assert!(valid(&empty_checkpoint()));
         assert!(valid(&valid_text));
         assert!(valid(&valid_text.replace('\n', "\r\n")));
         assert!(!valid(&valid_text.replace("## 節 3\n(none)", "## 節 3")));

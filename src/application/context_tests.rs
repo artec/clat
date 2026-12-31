@@ -1177,6 +1177,25 @@ impl TestModelScript for TodoCachePrefixProbe {
     }
 }
 
+fn assert_todo_receipt(items: &[ModelItem], storage: &std::path::Path) {
+    let [.., ModelItem::ToolCall(call), ModelItem::ToolResult(result)] = items else {
+        panic!("expected paired todo write")
+    };
+    assert_eq!(call.id, result.call_id);
+    assert_eq!(call.arguments["todos"][0]["content"], "FIRST_TODO_STEP");
+    assert_eq!(result.output["todos_as_submitted"], true);
+    assert_eq!(result.output["count"], 2);
+    assert!(result.output.get("todos").is_none());
+    let raw = super::tests::load_events(storage)
+        .into_iter()
+        .find(|event| event.event_type == "tool/result")
+        .unwrap()
+        .data
+        .to_string();
+    assert!(raw.contains("FIRST_TODO_STEP") && raw.contains("SECOND_TODO_STEP"));
+    assert!(!raw.contains("todos_as_submitted"));
+}
+
 #[test]
 fn todo_updates_keep_model_history_prefix_unchanged_and_project_into_request_tail() {
     let (storage, root) = roots("todo-cache-prefix");
@@ -1201,6 +1220,7 @@ fn todo_updates_keep_model_history_prefix_unchanged_and_project_into_request_tai
         4,
         "expected two tool steps across two turns"
     );
+    assert_todo_receipt(&requests[1].items, &storage);
     // 稳态前缀和 system/tools 在 Todo 更新前后逐字节保持稳定。
     for req in &requests[1..] {
         assert_eq!(requests[0].system, req.system);

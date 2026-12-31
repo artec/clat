@@ -30,11 +30,42 @@ pub(crate) fn goal_round_display(data: &Value) -> Option<GoalRoundDisplay<'_>> {
     Some(GoalRoundDisplay::Initial(body.strip_suffix(ROUND_TAIL)?))
 }
 
-pub(super) fn render_round_prompt(state: &GoalState, round: u32) -> String {
+/// Only called for a recorded Goal origin. Keep user text and handoff notes.
+pub(crate) fn historical_round(text: &str, source: &Value) -> String {
+    let Some((body, handoff)) = text.rsplit_once(ROUND_TAIL) else {
+        return text.to_owned();
+    };
+    let handoff = if handoff.starts_with("\nModel handoff from ") {
+        handoff.replacen(
+            ". Continue the existing Goal from the recorded results.\nProgress note:",
+            ".\nProgress note:",
+            1,
+        )
+    } else {
+        handoff.to_owned()
+    };
+    // The adjacent source JSON already records these fields. Only elide an
+    // exact host prefix, never an objective, handoff or conflicting identifier.
+    if let (Some(id), Some(revision), Some(round)) = (
+        source["goalId"].as_str(),
+        source["revision"].as_u64(),
+        source["round"].as_u64(),
+    ) && let Some(objective) = body.strip_prefix(&round_prefix(id, revision, round))
+    {
+        return format!("<objective>{objective}</objective>{handoff}");
+    }
+    format!("{body}</objective>\n</goal_round>{handoff}")
+}
+
+fn round_prefix(id: &str, revision: u64, round: u64) -> String {
     format!(
-        "{ROUND_OPEN}<goal_id>{}</goal_id>\n<revision>{}</revision>\n<round>{}</round>{OBJECTIVE_OPEN}{}{ROUND_TAIL}",
-        state.id, state.revision, round, state.objective
+        "{ROUND_OPEN}<goal_id>{id}</goal_id>\n<revision>{revision}</revision>\n<round>{round}</round>{OBJECTIVE_OPEN}"
     )
+}
+
+pub(super) fn render_round_prompt(state: &GoalState, round: u32) -> String {
+    let prefix = round_prefix(&state.id, state.revision, round.into());
+    format!("{prefix}{}{ROUND_TAIL}", state.objective)
 }
 
 /// Keep the round's objective stable. Only the current request can direct a write.
@@ -80,4 +111,19 @@ pub(super) fn injection(view: &super::GoalView, execute: bool) -> super::GoalInj
             "armed": view.armed, "roundsStarted": state.rounds_started, "limits": super::GoalLimits::default(),
         }),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn historical_handoff_preserves_notes_without_resume_directive() {
+    let round = format!(
+        "{ROUND_OPEN}goal{OBJECTIVE_OPEN}original{ROUND_TAIL}\nModel handoff from old. Continue the existing Goal from the recorded results.\nProgress note: partial\nUser handoff note: stop"
+    );
+    let historical = historical_round(&round, &Value::Null);
+    assert!(
+        historical.contains("original")
+            && historical.contains("partial")
+            && historical.ends_with("stop")
+    );
+    assert!(!historical.contains("Continue"));
 }

@@ -94,6 +94,12 @@ impl SessionService {
             .map(|event| count(&event.data))
             .sum()
     }
+    pub(crate) fn workflow_kind(&self, seq: u64) -> Option<String> {
+        let active = self.active.lock().expect("active");
+        let projections = active.as_ref()?.projections.lock().expect("projections");
+        projections.workflow_kind(seq).map(str::to_owned)
+    }
+
     pub(crate) fn original_tool_result(&self, seq: u64) -> Option<(u64, crate::tool::ToolResult)> {
         let active = self.active.lock().expect("active");
         let projections = active.as_ref()?.projections.lock().expect("projections");

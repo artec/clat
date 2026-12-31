@@ -53,10 +53,9 @@ impl ActiveContext {
         }
         self.boundary()?;
         self.sessions.sync_active().map_err(|e| e.to_string())?;
-        let recent_user = latest_user_text(items);
-        let mut events: Vec<_> = self
-            .sessions
-            .maintenance_events()
+        let events = self.sessions.maintenance_events();
+        let recent_user = latest_user_text(&events, self.protected_floor);
+        let mut events: Vec<_> = events
             .into_iter()
             .filter(|e| {
                 e.event_type == "tool/result"
@@ -544,23 +543,26 @@ fn has_large_candidate_result(items: &[ModelItem], min_bytes: usize) -> bool {
     })
 }
 
-fn latest_user_text(items: &[ModelItem]) -> String {
-    items
+fn latest_user_text(events: &[crate::session::event::SessionEvent], floor: u64) -> String {
+    use crate::session::{adapter, catalog};
+    events
         .iter()
         .rev()
-        .find_map(|item| match item {
-            ModelItem::User { content } => {
-                let text: String = content
-                    .iter()
-                    .filter_map(|part| match part {
-                        crate::model::ContentPart::Text(t) => Some(t.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                (!text.trim().is_empty()).then_some(text)
+        .find_map(|event| {
+            if event.seq < floor
+                || catalog::replay_kind(&event.event_type) != catalog::ReplayKind::UserMessage
+                || catalog::is_context_checkpoint(event)
+                || adapter::is_foreign_context(&event.data)
+            {
+                return None;
             }
-            _ => None,
+            let text = event.data["content"]
+                .as_array()?
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!text.trim().is_empty()).then_some(text)
         })
         .unwrap_or_default()
 }
@@ -664,6 +666,23 @@ fn live_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn intent_skips_later_checkpoint_and_prior_rounds() {
+        use crate::session::event::{SessionEvent, payloads};
+        let live = SessionEvent::new("user/message", 5, 0, payloads::user_message("real request"))
+            .append(vec![]);
+        let cp = SessionEvent::new(
+            "user/message",
+            12,
+            0,
+            payloads::compaction_user_message("old task"),
+        )
+        .append(vec![]);
+        let events = [live, cp];
+        assert_eq!(latest_user_text(&events, 5), "real request");
+        assert_eq!(latest_user_text(&events, 6), "");
+    }
+
     #[test]
     fn phase8_maintenance_maps_reused_call_ids_by_durable_occurrence() {
         let item = |text: &str| {
