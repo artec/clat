@@ -438,7 +438,9 @@ impl Model for TestModel {
         // 前台即时接待请求不得干扰既有的主运行测试脚本/门栓；专项单测使用独立 UtilityModel 桩验证。
         if request.tools.is_empty()
             && request.instructions.is_some_and(|text| {
-                text.starts_with("You are CLAT's instant front-desk receptionist")
+                text.contains("[[HANDLED]]")
+                    && text.contains("[[PASS]]")
+                    && text.contains("new_interjection")
             })
         {
             return Ok(response("", FinishReason::Cancelled));
