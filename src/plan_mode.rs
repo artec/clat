@@ -47,7 +47,7 @@ pub(crate) fn validate_plan_text(text: &str) -> Result<(), String> {
 
 pub(crate) fn approved_plan_instructions(plan: &ApprovedPlan) -> String {
     format!(
-        "Approved implementation plan (digest {}, event seq {}). Follow this plan unless the user explicitly changes it:\n{}",
+        "Approved implementation plan (digest {}, event seq {}). Apply only when the current request concerns this plan. Approval does not initiate work. Do not implement it during an unrelated request or a request for review only. Follow the user's current scope:\n{}",
         plan.digest, plan.event_seq, plan.text
     )
 }

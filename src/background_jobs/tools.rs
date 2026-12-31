@@ -62,8 +62,8 @@ impl Tool for JobTool {
         let (name, description, properties, required, effect) = match self.operation {
             Operation::Start => (
                 "job_start",
-                "Start a non-interactive Host-owned background command after normal permission approval. Exactly one of cmd or argv. It survives this conversation turn and frontend disconnection. Use project files or CLAT_JOB_SCRATCH for temporary work, never the current Run scratch. Completion is not proof of acceptance; inspect the actual exit observation. Continuation requires separate explicit user authorization and budget.",
-                json!({"label":{"type":"string","minLength":1,"maxLength":120},"cmd":{"type":"string"},"argv":{"type":"array","items":{"type":"string"}},"workdir":{"type":"string"},"timeout_ms":{"type":"integer","minimum":100,"maximum":86400000},"network":{"type":"boolean"},"sandbox":{"type":"string","enum":["auto","required","off"]},"verification":{"type":"object"}}),
+                "Start a non-interactive Host-owned background command after normal permission approval. Exactly one of cmd or argv. Optional verification requires argv (1-128 strings, nonempty program, 65536 UTF-8 bytes total at most). It survives this conversation turn and frontend disconnection. Use project files or CLAT_JOB_SCRATCH for temporary work, never the current Run scratch. Completion is not proof of acceptance; inspect the actual exit observation. Continuation requires separate explicit user authorization and budget.",
+                json!({"label":{"type":"string","minLength":1,"maxLength":120},"cmd":{"type":"string"},"argv":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"string"}},"workdir":{"type":"string"},"timeout_ms":{"type":"integer","minimum":100,"maximum":86400000},"network":{"type":"boolean"},"sandbox":{"type":"string","enum":["auto","required","off"]},"verification":crate::process::VerificationSpec::schema()}),
                 vec!["label"],
                 ToolEffect::Execute,
             ),
@@ -83,7 +83,7 @@ impl Tool for JobTool {
             ),
             Operation::Kill => (
                 "job_kill",
-                "Request cancellation of a job started by this session through normal execution permission. Poll its actual state until it is terminal; this call never claims that a request already stopped the process.",
+                "Request cancellation of a job started by this session through normal execution permission. A successful request only confirms that cancellation was requested. Poll job_output for a terminal state only if the task requires confirmation that the job stopped.",
                 json!({"job_id":{"type":"string"}}),
                 vec!["job_id"],
                 ToolEffect::Execute,

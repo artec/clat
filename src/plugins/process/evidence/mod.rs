@@ -122,9 +122,9 @@ impl Capture {
             Ok(()) => json!({"status":"recorded","path":self.path,
                 "sha256":format!("{:x}", Sha256::digest(text.as_bytes())),
                 "scope":"bounded_retained_output_and_declared_files",
-                "next_action":"Inspect this immutable record with read_file. Check truncation and explicit file bindings; it does not authenticate output or prove which child binary Cargo ran."}),
+                "next_action":"The record is immutable. If the request requires inspecting its contents, read_file can check truncation and explicit file bindings. It does not authenticate output or prove which child binary Cargo ran."}),
             Err(_) => json!({"status":"failed","reason":"publication_failed",
-                "next_action":"Command already ran. Inspect the evidence destination; do not rerun side effects automatically."}),
+                "next_action":"Command already ran. Evidence publication failed. Do not rerun side effects automatically."}),
         }
     }
 }

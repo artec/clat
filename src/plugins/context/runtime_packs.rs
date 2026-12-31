@@ -28,7 +28,11 @@ pub(crate) fn format_iso_timestamp(now: &jiff::Zoned) -> String {
     let abs = offset_secs.unsigned_abs();
     let hours = abs / 3600;
     let minutes = (abs % 3600) / 60;
-    let zone = now.time_zone().iana_name().unwrap_or("UTC");
+    let zone = now
+        .time_zone()
+        .iana_name()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{sign}{:02}:{:02}", abs / 3600, (abs % 3600) / 60));
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}:{:02}[{}]",
         dt.year(),
@@ -78,10 +82,63 @@ pub(crate) fn time_context_for(now: &jiff::Zoned, elapsed: Option<Duration>) -> 
     }
 }
 
-/// Captures the current system local time as a compact append-only context line.
-pub(crate) fn time_context_now() -> String {
-    let now = jiff::Zoned::now();
-    time_context_for(&now, None)
+/// Only this segment belongs to the model family. User and extension prompts
+/// may quote identical text, so never search/replace across the whole system.
+#[derive(Clone)]
+pub(crate) struct RouteGuidance {
+    service: std::sync::Arc<crate::plugins::deepseek::DeepSeekFamilyService>,
+    pub(crate) guidance: Option<&'static str>,
+    pub(crate) language: crate::plugins::deepseek::ReminderLanguage,
+    base_len: usize,
+}
+
+impl RouteGuidance {
+    pub(crate) fn new(
+        service: std::sync::Arc<crate::plugins::deepseek::DeepSeekFamilyService>,
+        config: &crate::ModelConfig,
+    ) -> Self {
+        Self {
+            guidance: service.prompt_guidance(config),
+            service,
+            language: crate::plugins::deepseek::ReminderLanguage::from_locales(
+                sys_locale::get_locales(),
+            ),
+            base_len: 0,
+        }
+    }
+
+    pub(crate) fn attach(&mut self, base: &str) -> Option<&'static str> {
+        self.base_len = if base.trim().is_empty() {
+            0
+        } else {
+            base.len()
+        };
+        self.guidance
+    }
+
+    pub(crate) fn switch(&mut self, config: &crate::ModelConfig, systems: &mut [&mut String]) {
+        let next = self.service.prompt_guidance(config);
+        if self.guidance == next {
+            return;
+        }
+        for system in systems {
+            let (base, rest) = system.split_at(self.base_len);
+            let extra = rest.strip_prefix("\n\n").unwrap_or(rest);
+            let suffix = match self.guidance {
+                Some(old) => extra.strip_prefix(old).expect("frozen family guidance"),
+                None => extra,
+            };
+            let prefix = crate::plan_mode::compose_workflow_instructions(base.to_owned(), next);
+            **system = crate::plan_mode::compose_workflow_instructions(prefix, Some(suffix));
+        }
+        self.guidance = next;
+    }
+
+    pub(crate) fn reminder(&self, now: &jiff::Zoned) -> Option<String> {
+        self.guidance?;
+        let line = crate::plugins::deepseek::render_reminder_line(now, self.language);
+        Some(format!("<latest-reminder>\n{line}\n</latest-reminder>"))
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +189,14 @@ mod tests {
             time_context_for(&t1, None).len(),
             time_context_for(&t2, None).len()
         );
+    }
+
+    #[test]
+    fn fixed_offset_without_a_named_zone_does_not_claim_utc() {
+        let now: jiff::Zoned = "2026-12-24T09:00:00+08:00[+08:00]".parse().unwrap();
+        let stamp = format_iso_timestamp(&now);
+        assert!(stamp.contains("+08:00"));
+        assert!(!stamp.contains("[UTC]"));
     }
 
     #[test]

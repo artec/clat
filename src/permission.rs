@@ -357,13 +357,13 @@ pub fn escalation_targets(mode: PermissionMode, effect: ToolEffect) -> Vec<Permi
 pub fn mode_guidance(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::ReadOnly => {
-            "every side-effecting tool call (file writes, commands, network) requires user approval before it runs"
+            "For available tools, file writes, commands, network access and UI actions require approval. Session updates are separate. Workflow and path restrictions still apply."
         }
         PermissionMode::ProjectWrite => {
-            "file edits, file reads (anywhere on disk), and network/search tools run without approval; native commands with a prepared OS sandbox run without approval; explicit command network requests, unconfined commands, and destructive tools require user approval"
+            "For available tools, file edits within writable roots, permitted file reads and network/search tools run without mode approval; native commands with a prepared OS sandbox run without approval; explicit command network requests, unconfined commands, destructive tools and UI actions require user approval. Workflow and tool-specific limits still apply."
         }
         PermissionMode::FullAccess => {
-            "the permission mode allows all tools; tool-specific consent and approval requirements still apply"
+            "No mode approval is required for available tools. Workflow restrictions, tool-specific consent and approval requirements still apply."
         }
     }
 }

@@ -89,7 +89,7 @@ impl TestModelScript for GoalCandidateScript {
             .request_tail
             .as_deref()
             .unwrap_or_default()
-            .split_once("CLAT active goal state (ephemeral, latest durable snapshot):\n")
+            .split_once("Current CLAT goal state (supersedes earlier revisions):\n")
             .map(|(_, goal)| goal.lines().next().unwrap_or_default())
             .or_else(|| {
                 request

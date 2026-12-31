@@ -173,4 +173,10 @@ fn ag5_process_recovery_is_bounded_does_not_consume_and_forgets_old_run() {
     f.generation = f.service.bind_run("new-run", CancelToken::new()).unwrap();
     let out = tool.error_output(&err);
     assert_eq!(out["process_recovery"]["sessions"], json!([]));
+    assert!(
+        !out["process_recovery"]["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("poll")
+    );
 }

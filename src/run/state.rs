@@ -33,7 +33,6 @@ pub(super) struct EvidenceTracker {
     exact_corrections: u32,
     /// Consecutive yielded wait of one still-running command with no new bytes.
     quiet_session: Option<u64>,
-    quiet_bytes: u64,
     quiet_wait_ms: u64,
     quiet_reminded: bool,
 }
@@ -101,6 +100,32 @@ pub(super) enum EvidenceDecision {
 }
 
 impl EvidenceTracker {
+    /// Errors are not successful waits or confirmed mutations. Different failures
+    /// on the same path must not collapse into one empty search scope.
+    pub(super) fn observe_failure(
+        &mut self,
+        call: &crate::tool::ToolCall,
+        output: &serde_json::Value,
+    ) -> EvidenceDecision {
+        self.reset_quiet_poll();
+        // A successful tool can legitimately return the very same JSON as
+        // an error. Never use the successful collection fingerprint here.
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (
+            "tool-error",
+            &call.name,
+            call.arguments.to_string(),
+            output.to_string(),
+        )
+            .hash(&mut hash);
+        if self.exact_stamps.repeated(hash.finish()) {
+            self.correct_exact_repeat()
+        } else {
+            EvidenceDecision::Fresh
+        }
+    }
+
     pub fn observe(
         &mut self,
         name: &str,
@@ -296,22 +321,26 @@ impl EvidenceTracker {
                     .get("session_id")
                     .and_then(serde_json::Value::as_u64)
             });
-        let bytes = poll_output_bytes(output);
+        // ProcessOutput counts the bytes consumed since the last call, not a
+        // running total. Sending input or changing process state is not a poll.
+        if poll_output_bytes(output) > 0
+            || (name == "write_stdin"
+                && (arguments["chars"].as_str().is_some_and(|s| !s.is_empty())
+                    || arguments["close_stdin"] == true
+                    || arguments["terminate"] == true))
+        {
+            self.reset_quiet_poll();
+            return Some(EvidenceDecision::Fresh);
+        }
         let yield_ms = quiet_yield_ms(name, arguments);
-        Some(self.note_quiet_poll(session, bytes, yield_ms))
+        Some(self.note_quiet_poll(session, yield_ms))
     }
 
-    fn note_quiet_poll(
-        &mut self,
-        session: Option<u64>,
-        bytes: u64,
-        yield_ms: u64,
-    ) -> EvidenceDecision {
-        if self.quiet_session == session && bytes <= self.quiet_bytes {
+    fn note_quiet_poll(&mut self, session: Option<u64>, yield_ms: u64) -> EvidenceDecision {
+        if self.quiet_session == session {
             self.quiet_wait_ms = self.quiet_wait_ms.saturating_add(yield_ms);
         } else {
             self.quiet_session = session;
-            self.quiet_bytes = bytes;
             self.quiet_wait_ms = yield_ms;
             self.quiet_reminded = false;
         }
@@ -327,7 +356,6 @@ impl EvidenceTracker {
 
     fn reset_quiet_poll(&mut self) {
         self.quiet_session = None;
-        self.quiet_bytes = 0;
         self.quiet_wait_ms = 0;
         self.quiet_reminded = false;
     }
@@ -1028,24 +1056,24 @@ mod evidence_tests {
             crate::ToolEffect::Read,
         );
         assert_eq!(
-            poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+            poll(&mut tracker, "write_stdin", 12, 0, 0, 30_000),
             EvidenceDecision::Fresh,
             "other work clears the quiet wait"
         );
         for _ in 0..3 {
             assert_eq!(
-                poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+                poll(&mut tracker, "write_stdin", 12, 0, 0, 30_000),
                 EvidenceDecision::Fresh
             );
         }
         assert_eq!(
-            poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+            poll(&mut tracker, "write_stdin", 12, 0, 0, 30_000),
             EvidenceDecision::Quiet
         );
         tracker.note_user_input();
         for _ in 0..4 {
             assert_eq!(
-                poll(&mut tracker, "write_stdin", 12, 8, 0, 30_000),
+                poll(&mut tracker, "write_stdin", 12, 0, 0, 30_000),
                 EvidenceDecision::Fresh,
                 "a user message restarts the quiet budget"
             );

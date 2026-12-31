@@ -31,7 +31,7 @@ pub(super) fn list(views: Vec<JobView>) -> Value {
         jobs.push(next);
     }
     json!({"total":total,"truncated":jobs.len()<total,"jobs":jobs,
-        "next_action":"Use job_output with a known job ID to read its observation; the user jobs panel lists all retained jobs."})
+        "next_action":if total==0 {"No retained jobs."} else {"If the request needs a specific observation, job_output accepts a known job ID. The user jobs panel lists all retained jobs."}})
 }
 pub(super) fn page(value: JobOutput) -> Value {
     let mut result = json!({"job":job(&value.job),"text":value.text,

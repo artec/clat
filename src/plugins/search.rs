@@ -49,15 +49,18 @@ impl Tool for SearchTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "search".into(),
-            description: "Search bounded UTF-8 files. Paths may be project-relative or absolute. Continue with cursor.".into(),
+            description: "Search bounded UTF-8 files. Provide a nonempty query or omit query and supply at least one include_globs pattern to list files. A path alone is insufficient. Continue with cursor.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string"},
+                    "query": {"type": "string", "minLength": 1, "description": "Required for content search. Omit for glob-only listing."},
                     "path": {"type": "string", "description": "Project-relative or absolute path"},
                     "mode": {"type": "string", "enum": ["literal", "regex"]},
                     "case_sensitive": {"type": "boolean"},
-                    "include_globs": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "include_globs": {
+                        "type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 32,
+                        "description": "Up to 32 file patterns. At least one is required when query is omitted."
+                    },
                     "exclude_globs": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
                     "extensions": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
                     "include_hidden": {"type": "boolean"},

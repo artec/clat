@@ -44,10 +44,15 @@ impl ProcessService {
             .collect();
         rows.sort_by_key(|(terminal, id, _)| (*terminal, std::cmp::Reverse(*id)));
         let omitted = rows.len().saturating_sub(8);
+        let action = if rows.is_empty() {
+            "No process is available in this run. Report the missing session. Do not replay input or start a replacement."
+        } else {
+            "Only if the request requires more output and the original process can be identified, poll its current-run ID with empty chars. Never guess an ID, replay input, terminate or restart a job automatically."
+        };
         Some(
             json!({"scope":"current_run","sessions":rows.into_iter().take(8).map(|(done,id,tty)|
             json!({"session_id":id,"running":!done,"tty":tty})).collect::<Vec<_>>(),
-            "omitted":omitted,"next_action":"Use the matching current-run ID to poll with empty chars. Do not replay input, terminate, or restart a job automatically."}),
+            "omitted":omitted,"next_action":action}),
         )
     }
 }

@@ -21,7 +21,7 @@ pub(super) fn invalid_range(start: u64, end: u64) -> ToolError {
     ToolError::new("read_file: `end_line` must be greater than or equal to `start_line`")
         .with_recovery(json!({"kind":"arguments","code":"invalid_line_range",
             "operation_started":false,"start_line":start,"end_line":end,
-            "next_action":"Check the intended inclusive line range and resubmit the same path with end_line >= start_line. Do not automatically swap bounds or widen the read. For continuation use the exact prior next_cursor and expected_file_version. No file was opened by this rejected call."}))
+            "next_action":"If still required and authorized, check the intended inclusive line range and resubmit the same path with end_line >= start_line. Do not automatically swap bounds or widen the read. For continuation use the exact prior next_cursor and expected_file_version. No file was opened by this rejected call."}))
 }
 
 #[derive(Default)]

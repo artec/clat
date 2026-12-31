@@ -39,7 +39,7 @@ impl RunWorker {
             prepared: input,
             request_header,
             header_reason,
-            context,
+            mut context,
         } = start;
         if let Some(jobs) = &deps.jobs {
             jobs.bind(input.session_id.clone());
@@ -71,6 +71,7 @@ impl RunWorker {
             .goal_round_started
             .unwrap_or_else(std::time::Instant::now);
         let task_run = deps.task_service.binding_run();
+        Self::bind_workflow(&deps, &input, &mut context);
         Self {
             task_run,
             task_terminal: None,
@@ -90,6 +91,48 @@ impl RunWorker {
             automatic_summary_failures: Arc::default(),
             switched_first_request: false,
         }
+    }
+    fn bind_workflow(deps: &RunWorkerDeps, input: &PreparedRun, context: &mut RunContextSnapshot) {
+        if context.task_tail.is_none() && context.goal_tail.is_none() {
+            return;
+        }
+        let goal_mode = input.goal_round_started.is_some()
+            && context
+                .tool_definitions
+                .iter()
+                .any(|t| t.name == "update_goal");
+        let goal_id = context.goal_header["id"].clone();
+        let task = context
+            .task_tail
+            .is_some()
+            .then(|| deps.task_service.clone());
+        let goal = context
+            .goal_tail
+            .is_some()
+            .then(|| deps.goal_service.clone());
+        let expected_run = deps.task_service.binding_run();
+        let session = input.session_id.clone();
+        let sessions = deps.sessions.clone();
+        context.runtime_context.workflow = Some(Arc::new(move || {
+            if sessions.active_id().as_ref() != Some(&session) {
+                return Err("workflow session changed during run".into());
+            }
+            let mut parts = Vec::new();
+            if let Some(task) = &task {
+                if task.binding_run() != expected_run {
+                    return Err("task run changed during request".into());
+                }
+                parts.push(task.injection()?.ok_or("active task lost its binding")?);
+            }
+            if let Some(goal) = &goal {
+                let current = goal.for_request(goal_mode)?;
+                if current.header["id"] != goal_id {
+                    return Err("goal changed during request".into());
+                }
+                parts.push(current.dynamic_tail);
+            }
+            Ok(parts.join("\n\n"))
+        }));
     }
     fn clear_run_slots(&self) {
         if let Some(jobs) = &self.deps.jobs {
@@ -161,7 +204,8 @@ impl RunWorker {
             &self.durable_request_header,
             self.header_reason,
             self.first_round,
-            self.goal_mode.then(|| self.deps.goal_service.injection()),
+            self.goal_mode
+                .then(|| self.deps.goal_service.for_request(true)),
         );
         context.error = preparation.or(context.error);
         self.durable_request_header = context.header.clone();

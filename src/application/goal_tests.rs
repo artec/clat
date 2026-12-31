@@ -165,7 +165,19 @@ impl TestModelScript for GoalScript {
                     }
                     _ => None,
                 });
-                assert_eq!(result.unwrap().output["goal"]["phase"], "complete");
+                let saved = &result.unwrap().output["goal"];
+                assert_eq!(saved["phase"], "complete");
+                let live = request.options.request_tail.as_deref().unwrap();
+                assert!(live.contains(&format!(
+                    "revision={} phase=complete armed=false",
+                    saved["revision"]
+                )));
+                assert!(
+                    !request
+                        .instructions
+                        .unwrap_or_default()
+                        .contains("Use update_goal")
+                );
                 events.emit(crate::ModelEvent::TextDelta {
                     delta: "goal complete".into(),
                 });
@@ -886,6 +898,13 @@ impl TestModelScript for GoalHandoffScript {
             assert!(prefix.contains(r#""id":"backup""#));
             if matches!(self.trigger, HandoffTrigger::Warn) {
                 assert!(!request.tools.iter().any(|tool| tool.name == "view_image"));
+                assert!(tail.contains("<latest-reminder>"));
+                assert!(
+                    request
+                        .instructions
+                        .unwrap_or_default()
+                        .contains("Emit structured tool calls")
+                );
                 assert!(format!("{:?}", request.items).contains("first edit done"));
             }
             return Ok(goal_tool(
@@ -904,6 +923,8 @@ impl TestModelScript for GoalHandoffScript {
                 if matches!(self.trigger, HandoffTrigger::Stop) {
                     *self.stop.lock().unwrap() = Some(request.cancel.clone());
                 }
+                assert!(tail.contains("revision=2 phase=active"));
+                assert!(tail.contains("first edit done"));
                 assert!(tail.contains("5 h: 12% remaining"));
                 assert!(tail.contains("resets at 2026-"));
                 assert!(!goal_round(request.items, 2));
@@ -971,6 +992,7 @@ fn exercise_goal_handoff(trigger: HandoffTrigger, all_unavailable: bool) {
         };
         if matches!(trigger, HandoffTrigger::Warn) && profile == "backup" {
             candidate.capabilities = Default::default();
+            candidate.model_family = Some(crate::model::ModelFamily::DeepSeek);
         }
         app.save_model_profile(profile, &candidate, &keys).unwrap();
     }

@@ -45,7 +45,7 @@ impl PendingRunContext {
         prepared: PreparedRun,
     ) -> Result<RunExecutionStart, ApplicationError> {
         let (goal, task) = app
-            .admitted_workflow_injection(prepared.turn)
+            .admitted_workflow_injection(prepared.turn, prepared.goal_round_started.is_some())
             .map_err(ApplicationError::new)
             .map_err(|error| prepared.failure(error, "workflow-injection"))?;
         let context = app.run_context_snapshot(

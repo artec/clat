@@ -44,7 +44,7 @@ pub(super) struct RunContextSnapshot {
     plan_header: Option<Value>,
     memory_header: Value,
     pub(super) memory_bytes: usize,
-    goal_header: Value,
+    pub(super) goal_header: Value,
     pub(super) skills: Arc<crate::skills::SkillCatalogSnapshot>,
     /// `/skill <name>` 武装的一次性显式调用，已针对 run 冻结 catalog 解析
     /// （SC-2）。None = 本 run 无显式调用。
@@ -86,25 +86,14 @@ impl TrustedProjectApplication {
         .freeze()
     }
 
-    /// Builds PR-13 (L1 working-directory + time-context; L2 latest-reminder)
-    /// and PR-14 (L2 DeepSeek prompt guidance) runtime context additions.
     fn runtime_pack_context(&self, config: &ModelConfig) -> RuntimePackContext {
-        let working_directory = Some(crate::plugins::runtime_packs::working_directory_context(
-            &self.canonical_root,
-        ));
-        let time_context = Some(crate::plugins::runtime_packs::time_context_now());
-        let (latest_reminder, deepseek_guidance) =
-            self.deepseek.as_ref().map_or((None, None), |ds| {
-                (
-                    ds.latest_reminder_system(config),
-                    ds.prompt_guidance(config),
-                )
-            });
+        use crate::plugins::runtime_packs::{RouteGuidance, working_directory_context};
         RuntimePackContext {
-            working_directory,
-            time_context,
-            latest_reminder,
-            deepseek_guidance,
+            working_directory: Some(working_directory_context(&self.canonical_root)),
+            route: self
+                .deepseek
+                .as_ref()
+                .map(|service| RouteGuidance::new(service.clone(), config)),
         }
     }
 
@@ -252,9 +241,14 @@ pub(super) fn route_header(config: &ModelConfig) -> serde_json::Map<String, Valu
 /// Append-only runtime packs (PR-13) and L2 DeepSeek prompt guidance (PR-14).
 struct RuntimePackContext {
     working_directory: Option<String>,
-    time_context: Option<String>,
-    latest_reminder: Option<String>,
-    deepseek_guidance: Option<&'static str>,
+    route: Option<crate::plugins::runtime_packs::RouteGuidance>,
+}
+
+impl RuntimePackContext {
+    fn system(&mut self, base: String) -> String {
+        let family = self.route.as_mut().and_then(|r| r.attach(&base));
+        crate::plan_mode::compose_workflow_instructions(base, family)
+    }
 }
 
 /// Named layers of a single assembled system prompt.
@@ -292,7 +286,7 @@ impl ContextSources {
             subagents_enabled,
             serving_model,
             todo,
-            packs,
+            mut packs,
         } = self;
         let tool_access = if goal.instructions.is_empty() {
             tool_access
@@ -305,14 +299,11 @@ impl ContextSources {
         let capabilities = tools.capability_view(Some(&tool_access));
         let tool_definitions: Arc<[crate::tool::ToolDefinition]> =
             capabilities.definitions().into();
-        let todo_guidance_omitted = !capabilities
-            .definitions()
+        let todo_guidance_omitted = !tool_definitions
             .iter()
             .any(|definition| definition.name == "todo_write");
-        let system_base = crate::plan_mode::compose_workflow_instructions(
-            strip_todo_guidance(prompts.system, todo_guidance_omitted),
-            packs.deepseek_guidance,
-        );
+        let prompts = prompts.for_tools(todo_guidance_omitted);
+        let system_base = packs.system(prompts.system);
         let guidance = super::workflow::guidance::instructions(&capabilities);
         let (instructions, before_goal) = InstructionLayers::assemble(
             system_base,
@@ -342,8 +333,8 @@ impl ContextSources {
                 environment: Some(crate::process::runtime_environment()),
                 todo,
                 working_directory: packs.working_directory,
-                time_context: packs.time_context,
-                latest_reminder: packs.latest_reminder,
+                route: packs.route,
+                workflow: None,
                 enabled: true,
             },
             project_instructions: prompts.project_instructions,
@@ -422,17 +413,6 @@ pub(super) fn serving_model(config: &ModelConfig) -> ServingModel {
     )
 }
 
-/// 当 `todo_write` 未授权（如 Plan Mode）时剔除对应工作流指引，避免模型调用已禁用工具。
-pub(super) fn strip_todo_guidance(system: String, omitted: bool) -> String {
-    if !omitted {
-        return system;
-    }
-    system
-        .replace(crate::plugins::TODO_WORKFLOW_GUIDANCE, "")
-        .trim()
-        .to_owned()
-}
-
 fn set_system(header: &mut Value, system: &str) {
     if system.is_empty() {
         header
@@ -448,8 +428,6 @@ pub(super) struct RoundContext {
     pub(super) header: crate::session::recorder::RequestHeaderData,
     pub(super) reason: Option<&'static str>,
     pub(super) error: Option<String>,
-    /// 本轮易变 Goal 状态尾部（随每轮刷新，但不污染顶层 system 前缀缓存）。
-    pub(super) goal_tail: Option<String>,
 }
 impl RunContextSnapshot {
     pub(super) fn is_plan_mode_active(&self) -> bool {
@@ -490,7 +468,6 @@ impl RunContextSnapshot {
             header: durable.clone(),
             reason: first.then_some(reason).flatten(),
             error: None,
-            goal_tail: None,
         };
         if let Some(goal) = goal {
             round.error = match goal {
@@ -524,7 +501,6 @@ impl RunContextSnapshot {
             self.before_goal.clone(),
             Some(&goal.instructions),
         );
-        round.goal_tail = (!goal.dynamic_tail.trim().is_empty()).then_some(goal.dynamic_tail);
         set_system(&mut round.header.header, &round.header.base_system);
         if !first
             && crate::session::recorder::persisted_request_header(&round.header.header)

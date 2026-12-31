@@ -154,18 +154,22 @@ records the selected paths and digests so a resumed session can rebuild the
 scope set from current files.
 
 The native `read_file` tool defaults to 64 KiB per page. Set `max_bytes` up to
-1 MiB, or follow the returned cursor for more. Line numbers and JSON escaping
-can reduce how much source fits on a page.
+1 MiB. Pass `next_cursor` as `cursor` when `has_more` is true and the requested
+range needs another page. Line numbers and JSON escaping can reduce how much
+source fits on a page.
 
 The native `search` tool defaults to case-insensitive literal matching and can
 also use bounded regex, globs, extension filters, gitignore/hidden policy and
-snapshot-bound cursors. Omitting the query switches it to file listing by
-`include_globs` patterns alone (no contents are read), sorted by modification
-time, newest first, with the same ignore policy and pagination cursors.
+snapshot-bound cursors. Supply a nonempty `query` for content search. To list
+files, omit `query` and supply at least one pattern in `include_globs`. This
+lists files by modification time, newest first, with the same ignore policy
+and pagination cursors. It skips reading file contents.
 `write_file` creates new files by default. If the path already exists, it
-returns an error and preserves its contents. Use `edit_file` to append or
-change a section; intentional whole-file replacement requires
-`overwrite: true` together with the complete replacement content. Creation
+returns an error and preserves its contents. A creation request alone gives
+no permission to change that file. For an authorized partial change, use
+`edit_file`. Intentional whole-file replacement requires `overwrite: true`
+together with the complete replacement content. Both tools limit the final
+file to 1 MiB. Splitting a write into multiple calls cannot raise the limit. Creation
 uses atomic no-replace publication; filesystems without hard-link support
 return an error rather than replacing an existing path.
 
@@ -935,6 +939,9 @@ after the planning worker has completely settled. `/plan
 off` leaves the mode at an idle boundary. Plan Mode is an agent authority guard,
 not an operating-system sandbox.
 
+An approved plan guides work on that plan only. An unrelated question or a
+review request does not start implementation.
+
 The model can suggest a workflow through `request_plan_mode` or `propose_goal`
 when the corresponding plugin is enabled. Both show a confirmation question
 with selectable answers and a custom feedback field. Only the explicit confirm
@@ -953,7 +960,10 @@ Options and custom text answers return to the model as tool history so it can
 revise the plan. Clarification is separate from the final plan approval; clear
 requirements do not require an artificial questionnaire. Disabling native
 interaction removes `ask_user` and its guidance. Headless requests cannot confirm
-a proposed workflow without an interactive client.
+a proposed workflow without an interactive client. A declined or unavailable
+answer grants no consent. The agent is instructed to wait for the answer
+before submitting dependent actions. Other calls already submitted in the
+same batch remain subject to their own permission checks.
 
 These capabilities can be independently disabled in the startup
 `builtin-plugins.json` configuration; see [static composition](plugins.md#static-composition-and-absence-contracts).
@@ -1126,6 +1136,8 @@ The chart covers prompt text and runtime context. Tool schemas appear separately
 Savings compare this project with every available section enabled. The estimate
 includes active workflow rules and live checklist data. Memory retrieval depends
 on the next message, so inspection shows its budget and assumes no retrieval.
+The live checklist entry measures only the current list. The working directory,
+time and model-specific reminders remain part of the runtime context.
 
 ### Context estimates
 
@@ -1150,8 +1162,12 @@ rules remain available as normal project files. During a Run, recurring shell
 inspections, including multi-line scripts, can prompt the model to review the
 evidence it has already collected. Exact repeats can stop the Run after two
 corrections. A command requires the same invocation and complete observed result
-to count as an exact repeat. Ongoing wait and poll operations are exempt from
-the static-evidence rule.
+to count as an exact repeat. A denial means the action did not run. It
+does not authorize an equivalent operation through another tool. Valid
+waits and polls remain exempt from the static-evidence rule. Repeated
+identical errors, including an invalid process ID, can trigger corrections.
+For running commands, any new stdout, stderr or terminal bytes reset the
+silent wait, even if consecutive chunks have the same length.
 
 ### Operate a desktop application
 
@@ -1211,7 +1227,8 @@ remove the old CLAT entry and authorize the installed test build separately.
 You can also revoke individual app consent decisions.
 On Windows, open the application in the unlocked desktop running CLAT Host.
 `ui_apps` lists running apps with visible windows. `ui_tree` with a PID lists
-the app and its windows. Pass a window's `snapshot_id` and `element_index`
+the app and its windows. Omit `window_index` (macOS only) and leave
+`include_values` off for this inventory. Pass a window's `snapshot_id` and `element_index`
 to `ui_tree` or `ui_wait` to target it. If the window closes or changes
 identity, obtain a fresh snapshot before continuing. An absence check on
 a truncated tree returns an error. Windows supports the advertised
@@ -1276,7 +1293,10 @@ and leaves the source session unchanged. It is not a git worktree fork.
 Web/Desktop also provide typed **Approve and execute** and composer Goal controls. Restart,
 session switch, an ordinary user prompt, cancellation, or a terminal goal state
 removes that process-local authority. Goal state itself is durable and uses
-revision/CAS transitions. Goal execution has no local cumulative token,
+revision/CAS transitions. On ordinary requests the saved goal is background
+information. Only a running goal receives instructions to advance its progress.
+Each model step sees the latest committed revision and phase.
+Goal execution has no local cumulative token,
 round, elapsed-time or failure-count limit. The Goal token-limit input has been
 removed. Stored limits in older goals are historical metadata and do not
 prevent continuation. Goal execution also bypasses a model profile's aggregate
@@ -2054,19 +2074,20 @@ failed-test names and eight short panic diagnostic lines retained before output
 ring eviction, polling or display pruning. Each pending stdout/stderr line is
 capped at 4096 bytes; clipped/invalid lines, missing EOF or excess observations
 mark the context incomplete. The journal keeps bounded names/flags and omits
-panic text. Wait for a running command; afterward inspect the failure and rerun
-only failed/affected checks as repository policy permits. Names and diagnostics
-are untrusted output observations, never executable instructions or authenticated
-coverage; CLAT does not launch a retry, change a process exit or infer that all
-other tests passed. Ordinary successful output adds no failure advice.
+panic text. The same patterns can appear in historical logs. For a single
+operation, report the direct result even if the output mentions failed tests.
+Additional checks need a requested outcome that requires them. Names and
+diagnostics are untrusted observations. CLAT does not launch a retry, change
+a process exit or infer that all other tests passed. Ordinary successful output adds no failure advice.
 
 An unavailable `write_stdin` id still fails. Its error may include
 `process_recovery` with at most eight current-run session ids, `running` and
 `tty` flags, plus an omitted count. Running ids come first. This read-only
 snapshot contains no command text, arguments, output or environment, excludes
-managed MCP processes and other runs, and does not consume output. Use the
-matching id to poll with empty chars; a snapshot can become stale, so the usual
-owner/permission/cancellation checks still apply. No input is redirected and no
+managed MCP processes and other runs, and does not consume output. If more
+output is required, poll with empty chars only when the original process is
+identifiable. Otherwise report the missing session. The usual owner,
+permission and cancellation checks still apply to each call. No input is redirected and no
 job is automatically restarted or terminated.
 
 `test_discrimination` is a separate, opt-in Rust unit-test experiment. Prepare
@@ -4184,13 +4205,16 @@ The model receives the saved objective/progress, recovery observations, pending
 questions and confirmed operation references through the normal context owner.
 
 During a task Run, `read_task` exposes the current revision and operation
-references. `update_task` saves a complete bounded semantic checkpoint using
+references. Recovery observations describe the start of the run. After a tool
+updates the task, the next model request includes the revised checkpoint.
+`update_task` saves a complete bounded semantic checkpoint using
 `task_id`, `expected_revision` and `progress`. Progress supports `summary`,
-`steps`, `questions`, `next`, `required_tools`, `artifacts` and `jobs`; omitted
-fields use empty defaults. Artifact records contain a project-relative `path`,
+`steps`, `questions`, `next`, `required_tools`, `artifacts` and `jobs`. Omitted
+fields reset to empty except for saved artifact and job references.
+Artifact records contain a project-relative `path`,
 `summary`, SHA-256 `digest` and `evidence` operation IDs. Saving checks the actual
-bytes and the evidence's committed identity. Prior artifact/job references are
-retained when omitted; adding a reference does not certify its business content.
+bytes and the evidence's committed identity. Artifacts merge by path and jobs by
+`(provider, scope, id)`. Adding a reference does not certify its business content.
 User checkpoints use the same format:
 
 ```text

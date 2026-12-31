@@ -561,6 +561,18 @@ fn cua_wait_cannot_infer_disappearance_from_a_truncated_tree() {
 fn cua_window_scoped_backend_pins_a_window_from_the_inventory() {
     let f = Fixture::new(false);
     f.fake.facts.lock().unwrap().window_scoped = true;
+    let tree = f.tool(Operation::Tree).definition();
+    assert!(
+        tree.input_schema["properties"]["window_index"]["description"]
+            .as_str()
+            .is_some_and(|s| s.contains("macOS only"))
+    );
+    for args in [
+        json!({"pid":42,"window_index":0}),
+        json!({"pid":42,"include_values":true}),
+    ] {
+        code(f.read(Operation::Tree, args), "INVALID_ARGUMENTS");
+    }
     let overview = f.read(Operation::Tree, json!({"pid":42})).unwrap();
     assert_eq!(overview["nodes"].as_array().unwrap().len(), 2);
     assert_eq!(overview["nodes"][1]["role"], "AXWindow");

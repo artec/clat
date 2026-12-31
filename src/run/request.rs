@@ -96,7 +96,7 @@ impl Run<'_> {
             .transpose()
             .map_err(|error| format!("project instructions failed: {error}"))?
             .flatten();
-        let snapshot = self.runtime_context.snapshot(snapshot);
+        let snapshot = self.runtime_context.request_snapshot(snapshot)?;
         let mut options = self.model_options.clone();
         self.apply_runtime_prefix(&snapshot, state.items.len(), &mut options);
         options.request_tail = snapshot.request_tail(options.request_tail.as_deref());
@@ -187,7 +187,8 @@ impl Run<'_> {
             .transpose()
             .map_err(|error| format!("project instructions failed: {error}"))?
             .flatten();
-        let snapshot = self.runtime_context.snapshot(snapshot);
+        let mut snapshot = self.runtime_context.request_snapshot(snapshot)?;
+        snapshot.routed_system = Some(instructions.clone().unwrap_or_default());
         let mut options = self.model_options.clone();
         self.apply_runtime_prefix(&snapshot, state.items.len(), &mut options);
         options.request_tail = snapshot.request_tail(self.base_request_tail.as_deref());

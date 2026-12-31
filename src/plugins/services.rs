@@ -425,9 +425,24 @@ pub(crate) struct FrozenPrompts {
     pub(crate) system: String,
     pub(crate) context: Vec<runtime_context::PluginContextSection>,
     pub(crate) contributors: Vec<runtime_context::PromptWitness>,
+    todo_segment: Option<(usize, std::ops::Range<usize>)>,
 }
 
 impl FrozenPrompts {
+    /// Filter by contributor identity. A user prompt can quote the same text.
+    pub(crate) fn for_tools(mut self, omit_todo: bool) -> Self {
+        if omit_todo && let Some((index, mut range)) = self.todo_segment.take() {
+            if range.start > 0 {
+                range.start -= 2;
+            } else if range.end < self.system.len() {
+                range.end += 2;
+            }
+            self.system.replace_range(range, "");
+            self.contributors.remove(index);
+        }
+        self
+    }
+
     pub(crate) fn fits_header(&self) -> bool {
         self.contributors.len() <= runtime_context::MAX_PROMPT_CONTRIBUTORS
     }
@@ -516,6 +531,11 @@ impl PromptRegistry {
             if !item.system.is_empty() {
                 if !frozen.system.is_empty() {
                     frozen.system.push_str("\n\n");
+                }
+                if item.id() == "builtin.todo:clat:todo-workflow" {
+                    let start = frozen.system.len();
+                    frozen.todo_segment =
+                        Some((frozen.contributors.len(), start..start + item.system.len()));
                 }
                 frozen.system.push_str(&item.system);
                 frozen.contributors.push(witness(&item.system));

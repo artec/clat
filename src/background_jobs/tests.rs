@@ -591,6 +591,14 @@ fn native_job_unsaved_terminal_stays_busy_without_rewriting_execution() {
 
 #[test]
 fn native_job_model_projection_keeps_exit_and_references_under_general_limit() {
+    let empty = model_view::list(Vec::new());
+    assert_eq!(empty["total"], 0);
+    assert!(
+        !empty["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("job_output")
+    );
     let f = Fixture::new();
     let job = f.start(f.args(0, 7, 30000));
     let mut done = f.settled(&job.id);

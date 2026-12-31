@@ -284,6 +284,7 @@ struct FailoverScript {
     trace: Arc<Mutex<Vec<String>>>,
     fail_models: Vec<&'static str>,
     fail_kind: ModelErrorKind,
+    deepseek_model: Option<&'static str>,
 }
 
 impl TestModelScript for FailoverScript {
@@ -297,6 +298,27 @@ impl TestModelScript for FailoverScript {
             .into_iter()
             .find(|name| prefix.contains(&format!(r#""id":"{name}""#)))
             .unwrap_or("unknown");
+        if let Some(deepseek) = self.deepseek_model {
+            let active = model == deepseek;
+            assert_eq!(
+                request
+                    .instructions
+                    .unwrap_or_default()
+                    .contains("Emit structured tool calls"),
+                active,
+                "{model}"
+            );
+            assert_eq!(
+                request
+                    .options
+                    .request_tail
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("<latest-reminder>"),
+                active,
+                "{model}"
+            );
+        }
         self.trace.lock().unwrap().push(model.to_owned());
         if self.fail_models.contains(&model) {
             return Err(ModelError::with_kind(self.fail_kind, "upstream 503"));
@@ -339,17 +361,21 @@ fn setup_app(
 
 #[test]
 fn failover_disabled_leaves_503_untouched_and_enabled_switches_without_duplicate_user() {
-    for enabled in [false, true] {
+    for (enabled, reverse) in [(false, false), (true, false), (true, true)] {
         let trace = Arc::new(Mutex::new(Vec::new()));
         let script = Arc::new(FailoverScript {
             trace: trace.clone(),
             fail_models: vec!["deterministic"],
             fail_kind: ModelErrorKind::Server,
+            deepseek_model: Some(if reverse { "deterministic" } else { "backup" }),
         });
         let (storage, mut app) = setup_app(&format!("failover-toggle-{enabled}"), script);
-        let (config, keys) = app.model_state().unwrap();
+        let (mut config, keys) = app.model_state().unwrap();
+        config.model_family = reverse.then_some(crate::model::ModelFamily::DeepSeek);
+        app.save_model_state(&config, &keys).unwrap();
         let backup = ModelConfig {
             model: "backup".into(),
+            model_family: (!reverse).then_some(crate::model::ModelFamily::DeepSeek),
             ..config.clone()
         };
         app.save_model_profile("backup", &backup, &keys).unwrap();
@@ -400,6 +426,18 @@ fn failover_disabled_leaves_503_untouched_and_enabled_switches_without_duplicate
             assert!(headers.iter().any(|h| {
                 h.data["reason"] == "change" && h.data["header"]["config"]["model"] == "backup"
             }));
+            let system = events
+                .iter()
+                .rev()
+                .find(|e| e.event_type == "system/message")
+                .unwrap();
+            assert_eq!(
+                system.data["message"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Emit structured tool calls"),
+                !reverse
+            );
         } else {
             assert!(outcome.is_err());
             assert!(failover_events.is_empty());
@@ -416,6 +454,7 @@ fn failover_skips_tiny_context_and_prevents_loops() {
         trace: trace.clone(),
         fail_models: vec!["deterministic", "backup"],
         fail_kind: ModelErrorKind::Server,
+        deepseek_model: None,
     });
     let (storage, mut app) = setup_app("failover-skip-and-loop", script);
     let (mut primary, keys) = app.model_state().unwrap();
@@ -471,6 +510,7 @@ fn goal_handoff_disabled_blocks_configuration_and_save_validates_allowance() {
         trace,
         fail_models: Vec::new(),
         fail_kind: ModelErrorKind::Server,
+        deepseek_model: None,
     });
     let (storage, app) = setup_app("failover-goal-disabled", script);
     let (config, keys) = app.model_state().unwrap();
@@ -524,6 +564,7 @@ fn circuit_open_skips_primary_and_all_open_picks_shortest_cooldown() {
         trace: trace.clone(),
         fail_models: vec!["deterministic"],
         fail_kind: ModelErrorKind::Server,
+        deepseek_model: None,
     });
     let (storage, mut app) = setup_app("failover-circuit-preflight", script);
     let (config, keys) = app.model_state().unwrap();

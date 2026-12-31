@@ -147,7 +147,7 @@ fn pr13_context_packs_preserve_kv_cache_prefix_and_witness_validity() {
     let service = DeepSeekFamilyService;
     let ds_cfg = preset_config("deepseek-v4-pro");
     let t1: jiff::Zoned = "2026-12-24T09:00:00+08:00[Asia/Shanghai]".parse().unwrap();
-    let t2: jiff::Zoned = "2026-12-24T09:15:00+08:00[Asia/Shanghai]".parse().unwrap();
+    let t2: jiff::Zoned = "2026-12-25T00:00:01+08:00[Asia/Shanghai]".parse().unwrap();
     let mode = Arc::new(RwLock::new(PermissionMode::FullAccess));
 
     let base = RuntimeContext {
@@ -160,22 +160,17 @@ fn pr13_context_packs_preserve_kv_cache_prefix_and_witness_validity() {
         enabled: true,
         ..Default::default()
     };
-    let turn1 = RuntimeContext {
+    let mut route = crate::plugins::runtime_packs::RouteGuidance::new(Arc::new(service), &ds_cfg);
+    route.language = ReminderLanguage::Zh;
+    let mut live = RuntimeContext {
         working_directory: Some(working_directory_context(Path::new("/workspace/clat"))),
-        time_context: Some(time_context_for(&t1, None)),
-        latest_reminder: service.latest_reminder_for(&ds_cfg, &t1, "zh-Hans"),
+        route: Some(route),
         ..base.clone()
     };
-    let turn2 = RuntimeContext {
-        working_directory: Some(working_directory_context(Path::new("/workspace/clat"))),
-        time_context: Some(time_context_for(&t2, None)),
-        latest_reminder: service.latest_reminder_for(&ds_cfg, &t2, "en-US"),
-        ..base.clone()
-    };
-
     let s_base = base.snapshot(None);
-    let s1 = turn1.snapshot(None);
-    let s2 = turn2.snapshot(None);
+    let s1 = live.snapshot_at(None, &t1);
+    live.route.as_mut().unwrap().language = ReminderLanguage::En;
+    let s2 = live.snapshot_at(None, &t2);
 
     // KV Cache prefix invariance: prefix is byte-for-byte identical across turns.
     assert_eq!(s_base.request_prefix(), s1.request_prefix());
@@ -194,9 +189,9 @@ fn pr13_context_packs_preserve_kv_cache_prefix_and_witness_validity() {
     assert!(tail1.contains("<latest-reminder>\n2026-12-24,星期四,,Web,中文\n</latest-reminder>"));
 
     let tail2 = s2.request_tail(None).unwrap();
-    assert!(tail2.contains("Current local time: 2026-12-24T09:15:00+08:00[Asia/Shanghai]."));
+    assert!(tail2.contains("Current local time: 2026-12-25T00:00:01+08:00[Asia/Shanghai]."));
     assert!(
-        tail2.contains("<latest-reminder>\n2026-12-24,Thursday,,Web,English\n</latest-reminder>")
+        tail2.contains("<latest-reminder>\n2026-12-25,Friday,,Web,English\n</latest-reminder>")
     );
 
     // V4 request/header witness remains strictly valid.
@@ -250,6 +245,17 @@ fn reminder_language_from_locales_preserves_all_eight_languages() {
         ReminderLanguage::from_locales(["ko-KR".into()]),
         ReminderLanguage::En
     );
+}
+
+#[test]
+fn deepseek_guidance_limits_retries_to_the_requested_scope() {
+    let guidance = DeepSeekFamilyService
+        .prompt_guidance(&preset_config("deepseek-v4-pro"))
+        .unwrap();
+    assert!(!guidance.contains("After any tool error, diagnose the root cause"));
+    assert!(guidance.contains("If a retry is in scope"));
+    assert!(!guidance.contains("summaries as authoritative"));
+    assert!(!guidance.contains("task-checklist"));
 }
 
 #[test]

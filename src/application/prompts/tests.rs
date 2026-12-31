@@ -54,6 +54,14 @@ fn prompt_settings_two_projects_restore_inheritance_and_distinguish_savings() {
         let mut app = a.lock().unwrap();
         let other = b.lock().unwrap();
         app.set_plan_mode(true).unwrap();
+        let links = app
+            .prompts
+            .entries()
+            .into_iter()
+            .find(|entry| entry.id() == LINKS)
+            .unwrap()
+            .system;
+        assert!(app.freeze_prompts().unwrap().system.contains(&links));
         let original = check(&app);
         let before = original["summary"]["total_prompt_tokens"].as_u64().unwrap();
         assert!(matches!(
@@ -69,13 +77,7 @@ fn prompt_settings_two_projects_restore_inheritance_and_distinguish_savings() {
         app.dispatch_command(&format!("/prompt enable {LINKS} --project"))
             .unwrap();
         assert_eq!(check(&app)["summary"]["total_prompt_tokens"], before);
-        assert!(
-            !other
-                .freeze_prompts()
-                .unwrap()
-                .system
-                .contains("[macOS implementation]")
-        );
+        assert!(!other.freeze_prompts().unwrap().system.contains(&links));
         app.dispatch_command(&format!("/prompt reset {LINKS}"))
             .unwrap();
         assert_eq!(check(&app)["summary"]["total_prompt_tokens"], after);

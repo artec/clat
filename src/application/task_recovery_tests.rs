@@ -79,6 +79,19 @@ impl TestModelScript for ReportScript {
         let tail = r.options.request_tail.as_deref().unwrap_or_default();
         assert!(!instructions.contains("Task recovery state"));
         assert!(tail.contains("Task recovery state"));
+        if let Some(saved) = r.items.iter().rev().find_map(|item| match item {
+            ModelItem::ToolResult(result) if result.tool_name == "update_task" => {
+                Some(&result.output)
+            }
+            _ => None,
+        }) {
+            let live = tail
+                .lines()
+                .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .unwrap();
+            assert_eq!(live["revision"], saved["revision"]);
+            assert_eq!(live["progress"]["summary"], saved["progress"]["summary"]);
+        }
         let (name, args) = match (self.resumed, step) {
             (false, 0) => ("read_file", json!({"path":"materials.txt"})),
             (false, 1) => ("write_file", json!({"path":"table.csv","content":TABLE})),
@@ -1146,7 +1159,7 @@ fn ga1_rework_model_switch_invalidates_check_and_matches_actual_tool_visibility(
                 .injection("inspection")
                 .unwrap(),
             (
-                app.goal.as_ref().unwrap().injection().unwrap(),
+                app.goal.as_ref().unwrap().injection(false).unwrap(),
                 Some("task".into()),
             ),
             app.freeze_prompts().unwrap(),

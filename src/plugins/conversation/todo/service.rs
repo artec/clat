@@ -162,7 +162,9 @@ impl TodoService {
         if inner.entries.is_empty() {
             return None;
         }
-        let mut text = String::from("Current todo list:");
+        let mut text = String::from(
+            "Current todo list: (reference only; do not resume work without a current request)",
+        );
         for entry in &inner.entries {
             text.push_str(&format!(
                 "\n- [{}] {}",

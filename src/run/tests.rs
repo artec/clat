@@ -371,6 +371,20 @@ fn denied_tool_loop_is_reported_without_executing_it() {
         .expect_err("denied calls should not spin");
     assert!(error.to_string().contains("no new evidence"), "{error}");
     assert_eq!(model.calls, 4);
+    let results: Vec<_> = error
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            ModelItem::ToolResult(r) => Some(&r.output),
+            _ => None,
+        })
+        .collect();
+    assert!(results.iter().all(|output| output["executed"] == false));
+    for result in &results[1..3] {
+        let hint = &result["clat_runtime_feedback"];
+        assert_eq!(hint["code"], "REPEATED_DENIAL");
+        assert!(!hint.to_string().contains("different approach"));
+    }
 }
 
 struct ForbiddenWrite;

@@ -56,13 +56,13 @@ pub(super) fn finish(candidate: Value, counterexample: Option<Value>, inputs: Va
     let (status, action) = if !candidate_passed(&candidate) {
         (
             "inconclusive",
-            "Candidate did not report a complete, nonempty passing test run. Counterexample not started; resolve build/filter/environment first.",
+            "Candidate did not report a complete, nonempty passing test run. Counterexample not started. Build, filter or environment issues may limit this result.",
         )
     } else if let Some(ref control) = counterexample {
         match counts(control) {
             Some((p, 0)) if p > 0 && control["exit_code"] == 0 => (
                 "not_discriminating",
-                "The identical test passed with the declared production defect too. Inspect its actual production entry/call path and assertions; do not claim this test locks the fix.",
+                "The identical test passed with the declared production defect too. This does not establish protection. If diagnosis is requested, inspect the production entry and assertions.",
             ),
             Some((p, f))
                 if f > 0
@@ -87,15 +87,15 @@ fn classify_failure(control: &Value) -> (&'static str, &'static str) {
     match control.get("failure_expectation").and_then(Value::as_str) {
         Some("mismatched" | "unavailable") => (
             "inconclusive",
-            "The control's failure reason did not establish the expected assertion marker. Inspect the real failure reason and production call path before claiming discrimination; do not weaken the expectation just to get a passing verdict.",
+            "The control's failure reason did not establish the expected assertion marker. Do not claim discrimination or weaken the expectation. If diagnosis is requested, inspect the failure reason and production call path.",
         ),
         Some("matched") => (
             "discriminates_declared_defect",
-            "The same test failed with the expected assertion marker and passed with candidate. Review the marker's relevance to the intended invariant; output matching does not prove coverage or general Agent capability.",
+            "The same test failed with the expected assertion marker and passed with candidate. Output matching alone does not prove relevance to the invariant, coverage or general Agent capability.",
         ),
         _ => (
             "discriminates_declared_defect",
-            "The same test failed with the declared defect and passed with candidate. No expected_failure was supplied: failure reason remains unverified. Review failure reason and defect relevance; this does not prove coverage or general Agent capability.",
+            "The same test failed with the declared defect and passed with candidate. No expected_failure was supplied: failure reason remains unverified. The result alone does not prove defect relevance, coverage or general Agent capability.",
         ),
     }
 }

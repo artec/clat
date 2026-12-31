@@ -218,10 +218,7 @@ impl Tool for ExecCommandTool {
                 "properties": {
                     "cmd": {"type": "string", "maxLength": MAX_COMMAND_BYTES},
                     "argv": {"type":"array","minItems":1,"maxItems":128,"items":{"type":"string"}},
-                    "verification": {"type":"object","properties":{
-                        "format":{"type":"string","enum":["rust-test-summary","playwright-summary","playwright-json"]},
-                        "minimum_executed":{"type":"integer","minimum":1,"maximum":1000000}
-                    },"required":["format","minimum_executed"],"additionalProperties":false},
+                    "verification": crate::process::VerificationSpec::schema(),
                     "workdir": {"type": "string"},
                     "tty": {"type": "boolean", "default": false},
                     "stdin": {"type":"string","enum":["closed","pipe"]},
@@ -386,10 +383,7 @@ impl Tool for RunCommandTool {
                 "properties": {
                     "command": {"type": "string", "maxLength": MAX_COMMAND_BYTES},
                     "argv": {"type":"array","minItems":1,"maxItems":128,"items":{"type":"string"}},
-                    "verification": {"type":"object","properties":{
-                        "format":{"type":"string","enum":["rust-test-summary","playwright-summary","playwright-json"]},
-                        "minimum_executed":{"type":"integer","minimum":1,"maximum":1000000}
-                    },"required":["format","minimum_executed"],"additionalProperties":false},
+                    "verification": crate::process::VerificationSpec::schema(),
                     "workdir": {"type":"string"},
                     "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 600, "default": 120},
                     "evidence": {"type":"object","properties":{
@@ -464,7 +458,7 @@ fn output_bytes(arguments: &Value, tool: &str) -> Result<usize, ToolError> {
 fn ensure_command_bound(command: &str, tool: &str) -> Result<(), ToolError> {
     if command.len() > MAX_COMMAND_BYTES {
         return Err(ToolError::new(format!(
-            "{tool}: command exceeds {MAX_COMMAND_BYTES} UTF-8 bytes; write a temporary script in the supplied scratch directory instead"
+            "{tool}: command exceeds {MAX_COMMAND_BYTES} UTF-8 bytes; a temporary script in the supplied scratch directory is an option only if needed and authorized"
         )));
     }
     Ok(())

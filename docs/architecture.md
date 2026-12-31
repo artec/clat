@@ -768,7 +768,10 @@ snapshot, and capability guidance.
    policy has its complete callable schema in the initial request. No
    name-only index, deferred-schema hint, or discovery instruction may mention
    a tool that the model cannot call. `RESIDENT` is ordering, not a hidden
-   authorization tier.
+   authorization tier. Describe path access in the policy-specific `path`
+   parameter so delegated tools never advertise absolute paths. Include nested
+   request fields and their types in the schema, and explain conditional
+   requirements in the tool or parameter description.
 2. **Reduce bytes without hiding capabilities.** Keep the system prefix and
    tool ordering stable for provider prompt caching. Edit verbose tool
    descriptions only when invocation semantics, parameter constraints and
@@ -794,12 +797,18 @@ snapshot, and capability guidance.
    request/result fingerprint, so successive segments of one long line
    remain distinct, and failed or empty reads add no line coverage.
    Human and job waits (`ask_user`, `ui_wait`, `job_output`, `job_list`,
-   `terminal_snapshot`) stay exempt. A still-running `exec_command`,
+   `terminal_snapshot`) stay exempt on success. Errors are tracked by call
+   and returned failure, including invalid waits and failed mutations. Denials
+   and preparation failures receive separate feedback indicating that the
+   action never ran. Invocation errors and repeated command results cannot
+   establish absence of side effects. A still-running `exec_command`,
    `run_command`, or `write_stdin` that adds no stdout, stderr, or pty bytes
    is reminded once after two minutes of consecutive yielded waiting on that
    session, and stopped only after twenty minutes. Polls in between stay
    silent. The clock is the sum of `yield_time_ms` (250–30000), so a short
-   yield cannot cut off a compile by polling often. File writes, destructive
+   yield cannot cut off a compile by polling often. Byte counts describe
+   this call's consumed output. Any positive count resets silence, as do
+   stdin input, close and termination requests. Successful file writes, destructive
    actions, UI actions and session-local mutations invalidate old evidence.
    Process probes (`exec_command` / `run_command`) do **not** clear the ledger.
    Progress that resets the exact-correction fuse: reading a previously
@@ -822,8 +831,9 @@ snapshot, and capability guidance.
    on a build or test does not make it a read-probe. Scripts with recognized
    execution or write operations are excluded from the read-probe heuristic.
    Discovery timestamps do not make unchanged capability data novel. Tool
-   results retain their payload with optional `clat_runtime_feedback`, which
-   carries the advisory or correction. **A durable
+   results reserve the top-level `clat_runtime_feedback` field for runtime
+   corrections. If a tool supplies that field in an object or JSON text,
+   the original value is nested under `result` before adding any correction. **A durable
    compaction, pruning or image-offload rewrite invalidates this temporary
    evidence ledger**, so the model can refresh older observations; this does
    not change the frozen allowed tool schemas or permissions.
@@ -849,12 +859,26 @@ The Host stores differences when a project sets a switch, and removing the
 override restores inheritance. An unmounted component remains unavailable.
 Changing guidance leaves tool schemas, permission checks and mounts intact.
 
-The registry orders sections by category, owner, source and name. The four
-base sections cover identity, safety, context reporting and craftsmanship.
-Sections now use two line feeds at every boundary. The previous base text
-missed a line feed between safety and context reporting. Restoring it adds
-one byte when both sections are present and preserves all wording and order.
-A regression test removes just that byte and checks the original SHA-256.
+The registry orders sections by category, owner, source and name, with two
+line feeds between sections. The five default sections cover identity,
+safety, context reporting, craftsmanship, and scope and stopping conditions.
+
+Scope discipline distinguishes a requested operation from a requested
+outcome. For “restart the service”, the agent should report the restart
+command's result and stop, including on failure. For “restart the service
+and confirm it is running”, the agent should also check its status. An
+inspection request calls for findings only. A repair request includes
+investigation and focused verification. These instructions guide the model
+and leave runtime permissions and required safety checks intact.
+
+Tool activity can be collapsed during a run. The reporting section asks
+the model to introduce lengthy work briefly and share concrete progress
+between tool calls. This guidance applies even when the checklist tool is
+unavailable. The checklist reminder targets complex or lengthy tasks and
+multiple independent deliverables. Simple operations and small edits can
+proceed directly. The tool definition describes how to replace the list
+so disabling the reminder leaves the tool usable without a planning directive.
+
 Presentation and checklist guidance precede user snippets, project snippets,
 Wasm, MCP manifests and adapter sections. Snippets sort by ID within a scope.
 Filtering an extension removes both its system and context contributions.
@@ -1045,6 +1069,22 @@ request header together at each continuation boundary; the worker supplies the
 new Goal observation without editing prompt layers or header fields itself.
 Plan, skills, memory and tool visibility retain their existing freeze rules.
 
+Before each model request, including a rebuilt request after failover, the
+runtime reads the latest committed Task and Goal state from the bound session.
+It checks the Task run and Goal identity before using the new values. A change
+of ownership stops the request. Recovery observations describe the start of a
+Task run, while the checkpoint and operation evidence reflect subsequent tool
+results. Only an armed, active Goal execution with an available update tool
+receives automatic progress instructions. Ordinary prompts retain saved goals
+as background.
+
+Local time and the model-specific date reminder share a single clock reading
+per snapshot. They stay in the transient tail. Failover and Goal handoff
+reselect family guidance from the target route when the family plugin is
+mounted. The system message and the model request use the same guidance.
+Prompt filtering tracks the originating contribution so a custom quotation
+of the built-in checklist guidance survives Plan Mode.
+
 ## Providers
 
 `Model` exposes one streaming, provider-neutral protocol:
@@ -1202,8 +1242,8 @@ durable-event vocabulary is introduced.
 A second bounded accumulator retains Rust failure identities and short panic
 lines before output-ring eviction. Its context survives polling and result
 pruning, with unavailable/incomplete evidence disclosed; the journal drops
-diagnostic text and preserves only bounded observations. It offers failed/affected
-check guidance without executing a retry. Evidence file digests are explicit
+diagnostic text and preserves only bounded observations. Printed failure
+signatures alone confer no authority to inspect files or rerun commands. Evidence file digests are explicit
 observations, not dependency analysis, executable attestation or build freshness.
 
 Verification-mode formatting reserves a bounded receipt envelope under the

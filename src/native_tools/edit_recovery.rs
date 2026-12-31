@@ -6,7 +6,7 @@ pub(super) fn mismatch(content: &str, old: &str, index: usize) -> ToolError {
     let (code, message) = if count == 0 {
         (
             "not_found",
-            "edit_file: `old_str` not found — read the file and copy the exact text".into(),
+            "edit_file: `old_str` not found — an exact match is required".into(),
         )
     } else {
         (
@@ -55,7 +55,7 @@ pub(super) fn mismatch(content: &str, old: &str, index: usize) -> ToolError {
     ToolError::new(message).with_recovery(json!({
         "code":code,"edit_index":index,"applied":false,"candidates":candidates,
         "candidates_omitted":omitted,"line_endings":line_endings,
-        "next_action":"Read the candidate windows with read_file (same path, start_line/end_line); hints are not exact matches. If empty, search this file for surrounding context. Copy byte-exact old_str and include unique context; CRLF bytes must be preserved. Retry only after inspecting the file."
+        "next_action":"Only if the requested edit still requires correction and is authorized, read the candidate windows with read_file (same path, start_line/end_line); hints are not exact matches. If empty, search this file for surrounding context. Copy byte-exact old_str and include unique context; CRLF bytes must be preserved. Retry only after inspecting the file."
     }))
 }
 

@@ -4,6 +4,13 @@ CLAT can run non-interactive commands as Host-owned jobs. A job belongs to its o
 
 The Agent uses `job_start`, `job_output`, `job_list` and `job_kill`. Starting or stopping a job uses the normal execution permission pipeline. A successful start is a registration, not a successful command result. Inspect the actual exit code, timeout/cancellation flags and any verification receipt. Ordinary `exec_command`/`write_stdin` processes retain their existing per-Run lifetime. A background job cannot borrow the active Run scratch (removed at run end); each job gets its own scratch directory in the `CLAT_JOB_SCRATCH` environment variable.
 
+`job_start` accepts either `cmd` or `argv`. Verification requires `argv` and a
+`verification` object containing `format` (`rust-test-summary`, `playwright-summary`
+or `playwright-json`) and `minimum_executed` (1 through 1,000,000).
+`job_kill` requests cancellation. If the user only asked to send the request,
+report that outcome. If they need confirmation that the job stopped, check
+`job_output` for a terminal state before claiming it stopped.
+
 The workbench **Background jobs** panel lists the current project's jobs, reads retained output and explicitly stops a selected job. Job events and completion notifications retain the original conversation identity. Opening this panel never changes the selected conversation or its draft.
 
 In the Desktop/Web project session list, a confirmed running Host-owned command displays a minimalist `>_` mark beside its source conversation, with only the underscore blinking. Other activity kinds use similarly unframed marks. It disappears when the process settles and is restored from the Host's read-only activity snapshot after reconnect. Completion events are emitted through a Host-wide SSE stream whose subscription is registered before the HTTP response is exposed, preventing lost settlement notifications during connection setup. Silent Host-wide activity invalidations keep the project directory current even while another project is selected. This is separate from the existing Agent Run loading spinner: normal model thinking, foreground tool calls and a Run continuing in another conversation do **not** create background activity icons. Only native background commands currently provide this type of indicator; other task categories require their own authoritative lifecycle source.

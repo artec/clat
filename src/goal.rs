@@ -577,50 +577,11 @@ impl GoalService {
         self.settle_round(tokens_spent, elapsed, succeeded, cancelled, result, None)
     }
 
-    pub(crate) fn injection(&self) -> Result<GoalInjection, String> {
+    pub(crate) fn injection(&self, execute: bool) -> Result<GoalInjection, String> {
         let Some(view) = self.current()? else {
             return Ok(GoalInjection::default());
         };
-        let state = &view.state;
-        // 稳定层（进顶层 system）：仅包含 Goal 身份与目标描述，确保跨轮前缀缓存复用。
-        let instructions = format!(
-            "CLAT active goal context (durable, not a new user command):\n\
-             id={}\n\
-             objective: {}\n\
-             Execution counters are accounting only. There is no local Goal token, round, time or failure-count cap. Historical limit fields are inactive. \
-             Use update_goal with the exact current revision from the ephemeral turn context for progress, blocked, or a completion candidate. \
-             A completion candidate is accepted only by its configured verifier; user-only acceptance uses the explicit accept action.",
-            state.id, state.objective,
-        );
-        // 易变层（进 request_tail）：每轮必变的 revision、计数与最新进展，避免击穿 KV 缓存。
-        let mut dynamic_tail = format!(
-            "CLAT active goal state (ephemeral, latest durable snapshot):\n\
-             id={} revision={} phase={} armed={} rounds={} tokens={} elapsedMs={} failures={}",
-            state.id,
-            state.revision,
-            state.phase.as_str(),
-            view.armed,
-            state.rounds_started,
-            state.tokens_used,
-            state.elapsed_ms,
-            state.failures,
-        );
-        if let Some(progress) = state.last_result.as_deref() {
-            dynamic_tail.push_str("\nLatest recorded progress or explicit user feedback:\n");
-            dynamic_tail.push_str(progress);
-        }
-        Ok(GoalInjection {
-            instructions,
-            dynamic_tail,
-            header: json!({
-                "id": state.id,
-                "revision": state.revision,
-                "phase": state.phase.as_str(),
-                "armed": view.armed,
-                "roundsStarted": state.rounds_started,
-                "limits": GoalLimits::default(),
-            }),
-        })
+        Ok(prompt::injection(&view, execute))
     }
 
     fn append_snapshot(&self, operation: &str, state: &GoalState) -> Result<(), String> {

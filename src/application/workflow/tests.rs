@@ -540,7 +540,7 @@ fn human_acceptance_feedback_resumes_the_same_goal_with_durable_context() {
         app.goal
             .as_ref()
             .unwrap()
-            .injection()
+            .injection(false)
             .unwrap()
             .dynamic_tail
             .contains("Fix the remaining error handling")

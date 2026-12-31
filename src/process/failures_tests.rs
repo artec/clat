@@ -43,6 +43,18 @@ fn ag7_failure_accumulator_bounds_untrusted_names_diagnostics_and_long_lines() {
     failures.append(StreamKind::Stdout, b"\n");
     let out = failures.json(false).unwrap();
     assert_eq!(out["tests"].as_array().unwrap().len(), 8);
+    assert!(
+        !out["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("run only the failed")
+    );
+    assert!(
+        out["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("no authority")
+    );
     assert_eq!(out["diagnostics"].as_array().unwrap().len(), 8);
     assert_eq!(out["incomplete"], true);
     assert!(out.to_string().len() < 4096);

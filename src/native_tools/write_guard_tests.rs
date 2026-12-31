@@ -19,6 +19,8 @@ fn write_guard_existing_file_requires_explicit_replacement() {
         .expect_err("existing path requires explicit replacement")
         .to_string();
     assert!(error.contains("overwrite") && error.contains("edit_file"));
+    assert!(error.contains("only if") && error.contains("authorized"));
+    assert!(!error.contains("overwrite: true"));
     assert!(
         !error.contains("hello world"),
         "feedback never embeds old file contents"

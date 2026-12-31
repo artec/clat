@@ -10,6 +10,9 @@ use crate::test_support::{
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, mpsc};
 
+mod live;
+mod tool_contracts;
+
 fn mount(
     project: &Project,
     storage_root: &std::path::Path,
@@ -492,7 +495,7 @@ fn run_header_and_context_inspector_share_authoritative_instruction_layers() {
     let (config, _) = application.model_state().unwrap();
     let instruction_snapshot = application.dynamic_instructions.snapshot().unwrap();
     let skills = application.skills_service().unwrap().snapshot().unwrap();
-    let goal = application.goal.as_ref().unwrap().injection().unwrap();
+    let goal = application.goal.as_ref().unwrap().injection(false).unwrap();
     let context = application.run_context_snapshot(
         &config,
         skills,
@@ -842,6 +845,11 @@ fn model_requests_explain_available_built_in_capabilities() {
     let [standard, plan] = requests.as_slice() else {
         panic!("expected two model requests, got {}", requests.len());
     };
+    for system in [standard, plan] {
+        assert!(system.contains("progress updates between tool calls"));
+    }
+    assert!(standard.contains(crate::plugins::TODO_WORKFLOW_GUIDANCE));
+    assert!(!plan.contains(crate::plugins::TODO_WORKFLOW_GUIDANCE));
     assert!(
         standard.contains("read_file"),
         "normal prompt should explain read_file"
@@ -859,7 +867,7 @@ fn model_requests_explain_available_built_in_capabilities() {
         "plan prompt must omit exec_command"
     );
     assert!(
-        standard.contains("Within this turn, use exec_command"),
+        standard.contains("Use exec_command for local commands"),
         "resident command guidance stays in the normal prompt"
     );
     assert!(
@@ -882,28 +890,36 @@ fn model_requests_explain_available_built_in_capabilities() {
 fn registered_tool_schemas_are_published_on_the_initial_request() {
     let (storage, root) = roots("context-initial-tools");
     std::fs::create_dir_all(&root).unwrap();
-    let probe = Arc::new(InitialToolsScript {
-        step: AtomicUsize::new(0),
-        prefix: Mutex::new(Vec::new()),
-    });
+    let probe = Arc::new(InitialToolsScript::default());
     let mut app = mount(
         &Project::new(&root),
         &storage,
         TestBehavior::Scripted(probe.clone()),
     );
     configure_test_model(&app);
-    run_request(&mut app, "Need a schedule").unwrap();
-    let prefix = probe.prefix.lock().unwrap().clone();
-    assert!(prefix.iter().any(|name| name == "schedule_create"));
-    assert!(prefix.iter().any(|name| name == "describe_capability"));
+    for (plan, prompt) in [(false, "Need a schedule"), (true, "Plan the work")] {
+        if plan {
+            app.set_plan_mode(true).unwrap();
+        }
+        let access = app.context_tool_access(&app.model_state().unwrap().0, false);
+        let expected = app.tools.definitions_for(&access);
+        run_request(&mut app, prompt).unwrap();
+        let received = probe.0.lock().unwrap().take().expect("initial request");
+        assert_eq!(received, expected);
+        if !plan {
+            for name in ["schedule_create", "describe_capability"] {
+                assert!(received.iter().any(|t| t.name == name));
+            }
+        } else {
+            assert!(received.iter().any(|t| t.name == "exit_plan_mode"));
+        }
+    }
     app.close().unwrap();
     crate::test_support::cleanup_tree(storage.parent().unwrap());
 }
 
-struct InitialToolsScript {
-    step: AtomicUsize,
-    prefix: Mutex<Vec<String>>,
-}
+#[derive(Default)]
+struct InitialToolsScript(Mutex<Option<Vec<crate::ToolDefinition>>>);
 
 impl TestModelScript for InitialToolsScript {
     fn stream(
@@ -911,35 +927,31 @@ impl TestModelScript for InitialToolsScript {
         request: crate::ModelRequest<'_>,
         _events: &mut dyn crate::ModelEventSink,
     ) -> Result<crate::ModelResponse, crate::ModelError> {
-        let names = request
-            .tools
-            .iter()
-            .map(|tool| tool.name.clone())
-            .collect::<Vec<_>>();
-        match self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-            0 => {
-                let guidance = request.instructions.unwrap_or_default();
-                assert!(
-                    !guidance.contains("omitted from this request"),
-                    "the prompt must not hide registered tools"
-                );
-                assert!(
-                    names.iter().any(|name| name == "schedule_create"),
-                    "a registered tool is in the initial schema"
-                );
-                *self.prefix.lock().unwrap() = names;
-                Ok(crate::ModelResponse {
-                    text: "schedule is available".into(),
-                    tool_calls: Vec::new(),
-                    finish_reason: crate::FinishReason::Completed,
-                    usage: None,
-                    provider_response_id: None,
-                    provider_state: Vec::new(),
-                    reasoning: None,
-                })
-            }
-            _ => Err(crate::ModelError::request("unexpected model step")),
+        assert!(
+            !request
+                .instructions
+                .unwrap_or_default()
+                .contains("omitted from this request"),
+            "the prompt must not hide registered tools"
+        );
+        if self
+            .0
+            .lock()
+            .unwrap()
+            .replace(request.tools.to_vec())
+            .is_some()
+        {
+            return Err(crate::ModelError::request("unexpected model step"));
         }
+        Ok(crate::ModelResponse {
+            text: "schedule is available".into(),
+            tool_calls: Vec::new(),
+            finish_reason: crate::FinishReason::Completed,
+            usage: None,
+            provider_response_id: None,
+            provider_state: Vec::new(),
+            reasoning: None,
+        })
     }
 }
 
@@ -1256,6 +1268,13 @@ fn prompt_settings_change_only_next_run_and_its_journal_witness() {
     configure_test_model(&app);
     app.set_permission_mode(crate::PermissionMode::FullAccess)
         .unwrap();
+    let links = app
+        .prompts
+        .entries()
+        .into_iter()
+        .find(|entry| entry.id() == "builtin.reply_links:clat:reply-links")
+        .unwrap()
+        .system;
     run_request(&mut app, "first").unwrap();
     assert!(
         app.sessions
@@ -1268,13 +1287,13 @@ fn prompt_settings_change_only_next_run_and_its_journal_witness() {
     let requests = probe.requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
     for r in &requests[..2] {
-        assert!(r.system.contains("[macOS implementation]"));
+        assert!(r.system.contains(&links));
         assert!(r.prefix.contains("PROJECT_PROMPT_SENTINEL"));
         assert!(!r.system.contains("NEXT_RUN_ONLY"));
     }
     let last = &requests[2];
     assert!(last.system.contains("NEXT_RUN_ONLY"));
-    assert!(!last.system.contains("[macOS implementation]"));
+    assert!(!last.system.contains(&links));
     assert!(!last.prefix.contains("PROJECT_PROMPT_SENTINEL"));
     assert_eq!(
         app.context_snapshot()

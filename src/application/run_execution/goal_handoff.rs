@@ -328,6 +328,15 @@ impl RunWorker {
             .update_run_model(self.deps.config.clone(), self.deps.credentials.clone());
         self.context.runtime_context.model =
             Some(super::super::run_context::serving_model(&self.deps.config));
+        if let Some(route) = &mut self.context.runtime_context.route {
+            route.switch(
+                &self.deps.config,
+                &mut [
+                    &mut self.context.before_goal,
+                    &mut self.durable_request_header.base_system,
+                ],
+            );
+        }
         let header = super::super::run_context::route_header(&self.deps.config);
         if let Some(current) = self.durable_request_header.header.as_object_mut() {
             current.extend(header);

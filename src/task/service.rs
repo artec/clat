@@ -268,7 +268,7 @@ impl TaskService {
             .map(|l| l.recovery.clone())
             .unwrap_or_default();
         Ok(Some(format!(
-            "{recovery}\nTask recovery state (progress is a claim, never verification). Do not replay confirmed operations. Use update_task for complete-boundary checkpoints.\n{}",
+            "{recovery}\nTask recovery state (current revision supersedes earlier checkpoints; progress is a claim, never verification). Do not replay confirmed operations. Use update_task for complete-boundary checkpoints.\n{}",
             serde_json::to_string(&s).map_err(|e| e.to_string())?
         )))
     }

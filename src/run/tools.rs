@@ -1,7 +1,9 @@
 //! A single serial tool call owns authorization, execution and result publication.
+mod feedback;
 use super::state::EvidenceDecision;
 use super::*;
 use crate::tool::{Tool, ToolCall, ToolDefinition};
+use feedback::Origin;
 use std::sync::Arc;
 impl Run<'_> {
     pub(super) fn tool_step(
@@ -67,12 +69,22 @@ impl Run<'_> {
         output: serde_json::Value,
         is_error: bool,
     ) -> (ToolResult, EvidenceDecision) {
-        let evidence = state.repeat.observe(
-            &call.name,
-            &call.arguments,
-            &output,
-            tool.definition().effect,
-        );
+        let effect = tool.definition().effect;
+        let (evidence, origin) = if is_error {
+            (state.repeat.observe_failure(&call, &output), Origin::Error)
+        } else {
+            let origin = if effect == crate::ToolEffect::Execute {
+                Origin::Execution
+            } else {
+                Origin::Observation
+            };
+            (
+                state
+                    .repeat
+                    .observe(&call.name, &call.arguments, &output, effect),
+                origin,
+            )
+        };
         // Tool-owned multimodal projection sees the genuine result, not
         // CLAT's model-facing correction annotation.
         let blocks = if is_error {
@@ -80,7 +92,7 @@ impl Run<'_> {
         } else {
             tool.result_blocks(&output)
         };
-        let output = Self::with_evidence_feedback(output, &evidence);
+        let output = feedback::annotate(output, &evidence, origin);
         (
             ToolResult {
                 blocks,
@@ -93,34 +105,6 @@ impl Run<'_> {
             evidence,
         )
     }
-    fn with_evidence_feedback(
-        mut output: serde_json::Value,
-        evidence: &EvidenceDecision,
-    ) -> serde_json::Value {
-        let (code, message) = match evidence {
-            EvidenceDecision::Correct => (
-                "NO_NEW_EVIDENCE",
-                "This read-only observation adds no new evidence compared with this run's prior results. Do not repeat the same search or read. Use existing evidence, choose a genuinely different approach, or explain what blocks progress.",
-            ),
-            EvidenceDecision::Advise => (
-                "REVIEW_SHELL_PROBES",
-                "Review the shell evidence already collected before running more inspections. If evidence is still missing, target the specific file, range, or fact you need.",
-            ),
-            EvidenceDecision::Quiet => (
-                "QUIET_COMMAND_POLL",
-                "This command is still running and this poll added no output. Waiting longer is fine when the command needs the time. If you already have enough to answer, stop polling and answer. Do not start another copy of the same command.",
-            ),
-            _ => return output,
-        };
-        let correction = serde_json::json!({"code":code, "message":message});
-        if let Some(object) = output.as_object_mut() {
-            object.insert("clat_runtime_feedback".into(), correction);
-            output
-        } else {
-            serde_json::json!({"result": output, "clat_runtime_feedback": correction})
-        }
-    }
-
     fn fail_stalled(&self, state: &mut StepState, events: &mut dyn EventSink) -> RunError {
         state.fail(
             events,
@@ -220,13 +204,8 @@ impl Run<'_> {
             tool: call.name.clone(),
         });
         // A preparation failure did not execute the requested action.
-        let evidence = state.repeat.observe(
-            &call.name,
-            &call.arguments,
-            &output,
-            crate::ToolEffect::Pure,
-        );
-        let output = Self::with_evidence_feedback(output, &evidence);
+        let evidence = state.repeat.observe_failure(call, &output);
+        let output = feedback::annotate(output, &evidence, Origin::Preparation);
         self.publish_result(
             state,
             ToolResult {
@@ -304,13 +283,8 @@ impl Run<'_> {
         #[cfg(not(any(target_os = "macos", windows)))]
         let output = serde_json::json!({"error": message});
         // Denied calls never ran: a repeated denial is not useful new evidence.
-        let evidence = state.repeat.observe(
-            &call.name,
-            &call.arguments,
-            &output,
-            crate::ToolEffect::Pure,
-        );
-        let output = Self::with_evidence_feedback(output, &evidence);
+        let evidence = state.repeat.observe_failure(call, &output);
+        let output = feedback::annotate(output, &evidence, Origin::Denial);
         let mut result = ToolResult {
             blocks: Vec::new(),
             image_parts: Vec::new(),
@@ -345,3 +319,6 @@ impl Run<'_> {
         events.emit(RunEvent::ToolFinished { result });
     }
 }
+
+#[cfg(test)]
+mod feedback_tests;

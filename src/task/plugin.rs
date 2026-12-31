@@ -97,6 +97,55 @@ struct SaveProgress {
     expected_revision: u64,
     progress: Progress,
 }
+fn progress_schema() -> Value {
+    let strings = |limit: usize, bytes: usize| {
+        json!({
+            "type":"array", "maxItems":limit,
+            "description":format!("Up to {limit} nonblank strings, each at most {bytes} UTF-8 bytes."),
+            "items":{"type":"string","minLength":1}
+        })
+    };
+    json!({
+        "type":"object", "additionalProperties":false,
+        "description":"All text limits are in UTF-8 bytes. No NUL characters.",
+        "properties":{
+            "summary":{"type":"string","description":"Up to 8192 bytes."},
+            "steps":strings(64,1024),
+            "questions":strings(32,1024),
+            "next":{"type":"string","description":"Up to 4096 bytes."},
+            "required_tools":strings(32,128),
+            "artifacts":{
+                "type":"array","maxItems":64,"description":"Up to 64 artifacts with unique project-relative paths.",
+                "items":{
+                    "type":"object","additionalProperties":false,
+                    "properties":{
+                        "path":{"type":"string","minLength":1,"description":"Existing project file, up to 1024 bytes. No parent traversal."},
+                        "summary":{"type":"string","description":"Up to 1024 bytes."},
+                        "digest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Current file SHA256 in lowercase hexadecimal."},
+                        "evidence":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1},
+                            "description":"Up to 16 confirmed task operation IDs, each at most 160 bytes."}
+                    },
+                    "required":["path","summary","digest","evidence"]
+                }
+            },
+            "jobs":{
+                "type":"array","maxItems":32,"description":"Up to 32 jobs with unique (provider, scope, id) identities.",
+                "items":{
+                    "type":"object","additionalProperties":false,
+                    "properties":{
+                        "provider":{"type":"string","minLength":1,"description":"Nonblank, up to 80 bytes."},
+                        "scope":{"type":"string","minLength":1,"description":"Nonblank, up to 256 bytes."},
+                        "id":{"type":"string","minLength":1,"description":"Nonblank, up to 256 bytes."},
+                        "result_ref":{"type":"string","description":"Up to 1024 bytes."},
+                        "last_observation":{"type":"string","description":"Up to 1024 bytes."}
+                    },
+                    "required":["provider","scope","id","result_ref","last_observation"]
+                }
+            }
+        }
+    })
+}
+
 struct ProgressTool {
     service: Arc<TaskService>,
     read: bool,
@@ -106,10 +155,10 @@ impl Tool for ProgressTool {
         ToolDefinition {
             name: if self.read { "read_task" } else { "update_task" }.into(),
             description: if self.read { "Read current durable task revision, operation evidence and budget. Progress claims are not verified completion." }
-                else { "Save a complete task checkpoint using task_id and current expected_revision from read_task. Progress fields: summary, steps, questions, next, artifacts [{path, summary, digest (SHA256), evidence (confirmed operation ids)}], jobs [{provider, scope, id, result_ref, last_observation}], required_tools. No raw outputs or secrets. Cannot create/complete tasks or resolve uncertain operations." }.into(),
+                else { "Save a complete task checkpoint using task_id and current expected_revision from read_task. Artifacts and jobs merge by identity. Other omitted progress fields reset to empty. No raw outputs or secrets. Cannot create/complete tasks or resolve uncertain operations." }.into(),
             effect: if self.read { ToolEffect::Read } else { ToolEffect::SessionWrite }, strict: false,
             input_schema: if self.read { json!({"type":"object","properties":{"section":{"type":"string","enum":["summary","operations","reports","contract"]},"offset":{"type":"integer","minimum":0,"maximum":128}},"additionalProperties":false}) }
-                else { json!({"type":"object","properties":{"task_id":{"type":"string"},"expected_revision":{"type":"integer"},"progress":{"type":"object"}},"required":["task_id","expected_revision","progress"],"additionalProperties":false}) },
+                else { json!({"type":"object","properties":{"task_id":{"type":"string"},"expected_revision":{"type":"integer","minimum":0},"progress":progress_schema()},"required":["task_id","expected_revision","progress"],"additionalProperties":false}) },
         }
     }
     fn invoke(

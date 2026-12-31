@@ -257,7 +257,7 @@ fn build_footer(
         _ => format!("{bytes} B"),
     };
     format!(
-        "{SHIELD_MARKER} Full output archived ({stats}). Call {TOOL_NAME} with {{\"event_seq\":{},\"query\":\"<keywords>\"}} to search omitted lines, or omit query and pass offset to page (session_id: {}).",
+        "{SHIELD_MARKER} Full output archived ({stats}). Only if the request needs omitted content, call {TOOL_NAME} with {{\"event_seq\":{},\"query\":\"<keywords>\"}} to search omitted lines, or omit query and pass offset to page (session_id: {}).",
         input.event_seq, input.session_id
     )
 }

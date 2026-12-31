@@ -36,3 +36,48 @@ pub(super) fn render_round_prompt(state: &GoalState, round: u32) -> String {
         state.id, state.revision, round, state.objective
     )
 }
+
+/// Keep the round's objective stable. Only the current request can direct a write.
+pub(super) fn injection(view: &super::GoalView, execute: bool) -> super::GoalInjection {
+    let state = &view.state;
+    let running = execute && view.armed && state.phase == super::GoalPhase::Active;
+    let scope = if running {
+        "CLAT active goal context at round start. Follow the latest goal state below. Execution counters are accounting only. There is no local Goal token, round, time or failure-count cap. Historical limit fields are inactive. Completion requires the configured verifier or explicit human acceptance."
+    } else {
+        "Saved CLAT goal (background only). Do not resume or advance it based on this context. Follow the current user request."
+    };
+    let instructions = format!("{scope}\nid={}\nobjective: {}", state.id, state.objective);
+    let mut dynamic_tail = format!(
+        "Current CLAT goal state (supersedes earlier revisions):\nid={} revision={} phase={} armed={} rounds={} tokens={} elapsedMs={} failures={}",
+        state.id,
+        state.revision,
+        state.phase.as_str(),
+        view.armed,
+        state.rounds_started,
+        state.tokens_used,
+        state.elapsed_ms,
+        state.failures,
+    );
+    if let Some(progress) = &state.last_result {
+        dynamic_tail.push_str("\nRecorded progress or feedback (reference only):\n");
+        dynamic_tail.push_str(progress);
+    }
+    if let Some(reason) = &state.blocked_reason {
+        dynamic_tail.push_str(&format!("\nBlocked ({}): {}", reason.code, reason.message));
+    }
+    dynamic_tail.push_str(if running {
+        "\nUse update_goal with the revision above as expected_revision for progress, a blocker, or a completion candidate."
+    } else if state.phase == super::GoalPhase::Active {
+        "\nAutomatic continuation is off. Only update this goal if the user explicitly requests it and the tool is available."
+    } else {
+        "\nThis goal is not running. Do not advance it or repeat a completion request."
+    });
+    super::GoalInjection {
+        instructions,
+        dynamic_tail,
+        header: serde_json::json!({
+            "id": state.id, "revision": state.revision, "phase": state.phase.as_str(),
+            "armed": view.armed, "roundsStarted": state.rounds_started, "limits": super::GoalLimits::default(),
+        }),
+    }
+}

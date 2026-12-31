@@ -349,6 +349,8 @@ impl TestModelScript for PlanApprovalHandoffScript {
             1 => {
                 let instructions = request.instructions.unwrap_or_default();
                 assert!(instructions.contains("Approved implementation plan"));
+                assert!(!instructions.contains("Follow this plan unless"));
+                assert!(instructions.contains("unrelated"));
                 assert!(instructions.contains(self.plan));
                 assert!(!instructions.contains(crate::plan_mode::PLAN_POLICY));
                 let names = request

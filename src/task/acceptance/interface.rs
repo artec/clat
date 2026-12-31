@@ -216,5 +216,5 @@ fn bounded_report(value: Value, offset: usize) -> Value {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let page:Vec<_>=rows.iter().skip(offset).take(4).map(|r|json!({"clause":r["clause"],"status":r["status"],"source":r["source"],"reason":r["reason"].as_str().unwrap_or("").chars().take(128).collect::<String>()})).collect();
-    json!({"id":value["id"],"task_id":value["task_id"],"contract_version":value["contract_version"],"status":value["status"],"results":page,"total":rows.len(),"offset":offset,"next_offset":(offset+4<rows.len()).then_some(offset+4),"bounded_view":true,"scope":"read-only recomputation; save via verify_task_acceptance for durable digests/provenance"})
+    json!({"id":value["id"],"task_id":value["task_id"],"contract_version":value["contract_version"],"status":value["status"],"results":page,"total":rows.len(),"offset":offset,"next_offset":(offset+4<rows.len()).then_some(offset+4),"bounded_view":true,"scope":"read-only recomputation. No report saved. A durable report requires a separately authorized verify_task_acceptance call."})
 }

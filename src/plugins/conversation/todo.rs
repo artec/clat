@@ -32,15 +32,10 @@ const DESCRIPTOR: PluginDescriptor = PluginDescriptor {
 };
 
 // 简明任务规划规范：由 builtin.todo 自身持有，卸载/禁用时自动随租约撤回。
-pub(crate) const TODO_WORKFLOW_GUIDANCE: &str = "Make task planning your default workflow for \
-    any work that takes more than one quick step—including investigation, debugging, research, \
-    multi-file edits, testing, and verification. When a task has multiple steps, call `todo_write` \
-    early to plan the ordered steps (3–8 concise, concrete items) before starting substantial \
-    edits or commands, because this powers the user's live Task Progress checklist; if a task \
-    grows into multiple steps mid-way, add or revise the checklist right away. Keep the active \
-    step `in_progress`, update statuses promptly as each step finishes, and mark every completed \
-    step `completed` before the final reply. Skip `todo_write` only for trivial direct answers \
-    or single one-off lookups.";
+pub(crate) const TODO_WORKFLOW_GUIDANCE: &str = "Use `todo_write` early for complex or lengthy work \
+    or multiple independent deliverables. Skip the checklist for routine operations and simple edits. \
+    Track real milestones, keep the active one in_progress and mark finished ones completed \
+    promptly. Checklist updates do not replace progress messages.";
 
 pub(crate) struct TodoPlugin;
 
@@ -100,12 +95,9 @@ impl Tool for TodoWriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "todo_write".into(),
-            description: "Maintain the user's live Task Progress checklist for this session. \
-                 Prefer calling this early for any multi-step work (investigation, research, \
-                 debugging, coding, or verification) to break work into ordered steps (`pending` / \
-                 `in_progress` / `completed`), keep the current step `in_progress`, and update \
-                 promptly as each step finishes. Submit the complete list every time \
-                 (full-replacement semantics); omitted entries are dropped."
+            description: "Replace this session's live Task Progress checklist. Submit the full ordered \
+                list every time. Any omitted entries are dropped. Use pending, in_progress or completed \
+                for each step."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -554,15 +546,23 @@ mod tests {
         let prompts = manager.require(PROMPT_SERVICE).expect("prompt service");
         let with_todo = prompts.snapshot().system;
         assert!(
-            with_todo.contains("call `todo_write` early to plan the ordered steps"),
+            with_todo.contains(TODO_WORKFLOW_GUIDANCE),
             "todo planning norm must be present when builtin.todo is mounted"
         );
+
+        assert!(with_todo.contains("Skip the checklist for routine operations"));
+        assert!(!with_todo.contains("3–8"));
+        let tools = manager.require(TOOL_SERVICE).unwrap();
+        let tool = tools.get("todo_write").unwrap();
+        let description = tool.definition().description;
+        assert!(!description.contains("any multi-step work"));
+        assert!(description.contains("omitted entries are dropped"));
 
         // 卸载 builtin.todo 后规范应随租约自动撤回（遵循插件缺席契约）。
         manager.remove_plugins(&[ID]).expect("unmount todo plugin");
         let without_todo = prompts.snapshot().system;
         assert!(
-            !without_todo.contains("call `todo_write` early to plan the ordered steps"),
+            !without_todo.contains(TODO_WORKFLOW_GUIDANCE),
             "todo planning norm must disappear once builtin.todo is unmounted"
         );
     }

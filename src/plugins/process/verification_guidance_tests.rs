@@ -40,3 +40,13 @@ fn ag6_verification_guidance_is_passive_bounded_and_never_overrides_receipts() {
         assert_eq!(out["verification_receipt"]["status"], "failed");
     }
 }
+
+#[test]
+fn bounded_running_output_preserves_incremental_byte_counts() {
+    let out = bounded_evidence(json!({"running":true,"session_id":7,
+        "stdout_bytes":8,"stderr_bytes":4,"pty_bytes":0,"legacy":"x".repeat(10000)}));
+    assert!(out.get("legacy").is_none());
+    assert_eq!(out["stdout_bytes"], 8);
+    assert_eq!(out["stderr_bytes"], 4);
+    assert_eq!(out["pty_bytes"], 0);
+}

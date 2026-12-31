@@ -15,6 +15,20 @@ pub(crate) struct VerificationSpec {
     pub minimum_executed: u64,
 }
 
+impl VerificationSpec {
+    pub(crate) fn schema() -> Value {
+        json!({
+            "type":"object",
+            "properties":{
+                "format":{"type":"string","enum":[Format::RustTestSummary, Format::PlaywrightSummary, Format::PlaywrightJson]},
+                "minimum_executed":{"type":"integer","minimum":1,"maximum":1000000}
+            },
+            "required":["format","minimum_executed"],
+            "additionalProperties":false
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub(crate) enum Format {
     #[serde(rename = "rust-test-summary")]
@@ -264,30 +278,30 @@ impl Receipt {
         {
             return (
                 "inconclusive",
-                "Execution was interrupted or refused; inspect lifecycle and sandbox facts.",
+                "Execution was interrupted or refused. Lifecycle and sandbox facts do not authorize retries.",
             );
         }
         if output.exit_code != Some(0) || self.failed > 0 || self.compile_failed {
             return (
                 "failed",
-                "Inspect the failure before claiming verification passed; no automatic retry was performed.",
+                "Verification failed. Inspect further only if the request requires diagnosis or repair. No automatic retry was performed.",
             );
         }
         if self.flaky > 0 {
             return (
                 "inconclusive",
-                "Flaky results observed; inspect retries before claiming stable verification. No automatic rerun was performed.",
+                "Flaky results observed. Retries do not establish stable verification. No automatic rerun was performed.",
             );
         }
         if !complete || executed < self.context.minimum.expect("verification enabled") {
             return (
                 "inconclusive",
-                "No complete nonempty verification evidence: inspect the filter, ignored tests or incomplete output.",
+                "Verification evidence is insufficient. Filters, ignored tests or incomplete output may explain the result.",
             );
         }
         (
             "passed",
-            "Direct process succeeded with the requested output evidence; review test relevance, not just counts. This does not authenticate coverage.",
+            "Direct process succeeded with the requested output evidence. Counts alone do not establish test relevance. This does not authenticate coverage.",
         )
     }
 }

@@ -73,10 +73,13 @@ pub(crate) struct RuntimeEnvironment {
     pub(crate) encoding: String,
 }
 
+type WorkflowSource = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
+
 #[derive(Clone, Default)]
 pub(crate) struct RuntimeContext {
     pub(crate) permission: Option<Arc<RwLock<PermissionMode>>>,
     pub(crate) memory: String,
+    pub(crate) workflow: Option<WorkflowSource>,
     pub(crate) plugins: Vec<PluginContextSection>,
     pub(crate) model: Option<ServingModel>,
     pub(crate) environment: Option<RuntimeEnvironment>,
@@ -84,10 +87,7 @@ pub(crate) struct RuntimeContext {
     pub(crate) todo: Option<Arc<super::TodoService>>,
     /// L1 通用工作目录上下文（PR-13）：仅投影进易变尾部，绝不进入稳态前缀（INV-DSF4）。
     pub(crate) working_directory: Option<String>,
-    /// L1 通用本地时间上下文（PR-13）：仅投影进易变尾部，绝不进入稳态前缀（INV-DSF4）。
-    pub(crate) time_context: Option<String>,
-    /// L2 DeepSeek 模型家族 `latest-reminder`（PR-13）：仅在 `builtin.deepseek` 对当前路由激活时注入尾部。
-    pub(crate) latest_reminder: Option<String>,
+    pub(crate) route: Option<crate::plugins::runtime_packs::RouteGuidance>,
     pub(crate) enabled: bool,
 }
 
@@ -102,11 +102,32 @@ pub(crate) struct RuntimeSnapshot {
     /// 易变尾部块（`working_directory`、`time_context`、`memory`、`todo`、`latest_reminder`），
     /// 随每轮/每步轻量化追加在末尾。
     tail_text: Option<String>,
+    workflow: Option<String>,
+    pub(crate) routed_system: Option<String>,
+    pub(crate) todo: Option<String>,
     project: Option<InstructionSnapshot>,
 }
 
 impl RuntimeContext {
+    /// Read only from the bound session, after the preceding tool batch commits.
+    pub(crate) fn request_snapshot(
+        &self,
+        project: Option<InstructionSnapshot>,
+    ) -> Result<RuntimeSnapshot, String> {
+        let mut snapshot = self.snapshot(project);
+        snapshot.workflow = self.workflow.as_ref().map(|source| source()).transpose()?;
+        Ok(snapshot)
+    }
+
     pub(crate) fn snapshot(&self, project: Option<InstructionSnapshot>) -> RuntimeSnapshot {
+        self.snapshot_at(project, &jiff::Zoned::now())
+    }
+
+    pub(crate) fn snapshot_at(
+        &self,
+        project: Option<InstructionSnapshot>,
+        now: &jiff::Zoned,
+    ) -> RuntimeSnapshot {
         let permission = self.permission.as_ref().map(|cell| {
             let mode = *cell.read().expect("permission mode lock");
             json!({
@@ -144,40 +165,35 @@ impl RuntimeContext {
             }
             format!("{INTRO}\n\n{body}")
         });
-        let volatile_parts = self.volatile_tail_parts();
+        let todo = self.todo.as_ref().and_then(|s| s.model_context());
+        let volatile_parts = self.volatile_tail_parts(now, todo.as_deref());
         let tail_text = (!volatile_parts.is_empty())
             .then(|| format!("{TAIL_INTRO}\n\n{}", volatile_parts.join("\n\n")));
         RuntimeSnapshot {
             witness_text,
             prefix_text,
             tail_text,
+            workflow: None,
+            routed_system: None,
+            todo,
             project,
         }
     }
 
-    fn volatile_tail_parts(&self) -> Vec<String> {
+    fn volatile_tail_parts(&self, now: &jiff::Zoned, todo: Option<&str>) -> Vec<String> {
         let mut parts = Vec::new();
-        for optional in [&self.working_directory, &self.time_context] {
-            if let Some(text) = optional.as_deref().filter(|t| !t.trim().is_empty()) {
-                parts.push(text.to_owned());
-            }
+        if let Some(cwd) = &self.working_directory {
+            parts.push(cwd.clone());
+            parts.push(crate::plugins::runtime_packs::time_context_for(now, None));
         }
         if !self.memory.is_empty() {
             parts.push(self.memory.clone());
         }
-        if let Some(todo) = self
-            .todo
-            .as_ref()
-            .and_then(|service| service.model_context())
-        {
-            parts.push(todo);
+        if let Some(todo) = todo {
+            parts.push(todo.to_owned());
         }
-        if let Some(reminder) = self
-            .latest_reminder
-            .as_deref()
-            .filter(|t| !t.trim().is_empty())
-        {
-            parts.push(reminder.to_owned());
+        if let Some(reminder) = self.route.as_ref().and_then(|route| route.reminder(now)) {
+            parts.push(reminder);
         }
         parts
     }
@@ -189,13 +205,21 @@ impl RuntimeSnapshot {
     }
 
     pub(crate) fn request_tail(&self, transient: Option<&str>) -> Option<String> {
-        match (
+        let mut tail = match (
             self.tail_text.as_deref(),
             transient.filter(|t| !t.is_empty()),
         ) {
             (Some(current), Some(transient)) => Some(format!("{current}\n\n{transient}")),
             (left, right) => left.or(right).map(str::to_owned),
+        };
+        if let Some(text) = self.workflow.as_deref().filter(|v| !v.is_empty()) {
+            let body = tail.get_or_insert_with(String::new);
+            if !body.is_empty() {
+                body.push_str("\n\n");
+            }
+            body.push_str(text);
         }
+        tail
     }
 
     pub(crate) fn inherit_witness(header: &mut Value, previous: Option<&Value>) {
@@ -219,6 +243,13 @@ impl RuntimeSnapshot {
                 .as_ref()
                 .map(|text| json!({ "version": 1, "text": text })),
         );
+        if let Some(system) = &self.routed_system {
+            changed |= replace_optional(
+                object,
+                "system",
+                (!system.is_empty()).then(|| json!(system)),
+            );
+        }
         let project = self.project.as_ref().map(|snapshot| {
             json!({
                 "digest": snapshot.digest,

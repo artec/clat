@@ -202,7 +202,7 @@ fn added<'a>(before: &str, after: &'a str) -> &'a str {
         .unwrap_or(after)
         .trim_start_matches('\n')
 }
-fn dynamic(rows: &mut Vec<Entry>, run: &RunContextSnapshot, base: &str, prefix: &str, tail: &str) {
+fn dynamic(rows: &mut Vec<Entry>, run: &RunContextSnapshot, base: &str, prefix: &str, todo: &str) {
     let layers = &run.instructions;
     let (intro, json) = prefix.split_once("\n\n").unwrap_or_default();
     let body: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
@@ -228,7 +228,7 @@ fn dynamic(rows: &mut Vec<Entry>, run: &RunContextSnapshot, base: &str, prefix: 
         ("permission", &field("permission")),
         ("model", &field("model")),
         ("memory", &run.runtime_context.memory),
-        ("live_todo", tail),
+        ("live_todo", todo),
     ] {
         let mut row = Entry::named(name, "readonly_dynamic", name, "runtime");
         row.measure(text);
@@ -256,10 +256,10 @@ impl TrustedProjectApplication {
         // 损坏或超限的 AGENTS.md 不得锁死设置页；若开关已禁用则保留可读快照用于展示节省估算。
         let project = self.dynamic_instructions.snapshot().ok().flatten();
         let active = project.as_ref().filter(|_| frozen.project_instructions);
-        let raw_base = frozen.system.clone();
         let (run, _) = self.inspect_context(&config, frozen)?;
-        let base =
-            super::super::run_context::strip_todo_guidance(raw_base, run.todo_guidance_omitted);
+        let base = PromptRegistry::assemble(&items, &policy.disabled)
+            .for_tools(run.todo_guidance_omitted)
+            .system;
         let runtime = run.runtime_context.snapshot(active.cloned());
         let prefix = runtime.request_prefix().unwrap_or_default();
         let base_tail = runtime.request_tail(None).unwrap_or_default();
@@ -273,7 +273,13 @@ impl TrustedProjectApplication {
             self.dynamic_instructions.0.is_some(),
             project.as_ref(),
         );
-        dynamic(&mut entries, &run, &base, &prefix, &base_tail);
+        dynamic(
+            &mut entries,
+            &run,
+            &base,
+            &prefix,
+            runtime.todo.as_deref().unwrap_or_default(),
+        );
         let data = Measurements {
             items: &items,
             policy: &policy,
@@ -363,11 +369,9 @@ impl Measurements<'_> {
         }
     }
     fn all_enabled(&self) -> u64 {
-        let all = PromptRegistry::assemble(self.items, &BTreeSet::new());
-        let all_system = super::super::run_context::strip_todo_guidance(
-            all.system,
-            self.run.todo_guidance_omitted,
-        );
+        let all = PromptRegistry::assemble(self.items, &BTreeSet::new())
+            .for_tools(self.run.todo_guidance_omitted);
+        let all_system = all.system;
         let rest = added(self.base, &self.run.instructions.with_goal);
         let system = crate::plan_mode::compose_workflow_instructions(all_system, Some(rest));
         let mut runtime = self.run.runtime_context.clone();
@@ -381,14 +385,12 @@ impl Measurements<'_> {
     fn segments(&self, s: &Summary) -> Vec<Segment> {
         // Attribute separators and JSON framing by incremental cost, once per request.
         let through = |order| {
-            super::super::run_context::strip_todo_guidance(
-                PromptRegistry::assemble(
-                    &self.items[..self.items.partition_point(|e| e.order <= order)],
-                    &self.policy.disabled,
-                )
-                .system,
-                self.run.todo_guidance_omitted,
+            PromptRegistry::assemble(
+                &self.items[..self.items.partition_point(|e| e.order <= order)],
+                &self.policy.disabled,
             )
+            .for_tools(self.run.todo_guidance_omitted)
+            .system
         };
         let builtins = through(PromptOrder::Presentation);
         let custom = through(PromptOrder::ProjectCustom);

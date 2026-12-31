@@ -739,7 +739,7 @@ impl Tool for ReadFileTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "read_file".into(),
-            description: "Read one bounded UTF-8 segment. Paths may be project-relative or absolute. Continue with next_cursor until has_more is false. Pass expected_file_version to fail when the file changed.".into(),
+            description: "Read one bounded UTF-8 segment. Pass next_cursor as cursor only if has_more is true and the requested range needs more content. For a full file, start at the beginning and continue until has_more is false. Pass expected_file_version to fail when the file changed.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {

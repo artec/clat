@@ -40,9 +40,13 @@ impl TrustedProjectApplication {
     pub(super) fn admitted_workflow_injection(
         &self,
         turn: u64,
+        goal_run: bool,
     ) -> Result<(crate::goal::GoalInjection, Option<String>), String> {
         self.task_port().admit(turn)?;
-        Ok((self.goal_port().injection()?, self.task_port().injection()?))
+        Ok((
+            self.goal_port().for_request(goal_run)?,
+            self.task_port().injection()?,
+        ))
     }
     pub fn task_set_job_query(&self, query: Option<Arc<dyn JobQuery>>) {
         if let Some(task) = &self.task {

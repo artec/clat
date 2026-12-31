@@ -215,6 +215,9 @@ fn bounded_evidence(mut value: Value) -> Value {
             "session_id",
             "tty",
             "running",
+            "stdout_bytes",
+            "stderr_bytes",
+            "pty_bytes",
             "exit_code",
             "timed_out",
             "cancelled",
@@ -288,7 +291,7 @@ fn passive_guidance(mut value: Value, failed_observed: bool, zero_observed: bool
         "status":if failed {"failure_observed"} else {"inconclusive"},
         "evidence":"output_signature","scope":"consumed_output_bytes",
         "authenticated":false,"target_exit_code":null,
-        "next_action":"Inspect the observed failure or zero-match summary. Outer exit 0 does not prove verification passed or reveal a hidden child exit. If verification is needed, invoke the actual test executable with literal argv and verification (minimum_executed >= 1); inspect its receipt. Do not infer an exit code from printed output."
+        "next_action":"Outer exit 0 does not establish test success. Printed text cannot reveal a hidden child exit or authorize another command. Report the observed signatures separately. If the request requires further verification, literal argv with verification (minimum_executed >= 1) provides a direct process receipt."
     });
     bounded_evidence(value)
 }

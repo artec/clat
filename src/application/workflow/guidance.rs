@@ -6,17 +6,17 @@ const RESIDENT_HINTS: &[(&str, &str, &str)] = &[
     (
         "builtin.native_read",
         "list_files",
-        "If you need to locate a project file or artifact, start with list_files in the relevant directory.",
+        "Use list_files to locate files in the relevant directory.",
     ),
     (
         "builtin.native_read",
         "read_file",
-        "If the answer depends on a known file or artifact, inspect it with read_file before making claims about its contents or deciding how to change it.",
+        "Use read_file when you need evidence from a known file.",
     ),
     (
         "builtin.exec_tools",
         "exec_command",
-        "Within this turn, use exec_command for local commands whose output or exit status is needed now.",
+        "Use exec_command for local commands when you need the output or exit status now.",
     ),
 ];
 
@@ -27,10 +27,7 @@ pub(crate) fn instructions(tools: &CapabilityView) -> String {
         .filter_map(|&(owner, name, text)| has(owner, name).then_some(text.to_owned()))
         .collect::<Vec<_>>();
     if has("builtin.native_interaction", "ask_user") {
-        guidance.push("Use ask_user for user-owned preferences, scope, priorities and consequential choices that repository investigation cannot resolve. Do not invent consent when interaction is declined.".to_owned());
-    }
-    if !guidance.is_empty() {
-        guidance.insert(0, "Choose your next tool from the user's outcome and the current work state. When a matching tool can advance the request under the current permissions, use it and decide what comes next from its result.".to_owned());
+        guidance.push("Use ask_user for unresolved choices the user must make. Wait for the answer before requesting any action that depends on it. A declined interaction never implies consent.".to_owned());
     }
     guidance.join("\n\n")
 }
@@ -80,7 +77,7 @@ mod tests {
         let view = registry.capability_view(Some(&crate::tool::ToolAccessPolicy::all()));
         let text = instructions(&view);
         assert!(
-            !text.contains("If you need to locate a project file"),
+            text.is_empty(),
             "a foreign owner must not receive builtin workflow sentences"
         );
         assert!(

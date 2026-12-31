@@ -476,7 +476,8 @@ fn render_truncated_single(chunks: &[TextChunk], idx: usize, budget_bytes: usize
 
 /// 超大输出（超过 `MAX_BM25_BYTES`）的 O(1) 内存首尾快切渲染，避免扫描和分词整段载荷。
 pub(super) fn fast_head_tail_render(raw: &str, budget_bytes: usize) -> String {
-    let marker = "\n[... middle omitted (oversized output; use tool_output_search to page) ...]\n";
+    let marker =
+        "\n[... middle omitted (oversized output; tool_output_search can page if needed) ...]\n";
     if budget_bytes <= marker.len() + 64 {
         return utf8_prefix(raw, budget_bytes).to_owned();
     }

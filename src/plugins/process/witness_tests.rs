@@ -16,6 +16,12 @@ fn verification_witness_trailing_shell_success_does_not_erase_failure_or_zero() 
     let output = f.exec(&format!("printf '%s\\n' '{RED}' '{ZERO}' '{GREEN}'; true"));
     assert_eq!(output["exit_code"], 0);
     assert_eq!(output["command_outcome"]["kind"], "success");
+    assert!(
+        !output["verification_guidance"]["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("invoke the actual")
+    );
     let witness = &output["verification_witness"];
     assert_eq!(witness["evidence"], "output_signature");
     assert_eq!(witness["scope"], "consumed_output_bytes");

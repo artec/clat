@@ -144,25 +144,25 @@ pub(super) fn finish(candidate: Value, control: Option<Value>, inputs: Value) ->
     let (status, action) = if !candidate_passed(&candidate) {
         (
             "inconclusive",
-            "Candidate lacks a complete ordinary passing report. Control not started; inspect build, observer, filter and lifecycle.",
+            "Candidate lacks a complete ordinary passing report. Control not started. Build, observer, filter or lifecycle issues may limit the result.",
         )
     } else if let Some(b) = comparable {
         match counts(b) {
             Some((p, 0)) if p > 0 && b["exit_code"] == 0 => (
                 "not_discriminating",
-                "Both identical tests passed despite the declared production defect. Inspect the real production entry and assert an observable intermediate effect before claiming protection.",
+                "Both identical tests passed despite the declared production defect. Protection is unproven. If diagnosis is requested, inspect the production entry and observable intermediate effects.",
             ),
             Some((_, f))
                 if f > 0 && b["exit_code"] == 1 && b["failure_expectation"] == "matched" =>
             {
                 (
                     "discriminates_declared_defect",
-                    "Same test set passed on candidate and failed with the declared assertion marker on control. Review defect relevance; this is not authenticated coverage or proof of general Agent improvement.",
+                    "Same test set passed on candidate and failed with the declared assertion marker on control. This alone does not establish defect relevance, coverage or general Agent improvement.",
                 )
             }
             _ => (
                 "inconclusive",
-                "Control did not establish a comparable ordinary assertion failure with the required marker. Inspect failure reason; expected failures, retries, timeouts and incomplete output do not establish discrimination.",
+                "Control did not establish a comparable ordinary assertion failure with the required marker. The failure reason matters. Expected failures, retries, timeouts and incomplete output do not establish discrimination.",
             ),
         }
     } else {

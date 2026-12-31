@@ -41,11 +41,11 @@ pub(super) fn render_catalog(entries: &[SkillCatalogEntry]) -> String {
         return String::new();
     }
     let mut rendered = String::from(
-        "Available skills (load exact instructions with the read-only `skill` tool):\n",
+        "Available skills (load exact instructions with the read-only `skill` tool unless the skill body is already supplied for this request):\n",
     );
     if entries.iter().any(|entry| entry.requires_execution) {
         rendered.push_str(
-            "Skills marked requires-execution=true never grant execution authority; run any referenced script only through ordinary exec with sandbox=required and network=false.\n",
+            "Skills marked requires-execution=true never grant execution authority; only when this workflow permits execution, run referenced scripts through available ordinary exec with sandbox=required and network=false.\n",
         );
     }
     for entry in entries {

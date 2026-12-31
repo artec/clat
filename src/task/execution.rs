@@ -50,7 +50,7 @@ impl TaskService {
             started: now,
             deadline: now + std::time::Duration::from_millis(duration),
             recovery: format!(
-                "Recovery observations (read-only; hashes do not prove correctness): {}",
+                "Recovery observations at run start (read-only; hashes do not prove correctness): {}",
                 serde_json::json!({"artifacts":check.artifacts,"jobs":check.jobs,"permission":check.permission,"unknown_consumption":check.unknown_consumption})
             ),
         });

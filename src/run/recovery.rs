@@ -166,9 +166,10 @@ impl Run<'_> {
         self.capabilities = target.capabilities;
         self.context_window = target.context_window;
         self.runtime_context.model = Some(target.serving_model);
-        // INV-DSF1 / INV-DSF9：故障转移离开 DeepSeek 家族时剥离 L2 latest-reminder，避免泄漏到非 DeepSeek 模型。
-        if target.config.model_family != Some(crate::model::ModelFamily::DeepSeek) {
-            self.runtime_context.latest_reminder = None;
+        if let Some(route) = self.runtime_context.route.as_mut() {
+            let mut system = self.instructions.take().unwrap_or_default();
+            route.switch(&target.config, &mut [&mut system]);
+            self.instructions = (!system.is_empty()).then_some(system);
         }
         if let Some(access) = target.tool_access {
             self.tool_access = access;
@@ -189,7 +190,7 @@ impl Run<'_> {
             attempt: notice.attempt,
             skipped: notice.skipped,
         });
-        self.rebuild_request_for_model(input.instructions, state)
+        self.rebuild_request_for_model(self.instructions.clone(), state)
             .map_err(|error| state.fail(events, &self.steering, error))
     }
 

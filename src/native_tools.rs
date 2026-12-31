@@ -44,8 +44,7 @@ impl Tool for ListFilesTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "list_files".into(),
-            description: "List files and directories. Paths may be project-relative or absolute."
-                .into(),
+            description: "List files and directories.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -361,10 +360,14 @@ pub struct AskUserTool {
 }
 
 impl Tool for AskUserTool {
+    fn error_output(&self, error: &ToolError) -> Value {
+        json!({"error":error.to_string(),"answered":false,"authorization_granted":false})
+    }
+
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "ask_user".into(),
-            description: "Ask the user one question and wait. Use it for choices the repository cannot resolve. Pass 2-4 options or omit them for a free-text answer.".into(),
+            description: "Ask the user one question and wait. Use it for choices the repository cannot resolve. Pass 1-4 options with distinct nonblank labels. Omit options or pass [] for free text only, which requires allow_custom=true (default).".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -374,7 +377,7 @@ impl Tool for AskUserTool {
                     },
                     "options": {
                         "type": "array", "maxItems": 4,
-                        "description": "Selectable answers; omit for open-ended questions",
+                        "description": "Labels must be unique after trimming. Provide at least one option when allow_custom=false.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -386,7 +389,8 @@ impl Tool for AskUserTool {
                     },
                     "allow_custom": {
                         "type": "boolean",
-                        "description": "Whether the user may type a custom answer (default true)"
+                        "default": true,
+                        "description": "Allow a typed answer. Must be true when options are omitted or empty."
                     }
                 },
                 "required": ["question"], "additionalProperties": false
@@ -413,14 +417,14 @@ impl Tool for AskUserTool {
 
         let Some(asker) = self.slot.asker() else {
             return Err(ToolError::new(
-                "ask_user: no interactive frontend is attached (headless run); proceed without asking or state what you would have asked",
+                "ask_user: no interactive frontend is attached (headless run); no decision or consent was obtained. Leave dependent actions pending and state the unresolved choice",
             ));
         };
         match asker.ask(question, cancel) {
             crate::interaction::AskAnswer::Selected(label)
             | crate::interaction::AskAnswer::Custom(label) => Ok(json!({ "answer": label })),
             crate::interaction::AskAnswer::Declined => Err(ToolError::new(
-                "ask_user: the user declined to answer; proceed with your best judgment or stop",
+                "ask_user: the user declined to answer; this grants no consent. Stop actions that depend on this decision and respect the refusal",
             )),
         }
     }
@@ -428,7 +432,7 @@ impl Tool for AskUserTool {
 
 fn ask_user_invalid(reason: &str) -> ToolError {
     ToolError::new(format!(
-        "ask_user: invalid arguments ({reason}). Retry with one valid JSON object matching the schema, or ask the question in your reply."
+        "ask_user: invalid arguments ({reason}). If the choice is still needed, use one valid JSON object matching the schema or state the unresolved question in your reply."
     ))
 }
 
@@ -1555,8 +1559,8 @@ mod tests {
             "advice must not point at a tool with the same cap: {message}"
         );
         assert!(
-            message.contains("split"),
-            "advice should say how to proceed: {message}"
+            !message.contains("split") && message.contains("single file"),
+            "splitting calls cannot bypass the final size limit: {message}"
         );
         crate::test_support::cleanup_tree(&root);
     }
@@ -2067,6 +2071,12 @@ mod tests {
             .invoke(&arguments, &project, &cancel)
             .expect_err("declined is an error result");
         assert!(declined.to_string().contains("declined"), "{declined}");
+        for error in [&headless, &declined] {
+            let missing = tool.error_output(error);
+            assert_eq!(missing["answered"], false);
+            assert_eq!(missing["authorization_granted"], false);
+            assert!(!error.to_string().contains("proceed"));
+        }
 
         slot.install(Some(std::sync::Arc::new(YesAsker)));
         assert!(

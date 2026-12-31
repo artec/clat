@@ -50,7 +50,7 @@ impl Tool for WriteFileTool {
             // FIX-5/CA-06：不再指向 edit_file——它的结果与目标同受
             // MAX_WRITE_BYTES 约束，指路只会把模型引向另一条失败路径。
             return Err(ToolError::new(format!(
-                "write_file: content exceeds {MAX_WRITE_BYTES} bytes — split the write into smaller pieces"
+                "write_file: content exceeds the {MAX_WRITE_BYTES} byte limit for a single file. Nothing was written. Multiple calls cannot assemble a larger file with this tool."
             )));
         }
         let overwrite = match arguments.get("overwrite") {
@@ -71,7 +71,7 @@ impl Tool for WriteFileTool {
         }
         .map_err(|error| {
             if !overwrite && error.kind() == std::io::ErrorKind::AlreadyExists {
-                ToolError::new("write_file: target already exists; existing contents were preserved. Use edit_file to append or change part of the file, or set overwrite: true with the complete replacement content.")
+                ToolError::new("write_file: target already exists; existing contents were preserved. For creation only, report the conflict and stop. Use edit_file only if an edit is authorized. An overwrite requires authorization to replace the entire file.")
             } else {
                 tool_io_error("write_file", requested, error)
             }

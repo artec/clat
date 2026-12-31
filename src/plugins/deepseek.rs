@@ -110,14 +110,9 @@ const REMINDER_WEEKDAYS: [[&str; 7]; 8] = [
 /// `config.model_family == Some(ModelFamily::DeepSeek)` (official + all
 /// third-party hosted DeepSeek routes). Keeps CLAT's cross-vendor 5-section
 /// default prompt untouched and never assumes L3 official-only endpoints.
-const DEEPSEEK_FAMILY_GUIDANCE: &str = "DeepSeek model-family execution discipline: \
-    Emit structured tool calls with exact schema keys instead of describing intended calls in \
-    prose, batch independent read-only calls in parallel, and plan multi-step work early with \
-    the task-checklist tool when available. After any tool error, diagnose the root cause \
-    before retrying with a changed input. Reply in the user's language with concise \
-    plain-language checkpoint updates (1–3 sentences) stating concrete new findings or changes \
-    rather than generic filler, since tools and thinking stay hidden by default, and treat \
-    tail context and compacted summaries as authoritative without repeating superseded history.";
+const DEEPSEEK_FAMILY_GUIDANCE: &str = "Emit structured tool calls with exact schema keys. \
+    Batch only necessary independent reads in parallel. If a retry is in scope, use the \
+    error to correct the call.";
 
 /// Supported reminder languages matching DSH `packages/context/latest-reminder`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -241,18 +236,6 @@ impl DeepSeekFamilyService {
             return None;
         }
         let line = render_reminder_line(now, ReminderLanguage::from_locale(locale));
-        Some(format!("<latest-reminder>\n{line}\n</latest-reminder>"))
-    }
-
-    /// PR-13 (L2): captures current local time and renders `latest-reminder`
-    /// using the host's raw system locale list (preserving all 8 DSH reminder languages).
-    pub(crate) fn latest_reminder_system(&self, config: &ModelConfig) -> Option<String> {
-        if !self.is_active_for(config) {
-            return None;
-        }
-        let now = jiff::Zoned::now();
-        let language = ReminderLanguage::from_locales(sys_locale::get_locales());
-        let line = render_reminder_line(&now, language);
         Some(format!("<latest-reminder>\n{line}\n</latest-reminder>"))
     }
 

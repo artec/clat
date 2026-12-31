@@ -52,7 +52,7 @@ impl Capture {
             "summaries":u8::from(c.complete),"passed":c.passed,"failed":c.failed,"ignored":c.ignored,"flaky":c.flaky,
             "expected_failures":c.expected_failures,"unexpected_passes":c.unexpected_passes,"report_errors":c.errors,
             "expected_failure_visibility":"per_test","executed":c.executed(),"minimum_executed":minimum,"compile_failed":false,
-            "next_action":if status=="passed" {"Report has ordinary successful tests; still verify observer validity, each contract clause and meaningful counterexamples. This does not authenticate coverage."} else {"Inspect process lifecycle and per-test expectation counts. Expected failures, skips, retries, missing or incomplete JSON are not ordinary business passes. No automatic rerun was performed."}})
+            "next_action":if status=="passed" {"The report shows ordinary successful tests. This alone does not establish coverage, observer validity or acceptance of each contract clause."} else {"Process lifecycle and per-test expectation counts limit what can be concluded. Expected failures, skips, retries, missing or incomplete JSON are not ordinary business passes. No automatic rerun was performed."}})
     }
 }
 impl Counts {

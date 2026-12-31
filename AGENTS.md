@@ -12,6 +12,7 @@ All contributors and coding agents working in this repository should preserve th
 6. **Permission First** — Side-effecting operations must pass through an explicit permission model.
 7. **Dogfood Driven** — CLAT is developed against real work first, dogfooding CLAT itself daily; requirements may originate from any dogfood project.
 8. **Generalize, Never Special-case** — Product requirements may originate from any dogfood project, but CLAT core must contain reusable abstractions rather than caller-specific behavior.
+9. **Scope Discipline** — Choose how to complete the user's request without adding objectives. Take only the steps needed for that request, including required safety and permission checks. For a single operation, report its direct result and stop even if it fails. Investigate, repair or verify further only when the requested outcome calls for it. Incidental findings do not authorize new work.
 
 ## Engineering constraints
 

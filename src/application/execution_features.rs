@@ -93,9 +93,12 @@ impl TaskRunPort {
 pub(super) struct GoalRunPort(pub(super) Option<Arc<crate::goal::GoalService>>);
 impl GoalRunPort {
     pub(super) fn injection(&self) -> Result<crate::goal::GoalInjection, String> {
+        self.for_request(false)
+    }
+    pub(super) fn for_request(&self, execute: bool) -> Result<crate::goal::GoalInjection, String> {
         self.0
             .as_ref()
-            .map_or_else(|| Ok(Default::default()), |s| s.injection())
+            .map_or_else(|| Ok(Default::default()), |s| s.injection(execute))
     }
     pub(super) fn disarm(&self) {
         if let Some(service) = &self.0 {
