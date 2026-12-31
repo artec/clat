@@ -341,3 +341,85 @@ test('settling out-of-order steering and non-echoed claims keep user bubble befo
   assert.equal(moved, false, 'already-ordered trailing pair must not be detached and re-inserted');
   assert.deepEqual(label(), ['user:B', 'card:b', 'user:A', 'card:a', 'user:C', 'card:c', 'user:D', 'card:d', 'activity']);
 });
+
+test('stale instance_id events cannot overwrite or remove a newer reception instance', () => {
+  const { scope, transcript } = createHarness();
+  scope.echoOptimisticSteering('dup-1', '进度如何？');
+
+  // 旧实例（instance_id = 1）先输出部分内容。
+  scope.handleSteerReceptionEvent({
+    session_id: 'sess-1',
+    input_id: 'dup-1',
+    instance_id: 1,
+    input_text: '进度如何？',
+    phase: 'delta',
+    verdict: 'pass',
+    delta: '旧流内容',
+    text: '',
+    withdrawn: false,
+  });
+
+  // 新实例（instance_id = 2）启动并开始输出，必须重置旧实例残留文本。
+  scope.handleSteerReceptionEvent({
+    session_id: 'sess-1',
+    input_id: 'dup-1',
+    instance_id: 2,
+    input_text: '进度如何？',
+    phase: 'started',
+    verdict: 'pending',
+    delta: '',
+    text: '',
+    withdrawn: false,
+  });
+  scope.handleSteerReceptionEvent({
+    session_id: 'sess-1',
+    input_id: 'dup-1',
+    instance_id: 2,
+    input_text: '进度如何？',
+    phase: 'delta',
+    verdict: 'pass',
+    delta: '新流内容',
+    text: '',
+    withdrawn: false,
+  });
+
+  // 随后迟到的旧实例（instance_id = 1）发来 completed/cancelled/failed，一律必须忽略。
+  scope.handleSteerReceptionEvent({
+    session_id: 'sess-1',
+    input_id: 'dup-1',
+    instance_id: 1,
+    input_text: '进度如何？',
+    phase: 'completed',
+    verdict: 'pass',
+    delta: '',
+    text: '过期完成覆盖',
+    withdrawn: false,
+  });
+  scope.handleSteerReceptionEvent({
+    session_id: 'sess-1',
+    input_id: 'dup-1',
+    instance_id: 1,
+    input_text: '进度如何？',
+    phase: 'cancelled',
+    verdict: 'pass',
+    delta: '',
+    text: '',
+    withdrawn: false,
+  });
+  scope.handleSteerReceptionEvent({
+    session_id: 'sess-1',
+    input_id: 'dup-1',
+    instance_id: 1,
+    input_text: '进度如何？',
+    phase: 'failed',
+    verdict: 'pass',
+    delta: '',
+    text: '',
+    withdrawn: false,
+  });
+
+  const cards = transcript.querySelectorAll('.steer-reception-card');
+  assert.equal(cards.length, 1, 'stale cancelled/failed must not remove newer reception card');
+  assert.equal(cards[0].dataset.phase, 'delta');
+  assert.equal(cards[0].querySelectorAll('.steer-reception-body')[0].textContent, '新流内容');
+});

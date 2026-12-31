@@ -85,7 +85,7 @@ impl SubagentService {
         ledger: &Arc<RunSpendLedger>,
         events: &mut ChildEvents<'_>,
     ) -> (String, Usage, &'static str) {
-        let config = super::budget::child_model_config(binding.config.clone());
+        let config = super::budget::child_model_config(binding.config.clone(), &input.definitions);
         let context_window = config.max_context_tokens;
         let options = ModelOptions {
             output_limit: config.output_limit,

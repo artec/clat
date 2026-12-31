@@ -4,6 +4,22 @@ use crate::model::{ModelConfig, ModelItem, ModelOptions, ModelProtocol, ModelPro
 use crate::tool::{ToolCall, ToolDefinition, ToolEffect, ToolResult};
 use serde_json::json;
 
+/// 供跨模块测试复用真实三协议请求构造器，核验最终出站 JSON。
+pub(crate) fn build_wire_request_for_test(
+    config: &ModelConfig,
+    req: ModelRequest<'_>,
+) -> Result<Value, ModelError> {
+    match config.protocol {
+        OpenAiResponses => OpenAiModel::new("", &config.model)?
+            .with_extra_body(config.extra_body.clone())
+            .request_body(req),
+        OpenAiCompatible => {
+            OpenAiCompatibleModel::from_runtime_fields(vec![], config)?.request_body(req)
+        }
+        DeepSeekMessages => deepseek_messages::build_request_body(config, &req),
+    }
+}
+
 fn request(
     protocol: ModelProtocol,
     extra: Value,

@@ -623,14 +623,13 @@ fn consume_sse<R: BufRead>(
                         });
                         break;
                     }
-                    if !data_lines.is_empty() {
-                        dispatch_sse_data(
-                            &data_lines.join("\n"),
-                            &mut accumulator,
-                            events,
-                            byte_budget,
-                        )?;
-                    }
+                    dispatch_pending_sse(
+                        &mut data_lines,
+                        &mut event_bytes,
+                        &mut accumulator,
+                        events,
+                        byte_budget,
+                    )?;
                     break;
                 }
                 Err(error) if is_stream_poll_timeout(&error) => {
@@ -650,15 +649,14 @@ fn consume_sse<R: BufRead>(
 
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
-            if !data_lines.is_empty() {
-                dispatch_sse_data(
-                    &data_lines.join("\n"),
-                    &mut accumulator,
-                    events,
-                    byte_budget,
-                )?;
-                data_lines.clear();
-                event_bytes = 0;
+            if dispatch_pending_sse(
+                &mut data_lines,
+                &mut event_bytes,
+                &mut accumulator,
+                events,
+                byte_budget,
+            )? {
+                break;
             }
             continue;
         }
@@ -679,6 +677,24 @@ fn consume_sse<R: BufRead>(
     accumulator.finish()
 }
 
+/// 提交单个 SSE 事件；一旦流进入终态（`completed`/`incomplete`/`cancelled`/`[DONE]`）即刻返回 `true` 封闭读流。
+fn dispatch_pending_sse(
+    data_lines: &mut Vec<String>,
+    event_bytes: &mut usize,
+    accumulator: &mut OpenAiAccumulator,
+    events: &mut dyn ModelEventSink,
+    byte_budget: usize,
+) -> Result<bool, ModelError> {
+    if data_lines.is_empty() {
+        return Ok(false);
+    }
+    let payload = data_lines.join("\n");
+    data_lines.clear();
+    *event_bytes = 0;
+    dispatch_sse_data(&payload, accumulator, events, byte_budget)?;
+    Ok(accumulator.is_sealed())
+}
+
 #[derive(Default)]
 struct OpenAiAccumulator {
     text: String,
@@ -688,17 +704,21 @@ struct OpenAiAccumulator {
     response_id: Option<String>,
     provider_state: Vec<ProviderState>,
     finish_reason: Option<FinishReason>,
+    saw_done: bool,
 }
 
 impl OpenAiAccumulator {
+    fn is_sealed(&self) -> bool {
+        self.saw_done || self.finish_reason.is_some()
+    }
     fn finish(self) -> Result<ModelResponse, ModelError> {
-        let finish_reason = self.finish_reason.unwrap_or_else(|| {
-            if !self.tool_calls.is_empty() {
-                FinishReason::ToolCalls
-            } else {
-                FinishReason::Unknown("stream ended without terminal response event".into())
-            }
-        });
+        // 未收到任何终态事件（completed/incomplete/cancelled/failed）的异常断流一律按 StreamClosed 失败，
+        // 绝不得用已收集的局部工具调用伪造 FinishReason::ToolCalls。
+        let Some(finish_reason) = self.finish_reason else {
+            return Err(ModelError::stream_closed(
+                "OpenAI stream ended without terminal response event",
+            ));
+        };
         if matches!(finish_reason, FinishReason::Refusal) {
             let message = if self.refusal.trim().is_empty() {
                 "OpenAI refused to answer".to_owned()
@@ -714,10 +734,18 @@ impl OpenAiAccumulator {
         } else {
             self.text
         };
+        let tool_calls = if matches!(
+            finish_reason,
+            FinishReason::ToolCalls | FinishReason::Completed
+        ) {
+            self.tool_calls
+        } else {
+            Vec::new()
+        };
 
         Ok(ModelResponse {
             text,
-            tool_calls: self.tool_calls,
+            tool_calls,
             finish_reason,
             usage: self.usage,
             provider_response_id: self.response_id,
@@ -727,13 +755,24 @@ impl OpenAiAccumulator {
     }
 }
 
+fn seal_if_done(data: &str, accumulator: &mut OpenAiAccumulator) -> bool {
+    if accumulator.is_sealed() {
+        return true;
+    }
+    if data == "[DONE]" {
+        accumulator.saw_done = true;
+        return true;
+    }
+    false
+}
+
 fn dispatch_sse_data(
     data: &str,
     accumulator: &mut OpenAiAccumulator,
     events: &mut dyn ModelEventSink,
     byte_budget: usize,
 ) -> Result<(), ModelError> {
-    if data == "[DONE]" {
+    if seal_if_done(data, accumulator) {
         return Ok(());
     }
 
@@ -817,8 +856,8 @@ fn dispatch_sse_data(
                 name,
                 arguments,
             };
-            accumulator.tool_calls.push(call.clone());
-            events.emit(ModelEvent::ToolCallCompleted { call });
+            // 暂存工具调用，待 response.completed 确认整批完整后再统一发出 ToolCallCompleted。
+            accumulator.tool_calls.push(call);
         }
         "response.reasoning_summary_text.delta" => {
             if let Some(delta) = value.get("delta").and_then(Value::as_str) {
@@ -837,34 +876,7 @@ fn dispatch_sse_data(
                 });
             }
         }
-        "response.completed" => {
-            accumulator.usage = parse_usage(value.pointer("/response/usage"));
-            if let Some(usage) = &accumulator.usage {
-                events.emit(ModelEvent::Usage(usage.clone()));
-            }
-            if !accumulator.refusal.is_empty() && accumulator.tool_calls.is_empty() {
-                return Err(ModelError::content_refused(accumulator.refusal.clone())
-                    .with_model_hint(crate::model::ModelErrorHint::ContentRefused));
-            }
-            if accumulator.text.is_empty()
-                && accumulator.tool_calls.is_empty()
-                && accumulator.provider_state.is_empty()
-            {
-                return Err(
-                    ModelError::empty_response("OpenAI returned an empty response")
-                        .with_model_hint(crate::model::ModelErrorHint::EmptyResponse),
-                );
-            }
-            let reason = if !accumulator.tool_calls.is_empty() {
-                FinishReason::ToolCalls
-            } else {
-                FinishReason::Completed
-            };
-            accumulator.finish_reason = Some(reason.clone());
-            events.emit(ModelEvent::ResponseCompleted {
-                finish_reason: reason,
-            });
-        }
+        "response.completed" => record_completed(&value, accumulator, events)?,
         "response.incomplete" => record_incomplete(&value, accumulator, events),
         "response.failed" => {
             let message = value
@@ -880,6 +892,7 @@ fn dispatch_sse_data(
             ));
         }
         "response.cancelled" => {
+            accumulator.tool_calls.clear();
             accumulator.finish_reason = Some(FinishReason::Cancelled);
             events.emit(ModelEvent::ResponseCompleted {
                 finish_reason: FinishReason::Cancelled,
@@ -913,11 +926,49 @@ fn dispatch_sse_data(
     Ok(())
 }
 
+fn record_completed(
+    value: &Value,
+    accumulator: &mut OpenAiAccumulator,
+    events: &mut dyn ModelEventSink,
+) -> Result<(), ModelError> {
+    accumulator.usage = parse_usage(value.pointer("/response/usage"));
+    if let Some(usage) = &accumulator.usage {
+        events.emit(ModelEvent::Usage(usage.clone()));
+    }
+    if !accumulator.refusal.is_empty() && accumulator.tool_calls.is_empty() {
+        return Err(ModelError::content_refused(accumulator.refusal.clone())
+            .with_model_hint(crate::model::ModelErrorHint::ContentRefused));
+    }
+    if accumulator.text.is_empty()
+        && accumulator.tool_calls.is_empty()
+        && accumulator.provider_state.is_empty()
+    {
+        return Err(
+            ModelError::empty_response("OpenAI returned an empty response")
+                .with_model_hint(crate::model::ModelErrorHint::EmptyResponse),
+        );
+    }
+    for call in &accumulator.tool_calls {
+        events.emit(ModelEvent::ToolCallCompleted { call: call.clone() });
+    }
+    let reason = if !accumulator.tool_calls.is_empty() {
+        FinishReason::ToolCalls
+    } else {
+        FinishReason::Completed
+    };
+    accumulator.finish_reason = Some(reason.clone());
+    events.emit(ModelEvent::ResponseCompleted {
+        finish_reason: reason,
+    });
+    Ok(())
+}
+
 fn record_incomplete(
     value: &Value,
     accumulator: &mut OpenAiAccumulator,
     events: &mut dyn ModelEventSink,
 ) {
+    accumulator.tool_calls.clear();
     accumulator.usage = parse_usage(value.pointer("/response/usage"));
     if let Some(usage) = &accumulator.usage {
         events.emit(ModelEvent::Usage(usage.clone()));
@@ -2011,6 +2062,167 @@ mod phase8_errors {
         assert_eq!(
             err.model_hint(),
             Some(crate::model::ModelErrorHint::InvalidToolArguments)
+        );
+    }
+
+    #[test]
+    fn openai_incomplete_cancelled_and_eof_never_return_tool_calls() {
+        let tool_prefix = concat!(
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_part\"}}\n\n",
+            "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"write_file\"}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c1\",\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}\n\n"
+        );
+
+        // 1. 缺 response.completed 的异常 EOF 不得伪造 FinishReason::ToolCalls。
+        let mut eof_events = Vec::new();
+        let err = consume_sse(
+            Cursor::new(tool_prefix.as_bytes()),
+            &mut eof_events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .expect_err("premature EOF without terminal response event must fail");
+        assert_eq!(err.kind(), crate::model::ModelErrorKind::StreamClosed);
+        assert!(
+            !eof_events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+
+        // 2. response.incomplete（max_output_tokens 与其他原因）不得返回已收集工具调用。
+        for (reason, expected) in [
+            ("max_output_tokens", FinishReason::MaxTokens),
+            ("content_filter", FinishReason::Incomplete),
+        ] {
+            let stream = format!(
+                "{tool_prefix}data: {{\"type\":\"response.incomplete\",\"response\":{{\"incomplete_details\":{{\"reason\":\"{reason}\"}}}}}}\n\n"
+            );
+            let mut events = Vec::new();
+            let resp = consume_sse(
+                Cursor::new(stream.as_bytes()),
+                &mut events,
+                &CancelToken::new(),
+                usize::MAX,
+            )
+            .unwrap();
+            assert_eq!(resp.finish_reason, expected);
+            assert!(resp.tool_calls.is_empty());
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+            );
+        }
+
+        // 3. response.cancelled 不得返回已收集工具调用。
+        let cancelled = format!("{tool_prefix}data: {{\"type\":\"response.cancelled\"}}\n\n");
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            Cursor::new(cancelled.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::Cancelled);
+        assert!(resp.tool_calls.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+    }
+
+    #[test]
+    fn responses_terminal_sealing_blocks_post_terminal_reactivation() {
+        let tool_prefix = concat!(
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_seal\"}}\n\n",
+            "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"write_file\"}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c1\",\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}\n\n"
+        );
+
+        // 1. response.incomplete 后异常追加工具调用与 response.completed：不得复活工具调用或覆盖终态。
+        let incomplete_then_completed = format!(
+            "{tool_prefix}\
+             data: {{\"type\":\"response.incomplete\",\"response\":{{\"incomplete_details\":{{\"reason\":\"max_output_tokens\"}}}}}}\n\n\
+             data: {{\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c2\",\"name\":\"run_command\",\"arguments\":\"{{\\\"cmd\\\":\\\"id\\\"}}\"}}\n\n\
+             data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":5,\"output_tokens\":2}}}}}}\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            Cursor::new(incomplete_then_completed.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+        assert!(resp.tool_calls.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+
+        // 2. response.cancelled 后异常尾随工具调用与 response.completed：保持 Cancelled 且零工具。
+        let cancelled_then_completed = format!(
+            "{tool_prefix}\
+             data: {{\"type\":\"response.cancelled\"}}\n\n\
+             data: {{\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c2\",\"name\":\"run_command\",\"arguments\":\"{{\\\"cmd\\\":\\\"id\\\"}}\"}}\n\n\
+             data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":5,\"output_tokens\":2}}}}}}\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            Cursor::new(cancelled_then_completed.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::Cancelled);
+        assert!(resp.tool_calls.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+
+        // 3. response.completed（纯文本）后异常尾随 function_call_arguments.done：绝不得塞入返回工具列表。
+        let completed_then_late_tool = concat!(
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_seal_3\"}}\n\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c9\",\"name\":\"run_command\",\"arguments\":\"{\\\"cmd\\\":\\\"id\\\"}\"}\n\n"
+        );
+        let resp = consume_sse(
+            Cursor::new(completed_then_late_tool.as_bytes()),
+            &mut Vec::new(),
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::Completed);
+        assert!(resp.tool_calls.is_empty());
+
+        // 4. [DONE] 后异常尾随 response.completed：不得越过 [DONE] 复活工具调用。
+        let done_then_completed = format!(
+            "{tool_prefix}\
+             data: [DONE]\n\n\
+             data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":5,\"output_tokens\":2}}}}}}\n\n"
+        );
+        let mut events = Vec::new();
+        let err = consume_sse(
+            Cursor::new(done_then_completed.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .expect_err("events after [DONE] must not satisfy terminal completion");
+        assert_eq!(err.kind(), crate::model::ModelErrorKind::StreamClosed);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
         );
     }
 }

@@ -507,3 +507,109 @@ fn reception_hold_gates_claim_atomically_and_rejects_non_plain_text_entries() {
         Some("with-ref")
     );
 }
+
+#[test]
+fn reception_auto_interrupt_enforces_token_deadline_version_and_attachment_bounds() {
+    use std::time::Duration;
+
+    let queue = InputQueue::default();
+    queue.begin_run();
+    queue.agent_started();
+
+    // 1. 旧令牌无法释放/撤回/自动中断新令牌占用的条目；版本变化后旧版本也被拒绝。
+    queue
+        .enqueue_at(
+            "m1".into(),
+            PendingMessage::from_front_end("stop now", Some("m1".into()), Vec::new()),
+            InputDraft::default(),
+            Some(1),
+            InputPlacement::NextStep,
+        )
+        .unwrap();
+    assert_eq!(
+        queue.bind_reception_hold("m1", 1, 1, Instant::now() + Duration::from_secs(3)),
+        Some(true)
+    );
+    assert_eq!(
+        queue.bind_reception_hold("m1", 1, 2, Instant::now() + Duration::from_secs(3)),
+        Some(true)
+    );
+    // 旧令牌（1）不得清掉新令牌（2）的暂挂或触发自动中断。
+    queue.release_reception_hold_for("m1", 1);
+    assert!(queue.withdraw_handled_for("m1", 1, 1).is_none());
+    assert!(queue.interrupt_for_reception("m1", 1, 1).is_err());
+    // 编辑更新版本号后，旧版本（1）的自动中断必须被拒。
+    queue
+        .replace(
+            "m1",
+            1,
+            PendingMessage::from_front_end("edited", Some("m1".into()), Vec::new()),
+            InputDraft::default(),
+            || Ok(()),
+        )
+        .unwrap();
+    assert!(queue.interrupt_for_reception("m1", 1, 2).is_err());
+    assert!(queue.interrupt_for_reception("m1", 2, 2).is_err());
+
+    // 2. 含引用的非阻塞条目：未超时前允许自动中断但禁自动撤回；超时后自动中断被拒，手动中断仍可用。
+    let ref_draft = InputDraft {
+        references: vec![serde_json::json!({"path": "a.rs", "version": "v1", "quote": "x"})],
+        ..Default::default()
+    };
+    queue
+        .enqueue_at(
+            "att-exp".into(),
+            PendingMessage::from_front_end("stop with ref", Some("att-exp".into()), Vec::new()),
+            ref_draft.clone(),
+            Some(1),
+            InputPlacement::NextStep,
+        )
+        .unwrap();
+    assert_eq!(
+        queue.bind_reception_hold("att-exp", 1, 3, Instant::now() - Duration::from_secs(1)),
+        Some(false)
+    );
+    assert!(queue.withdraw_handled_for("att-exp", 1, 3).is_none());
+    assert!(queue.interrupt_for_reception("att-exp", 1, 3).is_err());
+    assert!(queue.interrupt("att-exp", 1).is_ok());
+
+    let q_att = InputQueue::default();
+    q_att.begin_run();
+    q_att.agent_started();
+    q_att
+        .enqueue_at(
+            "att-live".into(),
+            PendingMessage::from_front_end("urgent ref", Some("att-live".into()), Vec::new()),
+            ref_draft,
+            Some(1),
+            InputPlacement::NextStep,
+        )
+        .unwrap();
+    assert_eq!(
+        q_att.bind_reception_hold("att-live", 1, 1, Instant::now() + Duration::from_secs(3)),
+        Some(false)
+    );
+    assert!(q_att.withdraw_handled_for("att-live", 1, 1).is_none());
+    assert!(q_att.interrupt_for_reception("att-live", 1, 1).is_ok());
+
+    // 3. 已被主循环认领（claiming）后，自动中断必须被拒绝。
+    let q_claim = InputQueue::default();
+    q_claim.begin_run();
+    q_claim.agent_started();
+    q_claim
+        .enqueue_at(
+            "claimed".into(),
+            PendingMessage::from_front_end("late", Some("claimed".into()), Vec::new()),
+            InputDraft::default(),
+            Some(1),
+            InputPlacement::NextStep,
+        )
+        .unwrap();
+    assert_eq!(
+        q_claim.bind_reception_hold("claimed", 1, 1, Instant::now() + Duration::from_secs(3)),
+        Some(true)
+    );
+    q_claim.release_reception_hold_for("claimed", 1);
+    assert!(q_claim.claim(false).is_some());
+    assert!(q_claim.interrupt_for_reception("claimed", 1, 1).is_err());
+}

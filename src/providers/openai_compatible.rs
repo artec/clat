@@ -721,6 +721,8 @@ struct Accumulator {
     usage: Option<Usage>,
     response_id: Option<String>,
     finish_reason: Option<FinishReason>,
+    /// 兼容未携带 `finish_reason`、仅靠 `data: [DONE]` 宣告结束的端点。
+    saw_done: bool,
 }
 
 /// FP-02：消费 SSE 流。三层字节帽（2026-08-22 审计）——①单行
@@ -751,14 +753,13 @@ fn consume_sse<R: BufRead>(
                         accumulator.finish_reason = Some(FinishReason::Cancelled);
                         break;
                     }
-                    if !data_lines.is_empty() {
-                        dispatch(
-                            &data_lines.join("\n"),
-                            &mut accumulator,
-                            events,
-                            byte_budget,
-                        )?;
-                    }
+                    dispatch_pending_event(
+                        &mut data_lines,
+                        &mut event_bytes,
+                        &mut accumulator,
+                        events,
+                        byte_budget,
+                    )?;
                     break;
                 }
                 Err(error) if is_stream_poll_timeout(&error) => {
@@ -777,15 +778,14 @@ fn consume_sse<R: BufRead>(
             };
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
-            if !data_lines.is_empty() {
-                dispatch(
-                    &data_lines.join("\n"),
-                    &mut accumulator,
-                    events,
-                    byte_budget,
-                )?;
-                data_lines.clear();
-                event_bytes = 0;
+            if dispatch_pending_event(
+                &mut data_lines,
+                &mut event_bytes,
+                &mut accumulator,
+                events,
+                byte_budget,
+            )? {
+                break;
             }
             continue;
         }
@@ -804,13 +804,35 @@ fn consume_sse<R: BufRead>(
     finish(accumulator, events)
 }
 
+/// 将已攒齐的单个 SSE 事件提交解析；一旦收到 `[DONE]` 立即返回 `true` 通知外层终止读流。
+fn dispatch_pending_event(
+    data_lines: &mut Vec<String>,
+    event_bytes: &mut usize,
+    accumulator: &mut Accumulator,
+    events: &mut dyn ModelEventSink,
+    byte_budget: usize,
+) -> Result<bool, ModelError> {
+    if data_lines.is_empty() {
+        return Ok(false);
+    }
+    let payload = data_lines.join("\n");
+    data_lines.clear();
+    *event_bytes = 0;
+    dispatch(&payload, accumulator, events, byte_budget)?;
+    Ok(accumulator.saw_done)
+}
+
 fn dispatch(
     data: &str,
     accumulator: &mut Accumulator,
     events: &mut dyn ModelEventSink,
     byte_budget: usize,
 ) -> Result<(), ModelError> {
+    if accumulator.saw_done {
+        return Ok(());
+    }
     if data == "[DONE]" {
+        accumulator.saw_done = true;
         return Ok(());
     }
     let value: Value = serde_json::from_str(data)
@@ -839,12 +861,19 @@ fn dispatch(
     else {
         return Ok(());
     };
-    if let Some(delta) = choice.get("delta") {
+    // 终态封闭：首个 finish_reason 落定后仅允许尾随 usage 包与 [DONE]，不再接受新内容或工具增量。
+    if accumulator.finish_reason.is_none()
+        && let Some(delta) = choice.get("delta")
+    {
         apply_choice_delta(delta, accumulator, events);
     }
 
-    if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-        accumulator.finish_reason = Some(map_finish_reason(reason));
+    if let Some(reason) = choice
+        .get("finish_reason")
+        .and_then(Value::as_str)
+        .filter(|reason| !reason.is_empty())
+    {
+        latch_finish_reason(accumulator, map_finish_reason(reason));
     }
 
     // FP-02（③层）：整响应累计帽——text + refusal + reasoning + tool 名称与参数。
@@ -947,11 +976,10 @@ fn record_stream_usage(
 
 fn decode_compatible_tool_calls(
     tool_calls: BTreeMap<usize, ToolCallBuilder>,
-    cancelled: bool,
-    max_tokens: bool,
+    discard_tools: bool,
     events: &mut dyn ModelEventSink,
 ) -> Result<Vec<ToolCall>, ModelError> {
-    if cancelled {
+    if discard_tools {
         return Ok(Vec::new());
     }
     // 先校验全部工具参数，全部合法后再统一发出 ToolCallCompleted，
@@ -966,16 +994,11 @@ fn decode_compatible_tool_calls(
         } else {
             builder.arguments.trim()
         };
-        let arguments = match super::decode_tool_arguments_object(&builder.name, raw) {
-            Ok(arguments) => arguments,
-            Err(_) if max_tokens => continue,
-            Err(detail) => {
-                return Err(ModelError::invalid_tool_arguments(format!(
-                    "compatible provider returned {detail}"
-                ))
-                .with_model_hint(crate::model::ModelErrorHint::InvalidToolArguments));
-            }
-        };
+        let arguments =
+            super::decode_tool_arguments_object(&builder.name, raw).map_err(|detail| {
+                ModelError::invalid_tool_arguments(format!("compatible provider returned {detail}"))
+                    .with_model_hint(crate::model::ModelErrorHint::InvalidToolArguments)
+            })?;
         calls.push(ToolCall {
             id: if builder.id.is_empty() {
                 format!("call-{}", calls.len() + 1)
@@ -997,7 +1020,6 @@ fn finish(
     events: &mut dyn ModelEventSink,
 ) -> Result<ModelResponse, ModelError> {
     let cancelled = matches!(accumulator.finish_reason, Some(FinishReason::Cancelled));
-    let max_tokens = matches!(accumulator.finish_reason, Some(FinishReason::MaxTokens));
     let refusal_only = !accumulator.refusal.trim().is_empty()
         && accumulator.text.trim().is_empty()
         && accumulator.tool_calls.is_empty();
@@ -1012,8 +1034,18 @@ fn finish(
         return Err(ModelError::content_refused(message)
             .with_model_hint(crate::model::ModelErrorHint::ContentRefused));
     }
-    let calls =
-        decode_compatible_tool_calls(accumulator.tool_calls, cancelled, max_tokens, events)?;
+    // 既无 finish_reason 也无 [DONE] 的异常 EOF 绝不得伪造 Completed 或 ToolCalls。
+    if !cancelled && accumulator.finish_reason.is_none() && !accumulator.saw_done {
+        return Err(ModelError::stream_closed(
+            "compatible stream ended without finish_reason or [DONE]",
+        ));
+    }
+    // 非正常完结（取消、length 截断、未知终止）一律丢弃已收集的残缺或未确认工具调用。
+    let discard_tools = !matches!(
+        accumulator.finish_reason,
+        None | Some(FinishReason::Completed | FinishReason::ToolCalls)
+    );
+    let calls = decode_compatible_tool_calls(accumulator.tool_calls, discard_tools, events)?;
 
     let reason = accumulator.finish_reason.unwrap_or(if calls.is_empty() {
         FinishReason::Completed
@@ -1044,11 +1076,27 @@ fn finish(
     })
 }
 
+/// 锁存流式终止原因：非正常完结立即清空工具调用且不可被后续 `stop`/`tool_calls` 覆写；
+/// 若先收到正常完结却又异常收到截断/拒答等非完结终态，则 fail-closed 降级并清空工具调用。
+fn latch_finish_reason(accumulator: &mut Accumulator, reason: FinishReason) {
+    let is_complete = matches!(reason, FinishReason::Completed | FinishReason::ToolCalls);
+    if !is_complete {
+        accumulator.tool_calls.clear();
+    }
+    match &accumulator.finish_reason {
+        None => accumulator.finish_reason = Some(reason),
+        Some(FinishReason::Completed | FinishReason::ToolCalls) if !is_complete => {
+            accumulator.finish_reason = Some(reason);
+        }
+        Some(_) => {}
+    }
+}
+
 fn map_finish_reason(reason: &str) -> FinishReason {
     match reason {
-        "stop" => FinishReason::Completed,
-        "tool_calls" | "function_call" => FinishReason::ToolCalls,
-        "length" => FinishReason::MaxTokens,
+        "stop" | "end_turn" | "stop_sequence" => FinishReason::Completed,
+        "tool_calls" | "function_call" | "tool_use" => FinishReason::ToolCalls,
+        "length" | "max_tokens" => FinishReason::MaxTokens,
         "content_filter" => FinishReason::Refusal,
         other => FinishReason::Unknown(other.to_owned()),
     }
@@ -3695,5 +3743,293 @@ mod phase8_errors {
                 .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. })),
             "must not emit ToolCallCompleted for tool 1 before tool 2 passes validation"
         );
+    }
+
+    #[test]
+    fn compatible_sse_distinguishes_normal_done_only_and_premature_eof() {
+        // 1. 既无 finish_reason 又无 [DONE] 的异常 EOF（含正文）：必须返回 StreamClosed，不能误判 Completed。
+        let eof_text = "data: {\"id\":\"eof-1\",\"choices\":[{\"delta\":{\"content\":\"[[HANDLED]]\\n残缺回答\"},\"finish_reason\":null}]}\n\n";
+        let mut events = Vec::new();
+        let err = consume_sse(
+            BufReader::new(eof_text.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .expect_err("premature EOF without finish_reason or [DONE] must fail");
+        assert_eq!(err.kind(), crate::model::ModelErrorKind::StreamClosed);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ResponseCompleted { .. }))
+        );
+
+        // 2. 异常 EOF 携带空参数工具调用：绝不能把空参数补成 {} 并返回 ToolCalls。
+        let eof_tool = "data: {\"id\":\"eof-2\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"write_file\",\"arguments\":\"\"}}]}}]}\n\n";
+        let mut tool_events = Vec::new();
+        let err = consume_sse(
+            BufReader::new(eof_tool.as_bytes()),
+            &mut tool_events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .expect_err("premature EOF with tool call must fail");
+        assert_eq!(err.kind(), crate::model::ModelErrorKind::StreamClosed);
+        assert!(
+            !tool_events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+
+        // 3. 仅有 [DONE] 的兼容终止：保留兼容，正常完成。
+        let done_only = concat!(
+            "data: {\"id\":\"compat-1\",\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let resp = consume_sse(
+            BufReader::new(done_only.as_bytes()),
+            &mut Vec::new(),
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .expect("[DONE]-only compatible stream must succeed");
+        assert_eq!(resp.finish_reason, FinishReason::Completed);
+        assert_eq!(resp.text, "hello");
+
+        // 4. 有 finish_reason=\"stop\" 但省略 [DONE]：同样正常完成。
+        let stop_only = "data: {\"id\":\"compat-2\",\"choices\":[{\"delta\":{\"content\":\"world\"},\"finish_reason\":\"stop\"}]}\n\n";
+        let resp = consume_sse(
+            BufReader::new(stop_only.as_bytes()),
+            &mut Vec::new(),
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .expect("explicit stop without [DONE] must succeed");
+        assert_eq!(resp.finish_reason, FinishReason::Completed);
+        assert_eq!(resp.text, "world");
+
+        // 5. 兼容网关透传的 Anthropic 风格 finish_reason（end_turn / tool_use）正确映射。
+        let end_turn = "data: {\"id\":\"compat-3\",\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"end_turn\"}]}\n\ndata: [DONE]\n\n";
+        let resp = consume_sse(
+            BufReader::new(end_turn.as_bytes()),
+            &mut Vec::new(),
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::Completed);
+        let tool_use = "data: {\"id\":\"compat-4\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}]},\"finish_reason\":\"tool_use\"}]}\n\ndata: [DONE]\n\n";
+        let resp = consume_sse(
+            BufReader::new(tool_use.as_bytes()),
+            &mut Vec::new(),
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::ToolCalls);
+        assert_eq!(resp.tool_calls.len(), 1);
+    }
+
+    #[test]
+    fn compatible_max_tokens_discards_empty_and_partial_batch_tool_calls() {
+        // 1. length 截断时单个空参数工具调用绝不能被补成 {}。
+        let empty_arg = concat!(
+            "data: {\"id\":\"len-1\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"write_file\",\"arguments\":\"\"}}]},\"finish_reason\":\"length\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            BufReader::new(empty_arg.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+        assert!(resp.tool_calls.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+
+        // 2. length 截断时同批第 1 个工具完整、第 2 个残缺：整批不得返回执行。
+        let partial_batch = concat!(
+            "data: {\"id\":\"len-2\",\"choices\":[{\"delta\":{\"tool_calls\":[",
+            "{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\",\\\"content\\\":\\\"x\\\"}\"}},",
+            "{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"run_command\",\"arguments\":\"{\\\"cmd\\\":\\\"rm\"}}",
+            "]},\"finish_reason\":\"length\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            BufReader::new(partial_batch.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+        assert!(resp.tool_calls.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+    }
+
+    #[test]
+    fn compatible_terminal_sealing_blocks_post_done_and_finish_reason_override() {
+        // 1. 先收到 length，随后异常收到 stop：绝不得覆盖终态并重新激活工具调用。
+        let length_then_stop = concat!(
+            "data: {\"id\":\"seal-1\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\",\\\"content\\\":\\\"x\\\"}\"}}]},\"finish_reason\":\"length\"}]}\n\n",
+            "data: {\"id\":\"seal-1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            BufReader::new(length_then_stop.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+        assert!(resp.tool_calls.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+
+        // 2. 先收到 length，随后异常收到 tool_calls 并追加工具 delta：同样保持 MaxTokens 且零工具调用。
+        let length_then_tool_calls = concat!(
+            "data: {\"id\":\"seal-2\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]},\"finish_reason\":\"length\"}]}\n\n",
+            "data: {\"id\":\"seal-2\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"run_command\",\"arguments\":\"{\\\"cmd\\\":\\\"id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            BufReader::new(length_then_tool_calls.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+        assert!(resp.tool_calls.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+
+        // 3. content_filter 后异常收到 stop：仍必须按拒答拦截。
+        let filter_then_stop = concat!(
+            "data: {\"id\":\"seal-3\",\"choices\":[{\"delta\":{\"content\":\"cannot help\"},\"finish_reason\":\"content_filter\"}]}\n\n",
+            "data: {\"id\":\"seal-3\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let err = consume_sse(
+            BufReader::new(filter_then_stop.as_bytes()),
+            &mut Vec::new(),
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .expect_err("content_filter followed by stop must remain refused");
+        assert_eq!(err.kind(), crate::model::ModelErrorKind::ContentRefused);
+
+        // 4. stop 终态后在 [DONE] 之前异常注入 delta.tool_calls：绝不得返回该工具调用。
+        let stop_then_late_tool = concat!(
+            "data: {\"id\":\"seal-4\",\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"id\":\"seal-4\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c9\",\"function\":{\"name\":\"run_command\",\"arguments\":\"{\\\"cmd\\\":\\\"id\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            BufReader::new(stop_then_late_tool.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::Completed);
+        assert!(resp.tool_calls.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+
+        // 5. tool_calls 后异常收到 length（反向降级）：fail-closed 丢弃工具调用。
+        let tool_calls_then_length = concat!(
+            "data: {\"id\":\"seal-5\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: {\"id\":\"seal-5\",\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            BufReader::new(tool_calls_then_length.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+        assert!(resp.tool_calls.is_empty());
+
+        // 6. 收到 [DONE] 后尾随异常 chunk（如覆写 stop 或追加 tool_calls）：必须立刻停止解析。
+        let after_done = concat!(
+            "data: {\"id\":\"seal-6\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]},\"finish_reason\":\"length\"}]}\n\n",
+            "data: [DONE]\n\n",
+            "data: {\"id\":\"seal-6\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"run_command\",\"arguments\":\"{\\\"cmd\\\":\\\"id\\\"}\"}}]},\"finish_reason\":\"stop\"}]}\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            BufReader::new(after_done.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+        assert!(resp.tool_calls.is_empty());
+
+        // 7. 仅有 [DONE] 后异常尾随工具调用：同样不得继续解析。
+        let done_only_then_tool = concat!(
+            "data: {\"id\":\"seal-7\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+            "data: [DONE]\n\n",
+            "data: {\"id\":\"seal-7\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c9\",\"function\":{\"name\":\"run_command\",\"arguments\":\"{\\\"cmd\\\":\\\"id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
+        );
+        let resp = consume_sse(
+            BufReader::new(done_only_then_tool.as_bytes()),
+            &mut Vec::new(),
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::Completed);
+        assert!(resp.tool_calls.is_empty());
+
+        // 8. 合法反例：finish_reason 之后、[DONE] 之前的尾随 usage-only 包（choices:[] 与空 delta）仍须保留 usage。
+        for trailing in [
+            "data: {\"id\":\"seal-8\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}\n\n",
+            "data: {\"id\":\"seal-8\",\"choices\":[{\"delta\":{},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}\n\n",
+        ] {
+            let valid = format!(
+                "data: {{\"id\":\"seal-8\",\"choices\":[{{\"delta\":{{\"content\":\"ok\"}},\"finish_reason\":\"stop\"}}]}}\n\n{trailing}data: [DONE]\n\n"
+            );
+            let resp = consume_sse(
+                BufReader::new(valid.as_bytes()),
+                &mut Vec::new(),
+                &CancelToken::new(),
+                usize::MAX,
+            )
+            .unwrap();
+            assert_eq!(resp.finish_reason, FinishReason::Completed);
+            let usage = resp.usage.expect("trailing usage chunk must be preserved");
+            assert_eq!(usage.input_tokens, 10);
+            assert_eq!(usage.output_tokens, 4);
+        }
     }
 }

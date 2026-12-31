@@ -145,39 +145,12 @@ impl SessionService {
             &active.replay,
         )?;
         let replay = active.replay.lock().expect("replay");
-        let summary = if summary_enabled {
-            bounded_roles(
-                &replay.replay,
-                SUMMARY_CONTEXT_CHARS,
-                SUMMARY_CONTEXT_MESSAGES,
-                SUMMARY_MESSAGE_CHARS,
-                true,
-                &[],
-            )
-        } else {
-            BoundedMessages::default()
-        };
-        let title_limit = if summary_enabled {
-            TITLE_CONTEXT_MESSAGES.saturating_sub(summary.user_seqs.len())
-        } else {
-            TITLE_CONTEXT_MESSAGES
-        };
-        let title = if include_title_requested {
-            bounded_roles(
-                &replay.replay,
-                TITLE_CONTEXT_CHARS,
-                title_limit,
-                TITLE_MESSAGE_CHARS,
-                false,
-                if summary_enabled {
-                    summary.seqs.as_slice()
-                } else {
-                    &[]
-                },
-            )
-        } else {
-            BoundedMessages::default()
-        };
+        let (summary, title) = collect_overview_messages(
+            &replay.replay,
+            summary_enabled,
+            include_title_requested,
+            |seq| replay.adapter.is_human_user_seq(seq),
+        );
         drop(replay);
         let (title_only_questions, earlier_questions, message_seqs) = if summary_enabled {
             let mut seqs = summary.user_seqs.clone();
@@ -290,7 +263,12 @@ impl SessionService {
             &active.replay,
         )?;
         let replay = active.replay.lock().expect("replay");
-        Ok(bounded_roles(&replay.replay, budget, 8, 400, true, &[]).text)
+        Ok(
+            bounded_roles(&replay.replay, budget, 8, 400, true, &[], |seq| {
+                replay.adapter.is_human_user_seq(seq)
+            })
+            .text,
+        )
     }
 
     pub(crate) fn prepare_suggestion_attempt(
@@ -311,7 +289,10 @@ impl SessionService {
             active.coordinator.committed_seq(),
             &active.replay,
         )?;
-        let (context, _) = bounded_context(&active.replay.lock().expect("replay").replay);
+        let replay = active.replay.lock().expect("replay");
+        let (context, _) =
+            bounded_context(&replay.replay, |seq| replay.adapter.is_human_user_seq(seq));
+        drop(replay);
         if context.is_empty() {
             return Ok(None);
         }
@@ -409,7 +390,7 @@ fn auxiliary_context_protects_latest_user_and_role_boundaries() {
             replay_state: None,
         });
     }
-    let ctx = bounded_roles(&rows, 3200, 8, 1000, true, &[]);
+    let ctx = bounded_roles(&rows, 3200, 8, 1000, true, &[], |_| true);
     assert_eq!(ctx.user_seqs, [1]);
     assert_eq!(ctx.seqs.len(), 8);
     assert!(ctx.text.contains("禁止执行") && ctx.text.contains("start"));
@@ -417,7 +398,54 @@ fn auxiliary_context_protects_latest_user_and_role_boundaries() {
     assert!(ctx.text.chars().count() <= 3200);
 }
 
-fn bounded_context(replay: &[ReplayEvent]) -> (String, Vec<u64>) {
+fn collect_overview_messages(
+    replay: &[ReplayEvent],
+    summary_enabled: bool,
+    include_title_requested: bool,
+    is_human: impl Fn(u64) -> bool,
+) -> (BoundedMessages, BoundedMessages) {
+    let summary = if summary_enabled {
+        bounded_roles(
+            replay,
+            SUMMARY_CONTEXT_CHARS,
+            SUMMARY_CONTEXT_MESSAGES,
+            SUMMARY_MESSAGE_CHARS,
+            true,
+            &[],
+            &is_human,
+        )
+    } else {
+        BoundedMessages::default()
+    };
+    let title_limit = if summary_enabled {
+        TITLE_CONTEXT_MESSAGES.saturating_sub(summary.user_seqs.len())
+    } else {
+        TITLE_CONTEXT_MESSAGES
+    };
+    let title = if include_title_requested {
+        bounded_roles(
+            replay,
+            TITLE_CONTEXT_CHARS,
+            title_limit,
+            TITLE_MESSAGE_CHARS,
+            false,
+            if summary_enabled {
+                summary.seqs.as_slice()
+            } else {
+                &[]
+            },
+            &is_human,
+        )
+    } else {
+        BoundedMessages::default()
+    };
+    (summary, title)
+}
+
+fn bounded_context(
+    replay: &[ReplayEvent],
+    include_user_seq: impl Fn(u64) -> bool,
+) -> (String, Vec<u64>) {
     let bounded = bounded_roles(
         replay,
         CONTEXT_CHARS,
@@ -425,6 +453,7 @@ fn bounded_context(replay: &[ReplayEvent]) -> (String, Vec<u64>) {
         SUMMARY_MESSAGE_CHARS,
         true,
         &[],
+        include_user_seq,
     );
     (bounded.text, bounded.seqs)
 }
@@ -436,6 +465,7 @@ fn bounded_roles(
     max_message_chars: usize,
     include_assistant: bool,
     excluded_seqs: &[u64],
+    include_user_seq: impl Fn(u64) -> bool,
 ) -> BoundedMessages {
     if max_messages == 0 {
         return BoundedMessages::default();
@@ -443,7 +473,9 @@ fn bounded_roles(
     let messages = || {
         replay.iter().rev().filter_map(|event| {
             let (seq, user, text) = match event {
-                ReplayEvent::UserMessage { seq, text, .. } => (*seq, true, text),
+                ReplayEvent::UserMessage { seq, text, .. } if include_user_seq(*seq) => {
+                    (*seq, true, text)
+                }
                 ReplayEvent::AssistantMessage { seq, text, .. } if include_assistant => {
                     (*seq, false, text)
                 }

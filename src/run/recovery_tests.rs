@@ -830,3 +830,145 @@ fn refusal_response_with_tool_calls_never_executes_tools_or_emits_model_responde
         "refusal must not emit ModelResponded or dispatch tool calls"
     );
 }
+
+#[test]
+fn non_complete_responses_with_tool_calls_never_execute_side_effects() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingWriteTool(Arc<AtomicUsize>);
+    impl crate::Tool for CountingWriteTool {
+        fn definition(&self) -> crate::ToolDefinition {
+            crate::ToolDefinition {
+                name: "mutate_file".into(),
+                description: "side-effect fixture".into(),
+                effect: crate::ToolEffect::Write,
+                strict: false,
+                input_schema: serde_json::json!({"type":"object"}),
+            }
+        }
+        fn invoke(
+            &self,
+            _: &serde_json::Value,
+            _: &Project,
+            _: &CancelToken,
+        ) -> Result<serde_json::Value, crate::ToolError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(serde_json::json!({"ok": true}))
+        }
+    }
+
+    struct ScriptedFinish {
+        replies: std::collections::VecDeque<ModelResponse>,
+    }
+    impl Model for ScriptedFinish {
+        fn provider(&self) -> &str {
+            "test"
+        }
+        fn model_id(&self) -> &str {
+            "scripted"
+        }
+        fn stream(
+            &mut self,
+            _: ModelRequest<'_>,
+            _: &mut dyn ModelEventSink,
+        ) -> Result<ModelResponse, ModelError> {
+            Ok(self.replies.pop_front().unwrap_or_else(|| {
+                crate::test_support::response("unexpected-turn", FinishReason::Completed)
+            }))
+        }
+    }
+
+    let dir = std::env::temp_dir().join("clat-incomplete-no-tool-exec");
+    let _ = std::fs::create_dir_all(&dir);
+    let project = Project::new(&dir);
+    let owner = crate::plugin::PluginOwner::for_test(crate::plugin::PluginId::new("test.run.inc"));
+    let call = || crate::tool::ToolCall {
+        id: "c1".into(),
+        name: "mutate_file".into(),
+        arguments: serde_json::json!({}),
+    };
+
+    // 非正常终态携带工具调用时绝不得执行任何副作用工具。
+    for reason in [
+        FinishReason::MaxTokens,
+        FinishReason::Incomplete,
+        FinishReason::Cancelled,
+        FinishReason::Error,
+        FinishReason::Unknown("network_error".into()),
+    ] {
+        let count = Arc::new(AtomicUsize::new(0));
+        let tools = ToolRegistry::new();
+        let _lease = tools
+            .register(owner, Arc::new(CountingWriteTool(Arc::clone(&count))))
+            .unwrap();
+        let mut model = ScriptedFinish {
+            replies: [ModelResponse {
+                text: "partial".into(),
+                tool_calls: vec![call()],
+                finish_reason: reason.clone(),
+                usage: None,
+                provider_response_id: None,
+                provider_state: Vec::new(),
+                reasoning: None,
+            }]
+            .into(),
+        };
+        let mut events = Vec::new();
+        let outcome = Run::new(&mut model, &tools, &AllowAll, &project).execute_with_items(
+            vec![ModelItem::user_text("run")],
+            crate::message::MessageContent::text("run"),
+            None,
+            &mut events,
+        );
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            0,
+            "{reason:?} must never execute tool calls"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, RunEvent::ToolRequested { .. })),
+            "{reason:?} must not dispatch ToolRequested"
+        );
+        if matches!(reason, FinishReason::Cancelled) {
+            assert!(outcome.expect("cancelled is Ok").cancelled);
+        } else {
+            assert!(outcome.is_err(), "{reason:?} must fail run");
+        }
+    }
+
+    // 正常终态（ToolCalls 与兼容端点发 stop 带完整 tool_calls）仍必须正常执行工具。
+    for reason in [FinishReason::ToolCalls, FinishReason::Completed] {
+        let count = Arc::new(AtomicUsize::new(0));
+        let tools = ToolRegistry::new();
+        let _lease = tools
+            .register(owner, Arc::new(CountingWriteTool(Arc::clone(&count))))
+            .unwrap();
+        let mut model = ScriptedFinish {
+            replies: [
+                ModelResponse {
+                    text: String::new(),
+                    tool_calls: vec![call()],
+                    finish_reason: reason.clone(),
+                    usage: None,
+                    provider_response_id: None,
+                    provider_state: Vec::new(),
+                    reasoning: None,
+                },
+                crate::test_support::response("all done", FinishReason::Completed),
+            ]
+            .into(),
+        };
+        let done = Run::new(&mut model, &tools, &AllowAll, &project)
+            .execute_with_items(
+                vec![ModelItem::user_text("run")],
+                crate::message::MessageContent::text("run"),
+                None,
+                &mut Vec::new(),
+            )
+            .expect("normal finish reason with tool call must succeed");
+        assert_eq!(count.load(Ordering::SeqCst), 1, "{reason:?}");
+        assert_eq!(done.text, "all done");
+    }
+}

@@ -771,6 +771,16 @@ impl ConversationModel {
     }
 
     pub(crate) fn apply_steer_reception(&mut self, event: &crate::SteerReceptionEvent) {
+        if let Some(existing) = self
+            .steer_receptions
+            .iter()
+            .find(|entry| entry.input_id == event.input_id)
+            && event.instance_id > 0
+            && existing.instance_id > 0
+            && event.instance_id < existing.instance_id
+        {
+            return;
+        }
         match event.phase {
             crate::SteerReceptionPhase::Failed | crate::SteerReceptionPhase::Cancelled => {
                 let before = self.steer_receptions.len();
@@ -788,6 +798,17 @@ impl ConversationModel {
             .iter_mut()
             .find(|entry| entry.input_id == event.input_id)
         {
+            if event.instance_id > 0
+                && existing.instance_id > 0
+                && event.instance_id > existing.instance_id
+            {
+                existing.instance_id = event.instance_id;
+                existing.input_text = event.input_text.clone();
+                existing.text.clear();
+                existing.settled = false;
+            } else if existing.instance_id == 0 {
+                existing.instance_id = event.instance_id;
+            }
             existing.phase = event.phase;
             existing.verdict = event.verdict;
             existing.withdrawn = event.withdrawn;
@@ -807,6 +828,7 @@ impl ConversationModel {
             };
             self.steer_receptions.push(LiveSteerReception {
                 input_id: event.input_id.clone(),
+                instance_id: event.instance_id,
                 input_text: event.input_text.clone(),
                 phase: event.phase,
                 verdict: event.verdict,
@@ -2836,6 +2858,7 @@ fn render_pending_steering(text: &str, width: usize, locale: LocaleContext) -> V
 #[derive(Clone, Debug, PartialEq)]
 struct LiveSteerReception {
     input_id: String,
+    instance_id: u64,
     input_text: String,
     phase: crate::SteerReceptionPhase,
     verdict: crate::SteerReceptionVerdict,
@@ -4324,6 +4347,7 @@ mod tests {
         model.apply_steer_reception(&crate::SteerReceptionEvent {
             session_id: "s1".into(),
             input_id: "in-1".into(),
+            instance_id: 1,
             input_text: "where are we?".into(),
             phase: crate::SteerReceptionPhase::Started,
             verdict: crate::SteerReceptionVerdict::Pending,
@@ -4336,6 +4360,7 @@ mod tests {
         model.apply_steer_reception(&crate::SteerReceptionEvent {
             session_id: "s1".into(),
             input_id: "in-1".into(),
+            instance_id: 1,
             input_text: "where are we?".into(),
             phase: crate::SteerReceptionPhase::Completed,
             verdict: crate::SteerReceptionVerdict::Handled,
@@ -4363,6 +4388,7 @@ mod tests {
         model.apply_steer_reception(&crate::SteerReceptionEvent {
             session_id: "s1".into(),
             input_id: "in-2".into(),
+            instance_id: 2,
             input_text: "switch to json".into(),
             phase: crate::SteerReceptionPhase::Completed,
             verdict: crate::SteerReceptionVerdict::Pass,
@@ -4379,5 +4405,60 @@ mod tests {
             after_confirm.contains("Primary model has received"),
             "settled status should update after claim: {after_confirm}"
         );
+
+        // 过期实例令牌事件不得覆盖或移除新实例的接待卡片。
+        model.apply_steer_reception(&crate::SteerReceptionEvent {
+            session_id: "s1".into(),
+            input_id: "in-dup".into(),
+            instance_id: 10,
+            input_text: "status?".into(),
+            phase: crate::SteerReceptionPhase::Delta,
+            verdict: crate::SteerReceptionVerdict::Pass,
+            delta: "old".into(),
+            text: String::new(),
+            withdrawn: false,
+            interrupted: false,
+            model: None,
+        });
+        model.apply_steer_reception(&crate::SteerReceptionEvent {
+            session_id: "s1".into(),
+            input_id: "in-dup".into(),
+            instance_id: 11,
+            input_text: "status?".into(),
+            phase: crate::SteerReceptionPhase::Delta,
+            verdict: crate::SteerReceptionVerdict::Pass,
+            delta: "fresh".into(),
+            text: String::new(),
+            withdrawn: false,
+            interrupted: false,
+            model: None,
+        });
+        for phase in [
+            crate::SteerReceptionPhase::Completed,
+            crate::SteerReceptionPhase::Cancelled,
+            crate::SteerReceptionPhase::Failed,
+        ] {
+            model.apply_steer_reception(&crate::SteerReceptionEvent {
+                session_id: "s1".into(),
+                input_id: "in-dup".into(),
+                instance_id: 10,
+                input_text: "status?".into(),
+                phase,
+                verdict: crate::SteerReceptionVerdict::Pass,
+                delta: String::new(),
+                text: "stale".into(),
+                withdrawn: false,
+                interrupted: false,
+                model: None,
+            });
+        }
+        let dup = model
+            .steer_receptions
+            .iter()
+            .find(|entry| entry.input_id == "in-dup")
+            .expect("newer instance card must survive stale terminal events");
+        assert_eq!(dup.instance_id, 11);
+        assert_eq!(dup.text, "fresh");
+        assert_eq!(dup.phase, crate::SteerReceptionPhase::Delta);
     }
 }

@@ -189,11 +189,17 @@ function alignSteerReceptionAfterUser(clientMessageId, userNode) {
   reception.userNode = userNode;
 }
 
+function receptionInstanceId(payload) {
+  const n = Number(payload?.instance_id);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 function ensureSteerReceptionCard(payload) {
   const existing = steerReceptionCards.get(payload.input_id);
   if (existing) return existing;
   const entry = {
     id: payload.input_id,
+    instanceId: receptionInstanceId(payload),
     forwardedId: null,
     inputText: payload.input_text || '',
     phase: payload.phase || 'started',
@@ -349,11 +355,29 @@ function removeSteerReceptionCard(id) {
 function handleSteerReceptionEvent(payload) {
   if (!payload || !payload.input_id) return;
   if (payload.session_id && state.sessionId && payload.session_id !== state.sessionId) return;
+  const incomingInstanceId = receptionInstanceId(payload);
+  const existing = steerReceptionCards.get(payload.input_id);
+  // 已存在更新实例令牌时，丢弃迟到的旧实例事件（包括 completed/cancelled/failed）。
+  if (existing && incomingInstanceId > 0 && existing.instanceId > 0 && incomingInstanceId < existing.instanceId) {
+    return;
+  }
   if (payload.phase === 'failed' || payload.phase === 'cancelled') {
     removeSteerReceptionCard(payload.input_id);
     return;
   }
   const entry = ensureSteerReceptionCard(payload);
+  if (incomingInstanceId > 0 && entry.instanceId > 0 && incomingInstanceId > entry.instanceId) {
+    entry.instanceId = incomingInstanceId;
+    entry.text = '';
+    entry.withdrawn = false;
+    entry.interrupted = false;
+    entry.settled = false;
+    entry.forwarded = false;
+    entry.forwardedId = null;
+    if (payload.input_text) entry.inputText = payload.input_text;
+  } else if (incomingInstanceId > 0 && entry.instanceId === 0) {
+    entry.instanceId = incomingInstanceId;
+  }
   if (payload.input_text && !entry.inputText) entry.inputText = payload.input_text;
   entry.phase = payload.phase || entry.phase;
   if (payload.verdict) entry.verdict = payload.verdict;

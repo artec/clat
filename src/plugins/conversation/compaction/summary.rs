@@ -412,6 +412,16 @@ impl SummaryRun<'_> {
     pub(super) fn input_budget(&self) -> usize {
         self.policy.input
     }
+    /// 按摘要实际生效模型配置（含模型家族、图片预览尺寸与思考回传规则）估算单条消息开销，
+    /// 与 [`Self::fits`] 保持同一预算口径。
+    pub(super) fn estimate_item(&self, item: &ModelItem) -> usize {
+        crate::model::estimate_items_tokens_for_config(
+            &self.policy.config,
+            std::slice::from_ref(item),
+            !self.tools.is_empty(),
+            None,
+        ) as usize
+    }
     pub(super) fn cancelled(&self) -> bool {
         self.cancel.is_cancelled()
     }

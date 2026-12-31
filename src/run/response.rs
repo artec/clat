@@ -14,11 +14,20 @@ impl Run<'_> {
         if matches!(response.finish_reason, FinishReason::Refusal) {
             return Ok(response);
         }
+        let executable_tools = !response.tool_calls.is_empty()
+            && matches!(
+                response.finish_reason,
+                FinishReason::ToolCalls | FinishReason::Completed
+            );
         events.emit(RunEvent::ModelResponded {
             turn: state.turn,
             outcome: ModelOutcome {
                 has_text: !response.text.is_empty(),
-                tool_calls: response.tool_calls.len(),
+                tool_calls: if executable_tools {
+                    response.tool_calls.len()
+                } else {
+                    0
+                },
             },
             finish_reason: response.finish_reason.clone(),
             provider_replay: provider_replay(&response, self.active_provider()),
@@ -30,10 +39,7 @@ impl Run<'_> {
         // 无正文无思考的工具调用步同样落一条 Assistant 边界项，与 session::adapter 回放严格同构，
         // 确保 Chat Completions 连续多步工具调用按步切分、绝不合并重写前序 assistant.tool_calls
         // 而导致每步前缀缓存全量失效（INV-CACHE4）。
-        if !response.text.is_empty()
-            || response.reasoning.is_some()
-            || !response.tool_calls.is_empty()
-        {
+        if !response.text.is_empty() || response.reasoning.is_some() || executable_tools {
             state.items.push(ModelItem::assistant_with_reasoning(
                 response.text.clone(),
                 response.reasoning.clone(),
@@ -47,7 +53,7 @@ impl Run<'_> {
         state: &mut StepState,
         events: &mut dyn EventSink,
     ) -> Result<Option<RunOutput>, RunError> {
-        // 先判 Refusal 再判 tool_calls，防止带残缺工具调用的拒答响应误执行工具。
+        // 先判 Refusal 再判终态，防止带残缺工具调用的拒答/截断/取消响应误执行工具。
         if matches!(response.finish_reason, FinishReason::Refusal) {
             let message = if response.text.trim().is_empty() {
                 "model refused to answer".to_owned()
@@ -59,10 +65,12 @@ impl Run<'_> {
             failure.model_hint = Some(crate::model::ModelErrorHint::ContentRefused);
             return Err(failure);
         }
-        if !response.tool_calls.is_empty() {
-            return Ok(None);
-        }
         match &response.finish_reason {
+            FinishReason::ToolCalls | FinishReason::Completed
+                if !response.tool_calls.is_empty() =>
+            {
+                Ok(None)
+            }
             FinishReason::Completed => {
                 // Seal and empty-check remain atomic with concurrent steering pushes.
                 if !self.steering.seal_if_empty() {

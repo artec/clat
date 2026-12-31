@@ -1504,6 +1504,253 @@ fn utility_budget_rejects_links_and_fifo_without_opening_external_content() {
 }
 
 #[test]
+fn auxiliary_contexts_filter_workflow_sources_without_keyword_guessing_across_reopen() {
+    use serde_json::json;
+
+    let (service, root) = service("utility-source-provenance");
+    let summary = service.new_session(&project()).unwrap();
+    let id = summary.id.clone();
+    let key = SessionKey {
+        project: project(),
+        id: id.clone(),
+    };
+    let journal = service.journal().unwrap();
+
+    let push_user = |text: &str, source: Value, turn: u64| {
+        let mut msg = payloads::user_message(text);
+        msg["source"] = source;
+        journal
+            .append_atomic(&[
+                crate::session::run_journal::NewSessionEvent::new(
+                    "turn/start",
+                    json!({"turn": turn}),
+                ),
+                crate::session::run_journal::NewSessionEvent::new("user/message", msg)
+                    .append(Vec::new()),
+                crate::session::run_journal::NewSessionEvent::new(
+                    "assistant/message",
+                    payloads::assistant_message(
+                        turn,
+                        1,
+                        vec![json!({"type": "text", "text": format!("reply-{turn}")})],
+                        "mock",
+                        "mock",
+                        None,
+                    ),
+                )
+                .append(Vec::new()),
+                crate::session::run_journal::NewSessionEvent::new(
+                    "turn/end",
+                    json!({"turn": turn, "reason": {"kind": "completed"}}),
+                ),
+            ])
+            .unwrap();
+    };
+
+    push_user("重构订单结算逻辑", json!({"kind": "user"}), 1);
+    // 先落盘合法 UUID 格式的 goal/change 创建事件，满足日志准入校验后再追加 Goal 首轮与续轮。
+    let goal_id = format!("goal-{}", uuid::Uuid::new_v4());
+    journal
+        .append_atomic(&[crate::session::run_journal::NewSessionEvent::new(
+            "goal/change",
+            json!({
+                "kind": "goal/change",
+                "version": 1,
+                "operation": "create",
+                "goal": {
+                    "id": goal_id,
+                    "objective": "完成账务对账",
+                    "acceptance": {"kind": "user"},
+                    "phase": "active",
+                    "revision": 1,
+                    "roundsStarted": 0,
+                    "failures": 0,
+                    "tokensUsed": 0,
+                    "elapsedMs": 0,
+                    "limits": {"maxRounds": 0, "maxTokens": 0, "maxTimeSecs": 0, "maxFailures": 0},
+                    "createdAt": 1,
+                    "updatedAt": 1
+                }
+            }),
+        )
+        .log_only()])
+        .unwrap();
+    push_user(
+        &format!(
+            "<goal_round>\n<goal_id>{goal_id}</goal_id>\n<revision>1</revision>\n<round>1</round>\n<objective>完成账务对账</objective>\nContinue the goal. Use update_goal with the exact revision to record progress, block with a concrete reason, or submit completion when the verifier is satisfied.\n</goal_round>"
+        ),
+        json!({"kind": "goal", "goalId": goal_id, "revision": 1, "round": 1}),
+        2,
+    );
+    push_user(
+        &format!(
+            "<goal_round>\n<goal_id>{goal_id}</goal_id>\n<revision>1</revision>\n<round>2</round>\n<objective>完成账务对账</objective>\nContinue the goal. Use update_goal with the exact revision to record progress, block with a concrete reason, or submit completion when the verifier is satisfied.\n</goal_round>"
+        ),
+        json!({"kind": "goal", "goalId": goal_id, "revision": 1, "round": 2}),
+        3,
+    );
+    push_user(
+        "追问简报里的异常订单明细",
+        json!({"kind": "briefing_followup", "sourceEventId": "ev-1"}),
+        4,
+    );
+    // 真实用户输入哪怕字面撞上恢复指令文案，也必须原样保留（绝不靠关键词猜测）。
+    push_user(
+        "Continue task literal-human-msg after the explicitly authorized recovery check.",
+        json!({"kind": "user"}),
+        5,
+    );
+    // 自动生成的四类宿主工作流指令不得被辅助模型当成真实用户发言或挤掉用户原话。
+    push_user(
+        "Continue task t-auto after the explicitly authorized recovery check. TASK_RECOVERY_BOILERPLATE",
+        json!({"kind": "task-recovery", "taskId": "t-auto", "revision": 2, "acceptedChanges": false}),
+        6,
+    );
+    push_user(
+        "Continue the original user task below. ACP_EXTERNAL_UNTRUSTED_OUTPUT",
+        json!({"kind": "acp", "delegationId": "d-1"}),
+        7,
+    );
+    push_user(
+        "JOB_TRIGGER_RULE_PROMPT",
+        json!({"kind": "job", "jobId": "j-1"}),
+        8,
+    );
+    push_user(
+        "SCHEDULE_TRIGGER_RULE_PROMPT",
+        json!({"kind": "schedule", "scheduleId": "s-1", "occurrenceId": "o-1", "scheduledAt": 1}),
+        9,
+    );
+    journal.flush().unwrap();
+
+    let assert_auxiliary = |svc: &SessionService, check_overview: bool| {
+        if check_overview {
+            let overview = svc
+                .prepare_overview(
+                    &id,
+                    1_000_000,
+                    true,
+                    true,
+                    Some(crate::i18n::Locale::Simplified),
+                )
+                .unwrap()
+                .expect("overview context");
+            for forbidden in [
+                "TASK_RECOVERY_BOILERPLATE",
+                "ACP_EXTERNAL_UNTRUSTED_OUTPUT",
+                "JOB_TRIGGER_RULE_PROMPT",
+                "SCHEDULE_TRIGGER_RULE_PROMPT",
+            ] {
+                assert!(
+                    !overview.context.contains(forbidden),
+                    "overview leaked workflow directive {forbidden}: {}",
+                    overview.context
+                );
+            }
+            for expected in [
+                "重构订单结算逻辑",
+                "完成账务对账",
+                "追问简报里的异常订单明细",
+                "literal-human-msg",
+                "reply-9",
+            ] {
+                assert!(
+                    overview.context.contains(expected),
+                    "overview missing {expected}: {}",
+                    overview.context
+                );
+            }
+        }
+        let suggestion = svc
+            .prepare_suggestion_attempt(&id)
+            .unwrap()
+            .expect("suggestion");
+        let reception = svc.reception_context(&id, 2400).unwrap();
+        for (label, ctx) in [
+            ("suggestion", &suggestion.context),
+            ("reception", &reception),
+        ] {
+            for forbidden in [
+                "TASK_RECOVERY_BOILERPLATE",
+                "ACP_EXTERNAL_UNTRUSTED_OUTPUT",
+                "JOB_TRIGGER_RULE_PROMPT",
+                "SCHEDULE_TRIGGER_RULE_PROMPT",
+            ] {
+                assert!(
+                    !ctx.contains(forbidden),
+                    "{label} leaked workflow directive {forbidden}: {ctx}"
+                );
+            }
+            assert!(
+                ctx.contains("literal-human-msg"),
+                "{label} lost real human latest input: {ctx}"
+            );
+            assert!(
+                ctx.contains("reply-9"),
+                "{label} lost latest assistant progress: {ctx}"
+            );
+        }
+        // 正常会话展示（replay）与主模型历史（surface_nodes）均完整保留，不受辅助过滤影响。
+        let (replay, _) = svc.replay_with_usage(&key).unwrap();
+        assert!(replay.iter().any(|e| matches!(
+            e,
+            ReplayEvent::UserMessage { text, .. } if text.contains("TASK_RECOVERY_BOILERPLATE")
+        )));
+        let surface = svc.surface_nodes().unwrap();
+        assert!(surface.len() >= 18);
+    };
+
+    assert_auxiliary(&service, true);
+
+    // 关闭会话后冷重开，持久化来源判定必须保持完全一致。
+    service.quiesce_active().unwrap();
+    drop(service);
+    let reopened = SessionService::new(root.clone(), JsonlCompression::Zstd).unwrap();
+    reopened.resume(&key).unwrap();
+    // 推进一轮纯 task-recovery 后测试重开后的标题/概览，依然不得引入该恢复指令。
+    let j2 = reopened.journal().unwrap();
+    let mut rec2 = payloads::user_message("TASK_RECOVERY_AFTER_REOPEN");
+    rec2["source"] = json!({"kind": "task-recovery", "taskId": "t-auto", "revision": 3, "acceptedChanges": true});
+    j2.append_atomic(&[
+        crate::session::run_journal::NewSessionEvent::new("turn/start", json!({"turn": 10})),
+        crate::session::run_journal::NewSessionEvent::new("user/message", rec2).append(Vec::new()),
+        crate::session::run_journal::NewSessionEvent::new(
+            "assistant/message",
+            payloads::assistant_message(
+                10,
+                1,
+                vec![json!({"type": "text", "text": "reply-10"})],
+                "mock",
+                "mock",
+                None,
+            ),
+        )
+        .append(Vec::new()),
+        crate::session::run_journal::NewSessionEvent::new(
+            "turn/end",
+            json!({"turn": 10, "reason": {"kind": "completed"}}),
+        ),
+    ])
+    .unwrap();
+    j2.flush().unwrap();
+
+    let overview2 = reopened
+        .prepare_overview(
+            &id,
+            2_000_000,
+            true,
+            true,
+            Some(crate::i18n::Locale::Simplified),
+        )
+        .unwrap()
+        .expect("reopened overview");
+    assert!(!overview2.context.contains("TASK_RECOVERY_AFTER_REOPEN"));
+    assert_auxiliary(&reopened, false);
+    reopened.quiesce_active().unwrap();
+    crate::test_support::cleanup_tree(&root);
+}
+
+#[test]
 fn global_admission_owner_scan_outlives_receipt_window_and_rejects_duplicates() {
     let (service, root) = service("global-admission-owner");
     let project = project();

@@ -564,7 +564,10 @@ fn condensation_wrapper_is_charged_before_accepting_recovery_retry() {
         ) -> Result<crate::ModelResponse, crate::ModelError> {
             self.calls += 1;
             let text = self.replies.pop_front().unwrap_or_default();
-            Ok(crate::test_support::response(&text, FinishReason::Completed))
+            Ok(crate::test_support::response(
+                &text,
+                FinishReason::Completed,
+            ))
         }
     }
 
@@ -616,4 +619,236 @@ fn condensation_wrapper_is_charged_before_accepting_recovery_retry() {
         .unwrap();
     assert_eq!(condensed, structure::empty_checkpoint());
     assert_eq!(ok_model.calls, 2);
+}
+
+#[test]
+fn multimodal_compaction_uses_route_vision_pricing_and_splits_multi_image_items() {
+    use crate::model::{ContentPart, ImageRequestPolicy, ModelFamily};
+
+    fn write_png_header(path: &std::path::Path, width: u32, height: u32) {
+        let mut bytes = vec![
+            0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', // PNG signature
+            0, 0, 0, 13, b'I', b'H', b'D', b'R', // IHDR chunk
+        ];
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    struct InspectingSummaryModel {
+        seen_image_batches: Vec<Vec<String>>,
+        seen_text: Vec<String>,
+    }
+    impl Model for InspectingSummaryModel {
+        fn provider(&self) -> &str {
+            "test"
+        }
+        fn model_id(&self) -> &str {
+            "test"
+        }
+        fn stream(
+            &mut self,
+            request: ModelRequest<'_>,
+            _: &mut dyn crate::model::ModelEventSink,
+        ) -> Result<crate::ModelResponse, crate::ModelError> {
+            let mut batch_imgs = Vec::new();
+            let mut batch_text = String::new();
+            for item in request.items {
+                for part in crate::model::model_item_image_parts(item) {
+                    if let ContentPart::Image { path, .. } = part {
+                        batch_imgs.push(path.clone());
+                    }
+                }
+                if let ModelItem::User { content } = item {
+                    for p in content {
+                        if let ContentPart::Text(t) = p {
+                            batch_text.push_str(t);
+                        }
+                    }
+                }
+            }
+            self.seen_image_batches.push(batch_imgs);
+            self.seen_text.push(batch_text);
+            Ok(crate::test_support::response(
+                &structure::empty_checkpoint(),
+                FinishReason::Completed,
+            ))
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("clat-mm-compact-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let big_png = dir.join("big_4000.png");
+    write_png_header(&big_png, 4000, 4000);
+    let big_path = big_png.to_string_lossy().into_owned();
+
+    let system = "Summarize prior messages as evidence under the final maintenance directive. No actions or tools.";
+    let cancel = CancelToken::new();
+    let long_text = "x".repeat(40_000);
+    let region_big = vec![
+        ModelItem::User {
+            content: vec![
+                ContentPart::Text("inspect screenshot".into()),
+                ContentPart::Image {
+                    path: big_path.clone(),
+                    media_type: "image/png".into(),
+                    meta: None,
+                },
+            ],
+        },
+        ModelItem::user_text(long_text.clone()),
+    ];
+
+    // 1. DeepSeek 视觉路由对 4000x4000 图片真实计价为 994 tokens（远低于通用 45,000），
+    //    在 24K 窗口触发回落分块后必须成功，且图片恰发送 1 次。
+    let ds_config = ModelConfig {
+        model_family: Some(ModelFamily::DeepSeek),
+        max_context_tokens: Some(24_000),
+        ..Default::default()
+    };
+    let mut ds_model = InspectingSummaryModel {
+        seen_image_batches: Vec::new(),
+        seen_text: Vec::new(),
+    };
+    let mut ds_run = summary::SummaryRun::new(
+        &mut ds_model,
+        &cancel,
+        summary::Policy::new(&ds_config).unwrap(),
+    );
+    ds_run
+        .summarize_context(&region_big, false, system, &[])
+        .expect("DeepSeek route must price 4000x4000 image with DeepSeek vision budget");
+    let ds_imgs: Vec<&String> = ds_model.seen_image_batches.iter().flatten().collect();
+    assert_eq!(ds_imgs, vec![&big_path], "image must be sent exactly once");
+
+    // 2. 普通视觉路由配置 preview_max_long_edge=1024 时，4000x4000 缩放后仅 3,000 tokens，
+    //    在 24K 窗口回落分块也必须成功。
+    let preview_config = ModelConfig {
+        model_family: None,
+        max_context_tokens: Some(24_000),
+        image_policy: ImageRequestPolicy {
+            preview_max_long_edge: 1024,
+            ..ImageRequestPolicy::default()
+        },
+        ..Default::default()
+    };
+    let mut pv_model = InspectingSummaryModel {
+        seen_image_batches: Vec::new(),
+        seen_text: Vec::new(),
+    };
+    let mut pv_run = summary::SummaryRun::new(
+        &mut pv_model,
+        &cancel,
+        summary::Policy::new(&preview_config).unwrap(),
+    );
+    pv_run
+        .summarize_context(&region_big, false, system, &[])
+        .expect("preview_max_long_edge route must price previewed image size");
+    assert_eq!(
+        pv_model.seen_image_batches.iter().flatten().count(),
+        1,
+        "previewed image must be sent exactly once"
+    );
+
+    // 3. 单条 ToolResult 携带 14 张小图（超过单请求 12 张硬顶）时，分块必须拆图发包，
+    //    每包 <= 12 张、14 张图每张恰出现 1 次且保留正文与来源。
+    let mut many_parts = Vec::new();
+    let mut expected_paths = Vec::new();
+    for i in 0..14 {
+        let p = dir.join(format!("small_{i}.png"));
+        write_png_header(&p, 100, 100);
+        let s = p.to_string_lossy().into_owned();
+        expected_paths.push(s.clone());
+        many_parts.push(ContentPart::Image {
+            path: s,
+            media_type: "image/png".into(),
+            meta: None,
+        });
+    }
+    let multi_region = vec![ModelItem::ToolResult(crate::tool::ToolResult {
+        call_id: "call-mm".into(),
+        tool_name: "view_image".into(),
+        output: serde_json::json!({"note": "KEEP_TOOL_TEXT"}),
+        is_error: false,
+        blocks: vec![],
+        image_parts: many_parts,
+    })];
+    let mut multi_model = InspectingSummaryModel {
+        seen_image_batches: Vec::new(),
+        seen_text: Vec::new(),
+    };
+    let mut multi_run = summary::SummaryRun::new(
+        &mut multi_model,
+        &cancel,
+        summary::Policy::new(&ds_config).unwrap(),
+    );
+    multi_run
+        .summarize_context(&multi_region, false, system, &[])
+        .expect(
+            "14-image tool result must split across batches without exceeding MAX_REQUEST_IMAGES",
+        );
+    assert!(
+        multi_model
+            .seen_image_batches
+            .iter()
+            .filter(|b| !b.is_empty())
+            .count()
+            >= 2,
+        "14 images must split across at least 2 requests"
+    );
+    for batch in &multi_model.seen_image_batches {
+        assert!(
+            batch.len() <= crate::model::ImageProjectionBudget::MAX_REQUEST_IMAGES,
+            "batch exceeded MAX_REQUEST_IMAGES: {}",
+            batch.len()
+        );
+    }
+    let mut sent: Vec<String> = multi_model
+        .seen_image_batches
+        .iter()
+        .flatten()
+        .cloned()
+        .collect();
+    sent.sort();
+    expected_paths.sort();
+    assert_eq!(
+        sent, expected_paths,
+        "all 14 images must be sent once without loss or duplication"
+    );
+    assert!(
+        multi_model
+            .seen_text
+            .iter()
+            .any(|t| t.contains("KEEP_TOOL_TEXT") && t.contains("call-mm")),
+        "tool text and provenance must survive multimodal chunking"
+    );
+
+    // 4. 反例：即使按实际路由计价，单张图仍超过小窗口单请求输入上限时，必须明确拒绝且零出站请求。
+    let tiny_config = ModelConfig {
+        model_family: None,
+        max_context_tokens: Some(4_096),
+        image_policy: ImageRequestPolicy {
+            preview_max_long_edge: 4000,
+            ..ImageRequestPolicy::default()
+        },
+        ..Default::default()
+    };
+    let mut tiny_model = InspectingSummaryModel {
+        seen_image_batches: Vec::new(),
+        seen_text: Vec::new(),
+    };
+    let mut tiny_run = summary::SummaryRun::new(
+        &mut tiny_model,
+        &cancel,
+        summary::Policy::new(&tiny_config).unwrap(),
+    );
+    assert!(
+        tiny_run
+            .summarize_context(&region_big, false, system, &[])
+            .is_err()
+    );
+    assert!(tiny_model.seen_image_batches.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

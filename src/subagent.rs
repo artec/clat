@@ -1146,4 +1146,265 @@ mod tests {
             .expect("the parent wall limit must reject independently");
         assert!(error.contains("limited to 240s"), "{error}");
     }
+
+    #[test]
+    fn subagent_sanitizes_inherited_tool_choice_against_frozen_readonly_tools() {
+        use crate::model::{
+            Model, ModelError, ModelEventSink, ModelFactory, ModelProtocol, ModelRequest,
+            ModelResponse,
+        };
+        use crate::plugin::{PluginId, PluginManager, PluginOwner, ScopeKind};
+        use crate::plugins::ProviderRegistryPlugin;
+        use crate::plugins::services::PROVIDER_SERVICE;
+        use crate::tool::{Tool, ToolDefinition, ToolEffect, ToolError};
+
+        struct StubTool(&'static str, ToolEffect);
+        impl Tool for StubTool {
+            fn definition(&self) -> ToolDefinition {
+                ToolDefinition {
+                    name: self.0.into(),
+                    description: "stub".into(),
+                    effect: self.1,
+                    strict: false,
+                    input_schema: json!({"type":"object"}),
+                }
+            }
+            fn invoke(&self, _: &Value, _: &Project, _: &CancelToken) -> Result<Value, ToolError> {
+                Ok(json!({}))
+            }
+        }
+        struct RecordingJournal;
+        impl RunJournal for RecordingJournal {
+            fn append_atomic(
+                &self,
+                events: &[NewSessionEvent],
+            ) -> Result<crate::session::run_journal::SeqRange, String> {
+                Ok(crate::session::run_journal::SeqRange {
+                    start: 1,
+                    end_inclusive: events.len() as u64,
+                })
+            }
+            fn flush(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        struct CaptureFactory {
+            protocol: ModelProtocol,
+            seen_config: Arc<Mutex<Option<ModelConfig>>>,
+            seen_wire: Arc<Mutex<Option<Value>>>,
+        }
+        struct CaptureModel {
+            config: ModelConfig,
+            seen_wire: Arc<Mutex<Option<Value>>>,
+        }
+        impl Model for CaptureModel {
+            fn provider(&self) -> &str {
+                "capture"
+            }
+            fn model_id(&self) -> &str {
+                &self.config.model
+            }
+            fn stream(
+                &mut self,
+                request: ModelRequest<'_>,
+                _: &mut dyn ModelEventSink,
+            ) -> Result<ModelResponse, ModelError> {
+                // 使用真实协议请求构造器核验最终出站 JSON。
+                let wire = crate::providers::request_tests::build_wire_request_for_test(
+                    &self.config,
+                    request,
+                )?;
+                *self.seen_wire.lock().unwrap() = Some(wire);
+                Ok(crate::test_support::response(
+                    "ok",
+                    crate::FinishReason::Completed,
+                ))
+            }
+        }
+        impl ModelFactory for CaptureFactory {
+            fn protocol(&self) -> ModelProtocol {
+                self.protocol
+            }
+            fn describe(&self, _: &ProviderCredentials) -> crate::model::ProviderDescriptor {
+                unimplemented!("not needed")
+            }
+            fn build(
+                &self,
+                config: &ModelConfig,
+                _: &ProviderCredentials,
+            ) -> Result<Box<dyn Model>, ModelError> {
+                *self.seen_config.lock().unwrap() = Some(config.clone());
+                Ok(Box::new(CaptureModel {
+                    config: config.clone(),
+                    seen_wire: Arc::clone(&self.seen_wire),
+                }))
+            }
+        }
+
+        let run_case = |protocol: ModelProtocol, extra_body: Value| -> (Value, Value, Value) {
+            let seen_config = Arc::new(Mutex::new(None));
+            let seen_wire = Arc::new(Mutex::new(None));
+            let mut mgr = PluginManager::root(ScopeKind::TrustedProject);
+            mgr.mount_all(vec![Arc::new(ProviderRegistryPlugin)])
+                .unwrap();
+            let providers = mgr.require(PROVIDER_SERVICE).unwrap();
+            let owner = PluginOwner::for_test(PluginId::new("test.subagent.tc"));
+            let _lease = providers
+                .register(
+                    owner,
+                    Arc::new(CaptureFactory {
+                        protocol,
+                        seen_config: Arc::clone(&seen_config),
+                        seen_wire: Arc::clone(&seen_wire),
+                    }),
+                )
+                .unwrap();
+            let tools = ToolRegistry::new();
+            let _r_lease = tools
+                .register(owner, Arc::new(StubTool("read_file", ToolEffect::Read)))
+                .unwrap();
+            let _w_lease = tools
+                .register(owner, Arc::new(StubTool("write_file", ToolEffect::Write)))
+                .unwrap();
+            let service = Arc::new(SubagentService::new(
+                Project::new("."),
+                providers,
+                Arc::new(tools),
+            ));
+            let parent_config = ModelConfig {
+                protocol,
+                model: "m".into(),
+                endpoint: "https://example.org/v1".into(),
+                output_limit: Some(2048),
+                extra_body: extra_body.clone(),
+                ..Default::default()
+            };
+            let binding = RunBinding {
+                session: SessionId::new("sess-tc"),
+                turn: 1,
+                journal: Arc::new(RecordingJournal),
+                credentials: ProviderCredentials::for_protocol(protocol),
+                config: parent_config.clone(),
+                children_started: 0,
+                used_tokens: 0,
+                reserved_tokens: 0,
+                wall_ms: 0,
+                reserved_wall_ms: 0,
+                round_ledger: None,
+                round_usage: Usage::default(),
+            };
+            let task = SubagentTask {
+                role: SubagentRole::Explorer,
+                task: "inspect".into(),
+                references: vec![],
+                timeout_secs: 15,
+                max_tokens: 4000,
+            };
+            let result = service
+                .run_one(
+                    binding,
+                    "c-1".into(),
+                    "0".repeat(64),
+                    task,
+                    &CancelToken::new(),
+                )
+                .unwrap();
+            assert_eq!(result.stop_reason, "completed");
+            let child_cfg = seen_config.lock().unwrap().clone().unwrap();
+            let wire = seen_wire.lock().unwrap().clone().unwrap();
+            // 绝不修改父配置 extra_body。
+            assert_eq!(parent_config.extra_body, extra_body);
+            (child_cfg.extra_body, wire, parent_config.extra_body)
+        };
+
+        // 1. 指向只读子代理不可用工具（write_file / 托管工具 / 非法串）的 tool_choice 必须清除。
+        for (protocol, disallowed) in [
+            (
+                ModelProtocol::OpenAiCompatible,
+                json!({"tool_choice": {"type":"function","function":{"name":"write_file"}}, "top_p": 0.9}),
+            ),
+            (
+                ModelProtocol::OpenAiResponses,
+                json!({"tool_choice": {"type":"function","name":"write_file"}, "top_p": 0.9}),
+            ),
+            (
+                ModelProtocol::OpenAiResponses,
+                json!({"tool_choice": {"type":"web_search_preview"}, "top_p": 0.9}),
+            ),
+            (
+                ModelProtocol::DeepSeekMessages,
+                json!({"tool_choice": {"type":"tool","name":"write_file"}, "top_p": 0.9}),
+            ),
+            (
+                ModelProtocol::OpenAiCompatible,
+                json!({"tool_choice": "write_file", "top_p": 0.9}),
+            ),
+        ] {
+            let (child_extra, wire, _) = run_case(protocol, disallowed);
+            assert!(
+                child_extra.get("tool_choice").is_none(),
+                "{protocol}: {child_extra}"
+            );
+            assert!(wire.get("tool_choice").is_none(), "{protocol}: {wire}");
+            assert_eq!(wire["top_p"], 0.9);
+            assert_eq!(wire["tools"].as_array().unwrap().len(), 1);
+        }
+
+        // 2. allowed_tools 混合允许与不允许工具时，仅保留允许子集；全不合法时移除。
+        let (_, wire_mixed, _) = run_case(
+            ModelProtocol::OpenAiResponses,
+            json!({
+                "tool_choice": {
+                    "type": "allowed_tools",
+                    "mode": "auto",
+                    "tools": [
+                        {"type":"function","name":"read_file"},
+                        {"type":"function","name":"write_file"}
+                    ]
+                }
+            }),
+        );
+        assert_eq!(
+            wire_mixed["tool_choice"]["tools"],
+            json!([{"type":"function","name":"read_file"}])
+        );
+        let (_, wire_empty_allowed, _) = run_case(
+            ModelProtocol::OpenAiResponses,
+            json!({
+                "tool_choice": {
+                    "type": "allowed_tools",
+                    "mode": "required",
+                    "tools": [{"type":"function","name":"write_file"}]
+                }
+            }),
+        );
+        assert!(wire_empty_allowed.get("tool_choice").is_none());
+
+        // 3. 合法的只读工具或通用字符串/对象策略必须原样保留。
+        for (protocol, legal) in [
+            (
+                ModelProtocol::OpenAiCompatible,
+                json!({"tool_choice": {"type":"function","function":{"name":"read_file"}}}),
+            ),
+            (
+                ModelProtocol::OpenAiCompatible,
+                json!({"tool_choice": "auto"}),
+            ),
+            (
+                ModelProtocol::OpenAiResponses,
+                json!({"tool_choice": {"type":"function","name":"read_file"}}),
+            ),
+            (
+                ModelProtocol::DeepSeekMessages,
+                json!({"tool_choice": {"type":"tool","name":"read_file"}}),
+            ),
+            (
+                ModelProtocol::DeepSeekMessages,
+                json!({"tool_choice": {"type":"auto"}}),
+            ),
+        ] {
+            let (_, wire, _) = run_case(protocol, legal.clone());
+            assert_eq!(wire["tool_choice"], legal["tool_choice"], "{protocol}");
+        }
+    }
 }

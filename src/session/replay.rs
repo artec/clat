@@ -247,6 +247,9 @@ pub struct ReplayAdapter {
     calls: HashMap<String, String>,
     /// Awaiting `approval/decided`: approval id → buffered asked facts.
     pending_asked: HashMap<String, PendingAsk>,
+    /// 依据持久化 `source.kind` 记录非真实用户输入的 `user/message` 序号（如 task-recovery、acp、job、schedule），
+    /// 供辅助模型上下文排除自动工作流指令，不改变前端展示与主模型历史。
+    non_human_user_seqs: std::collections::HashSet<u64>,
 }
 
 /// Everything a decided event needs to reconstruct the human's answer — and,
@@ -279,7 +282,13 @@ impl ReplayAdapter {
             turn: 0,
             calls: HashMap::new(),
             pending_asked: HashMap::new(),
+            non_human_user_seqs: std::collections::HashSet::new(),
         }
+    }
+
+    /// 供辅助模型上下文按持久化来源区分真实用户输入与宿主自动生成指令。
+    pub(crate) fn is_human_user_seq(&self, seq: u64) -> bool {
+        !self.non_human_user_seqs.contains(&seq)
     }
 
     pub fn fold(events: &[SessionEvent]) -> Vec<ReplayEvent> {
@@ -301,9 +310,7 @@ impl ReplayAdapter {
                 }
             }
             crate::session::catalog::ReplayKind::UserMessage => {
-                if let Some(message) = replay_user_message(event, self.turn) {
-                    out.push(message);
-                }
+                self.push_user_message(event, out);
             }
             crate::session::catalog::ReplayKind::AssistantMessage => {
                 if let Some(item) = assistant_message(event) {
@@ -442,6 +449,15 @@ impl ReplayAdapter {
         }
     }
 
+    fn push_user_message(&mut self, event: &SessionEvent, out: &mut Vec<ReplayEvent>) {
+        if let Some(message) = replay_user_message(event, self.turn) {
+            if !is_human_user_message_source(event) {
+                self.non_human_user_seqs.insert(event.seq);
+            }
+            out.push(message);
+        }
+    }
+
     fn tool_finished(&mut self, event: &SessionEvent) -> Option<ReplayEvent> {
         if crate::session::catalog::is_tool_result_replacement(event) {
             return None;
@@ -486,6 +502,22 @@ impl ReplayAdapter {
             is_error,
             content_blocks,
         })
+    }
+}
+
+/// 依据持久化 `source.kind` 区分真实用户输入与宿主自动生成工作流指令，绝不靠正文关键词猜测：
+/// - `user` / 缺省（旧日志）：真实用户输入；
+/// - `goal`：仅首轮已解包的人类目标（`GoalRoundDisplay::Initial`），续轮已被 `replay_user_message` 过滤；
+/// - `briefing_followup`：人类针对简报提出的追问（简报正文不入该条 `user/message`）；
+/// - `task-recovery`、`acp`、`job`、`schedule` 及其他宿主/插件来源：非真实用户输入。
+fn is_human_user_message_source(event: &SessionEvent) -> bool {
+    match event.data.pointer("/source/kind").and_then(Value::as_str) {
+        None | Some("user") | Some("briefing_followup") => true,
+        Some("goal") => matches!(
+            crate::goal::goal_round_display(&event.data),
+            Some(crate::goal::GoalRoundDisplay::Initial(_))
+        ),
+        Some(_) => false,
     }
 }
 

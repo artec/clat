@@ -3,14 +3,7 @@ use super::*;
 
 use serde_json::{Value, json};
 
-/// Each line is independently attributable, including continuation fragments.
-/// Count the JSON escaping before slicing, not just the source characters.
-pub(super) fn fragments(
-    item: &ModelItem,
-    index: usize,
-    budget: usize,
-    origin: Option<&String>,
-) -> Result<Vec<String>, String> {
+fn record_template(item: &ModelItem, index: usize, origin: Option<&String>) -> (Value, String) {
     let (mut record, text) = match item {
         ModelItem::User { content } => (
             json!({"role":origin.map_or("user",String::as_str)}),
@@ -43,6 +36,45 @@ pub(super) fn fragments(
         ),
     };
     record["item"] = index.into();
+    (record, text)
+}
+
+/// 单条消息分片所需的最小文本预算（覆盖角色/工具/来源等 JSON 封装开销）。
+pub(super) fn min_fragment_budget(
+    item: &ModelItem,
+    index: usize,
+    origin: Option<&String>,
+) -> usize {
+    let (mut record, _) = record_template(item, index, origin);
+    record["part"] = 0.into();
+    record["parts"] = 0.into();
+    record["text"] = Value::String(String::new());
+    (estimate_tokens_str(&record.to_string()) + 26).max(64)
+}
+
+/// 多图消息拆分到额外图片分包时的来源标注，保留角色、序号与工具上下文。
+pub(super) fn image_group_label(
+    item: &ModelItem,
+    index: usize,
+    origin: Option<&String>,
+    group: usize,
+    groups: usize,
+) -> String {
+    let (mut record, _) = record_template(item, index, origin);
+    record["image_group"] = group.into();
+    record["image_groups"] = groups.into();
+    record.to_string()
+}
+
+/// Each line is independently attributable, including continuation fragments.
+/// Count the JSON escaping before slicing, not just the source characters.
+pub(super) fn fragments(
+    item: &ModelItem,
+    index: usize,
+    budget: usize,
+    origin: Option<&String>,
+) -> Result<Vec<String>, String> {
+    let (mut record, text) = record_template(item, index, origin);
     record["part"] = 0.into();
     record["parts"] = 0.into();
     record["text"] = Value::String(String::new());

@@ -49,7 +49,8 @@ impl SummaryRun<'_> {
             for part in self.multimodal_parts(item, index)? {
                 let (images, bytes, _) =
                     crate::model::image_projection_totals(std::slice::from_ref(&part));
-                let cost = estimate_item(&part);
+                // 使用与 fits() 同源的模型配置估算，覆盖 DeepSeek 视觉计价与 preview_max_long_edge。
+                let cost = self.estimate_item(&part);
                 let exceeds_images = images > 0
                     && batch_images > 0
                     && (batch_images.saturating_add(images)
@@ -77,33 +78,88 @@ impl SummaryRun<'_> {
         }
         self.merge(summaries)
     }
+    fn pack_image_groups(
+        &self,
+        images: Vec<crate::model::ContentPart>,
+        min_text_reserve: usize,
+    ) -> Result<Vec<Vec<crate::model::ContentPart>>, crate::i18n::PresentedText> {
+        let max_images = crate::model::ImageProjectionBudget::MAX_REQUEST_IMAGES;
+        let max_bytes = crate::model::ImageProjectionBudget::MAX_REQUEST_IMAGE_BYTES;
+        let max_visual = self.input_budget().saturating_sub(min_text_reserve);
+        let mut groups = Vec::new();
+        let mut current = Vec::new();
+        let mut current_bytes = 0u64;
+        for image in images {
+            let single = ModelItem::User {
+                content: vec![image.clone()],
+            };
+            let (_, bytes, _) =
+                crate::model::image_projection_totals(std::slice::from_ref(&single));
+            let single_cost = self.estimate_item(&single);
+            if bytes > max_bytes || single_cost > max_visual {
+                return Err("summary images exceed model capacity".into());
+            }
+            if !current.is_empty() {
+                let mut candidate = current.clone();
+                candidate.push(image.clone());
+                let cand_cost = self.estimate_item(&ModelItem::User { content: candidate });
+                if current.len() >= max_images
+                    || current_bytes.saturating_add(bytes) > max_bytes
+                    || cand_cost > max_visual
+                {
+                    groups.push(std::mem::take(&mut current));
+                    current_bytes = 0;
+                }
+            }
+            current.push(image);
+            current_bytes = current_bytes.saturating_add(bytes);
+        }
+        if !current.is_empty() {
+            groups.push(current);
+        }
+        Ok(groups)
+    }
     fn multimodal_parts(
         &self,
         item: &ModelItem,
         index: usize,
     ) -> Result<Vec<ModelItem>, crate::i18n::PresentedText> {
-        let mut images: Vec<_> = crate::model::model_item_image_parts(item)
+        let images: Vec<_> = crate::model::model_item_image_parts(item)
             .cloned()
             .collect();
-        let visual_cost = estimate_item(&ModelItem::User {
-            content: images.clone(),
+        let origin = self.origins.get(&index);
+        let min_reserve = chunks::min_fragment_budget(item, index, origin);
+        let mut image_groups = self.pack_image_groups(images, min_reserve)?;
+        let total_groups = image_groups.len();
+        let mut first_group = if image_groups.is_empty() {
+            Vec::new()
+        } else {
+            image_groups.remove(0)
+        };
+        let visual_cost = self.estimate_item(&ModelItem::User {
+            content: first_group.clone(),
         });
         let budget = self
             .input_budget()
             .checked_sub(visual_cost)
-            .filter(|n| *n >= 64)
+            .filter(|n| *n >= min_reserve)
             .ok_or("summary images exceed model capacity")?;
-        Ok(
-            chunks::fragments(item, index, budget, self.origins.get(&index))?
-                .into_iter()
-                .map(|text| {
-                    let mut content = vec![crate::model::ContentPart::Text(text)];
-                    // Retain the original images once, with the first fragment of their message.
-                    content.append(&mut images);
-                    ModelItem::User { content }
-                })
-                .collect(),
-        )
+        let mut parts: Vec<ModelItem> = chunks::fragments(item, index, budget, origin)?
+            .into_iter()
+            .map(|text| {
+                let mut content = vec![crate::model::ContentPart::Text(text)];
+                // 首组图片附着在首片文本上，保留单份视觉证据不重复、不丢失。
+                content.append(&mut first_group);
+                ModelItem::User { content }
+            })
+            .collect();
+        for (offset, mut extra_group) in image_groups.into_iter().enumerate() {
+            let label = chunks::image_group_label(item, index, origin, offset + 2, total_groups);
+            let mut content = vec![crate::model::ContentPart::Text(label)];
+            content.append(&mut extra_group);
+            parts.push(ModelItem::User { content });
+        }
+        Ok(parts)
     }
     pub(super) fn request_items(
         &mut self,

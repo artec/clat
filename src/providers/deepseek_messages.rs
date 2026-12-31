@@ -1202,6 +1202,11 @@ fn handle_block_delta(
     events: &mut dyn ModelEventSink,
     byte_budget: usize,
 ) -> Result<(), ModelError> {
+    if acc.finish_reason.is_some() {
+        return Err(ModelError::malformed_response(
+            "DeepSeek Messages content_block_delta after settlement",
+        ));
+    }
     let index = value
         .get("index")
         .and_then(Value::as_u64)
@@ -1287,6 +1292,11 @@ fn handle_message_delta(value: &Value, acc: &mut MessagesAccumulator) -> Result<
     if let Some(delta) = value.get("delta")
         && let Some(stop) = delta.get("stop_reason").and_then(Value::as_str)
     {
+        if acc.finish_reason.is_some() {
+            return Err(ModelError::malformed_response(
+                "DeepSeek Messages duplicate stop_reason",
+            ));
+        }
         match stop {
             "end_turn" | "stop_sequence" => acc.finish_reason = Some(FinishReason::Completed),
             "tool_use" => acc.finish_reason = Some(FinishReason::ToolCalls),
@@ -1358,7 +1368,11 @@ fn collect_stream_blocks(
                 }
             }
             BlockKind::ToolUse => {
-                if let Some(call) = decode_tool_block(block, max_tokens)? {
+                // max_tokens 截断下整批工具调用不可信，绝不借初始 input:{} 或局部完整块执行。
+                if max_tokens {
+                    continue;
+                }
+                if let Some(call) = decode_tool_block(block)? {
                     out.tool_calls.push(call);
                 }
             }
@@ -1372,7 +1386,7 @@ fn collect_stream_blocks(
     Ok(out)
 }
 
-fn decode_tool_block(block: BlockState, max_tokens: bool) -> Result<Option<ToolCall>, ModelError> {
+fn decode_tool_block(block: BlockState) -> Result<Option<ToolCall>, ModelError> {
     let raw = if !block.tool_json.trim().is_empty() {
         block.tool_json.trim().to_owned()
     } else {
@@ -1387,7 +1401,6 @@ fn decode_tool_block(block: BlockState, max_tokens: bool) -> Result<Option<ToolC
             name: block.tool_name,
             arguments,
         })),
-        Err(_) if max_tokens => Ok(None),
         Err(detail) => Err(ModelError::invalid_tool_arguments(format!(
             "DeepSeek Messages returned {detail}"
         ))
@@ -1564,6 +1577,107 @@ mod tests {
         )
         .expect_err("missing message_stop must fail");
         assert_eq!(err.kind(), ModelErrorKind::StreamClosed);
+    }
+
+    #[test]
+    fn messages_max_tokens_discards_empty_and_partial_batch_tool_use_blocks() {
+        // 1. max_tokens 截断时未收到参数增量的 tool_use 不得借初始 input:{} 构造可执行调用。
+        let empty_tool = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_mt1\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"write_file\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            Cursor::new(empty_tool.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+        assert!(resp.tool_calls.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+
+        // 2. max_tokens 截断时同批第 1 个完整、第 2 个残缺：整批不得返回执行。
+        let partial = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_mt2\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"write_file\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_2\",\"name\":\"run_command\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cmd\\\":\\\"\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let mut events = Vec::new();
+        let resp = consume_sse(
+            Cursor::new(partial.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(resp.finish_reason, FinishReason::MaxTokens);
+        assert!(resp.tool_calls.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+    }
+
+    #[test]
+    fn messages_terminal_sealing_rejects_duplicate_stop_reason_and_post_settlement_deltas() {
+        // 1. max_tokens 之后再发 tool_use 的异常重复 stop_reason 不得重新激活工具调用。
+        let override_stop = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_seal1\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"write_file\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let mut events = Vec::new();
+        let err = consume_sse(
+            Cursor::new(override_stop.as_bytes()),
+            &mut events,
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .expect_err("duplicate stop_reason after settlement must fail");
+        assert_eq!(err.kind(), ModelErrorKind::MalformedResponse);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. }))
+        );
+
+        // 2. message_delta 已落定 stop_reason 后，不得再接收 content_block_delta。
+        let delta_after_stop = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_seal2\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"write_file\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let err = consume_sse(
+            Cursor::new(delta_after_stop.as_bytes()),
+            &mut Vec::new(),
+            &CancelToken::new(),
+            usize::MAX,
+        )
+        .expect_err("content_block_delta after stop_reason must fail");
+        assert_eq!(err.kind(), ModelErrorKind::MalformedResponse);
     }
 
     #[test]

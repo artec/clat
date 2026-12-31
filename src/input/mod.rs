@@ -76,13 +76,23 @@ pub struct PendingInputsView {
     pub interrupting: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ReceptionHold {
+    /// 所属前台接待实例单调令牌，防止旧线程清理误伤新线程状态。
+    token: u64,
+    deadline: Instant,
+    /// 纯文本 `NextStep` 插话为 true（阻塞主循环认领并允许 [[HANDLED]] 撤回）；
+    /// 含附件/引用/分享的插话为 false（不阻塞主循环，也不允许自动撤回，但同样受 3 秒自动中断期限约束）。
+    blocking: bool,
+}
+
 #[derive(Clone)]
 pub(crate) struct Entry {
     pub view: PendingInputView,
     pub message: PendingMessage,
     bound_step: bool,
-    /// 前台快模型智能分流期间的有界暂挂截止时刻；超时自动 fail-open 放行给主模型。
-    reception_hold_until: Option<Instant>,
+    /// 前台快模型智能分流期间的有界暂挂与实例归属；超时自动 fail-open 放行给主模型。
+    reception_hold: Option<ReceptionHold>,
 }
 
 #[derive(Default)]
@@ -215,54 +225,92 @@ impl InputQueue {
         }
     }
 
-    /// 挂起纯文本 `NextStep` 条目等待快模型分流；含图片、文件引用或会话分享时
-    /// 强制返回 `false`（INV-SR1：非纯文本插话绝不自动拦截，必须转交主模型）。
-    pub(crate) fn hold_for_reception(&self, id: &str, version: u64, deadline: Instant) -> bool {
+    /// 为指定接待实例绑定分流暂挂。返回 `Some(true)` 表示纯文本条目进入阻塞暂挂（可自动撤回）；
+    /// 返回 `Some(false)` 表示含附件/引用/分享条目（不阻塞主循环且禁自动撤回，但绑定令牌与 3 秒自动中断期限）；
+    /// 返回 `None` 表示条目不存在、版本/阶段不匹配、运行已终止或已有更新令牌占用。
+    pub(crate) fn bind_reception_hold(
+        &self,
+        id: &str,
+        version: u64,
+        token: u64,
+        deadline: Instant,
+    ) -> Option<bool> {
         let mut state = self.0.state.lock().expect("pending input");
-        if state.handoff.as_deref() == Some(id) || state.initial.as_deref() == Some(id) {
-            return false;
+        if state.terminal
+            || state.paused
+            || state.handoff.as_deref() == Some(id)
+            || state.initial.as_deref() == Some(id)
+        {
+            return None;
         }
-        let Some(entry) = state.entries.iter_mut().find(|e| e.view.id == id) else {
-            return false;
-        };
+        let entry = state.entries.iter_mut().find(|e| e.view.id == id)?;
         if entry.view.version != version
             || entry.view.phase != "queued"
             || entry.view.placement != InputPlacement::NextStep
             || entry.view.text.trim().is_empty()
-            || !entry.view.images.is_empty()
-            || !entry.view.draft.uploads.is_empty()
-            || !entry.view.draft.references.is_empty()
-            || !entry.view.draft.session_shares.is_empty()
-            || !entry.view.draft.terminal_sources.is_empty()
         {
-            return false;
+            return None;
         }
-        entry.reception_hold_until = Some(deadline);
-        true
+        if entry.reception_hold.is_some_and(|hold| hold.token >= token) {
+            return None;
+        }
+        let blocking = entry.view.images.is_empty()
+            && entry.view.draft.uploads.is_empty()
+            && entry.view.draft.references.is_empty()
+            && entry.view.draft.session_shares.is_empty()
+            && entry.view.draft.terminal_sources.is_empty();
+        entry.reception_hold = Some(ReceptionHold {
+            token,
+            deadline,
+            blocking,
+        });
+        Some(blocking)
     }
 
-    /// 立即释放单条插话的分流挂起并唤醒等待中的主运行循环。
+    /// 挂起纯文本 `NextStep` 条目等待快模型分流；含图片、文件引用或会话分享时
+    /// 强制返回 `false`（INV-SR1：非纯文本插话绝不自动拦截，必须转交主模型）。
+    #[cfg(test)]
+    pub(crate) fn hold_for_reception(&self, id: &str, version: u64, deadline: Instant) -> bool {
+        self.bind_reception_hold(id, version, 1, deadline)
+            .unwrap_or(false)
+    }
+
+    /// 立即释放单条插话的分流挂起并唤醒等待中的主运行循环（用于显式用户取消/删除/编辑）。
     pub(crate) fn release_reception_hold(&self, id: &str) {
         let mut state = self.0.state.lock().expect("pending input");
         if let Some(entry) = state.entries.iter_mut().find(|e| e.view.id == id) {
-            entry.reception_hold_until = None;
+            entry.reception_hold = None;
         }
         self.0.changed.notify_all();
+    }
+
+    /// 仅释放归属于指定接待实例令牌的暂挂，防止旧线程收尾清除新线程挂起状态。
+    pub(crate) fn release_reception_hold_for(&self, id: &str, token: u64) {
+        let mut state = self.0.state.lock().expect("pending input");
+        if let Some(entry) = state.entries.iter_mut().find(|e| e.view.id == id)
+            && entry.reception_hold.is_some_and(|hold| hold.token == token)
+        {
+            entry.reception_hold = None;
+            self.0.changed.notify_all();
+        }
     }
 
     /// 释放全部暂挂条目并唤醒等待中的主运行循环（如取消/切换会话时调用）。
     pub(crate) fn release_all_reception_holds(&self) {
         let mut state = self.0.state.lock().expect("pending input");
         for entry in &mut state.entries {
-            entry.reception_hold_until = None;
+            entry.reception_hold = None;
         }
         self.0.changed.notify_all();
     }
 
-    /// 快模型确认纯问答/查进度且回复成功完结后，原子撤回同版本仍处挂起态的插话条目。
-    pub(crate) fn withdraw_handled(&self, id: &str, version: u64) -> Option<Entry> {
+    /// 快模型确认纯问答/查进度且回复成功完结后，原子撤回归属同一实例令牌、同版本且未超时的阻塞暂挂条目。
+    pub(crate) fn withdraw_handled_for(&self, id: &str, version: u64, token: u64) -> Option<Entry> {
         let mut state = self.0.state.lock().expect("pending input");
-        if state.handoff.as_deref() == Some(id) || state.initial.as_deref() == Some(id) {
+        if state.terminal
+            || state.handoff.as_deref() == Some(id)
+            || state.initial.as_deref() == Some(id)
+        {
             return None;
         }
         let index = state.entries.iter().position(|e| {
@@ -270,12 +318,18 @@ impl InputQueue {
                 && e.view.version == version
                 && e.view.phase == "queued"
                 && e.view.placement == InputPlacement::NextStep
-                && e.reception_hold_until
-                    .is_some_and(|deadline| deadline > Instant::now())
+                && e.reception_hold.is_some_and(|hold| {
+                    hold.token == token && hold.blocking && hold.deadline > Instant::now()
+                })
         })?;
         let removed = state.entries.remove(index)?;
         self.0.changed.notify_all();
         Some(removed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn withdraw_handled(&self, id: &str, version: u64) -> Option<Entry> {
+        self.withdraw_handled_for(id, version, 1)
     }
 
     /// Seal the current run's admission boundary on the same lock as enqueue.
@@ -406,7 +460,7 @@ impl InputQueue {
             view,
             message,
             bound_step: placement == InputPlacement::NextStep && expected_round.is_some(),
-            reception_hold_until: None,
+            reception_hold: None,
         });
         state.paused = false;
         self.0.changed.notify_all();
@@ -453,7 +507,7 @@ impl InputQueue {
         if !matches!(entry.view.phase.as_str(), "queued" | "interrupting") {
             return None;
         }
-        entry.reception_hold_until = None;
+        entry.reception_hold = None;
         entry.view.phase = "claiming".into();
         let mut message = entry.message.clone();
         message
@@ -501,7 +555,7 @@ impl InputQueue {
             state.paused = true;
         }
         for entry in &mut state.entries {
-            entry.reception_hold_until = None;
+            entry.reception_hold = None;
             if entry.bound_step {
                 entry.view.placement = InputPlacement::NextTurn;
                 entry.bound_step = false;
@@ -529,7 +583,7 @@ impl InputQueue {
         state.handoff = None;
         state.initial = None;
         for entry in &mut state.entries {
-            entry.reception_hold_until = None;
+            entry.reception_hold = None;
             if entry.view.phase == "interrupting" {
                 entry.view.phase = "queued".into();
             }
@@ -569,7 +623,7 @@ impl InputQueue {
         let mut state = self.0.state.lock().expect("pending input");
         state.terminal = true;
         for entry in &mut state.entries {
-            entry.reception_hold_until = None;
+            entry.reception_hold = None;
         }
         self.0.changed.notify_all();
     }
@@ -578,10 +632,10 @@ impl InputQueue {
 fn clear_expired_holds(state: &mut State, now: Instant) {
     for entry in &mut state.entries {
         if entry
-            .reception_hold_until
-            .is_some_and(|deadline| now >= deadline)
+            .reception_hold
+            .is_some_and(|hold| now >= hold.deadline)
         {
-            entry.reception_hold_until = None;
+            entry.reception_hold = None;
         }
     }
 }
@@ -595,6 +649,7 @@ fn active_next_step_hold_deadline(state: &State, now: Instant) -> Option<Instant
         .iter()
         .find(|entry| entry.view.placement == InputPlacement::NextStep)
         .filter(|entry| entry.view.phase == "queued")
-        .and_then(|entry| entry.reception_hold_until)
-        .filter(|&deadline| deadline > now)
+        .and_then(|entry| entry.reception_hold)
+        .filter(|hold| hold.blocking && hold.deadline > now)
+        .map(|hold| hold.deadline)
 }

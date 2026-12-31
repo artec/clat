@@ -3,10 +3,18 @@ use crate::model::{
     Model, ModelConfig, ModelError, ModelEvent, ModelEventSink, ModelRequest, ModelResponse,
     RunSpendLedger, Usage, estimate_request_tokens,
 };
+use crate::tool::ToolDefinition;
+use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 
-/// Raw OpenAI-compatible token fields must not override the meter's output cap.
-pub(super) fn child_model_config(mut config: ModelConfig) -> ModelConfig {
+/// Raw OpenAI-compatible token fields must not override the meter's output cap,
+/// and inherited `tool_choice` must never target tools excluded from the child's
+/// frozen read-only schema set.
+pub(super) fn child_model_config(
+    mut config: ModelConfig,
+    allowed_tools: &[ToolDefinition],
+) -> ModelConfig {
     config.output_limit = config.request_output_limit();
     if let Some(extra) = config.extra_body.as_object_mut() {
         // Preserve Chat's explicit spelling, but never let a raw value
@@ -27,8 +35,87 @@ pub(super) fn child_model_config(mut config: ModelConfig) -> ModelConfig {
         } else {
             extra.remove("max_completion_tokens");
         }
+        sanitize_tool_choice(extra, allowed_tools);
     }
     config
+}
+
+fn sanitize_tool_choice(extra: &mut Map<String, Value>, allowed_tools: &[ToolDefinition]) {
+    let allowed: HashSet<&str> = allowed_tools.iter().map(|t| t.name.as_str()).collect();
+    if allowed.is_empty() {
+        extra.remove("tool_choice");
+        extra.remove("function_call");
+        return;
+    }
+    if let Some(choice) = extra.get_mut("tool_choice")
+        && !sanitize_tool_choice_value(choice, &allowed)
+    {
+        extra.remove("tool_choice");
+    }
+    if let Some(fc) = extra.get("function_call") {
+        let keep = match fc {
+            Value::Null => true,
+            Value::String(s) => {
+                matches!(s.as_str(), "auto" | "none") || allowed.contains(s.as_str())
+            }
+            Value::Object(obj) => obj
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| allowed.contains(n)),
+            _ => false,
+        };
+        if !keep {
+            extra.remove("function_call");
+        }
+    }
+}
+
+fn function_name(obj: &Map<String, Value>) -> Option<&str> {
+    obj.get("function")
+        .and_then(|f| f.get("name"))
+        .and_then(Value::as_str)
+        .or_else(|| obj.get("name").and_then(Value::as_str))
+}
+
+fn named_tool_entry<'a>(entry: &'a Value) -> Option<&'a str> {
+    let obj = entry.as_object()?;
+    match obj.get("type").and_then(Value::as_str) {
+        Some("function") => function_name(obj),
+        Some("tool") => obj.get("name").and_then(Value::as_str),
+        None => obj.get("name").and_then(Value::as_str),
+        Some(_) => None,
+    }
+}
+
+fn sanitize_tool_choice_value(choice: &mut Value, allowed: &HashSet<&str>) -> bool {
+    match choice {
+        Value::Null => true,
+        Value::String(s) => {
+            matches!(s.as_str(), "auto" | "none" | "required" | "any")
+                || allowed.contains(s.as_str())
+        }
+        Value::Object(obj) => match obj.get("type").and_then(Value::as_str) {
+            Some("auto" | "none" | "required" | "any") => obj.get("name").is_none(),
+            Some("function") => function_name(obj).is_some_and(|name| allowed.contains(name)),
+            Some("tool") => obj
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| allowed.contains(name)),
+            Some("allowed_tools") => {
+                let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) else {
+                    return false;
+                };
+                tools.retain(|entry| named_tool_entry(entry).is_some_and(|n| allowed.contains(n)));
+                !tools.is_empty()
+            }
+            None => obj
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| allowed.contains(name)),
+            Some(_) => false,
+        },
+        _ => false,
+    }
 }
 
 pub(super) struct BudgetedModel {
@@ -188,12 +275,15 @@ mod tests {
 
     #[test]
     fn subagent_budget_keeps_a_smaller_raw_output_limit_without_leaving_an_override() {
-        let config = child_model_config(ModelConfig {
-            output_limit: Some(131_072),
-            protocol: crate::ModelProtocol::OpenAiCompatible,
-            extra_body: serde_json::json!({"parallel_tool_calls":true,"max_tokens": 1_024, "max_completion_tokens": 40_000, "max_output_tokens": null, "reasoning_effort": "high"}),
-            ..Default::default()
-        });
+        let config = child_model_config(
+            ModelConfig {
+                output_limit: Some(131_072),
+                protocol: crate::ModelProtocol::OpenAiCompatible,
+                extra_body: serde_json::json!({"parallel_tool_calls":true,"max_tokens": 1_024, "max_completion_tokens": 40_000, "max_output_tokens": null, "reasoning_effort": "high"}),
+                ..Default::default()
+            },
+            &[],
+        );
         assert_eq!(config.output_limit, Some(1_024));
         assert_eq!(
             config.extra_body,

@@ -11,7 +11,7 @@ use crate::event::RunEvent;
 use crate::model::ModelEvent;
 use crate::plugins::services::UtilityTask;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -46,6 +46,9 @@ pub enum SteerReceptionVerdict {
 pub struct SteerReceptionEvent {
     pub session_id: String,
     pub input_id: String,
+    /// 单调递增的接待实例令牌，供前端消费端区分同消息重触发的新旧实例。
+    #[serde(default)]
+    pub instance_id: u64,
     pub input_text: String,
     pub phase: SteerReceptionPhase,
     pub verdict: SteerReceptionVerdict,
@@ -289,55 +292,173 @@ fn is_possible_routing_prefix(text: &str) -> bool {
         || "[[INTERRUPT_RESUME]]".starts_with(&upper)
 }
 
+#[derive(Clone)]
+struct ActiveReception {
+    token: u64,
+    cancel: crate::CancelToken,
+}
+
+struct InputReceptionSlot {
+    latest: u64,
+    live_tokens: Vec<u64>,
+    active: Option<ActiveReception>,
+    protected: Option<u64>,
+}
+
+/// 统一维护前台接待实例的单调令牌归属、存活实例集合、活动取消令牌与中断确认流保护表，
+/// 确保旧线程的任何清理、释放或事件发射都不能影响同一消息的新接待实例，
+/// 并在同一消息的全部存活实例退出后自动回收记录，避免长跑内存增长。
+#[derive(Default)]
+struct ReceptionState {
+    next_token: u64,
+    slots: HashMap<String, InputReceptionSlot>,
+}
+
+impl ReceptionState {
+    fn register(&mut self, input_id: &str) -> (u64, crate::CancelToken) {
+        self.next_token = self.next_token.saturating_add(1);
+        let token = self.next_token;
+        let cancel = crate::CancelToken::new();
+        let slot = self
+            .slots
+            .entry(input_id.to_owned())
+            .or_insert_with(|| InputReceptionSlot {
+                latest: token,
+                live_tokens: Vec::new(),
+                active: None,
+                protected: None,
+            });
+        slot.latest = token;
+        slot.live_tokens.push(token);
+        if let Some(old) = slot.active.replace(ActiveReception {
+            token,
+            cancel: cancel.clone(),
+        }) {
+            old.cancel.cancel();
+        }
+        if slot.protected.is_some_and(|t| t != token) {
+            slot.protected = None;
+        }
+        (token, cancel)
+    }
+
+    fn is_active(&self, input_id: &str, token: u64) -> bool {
+        self.slots
+            .get(input_id)
+            .and_then(|slot| slot.active.as_ref())
+            .is_some_and(|entry| entry.token == token)
+    }
+
+    fn is_superseded(&self, input_id: &str, token: u64) -> bool {
+        self.slots
+            .get(input_id)
+            .is_some_and(|slot| slot.latest != token)
+    }
+
+    fn protect_interrupt(&mut self, input_id: &str, token: u64) -> bool {
+        let Some(slot) = self.slots.get_mut(input_id) else {
+            return false;
+        };
+        if !slot
+            .active
+            .as_ref()
+            .is_some_and(|entry| entry.token == token)
+        {
+            return false;
+        }
+        slot.protected = Some(token);
+        true
+    }
+
+    fn finish(&mut self, input_id: &str, token: u64) {
+        let remove = if let Some(slot) = self.slots.get_mut(input_id) {
+            if slot
+                .active
+                .as_ref()
+                .is_some_and(|entry| entry.token == token)
+            {
+                slot.active = None;
+            }
+            if slot.protected == Some(token) {
+                slot.protected = None;
+            }
+            slot.live_tokens.retain(|&live| live != token);
+            slot.live_tokens.is_empty()
+        } else {
+            false
+        };
+        if remove {
+            self.slots.remove(input_id);
+        }
+    }
+
+    fn cancel_input(&mut self, input_id: &str) {
+        let remove = if let Some(slot) = self.slots.get_mut(input_id) {
+            slot.protected = None;
+            if let Some(entry) = slot.active.take() {
+                entry.cancel.cancel();
+            }
+            slot.live_tokens.is_empty()
+        } else {
+            false
+        };
+        if remove {
+            self.slots.remove(input_id);
+        }
+    }
+
+    fn cancel_for_run_end(&mut self) {
+        for slot in self.slots.values_mut() {
+            if slot
+                .active
+                .as_ref()
+                .is_some_and(|entry| slot.protected != Some(entry.token))
+                && let Some(entry) = slot.active.take()
+            {
+                entry.cancel.cancel();
+            }
+        }
+    }
+
+    fn cancel_all(&mut self) {
+        for slot in self.slots.values_mut() {
+            slot.protected = None;
+            if let Some(entry) = slot.active.take() {
+                entry.cancel.cancel();
+            }
+        }
+        self.slots.retain(|_, slot| !slot.live_tokens.is_empty());
+    }
+
+    #[cfg(test)]
+    fn tracked_input_count(&self) -> usize {
+        self.slots.len()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SteerReceptionCoordinator {
-    active: Arc<Mutex<HashMap<String, crate::CancelToken>>>,
-    /// 已主动触发 `[[INTERRUPT]]` 中断切换的接待任务 ID：旧 run 结束时不得截断它尚未说完的一句确认回复。
-    protected_interrupts: Arc<Mutex<HashSet<String>>>,
+    state: Arc<Mutex<ReceptionState>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl SteerReceptionCoordinator {
     pub(crate) fn cancel_input(&self, input_id: &str) {
-        if let Ok(mut protected) = self.protected_interrupts.lock() {
-            protected.remove(input_id);
-        }
-        if let Ok(mut map) = self.active.lock()
-            && let Some(token) = map.remove(input_id)
-        {
-            token.cancel();
+        if let Ok(mut state) = self.state.lock() {
+            state.cancel_input(input_id);
         }
     }
 
     /// 供 `RunWorker::finish` 在旧 run 收尾时调用：保留刚触发自动切换的确认流，其余进行中接待一律取消。
     pub(crate) fn cancel_for_run_end(&self) {
-        let protected = self
-            .protected_interrupts
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default();
-        if let Ok(mut map) = self.active.lock() {
-            let to_cancel: Vec<String> = map
-                .keys()
-                .filter(|id| !protected.contains(*id))
-                .cloned()
-                .collect();
-            for id in to_cancel {
-                if let Some(token) = map.remove(&id) {
-                    token.cancel();
-                }
-            }
+        if let Ok(mut state) = self.state.lock() {
+            state.cancel_for_run_end();
         }
     }
 
     pub(crate) fn cancel_all(&self) {
-        if let Ok(mut protected) = self.protected_interrupts.lock() {
-            protected.clear();
-        }
-        if let Ok(mut map) = self.active.lock() {
-            for (_, token) in map.drain() {
-                token.cancel();
-            }
+        if let Ok(mut state) = self.state.lock() {
+            state.cancel_all();
         }
     }
 
@@ -354,14 +475,17 @@ impl SteerReceptionCoordinator {
         }
     }
 
-    fn register(&self, input_id: &str) -> crate::CancelToken {
-        let token = crate::CancelToken::new();
-        if let Ok(mut map) = self.active.lock()
-            && let Some(old) = map.insert(input_id.to_owned(), token.clone())
-        {
-            old.cancel();
+    fn register(&self, input_id: &str) -> (u64, crate::CancelToken) {
+        self.state
+            .lock()
+            .map(|mut state| state.register(input_id))
+            .unwrap_or_else(|_| (0, crate::CancelToken::new()))
+    }
+
+    fn finish_instance(&self, input_id: &str, token: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            state.finish(input_id, token);
         }
-        token
     }
 
     fn record_worker(&self, handle: JoinHandle<()>) {
@@ -389,9 +513,16 @@ impl InterruptDriver {
         queue: &crate::input::InputQueue,
         input_id: &str,
         version: u64,
-        protected: &Arc<Mutex<HashSet<String>>>,
+        token: u64,
+        state: &Arc<Mutex<ReceptionState>>,
         resume_goal: bool,
     ) -> bool {
+        if !state
+            .lock()
+            .is_ok_and(|guard| guard.is_active(input_id, token))
+        {
+            return false;
+        }
         match self {
             Self::Runtime {
                 run,
@@ -402,11 +533,14 @@ impl InterruptDriver {
                 if run.is_finished() || run.steering().is_sealed() {
                     return false;
                 }
-                if queue.interrupt(input_id, version).is_err() {
+                if queue
+                    .interrupt_for_reception(input_id, version, token)
+                    .is_err()
+                {
                     return false;
                 }
-                if let Ok(mut guard) = protected.lock() {
-                    guard.insert(input_id.to_owned());
+                if let Ok(mut guard) = state.lock() {
+                    guard.protect_interrupt(input_id, token);
                 }
                 workflow.revoke_handoff();
                 // 仅在明确停止/替换（`!resume_goal`）时清空待恢复槽位；
@@ -431,11 +565,14 @@ impl InterruptDriver {
             }
             #[cfg(test)]
             Self::Test(cb) => {
-                if queue.interrupt(input_id, version).is_err() {
+                if queue
+                    .interrupt_for_reception(input_id, version, token)
+                    .is_err()
+                {
                     return false;
                 }
-                if let Ok(mut guard) = protected.lock() {
-                    guard.insert(input_id.to_owned());
+                if let Ok(mut guard) = state.lock() {
+                    guard.protect_interrupt(input_id, token);
                 }
                 cb();
                 true
@@ -448,6 +585,7 @@ struct ReceptionJob {
     session_id: SessionId,
     input_id: String,
     version: u64,
+    token: u64,
     input_text: String,
     holding: bool,
     locale: crate::i18n::Locale,
@@ -457,10 +595,20 @@ struct ReceptionJob {
     credentials: crate::ProviderCredentials,
     queue: crate::input::InputQueue,
     subscribers: Arc<Mutex<Vec<mpsc::Sender<ApplicationEvent>>>>,
-    active_map: Arc<Mutex<HashMap<String, crate::CancelToken>>>,
-    protected_interrupts: Arc<Mutex<HashSet<String>>>,
+    state: Arc<Mutex<ReceptionState>>,
     interrupt_driver: Option<InterruptDriver>,
     cancel: crate::CancelToken,
+    finished: bool,
+}
+
+impl Drop for ReceptionJob {
+    fn drop(&mut self) {
+        if !self.finished
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.finish(&self.input_id, self.token);
+        }
+    }
 }
 
 struct ReceptionEventFields {
@@ -498,6 +646,7 @@ impl ReceptionJob {
         SteerReceptionEvent {
             session_id: self.session_id.as_str().to_owned(),
             input_id: self.input_id.clone(),
+            instance_id: self.token,
             input_text: self.input_text.clone(),
             phase: fields.phase,
             verdict: fields.verdict,
@@ -506,6 +655,31 @@ impl ReceptionJob {
             withdrawn: fields.withdrawn,
             interrupted: fields.interrupted,
             model: fields.model,
+        }
+    }
+
+    /// 持 state 锁原子校验实例有效性并写入订阅通道，杜绝检查与广播之间的 TOCTOU 竞态。
+    /// 锁序恒为 `state -> subscribers`，而 `broadcast_to` 仅执行非阻塞 `mpsc::Sender::send`。
+    fn emit(&self, fields: ReceptionEventFields) {
+        let Ok(state) = self.state.lock() else {
+            return;
+        };
+        if state.is_superseded(&self.input_id, self.token) {
+            return;
+        }
+        emit_reception(&self.subscribers, self.make_event(fields));
+    }
+
+    /// 持 state 锁原子完成终态过期判定、实例回收与事件广播，确保已过期旧线程绝不覆写新实例。
+    fn finish_and_emit(&mut self, fields: ReceptionEventFields) {
+        self.finished = true;
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let superseded = state.is_superseded(&self.input_id, self.token);
+        state.finish(&self.input_id, self.token);
+        if !superseded {
+            emit_reception(&self.subscribers, self.make_event(fields));
         }
     }
 
@@ -525,7 +699,8 @@ impl ReceptionJob {
                             &self.queue,
                             &self.input_id,
                             self.version,
-                            &self.protected_interrupts,
+                            self.token,
+                            &self.state,
                             resume_goal,
                         )
                     });
@@ -535,7 +710,8 @@ impl ReceptionJob {
                     SteerReceptionVerdict::Interrupt
                 } else {
                     if !*hold_released {
-                        self.queue.release_reception_hold(&self.input_id);
+                        self.queue
+                            .release_reception_hold_for(&self.input_id, self.token);
                         *hold_released = true;
                     }
                     SteerReceptionVerdict::Pass
@@ -543,7 +719,8 @@ impl ReceptionJob {
             }
             _ => {
                 if !*hold_released {
-                    self.queue.release_reception_hold(&self.input_id);
+                    self.queue
+                        .release_reception_hold_for(&self.input_id, self.token);
                     *hold_released = true;
                 }
                 SteerReceptionVerdict::Pass
@@ -558,18 +735,15 @@ fn run_reception_job(job: ReceptionJob) {
     } else {
         SteerReceptionVerdict::Pass
     };
-    emit_reception(
-        &job.subscribers,
-        job.make_event(ReceptionEventFields {
-            phase: SteerReceptionPhase::Started,
-            verdict: initial_verdict,
-            delta: String::new(),
-            text: String::new(),
-            withdrawn: false,
-            interrupted: false,
-            model: None,
-        }),
-    );
+    job.emit(ReceptionEventFields {
+        phase: SteerReceptionPhase::Started,
+        verdict: initial_verdict,
+        delta: String::new(),
+        text: String::new(),
+        withdrawn: false,
+        interrupted: false,
+        model: None,
+    });
 
     let mut stream = ReceptionStream {
         parser: TriageLineParser::new(),
@@ -654,18 +828,15 @@ impl ReceptionStream {
             }
         }
         self.text.push_str(&body);
-        emit_reception(
-            &job.subscribers,
-            job.make_event(ReceptionEventFields {
-                phase: SteerReceptionPhase::Delta,
-                verdict: self.verdict,
-                delta: body,
-                text: String::new(),
-                withdrawn: false,
-                interrupted: self.interrupted,
-                model: None,
-            }),
-        );
+        job.emit(ReceptionEventFields {
+            phase: SteerReceptionPhase::Delta,
+            verdict: self.verdict,
+            delta: body,
+            text: String::new(),
+            withdrawn: false,
+            interrupted: self.interrupted,
+            model: None,
+        });
     }
 }
 
@@ -698,7 +869,7 @@ fn resolve_reception_outcome(
             && !hold_released
             && job
                 .queue
-                .withdraw_handled(&job.input_id, job.version)
+                .withdraw_handled_for(&job.input_id, job.version, job.token)
                 .is_some()
         {
             return ReceptionEventFields::completed(
@@ -710,7 +881,8 @@ fn resolve_reception_outcome(
             );
         }
         if !hold_released {
-            job.queue.release_reception_hold(&job.input_id);
+            job.queue
+                .release_reception_hold_for(&job.input_id, job.token);
         }
         return ReceptionEventFields::completed(
             SteerReceptionVerdict::Pass,
@@ -721,7 +893,8 @@ fn resolve_reception_outcome(
         );
     }
     if !hold_released {
-        job.queue.release_reception_hold(&job.input_id);
+        job.queue
+            .release_reception_hold_for(&job.input_id, job.token);
     }
     ReceptionEventFields {
         phase: if job.cancel.is_cancelled() {
@@ -743,7 +916,7 @@ fn resolve_reception_outcome(
 }
 
 fn finish_reception_job(
-    job: ReceptionJob,
+    mut job: ReceptionJob,
     result: Result<
         crate::plugins::services::UtilityOutput,
         crate::plugins::services::UtilityFailure,
@@ -756,14 +929,7 @@ fn finish_reception_job(
     let cleaned = accumulated.trim().to_owned();
     let fields =
         resolve_reception_outcome(&job, result, verdict, hold_released, interrupted, &cleaned);
-    if let Ok(mut map) = job.active_map.lock() {
-        map.remove(&job.input_id);
-    }
-    if let Ok(mut protected) = job.protected_interrupts.lock() {
-        protected.remove(&job.input_id);
-    }
-    let event = job.make_event(fields);
-    emit_reception(&job.subscribers, event);
+    job.finish_and_emit(fields);
 }
 
 fn emit_reception(
@@ -811,7 +977,7 @@ impl TrustedProjectApplication {
         let Some(job) = self.prepare_reception_job(input_id, locale) else {
             return false;
         };
-        let holding = job.holding;
+        let token = job.token;
         match std::thread::Builder::new()
             .name("clat-steer-reception".into())
             .spawn(move || run_reception_job(job))
@@ -821,9 +987,10 @@ impl TrustedProjectApplication {
                 true
             }
             Err(_) => {
-                if holding {
-                    self.transient_inputs.queue.release_reception_hold(input_id);
-                }
+                self.steer_receptions.finish_instance(input_id, token);
+                self.transient_inputs
+                    .queue
+                    .release_reception_hold_for(input_id, token);
                 false
             }
         }
@@ -857,29 +1024,17 @@ impl TrustedProjectApplication {
             return None;
         }
         let (config, credentials) = self.model_state().ok()?;
-        let holding = self.transient_inputs.queue.hold_for_reception(
+        let (token, cancel) = self.steer_receptions.register(&entry.id);
+        let Some(holding) = self.transient_inputs.queue.bind_reception_hold(
             &entry.id,
             entry.version,
+            token,
             Instant::now() + TRIAGE_HOLD_LIMIT,
-        );
-        let live_status = self
-            .run_activity
-            .lock()
-            .map(|activity| activity.format_for_session(&session_id))
-            .unwrap_or_else(|_| "Primary agent is active.".to_owned());
-        let todo_summary = self.reception_todo_summary();
-        let recent_conversation = self
-            .sessions
-            .reception_context(&session_id, MAX_CONTEXT_CHARS)
-            .unwrap_or_default();
-        let prompt = build_reception_prompt(
-            &live_status,
-            todo_summary.as_deref(),
-            &recent_conversation,
-            &entry.text,
-            holding,
-        );
-        let cancel = self.steer_receptions.register(&entry.id);
+        ) else {
+            self.steer_receptions.finish_instance(&entry.id, token);
+            return None;
+        };
+        let prompt = self.reception_prompt_for_session(&session_id, &entry.text, holding);
         let interrupt_driver = Some(InterruptDriver::Runtime {
             run: handle.clone(),
             workflow: Arc::clone(&self.workflow),
@@ -890,6 +1045,7 @@ impl TrustedProjectApplication {
             session_id,
             input_id: entry.id,
             version: entry.version,
+            token,
             input_text: entry.text,
             holding,
             locale: resolved_locale,
@@ -899,11 +1055,36 @@ impl TrustedProjectApplication {
             credentials,
             queue: self.transient_inputs.queue.clone(),
             subscribers: Arc::clone(&self.subscribers),
-            active_map: Arc::clone(&self.steer_receptions.active),
-            protected_interrupts: Arc::clone(&self.steer_receptions.protected_interrupts),
+            state: Arc::clone(&self.steer_receptions.state),
             interrupt_driver,
             cancel,
+            finished: false,
         })
+    }
+
+    fn reception_prompt_for_session(
+        &self,
+        session_id: &SessionId,
+        interjection: &str,
+        holding: bool,
+    ) -> String {
+        let live_status = self
+            .run_activity
+            .lock()
+            .map(|activity| activity.format_for_session(session_id))
+            .unwrap_or_else(|_| "Primary agent is active.".to_owned());
+        let todo_summary = self.reception_todo_summary();
+        let recent_conversation = self
+            .sessions
+            .reception_context(session_id, MAX_CONTEXT_CHARS)
+            .unwrap_or_default();
+        build_reception_prompt(
+            &live_status,
+            todo_summary.as_deref(),
+            &recent_conversation,
+            interjection,
+            holding,
+        )
     }
 
     fn reception_todo_summary(&self) -> Option<String> {
@@ -1126,10 +1307,13 @@ mod tests {
             }),
             None,
         ));
+        let state = Arc::new(Mutex::new(ReceptionState::default()));
+        let (token, cancel) = state.lock().unwrap().register(input_id);
         let job = ReceptionJob {
             session_id: SessionId::new("sess-test-1"),
             input_id: input_id.to_owned(),
             version: 1,
+            token,
             input_text: text.to_owned(),
             holding,
             locale: crate::i18n::Locale::Simplified,
@@ -1139,10 +1323,10 @@ mod tests {
             credentials: crate::ProviderCredentials::default(),
             queue: queue.clone(),
             subscribers,
-            active_map: Arc::new(Mutex::new(HashMap::new())),
-            protected_interrupts: Arc::new(Mutex::new(HashSet::new())),
+            state,
             interrupt_driver: None,
-            cancel: crate::CancelToken::new(),
+            cancel,
+            finished: false,
         };
         (job, rx)
     }
@@ -1328,10 +1512,12 @@ mod tests {
                 crate::input::InputPlacement::NextStep,
             )
             .unwrap();
-        assert!(queue.hold_for_reception("in-int", 1, Instant::now() + Duration::from_secs(3)));
-
         let coordinator = Arc::new(SteerReceptionCoordinator::default());
-        let cancel = coordinator.register("in-int");
+        let (token, cancel) = coordinator.register("in-int");
+        assert_eq!(
+            queue.bind_reception_hold("in-int", 1, token, Instant::now() + Duration::from_secs(3)),
+            Some(true)
+        );
         let cancelled_old_run = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancelled_old_run);
         let coord_for_cb = Arc::clone(&coordinator);
@@ -1348,8 +1534,8 @@ mod tests {
             ],
             false,
         );
-        job.active_map = Arc::clone(&coordinator.active);
-        job.protected_interrupts = Arc::clone(&coordinator.protected_interrupts);
+        job.token = token;
+        job.state = Arc::clone(&coordinator.state);
         job.cancel = cancel;
         job.interrupt_driver = Some(InterruptDriver::Test(Arc::new(move || {
             flag.store(true, Ordering::SeqCst);
@@ -1381,5 +1567,636 @@ mod tests {
         assert!(last.interrupted);
         assert!(!last.withdrawn);
         assert_eq!(last.text, "收到，立刻停下当前步骤，直接切换到方案 B。");
+    }
+
+    #[test]
+    fn expired_reception_cannot_auto_interrupt_while_manual_interrupt_still_works() {
+        // 1. 超过 3 秒暂挂窗口且尚未被主循环认领：[[INTERRUPT]] 与 [[INTERRUPT_RESUME]] 均不得自动中断。
+        for tag in ["[[INTERRUPT]]\nstop", "[[INTERRUPT_RESUME]]\npause"] {
+            let (last, body) = route_case(&[tag], true, false);
+            assert!(
+                !last.interrupted,
+                "expired reception must not interrupt: {tag}"
+            );
+            assert!(
+                body.is_empty(),
+                "rejected interrupt must not emit confirmation"
+            );
+        }
+        // 2. 自动中断因超时被拒后，用户手动发起 interrupt 仍必须正常生效。
+        let q = crate::input::InputQueue::default();
+        q.begin_run();
+        q.agent_started();
+        q.enqueue_at(
+            "m".into(),
+            crate::message::PendingMessage::from_front_end("stop", Some("m".into()), vec![]),
+            Default::default(),
+            Some(1),
+            crate::input::InputPlacement::NextStep,
+        )
+        .unwrap();
+        assert!(q.hold_for_reception("m", 1, Instant::now() - Duration::from_secs(1)));
+        let (mut job, rx) = make_test_job(&q, "m", "stop", true, &["[[INTERRUPT]]\nstop"], false);
+        job.interrupt_driver = Some(InterruptDriver::Test(Arc::new(|| {})));
+        run_reception_job(job);
+        let last = collect_reception_events(&rx).pop().unwrap();
+        assert!(!last.interrupted);
+        assert!(!q.snapshot().interrupting);
+        assert_eq!(q.snapshot().items[0].phase, "queued");
+        assert!(
+            q.interrupt("m", 1).is_ok(),
+            "manual interrupt must remain unaffected"
+        );
+        assert!(q.snapshot().interrupting);
+
+        // 3. 运行结束后（terminal）不得再由旧接待自动中断。
+        let q_done = crate::input::InputQueue::default();
+        q_done.begin_run();
+        q_done.agent_started();
+        q_done
+            .enqueue_at(
+                "m2".into(),
+                crate::message::PendingMessage::from_front_end("stop", Some("m2".into()), vec![]),
+                Default::default(),
+                Some(1),
+                crate::input::InputPlacement::NextStep,
+            )
+            .unwrap();
+        assert!(q_done.hold_for_reception("m2", 1, Instant::now() + TRIAGE_HOLD_LIMIT));
+        q_done.terminal();
+        let (mut job_done, rx_done) =
+            make_test_job(&q_done, "m2", "stop", true, &["[[INTERRUPT]]\nstop"], false);
+        job_done.interrupt_driver = Some(InterruptDriver::Test(Arc::new(|| {})));
+        run_reception_job(job_done);
+        assert!(
+            !collect_reception_events(&rx_done)
+                .pop()
+                .unwrap()
+                .interrupted
+        );
+    }
+
+    #[test]
+    fn stale_reception_thread_cannot_clobber_newer_instance_for_same_input() {
+        use std::sync::mpsc;
+
+        struct GateUtility {
+            entered: mpsc::Sender<()>,
+            release: Mutex<Option<mpsc::Receiver<()>>>,
+            chunks: Vec<String>,
+        }
+        impl crate::plugins::services::UtilityModel for GateUtility {
+            fn enabled(&self, _: UtilityTask) -> bool {
+                true
+            }
+            fn generate(
+                &self,
+                _: UtilityTask,
+                _: &crate::ModelConfig,
+                _: &crate::ProviderCredentials,
+                _: &str,
+                _: &crate::CancelToken,
+            ) -> Result<
+                crate::plugins::services::UtilityOutput,
+                crate::plugins::services::UtilityFailure,
+            > {
+                unreachable!()
+            }
+            fn generate_stream(
+                &self,
+                _: UtilityTask,
+                _: &crate::ModelConfig,
+                _: &crate::ProviderCredentials,
+                _: &str,
+                _: &crate::CancelToken,
+                on_delta: &mut dyn FnMut(&str),
+            ) -> Result<
+                crate::plugins::services::UtilityOutput,
+                crate::plugins::services::UtilityFailure,
+            > {
+                let _ = self.entered.send(());
+                if let Some(rx) = self.release.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(crate::test_support::HANG);
+                }
+                for chunk in &self.chunks {
+                    on_delta(chunk);
+                }
+                Ok(crate::plugins::services::UtilityOutput {
+                    text: self.chunks.concat(),
+                    provider: "stub".into(),
+                    model: "stub-flash".into(),
+                })
+            }
+        }
+
+        let queue = crate::input::InputQueue::default();
+        queue.begin_run();
+        queue.agent_started();
+        queue
+            .enqueue_at(
+                "same-id".into(),
+                crate::message::PendingMessage::from_front_end(
+                    "进度如何？",
+                    Some("same-id".into()),
+                    Vec::new(),
+                ),
+                Default::default(),
+                Some(1),
+                crate::input::InputPlacement::NextStep,
+            )
+            .unwrap();
+        let coord = Arc::new(SteerReceptionCoordinator::default());
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let subscribers = Arc::new(Mutex::new(vec![ev_tx]));
+
+        let (enter1_tx, enter1_rx) = mpsc::channel();
+        let (rel1_tx, rel1_rx) = mpsc::channel();
+        let (enter2_tx, enter2_rx) = mpsc::channel();
+        let (rel2_tx, rel2_rx) = mpsc::channel();
+
+        // 线程 1 注册并持锁挂起条目。
+        let (token1, cancel1) = coord.register("same-id");
+        assert_eq!(
+            queue.bind_reception_hold("same-id", 1, token1, Instant::now() + TRIAGE_HOLD_LIMIT),
+            Some(true)
+        );
+        let job1 = ReceptionJob {
+            session_id: SessionId::new("sess-1"),
+            input_id: "same-id".into(),
+            version: 1,
+            token: token1,
+            input_text: "进度如何？".into(),
+            holding: true,
+            locale: crate::i18n::Locale::Simplified,
+            prompt: "p1".into(),
+            utility: Arc::new(crate::plugins::conversation::utility::UtilityRuntime::new(
+                Arc::new(GateUtility {
+                    entered: enter1_tx,
+                    release: Mutex::new(Some(rel1_rx)),
+                    chunks: vec!["[[PASS]]\nold".into()],
+                }),
+                None,
+            )),
+            config: crate::ModelConfig::default(),
+            credentials: crate::ProviderCredentials::default(),
+            queue: queue.clone(),
+            subscribers: Arc::clone(&subscribers),
+            state: Arc::clone(&coord.state),
+            interrupt_driver: None,
+            cancel: cancel1.clone(),
+            finished: false,
+        };
+        let t1 = std::thread::spawn(move || run_reception_job(job1));
+        enter1_rx.recv_timeout(crate::test_support::HANG).unwrap();
+
+        // 同 ID、同版本重新触发线程 2：取消线程 1 并重新挂起条目。
+        let (token2, cancel2) = coord.register("same-id");
+        assert!(cancel1.is_cancelled());
+        assert_eq!(
+            queue.bind_reception_hold("same-id", 1, token2, Instant::now() + TRIAGE_HOLD_LIMIT),
+            Some(true)
+        );
+        let job2 = ReceptionJob {
+            session_id: SessionId::new("sess-1"),
+            input_id: "same-id".into(),
+            version: 1,
+            token: token2,
+            input_text: "进度如何？".into(),
+            holding: true,
+            locale: crate::i18n::Locale::Simplified,
+            prompt: "p2".into(),
+            utility: Arc::new(crate::plugins::conversation::utility::UtilityRuntime::new(
+                Arc::new(GateUtility {
+                    entered: enter2_tx,
+                    release: Mutex::new(Some(rel2_rx)),
+                    chunks: vec!["[[HANDLED]]\n新线程已完成回答。".into()],
+                }),
+                None,
+            )),
+            config: crate::ModelConfig::default(),
+            credentials: crate::ProviderCredentials::default(),
+            queue: queue.clone(),
+            subscribers: Arc::clone(&subscribers),
+            state: Arc::clone(&coord.state),
+            interrupt_driver: None,
+            cancel: cancel2.clone(),
+            finished: false,
+        };
+        let t2 = std::thread::spawn(move || run_reception_job(job2));
+        enter2_rx.recv_timeout(crate::test_support::HANG).unwrap();
+
+        // 先放行旧线程 1 结束清理：不得释放线程 2 的挂起、不得删线程 2 活动记录、不得补发 Cancelled 污染前端。
+        rel1_tx.send(()).unwrap();
+        t1.join().unwrap();
+        assert!(
+            coord.state.lock().unwrap().is_active("same-id", token2),
+            "old thread cleanup must preserve new thread active record"
+        );
+
+        // 放行新线程 2 完成 [[HANDLED]] 撤回。
+        rel2_tx.send(()).unwrap();
+        t2.join().unwrap();
+
+        let events = collect_reception_events(&ev_rx);
+        let last = events.last().unwrap();
+        assert_eq!(last.instance_id, token2);
+        assert!(token2 > token1 && token1 > 0);
+        assert_eq!(last.phase, SteerReceptionPhase::Completed);
+        assert_eq!(last.verdict, SteerReceptionVerdict::Handled);
+        assert!(
+            last.withdrawn,
+            "old thread cleanup must not release new thread hold"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.phase == SteerReceptionPhase::Cancelled),
+            "superseded old thread must not emit Cancelled over new thread stream: {events:?}"
+        );
+
+        // 额外核实：新线程触发 [[INTERRUPT]] 受保护后，旧线程收尾不得清除其 protected 标记。
+        let q_prot = crate::input::InputQueue::default();
+        q_prot.begin_run();
+        q_prot.agent_started();
+        q_prot
+            .enqueue_at(
+                "same-int".into(),
+                crate::message::PendingMessage::from_front_end(
+                    "停一下",
+                    Some("same-int".into()),
+                    vec![],
+                ),
+                Default::default(),
+                Some(1),
+                crate::input::InputPlacement::NextStep,
+            )
+            .unwrap();
+        let coord2 = Arc::new(SteerReceptionCoordinator::default());
+        let (old_tok, old_cancel) = coord2.register("same-int");
+        assert_eq!(
+            q_prot.bind_reception_hold("same-int", 1, old_tok, Instant::now() + TRIAGE_HOLD_LIMIT),
+            Some(true)
+        );
+        let (new_tok, new_cancel) = coord2.register("same-int");
+        assert!(old_cancel.is_cancelled());
+        assert_eq!(
+            q_prot.bind_reception_hold("same-int", 1, new_tok, Instant::now() + TRIAGE_HOLD_LIMIT),
+            Some(true)
+        );
+        assert!(
+            coord2
+                .state
+                .lock()
+                .unwrap()
+                .protect_interrupt("same-int", new_tok)
+        );
+        // 模拟旧线程收尾清理：不得清除新线程的 protected 标记或活动令牌。
+        coord2.finish_instance("same-int", old_tok);
+        coord2.cancel_for_run_end();
+        assert!(
+            !new_cancel.is_cancelled(),
+            "old thread cleanup must not strip new thread interrupt protection"
+        );
+    }
+
+    #[test]
+    fn stale_reception_finish_cannot_emit_after_newer_instance_registers() {
+        use std::sync::mpsc;
+
+        struct DoneGateUtility {
+            ready: mpsc::Sender<()>,
+            proceed: Mutex<Option<mpsc::Receiver<()>>>,
+        }
+        impl crate::plugins::services::UtilityModel for DoneGateUtility {
+            fn enabled(&self, _: UtilityTask) -> bool {
+                true
+            }
+            fn generate(
+                &self,
+                _: UtilityTask,
+                _: &crate::ModelConfig,
+                _: &crate::ProviderCredentials,
+                _: &str,
+                _: &crate::CancelToken,
+            ) -> Result<
+                crate::plugins::services::UtilityOutput,
+                crate::plugins::services::UtilityFailure,
+            > {
+                unreachable!()
+            }
+            fn generate_stream(
+                &self,
+                _: UtilityTask,
+                _: &crate::ModelConfig,
+                _: &crate::ProviderCredentials,
+                _: &str,
+                _: &crate::CancelToken,
+                on_delta: &mut dyn FnMut(&str),
+            ) -> Result<
+                crate::plugins::services::UtilityOutput,
+                crate::plugins::services::UtilityFailure,
+            > {
+                on_delta("[[PASS]]\n旧实例回答");
+                let _ = self.ready.send(());
+                if let Some(rx) = self.proceed.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(crate::test_support::HANG);
+                }
+                Ok(crate::plugins::services::UtilityOutput {
+                    text: "[[PASS]]\n旧实例回答".into(),
+                    provider: "stub".into(),
+                    model: "stub-flash".into(),
+                })
+            }
+        }
+
+        let queue = crate::input::InputQueue::default();
+        queue.begin_run();
+        queue.agent_started();
+        queue
+            .enqueue_at(
+                "race-id".into(),
+                crate::message::PendingMessage::from_front_end(
+                    "进度如何？",
+                    Some("race-id".into()),
+                    Vec::new(),
+                ),
+                Default::default(),
+                Some(1),
+                crate::input::InputPlacement::NextStep,
+            )
+            .unwrap();
+        let coord = Arc::new(SteerReceptionCoordinator::default());
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let sentinel_tx = ev_tx.clone();
+        let subscribers = Arc::new(Mutex::new(vec![ev_tx]));
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (proceed_tx, proceed_rx) = mpsc::channel();
+
+        let (token1, cancel1) = coord.register("race-id");
+        assert_eq!(
+            queue.bind_reception_hold("race-id", 1, token1, Instant::now() + TRIAGE_HOLD_LIMIT),
+            Some(true)
+        );
+        let job1 = ReceptionJob {
+            session_id: SessionId::new("sess-race"),
+            input_id: "race-id".into(),
+            version: 1,
+            token: token1,
+            input_text: "进度如何？".into(),
+            holding: true,
+            locale: crate::i18n::Locale::Simplified,
+            prompt: "p1".into(),
+            utility: Arc::new(crate::plugins::conversation::utility::UtilityRuntime::new(
+                Arc::new(DoneGateUtility {
+                    ready: ready_tx,
+                    proceed: Mutex::new(Some(proceed_rx)),
+                }),
+                None,
+            )),
+            config: crate::ModelConfig::default(),
+            credentials: crate::ProviderCredentials::default(),
+            queue: queue.clone(),
+            subscribers: Arc::clone(&subscribers),
+            state: Arc::clone(&coord.state),
+            interrupt_driver: None,
+            cancel: cancel1,
+            finished: false,
+        };
+        let t1 = std::thread::spawn(move || run_reception_job(job1));
+        ready_rx.recv_timeout(crate::test_support::HANG).unwrap();
+
+        // 持住 subscribers 锁后放行旧线程进入 finish_reception_job：
+        // 若旧线程在发射事件前就释放了 state 锁（TOCTOU 窗口），try_lock 会看到
+        // !is_active 并立刻注册新实例 + 推送哨兵事件，随后旧线程的 Completed 将排在哨兵之后。
+        let sub_guard = subscribers.lock().unwrap();
+        proceed_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(80);
+        let mut registered_during_window = false;
+        while Instant::now() < deadline {
+            if let Ok(mut state) = coord.state.try_lock()
+                && !state.is_active("race-id", token1)
+            {
+                let (token2, _) = state.register("race-id");
+                sentinel_tx.send(ApplicationEvent::ModelsUpdated).unwrap();
+                state.finish("race-id", token2);
+                registered_during_window = true;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        drop(sub_guard);
+        t1.join().unwrap();
+
+        if !registered_during_window {
+            let (token2, _) = coord.register("race-id");
+            sentinel_tx.send(ApplicationEvent::ModelsUpdated).unwrap();
+            coord.finish_instance("race-id", token2);
+        }
+
+        // 一旦新实例注册哨兵发出，后续绝不能再收到旧实例的任何事件。
+        let mut saw_sentinel = false;
+        let mut stale_after_sentinel = Vec::new();
+        for ev in ev_rx.try_iter() {
+            match ev {
+                ApplicationEvent::ModelsUpdated => saw_sentinel = true,
+                ApplicationEvent::SteerReception(ev) if saw_sentinel => {
+                    stale_after_sentinel.push(ev);
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_sentinel);
+        assert!(
+            stale_after_sentinel.is_empty(),
+            "old reception thread must not emit after newer registration: {stale_after_sentinel:?}"
+        );
+    }
+
+    #[test]
+    fn reception_state_reclaims_entries_after_exit_while_keeping_stale_guard() {
+        use std::sync::mpsc;
+
+        struct GateUtility {
+            entered: mpsc::Sender<()>,
+            release: Mutex<Option<mpsc::Receiver<()>>>,
+            chunks: Vec<String>,
+        }
+        impl crate::plugins::services::UtilityModel for GateUtility {
+            fn enabled(&self, _: UtilityTask) -> bool {
+                true
+            }
+            fn generate(
+                &self,
+                _: UtilityTask,
+                _: &crate::ModelConfig,
+                _: &crate::ProviderCredentials,
+                _: &str,
+                _: &crate::CancelToken,
+            ) -> Result<
+                crate::plugins::services::UtilityOutput,
+                crate::plugins::services::UtilityFailure,
+            > {
+                unreachable!()
+            }
+            fn generate_stream(
+                &self,
+                _: UtilityTask,
+                _: &crate::ModelConfig,
+                _: &crate::ProviderCredentials,
+                _: &str,
+                _: &crate::CancelToken,
+                on_delta: &mut dyn FnMut(&str),
+            ) -> Result<
+                crate::plugins::services::UtilityOutput,
+                crate::plugins::services::UtilityFailure,
+            > {
+                let _ = self.entered.send(());
+                if let Some(rx) = self.release.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(crate::test_support::HANG);
+                }
+                for chunk in &self.chunks {
+                    on_delta(chunk);
+                }
+                Ok(crate::plugins::services::UtilityOutput {
+                    text: self.chunks.concat(),
+                    provider: "stub".into(),
+                    model: "stub-flash".into(),
+                })
+            }
+        }
+
+        let coord = Arc::new(SteerReceptionCoordinator::default());
+        // 1. 正常完成、单条取消、全部取消并在实例退出后均必须彻底回收记录，避免长跑内存增长。
+        let (t1, _) = coord.register("done-1");
+        coord.finish_instance("done-1", t1);
+        let (t2, c2) = coord.register("cancel-1");
+        coord.cancel_input("cancel-1");
+        assert!(c2.is_cancelled());
+        // 未退出前仍须保留记录，退出后回收。
+        assert_eq!(coord.state.lock().unwrap().tracked_input_count(), 1);
+        coord.finish_instance("cancel-1", t2);
+        let (t3, c3) = coord.register("cancel-all-1");
+        let (t4, c4) = coord.register("cancel-all-2");
+        coord.cancel_all();
+        assert!(c3.is_cancelled() && c4.is_cancelled());
+        assert_eq!(coord.state.lock().unwrap().tracked_input_count(), 2);
+        coord.finish_instance("cancel-all-1", t3);
+        coord.finish_instance("cancel-all-2", t4);
+        assert_eq!(
+            coord.state.lock().unwrap().tracked_input_count(),
+            0,
+            "all exited receptions must be reclaimed from ReceptionState"
+        );
+
+        // 2. 新线程先退出、旧线程后退出：旧线程退出前必须保留过期守卫，旧线程退出后全部回收。
+        let queue = crate::input::InputQueue::default();
+        queue.begin_run();
+        queue.agent_started();
+        queue
+            .enqueue_at(
+                "overlap-id".into(),
+                crate::message::PendingMessage::from_front_end(
+                    "查状态",
+                    Some("overlap-id".into()),
+                    Vec::new(),
+                ),
+                Default::default(),
+                Some(1),
+                crate::input::InputPlacement::NextStep,
+            )
+            .unwrap();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let subscribers = Arc::new(Mutex::new(vec![ev_tx]));
+        let (enter_old_tx, enter_old_rx) = mpsc::channel();
+        let (rel_old_tx, rel_old_rx) = mpsc::channel();
+
+        let (old_tok, old_cancel) = coord.register("overlap-id");
+        assert_eq!(
+            queue.bind_reception_hold("overlap-id", 1, old_tok, Instant::now() + TRIAGE_HOLD_LIMIT),
+            Some(true)
+        );
+        let old_job = ReceptionJob {
+            session_id: SessionId::new("sess-mem"),
+            input_id: "overlap-id".into(),
+            version: 1,
+            token: old_tok,
+            input_text: "查状态".into(),
+            holding: true,
+            locale: crate::i18n::Locale::Simplified,
+            prompt: "old".into(),
+            utility: Arc::new(crate::plugins::conversation::utility::UtilityRuntime::new(
+                Arc::new(GateUtility {
+                    entered: enter_old_tx,
+                    release: Mutex::new(Some(rel_old_rx)),
+                    chunks: vec!["[[PASS]]\n旧回答".into()],
+                }),
+                None,
+            )),
+            config: crate::ModelConfig::default(),
+            credentials: crate::ProviderCredentials::default(),
+            queue: queue.clone(),
+            subscribers: Arc::clone(&subscribers),
+            state: Arc::clone(&coord.state),
+            interrupt_driver: None,
+            cancel: old_cancel,
+            finished: false,
+        };
+        let old_handle = std::thread::spawn(move || run_reception_job(old_job));
+        enter_old_rx
+            .recv_timeout(crate::test_support::HANG)
+            .unwrap();
+
+        // 注册并立刻同步跑完新实例，使其早于旧线程退出。
+        let (new_tok, new_cancel) = coord.register("overlap-id");
+        assert_eq!(
+            queue.bind_reception_hold("overlap-id", 1, new_tok, Instant::now() + TRIAGE_HOLD_LIMIT),
+            Some(true)
+        );
+        let new_job = ReceptionJob {
+            session_id: SessionId::new("sess-mem"),
+            input_id: "overlap-id".into(),
+            version: 1,
+            token: new_tok,
+            input_text: "查状态".into(),
+            holding: true,
+            locale: crate::i18n::Locale::Simplified,
+            prompt: "new".into(),
+            utility: Arc::new(crate::plugins::conversation::utility::UtilityRuntime::new(
+                Arc::new(StubStreamUtility {
+                    chunks: vec!["[[PASS]]\n新回答".into()],
+                    fail: false,
+                }),
+                None,
+            )),
+            config: crate::ModelConfig::default(),
+            credentials: crate::ProviderCredentials::default(),
+            queue: queue.clone(),
+            subscribers: Arc::clone(&subscribers),
+            state: Arc::clone(&coord.state),
+            interrupt_driver: None,
+            cancel: new_cancel,
+            finished: false,
+        };
+        run_reception_job(new_job);
+
+        // 新线程已退但旧线程仍在跑：slot 必须保留，且仍识别 old_tok 为过期。
+        {
+            let guard = coord.state.lock().unwrap();
+            assert_eq!(guard.tracked_input_count(), 1);
+            assert!(guard.is_superseded("overlap-id", old_tok));
+        }
+
+        // 放行旧线程退出：不得再发任何 Cancelled/Completed 覆盖新回答，且退出后彻底清空内存。
+        rel_old_tx.send(()).unwrap();
+        old_handle.join().unwrap();
+        assert_eq!(coord.state.lock().unwrap().tracked_input_count(), 0);
+        let events = collect_reception_events(&ev_rx);
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.phase == SteerReceptionPhase::Cancelled),
+            "late exiting old thread must stay suppressed after newer thread finished: {events:?}"
+        );
+        assert_eq!(events.last().unwrap().text, "新回答");
     }
 }

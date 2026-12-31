@@ -208,15 +208,11 @@ fn choose_idle_range(
         && range.contains(&index)
     {
         // A later answer or workflow round must not displace the last correction.
+        let pricing = Some((request.config, !request.tool_definitions.is_empty()));
         return [range.start..index, index + 1..range.end]
             .into_iter()
             .filter_map(select)
-            .max_by_key(|span| {
-                request.nodes[span.clone()]
-                    .iter()
-                    .map(|node| estimate_item(&node.item))
-                    .sum::<usize>()
-            });
+            .max_by_key(|span| node_slice_tokens(request.nodes, span.clone(), pricing));
     }
     select(range)
 }

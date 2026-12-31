@@ -64,7 +64,7 @@ impl InputQueue {
             .ok_or("input already received")?;
         check(entry, version)?;
         transfer()?;
-        entry.reception_hold_until = None;
+        entry.reception_hold = None;
         entry.view.version += 1;
         entry.view.text = message.content.plain_text();
         entry.view.images = message
@@ -148,7 +148,46 @@ impl InputQueue {
             .find(|e| e.view.id == id)
             .ok_or("input already received")?;
         check(entry, version)?;
-        entry.reception_hold_until = None;
+        entry.reception_hold = None;
+        entry.view.phase = "interrupting".into();
+        state.handoff = Some(id.to_owned());
+        state.paused = false;
+        self.0.changed.notify_all();
+        Ok(())
+    }
+
+    /// 原子校验前台接待自动中断的有效性：运行未终止/未暂停、无并发交接、
+    /// 同版本仍处 `queued` + `NextStep`，且归属当前令牌的分流期限尚未到期。
+    /// 不影响用户手动发起的 [`Self::interrupt`]。
+    pub(crate) fn interrupt_for_reception(
+        &self,
+        id: &str,
+        version: u64,
+        token: u64,
+    ) -> Result<(), String> {
+        let mut state = self.0.state.lock().map_err(|_| "pending input poisoned")?;
+        if state.terminal || state.paused || state.handoff.is_some() {
+            return Err("reception interruption is no longer admissible".into());
+        }
+        if state.initial.as_deref() == Some(id) {
+            return Err("initial input cannot be interrupted by reception".into());
+        }
+        let entry = state
+            .entries
+            .iter_mut()
+            .find(|e| e.view.id == id)
+            .ok_or("input already received")?;
+        check(entry, version)?;
+        if entry.view.placement != InputPlacement::NextStep {
+            return Err("only queued next-step input may auto-interrupt".into());
+        }
+        if !entry
+            .reception_hold
+            .is_some_and(|hold| hold.token == token && hold.deadline > Instant::now())
+        {
+            return Err("reception triage window expired or superseded".into());
+        }
+        entry.reception_hold = None;
         entry.view.phase = "interrupting".into();
         state.handoff = Some(id.to_owned());
         state.paused = false;

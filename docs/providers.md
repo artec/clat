@@ -68,6 +68,21 @@ Responses sends `max_output_tokens`, Messages sends `max_tokens`, and Chat
 Completions sends `max_tokens` unless an explicit `max_completion_tokens`
 selects that spelling.
 
+Stream adapters require an explicit terminal signal before reporting normal
+completion: Chat Completions accepts either a non-empty `finish_reason` or a
+compatible `data: [DONE]` marker and classifies premature EOF without either
+as `StreamClosed`; Responses requires a terminal response event
+(`response.completed`, `response.incomplete`, `response.cancelled`, or
+`response.failed`); Messages requires `message_stop` with settled blocks and
+`stop_reason`. Once a stream reaches a terminal event or `[DONE]`, adapters seal
+further delta/tool accumulation and never allow later anomalous events to
+override a non-complete terminal reason or reactivate discarded tool calls
+(Chat Completions still accepts trailing usage-only chunks before `[DONE]`).
+Tool calls collected from truncated, incomplete, cancelled, or
+unknown non-complete responses are never dispatched by `Run` (only
+`FinishReason::ToolCalls` and compatible `FinishReason::Completed` responses
+may execute validated tool calls).
+
 ## Built-in presets
 
 The preset catalog configures the official DeepSeek default presets with the

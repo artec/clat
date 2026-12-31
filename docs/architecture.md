@@ -185,10 +185,17 @@ reopen; compaction and Git retain separate execution paths.
 Tool-free internal requests drop inherited tool choice and parallel-call
 controls on a request-local configuration copy. The primary request retains
 its tool policy and full allowed schemas. Conversation utilities require
-completed text without tool calls. Bounded excerpts reserve space for the
-latest actual user message, retain chronological order and mark omissions
-within long messages. Interjection triage separates the new input from
-quoted history, live status and checklist data.
+completed text without tool calls. Bounded excerpts filter host-generated
+workflow directives (`task-recovery`, `acp`, `job`, `schedule`) by persisted
+`source.kind` while preserving genuine user prompts, unwrapped round-1 Goal
+objectives and briefing follow-ups; they reserve space for the latest actual
+user message, retain chronological order and mark omissions within long
+messages. Interjection triage separates the new input from quoted history,
+live status and checklist data, and binds automatic withdrawal, automatic
+interruption, hold release, atomic event emission (carrying a monotonic
+`instance_id` for frontend consumers), and ref-counted state reclamation to one
+reception token and bounded triage window without restricting manual user
+interruption or stop controls.
 
 Development keeps native canonical paths for fenced filesystem access. At the
 Git subprocess boundary, Windows verbatim disk and UNC paths are converted to
@@ -1364,6 +1371,9 @@ Agent phase 4 adds three more removable Trusted Project entries:
   cancellation token, hard budgets, joined worker, and parent-journal
   provenance. Child reservation/usage is charged to the same per-round spend
   ledger as the parent model, so ordinary run and Goal caps cover both.
+  Child requests sanitize inherited `tool_choice` against the frozen
+  read-only tool set on a child-local config copy without altering the parent
+  configuration or hiding any allowed schema.
   Each result distinguishes the child stop reason from report truncation.
   Individual and combined byte limits preserve head and tail excerpts and
   report the original byte count, including for a completed child.
