@@ -409,17 +409,19 @@ impl InterruptDriver {
                     guard.insert(input_id.to_owned());
                 }
                 workflow.revoke_handoff();
-                // Only a temporary diversion carries the previous Goal forward.
-                let resume = if resume_goal {
-                    goal.as_ref()
+                // 仅在明确停止/替换（`!resume_goal`）时清空待恢复槽位；
+                // 嵌套临时打断期间 Goal 已被前次打断 disarm，必须保留既有恢复槽位。
+                if let Ok(mut slot) = goal_after_interrupt.lock() {
+                    if !resume_goal {
+                        *slot = None;
+                    } else if let Some(id) = goal
+                        .as_ref()
                         .and_then(|g| g.current().ok().flatten())
                         .filter(|v| v.armed)
                         .map(|v| v.state.id)
-                } else {
-                    None
-                };
-                if let Ok(mut slot) = goal_after_interrupt.lock() {
-                    *slot = resume;
+                    {
+                        *slot = Some(id);
+                    }
                 }
                 if let Some(service) = goal {
                     service.disarm();

@@ -757,3 +757,94 @@ fn reception_goal_resume_requires_explicit_temporary_interruption() {
         crate::test_support::cleanup_tree(root.parent().unwrap());
     }
 }
+
+#[test]
+fn nested_reception_interrupt_preserves_or_clears_goal_resume() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct TwoPausedRuns {
+        entered: [AtomicBool; 2],
+        calls: AtomicUsize,
+    }
+    impl crate::test_support::TestModelScript for TwoPausedRuns {
+        fn stream(
+            &self,
+            request: crate::model::ModelRequest<'_>,
+            _events: &mut dyn crate::model::ModelEventSink,
+        ) -> Result<crate::ModelResponse, crate::ModelError> {
+            let idx = self.calls.fetch_add(1, Ordering::AcqRel);
+            if idx < 2 {
+                self.entered[idx].store(true, Ordering::Release);
+                let deadline = std::time::Instant::now() + crate::test_support::HANG;
+                while !request.cancel.is_cancelled() {
+                    assert!(std::time::Instant::now() < deadline, "run {idx} not cancelled");
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                return Ok(crate::test_support::response("", crate::FinishReason::Cancelled));
+            }
+            Ok(crate::test_support::response("done", crate::FinishReason::Completed))
+        }
+    }
+
+    for (second_tag, expected_ready) in [("[[INTERRUPT_RESUME]]", true), ("[[INTERRUPT]]", false)] {
+        let script = Arc::new(TwoPausedRuns {
+            entered: [AtomicBool::new(false), AtomicBool::new(false)],
+            calls: AtomicUsize::new(0),
+        });
+        let (mut app, root) = mount(TestBehavior::Scripted(script.clone()));
+        app.goal_create(
+            "original goal",
+            crate::goal::GoalAcceptance::User,
+            crate::goal::GoalLimits::default(),
+            true,
+        )
+        .unwrap();
+        let (r1, rx1) = request(None);
+        let (h1, _) = app.start_goal_run(r1).unwrap();
+        let wait_entered = |idx: usize| {
+            let deadline = std::time::Instant::now() + crate::test_support::HANG;
+            while !script.entered[idx].load(Ordering::Acquire) {
+                assert!(std::time::Instant::now() < deadline, "run {idx} never entered");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        wait_entered(0);
+        // 第一次临时打断：记录待恢复 Goal 并 disarm 当前 Goal。
+        app.enqueue_input(
+            "q1".into(),
+            crate::message::PendingMessage::from_front_end("pause first", Some("q1".into()), vec![]),
+            Default::default(),
+        )
+        .unwrap();
+        crate::application::steer_reception::route_for_test(&mut app, "q1", "[[INTERRUPT_RESUME]]");
+        h1.join().unwrap();
+        let _ = rx1.recv_timeout(crate::test_support::HANG).unwrap();
+        app.workflow_input_settled(false);
+
+        let (r2, rx2) = request(None);
+        let h2 = app.start_pending_input(r2).unwrap().unwrap();
+        wait_entered(1);
+        assert!(!app.goal().unwrap().unwrap().armed);
+
+        // 在临时插话运行期再次打断：[[INTERRUPT_RESUME]] 必须保留既有恢复槽位，[[INTERRUPT]] 必须清空。
+        app.enqueue_input(
+            "q2".into(),
+            crate::message::PendingMessage::from_front_end("second turn", Some("q2".into()), vec![]),
+            Default::default(),
+        )
+        .unwrap();
+        crate::application::steer_reception::route_for_test(&mut app, "q2", second_tag);
+        h2.join().unwrap();
+        let _ = rx2.recv_timeout(crate::test_support::HANG).unwrap();
+        app.workflow_input_settled(false);
+
+        let (r3, rx3) = request(None);
+        let h3 = app.start_pending_input(r3).unwrap().unwrap();
+        h3.join().unwrap();
+        let done = rx3.recv_timeout(crate::test_support::HANG).unwrap().unwrap();
+        app.workflow_input_settled(!done.cancelled);
+        assert_eq!(app.workflow_ready(), expected_ready, "second tag {second_tag}");
+        app.close().unwrap();
+        crate::test_support::cleanup_tree(root.parent().unwrap());
+    }
+}

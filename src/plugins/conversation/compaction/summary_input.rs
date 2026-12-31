@@ -142,11 +142,7 @@ impl SummaryRun<'_> {
                 return Ok(answer);
             }
             if !recovery_text.is_empty() {
-                items = vec![ModelItem::user_text(format!(
-                    "Generated checkpoint for condensation only ({} bytes):\n{}",
-                    recovery_text.len(),
-                    recovery_text
-                ))];
+                items = vec![ModelItem::user_text(recovery_text.clone())];
             }
             let mut next = items.clone();
             next.push(ModelItem::user_text(self.directive()));

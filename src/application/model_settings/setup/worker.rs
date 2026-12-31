@@ -24,10 +24,12 @@ pub(super) fn start(
         .name("clat-model-check".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // 连接测试不携带 tools，剥离继承自 extra_body 的工具控制字段。
+                let shaped = crate::model::tool_free_config(&config);
                 let mut model = providers
-                    .build(&config, &credentials)
+                    .build(&shaped, &credentials)
                     .map_err(|_| "setup.invalid")?;
-                check(model.as_mut(), &config, &worker_op.cancel)
+                check(model.as_mut(), &shaped, &worker_op.cancel)
             }))
             .unwrap_or(Err("setup.check_failed"));
             match result {

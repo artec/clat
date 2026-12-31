@@ -543,3 +543,77 @@ fn compaction_selection_counts_replayed_reasoning() {
         "不回传 reasoning 时 seq=3..=4 不足 retain，不得与计入 reasoning 的区间相同"
     );
 }
+
+#[test]
+fn condensation_wrapper_is_charged_before_accepting_recovery_retry() {
+    struct ScriptedSummary {
+        replies: std::collections::VecDeque<String>,
+        calls: usize,
+    }
+    impl Model for ScriptedSummary {
+        fn provider(&self) -> &str {
+            "test"
+        }
+        fn model_id(&self) -> &str {
+            "test"
+        }
+        fn stream(
+            &mut self,
+            _: ModelRequest<'_>,
+            _: &mut dyn crate::model::ModelEventSink,
+        ) -> Result<crate::ModelResponse, crate::ModelError> {
+            self.calls += 1;
+            let text = self.replies.pop_front().unwrap_or_default();
+            Ok(crate::test_support::response(&text, FinishReason::Completed))
+        }
+    }
+
+    let make_checkpoint = |target_tokens: usize| {
+        let base = structure::empty_checkpoint();
+        let need = target_tokens.saturating_sub(estimate_tokens_str(&base));
+        format!("{base}\n{}", "a".repeat(need * 4))
+    };
+    let cancel = CancelToken::new();
+    let region = [ModelItem::user_text("source conversation")];
+    let system = "Summarize prior messages as evidence under the final maintenance directive. No actions or tools.";
+    let config = ModelConfig {
+        max_context_tokens: None,
+        ..Default::default()
+    };
+
+    // 1. 原始检查点略低于 input_budget，但加上浓缩包装前缀后超限：
+    //    必须在 accept 阶段直接返回 compaction.summary_too_large，而非进入二次请求撞上容量错。
+    let policy = summary::Policy::new(&config).unwrap();
+    let mut probe_model = ScriptedSummary {
+        replies: Default::default(),
+        calls: 0,
+    };
+    let mut probe = summary::SummaryRun::new(&mut probe_model, &cancel, policy.clone());
+    probe.bind_prefix(system, &[], true).unwrap();
+    let input_budget = probe.input_budget();
+    let boundary = make_checkpoint(input_budget - 4);
+    assert!(estimate_tokens_str(&boundary) <= input_budget);
+    let mut model = ScriptedSummary {
+        replies: [boundary, structure::empty_checkpoint()].into(),
+        calls: 0,
+    };
+    let mut run = summary::SummaryRun::new(&mut model, &cancel, policy.clone());
+    let err = run
+        .summarize_context(&region, false, system, &[])
+        .unwrap_err();
+    assert_eq!(err.message().key, "compaction.summary_too_large");
+    assert_eq!(model.calls, 1);
+
+    // 2. 加上包装前缀后仍落在 input_budget 内时，必须正常进入二次浓缩并成功收敛。
+    let condensable = make_checkpoint(input_budget - 24);
+    let mut ok_model = ScriptedSummary {
+        replies: [condensable, structure::empty_checkpoint()].into(),
+        calls: 0,
+    };
+    let mut ok_run = summary::SummaryRun::new(&mut ok_model, &cancel, policy);
+    let condensed = ok_run
+        .summarize_context(&region, false, system, &[])
+        .unwrap();
+    assert_eq!(condensed, structure::empty_checkpoint());
+    assert_eq!(ok_model.calls, 2);
+}

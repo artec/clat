@@ -931,7 +931,7 @@ impl PluginHostBridge {
         // + 请求级 deadline；父取消即时生效）。
         let build: ModelBuildFn = {
             let providers = Arc::clone(&context.providers);
-            let config = context.model_config.clone();
+            let config = crate::model::tool_free_config(&context.model_config); // 无 tools 请求须剥离工具控制项
             let credentials = context.credentials.clone();
             Box::new(move || providers.build(&config, &credentials))
         };

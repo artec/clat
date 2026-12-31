@@ -1761,3 +1761,61 @@ fn elicitation_budget_rejects_prompts_past_the_run_cap() {
         "the third prompt must exhaust the elicit budget, got: {error}"
     );
 }
+
+#[test]
+fn sampling_strips_inherited_tool_controls_from_model_config() {
+    struct CapturingFactory {
+        seen: Arc<Mutex<Option<Value>>>,
+    }
+    impl ModelFactory for CapturingFactory {
+        fn protocol(&self) -> ModelProtocol {
+            ModelProtocol::OpenAiCompatible
+        }
+        fn describe(&self, _: &ProviderCredentials) -> crate::model::ProviderDescriptor {
+            unimplemented!("not needed for sampling tool-free test")
+        }
+        fn build(
+            &self,
+            config: &ModelConfig,
+            _: &ProviderCredentials,
+        ) -> Result<Box<dyn Model>, ModelError> {
+            *self.seen.lock().unwrap() = Some(config.extra_body.clone());
+            Ok(Box::new(CannedModel {
+                text: "bonjour",
+                usage: None,
+            }))
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(None));
+    let bridge = PluginHostBridge::shared();
+    let config = ModelConfig {
+        model: "fake-model".into(),
+        extra_body: json!({"tool_choice": "required", "parallel_tool_calls": true, "top_p": 0.8}),
+        ..ModelConfig::default()
+    };
+    bridge.install(RunHostContext {
+        runtime: None,
+        providers: providers_with(CapturingFactory { seen: seen.clone() }),
+        model_config: config,
+        credentials: ProviderCredentials::for_protocol(ModelProtocol::OpenAiCompatible),
+        approver: Arc::new(ScriptedApprover {
+            decisions: Mutex::new(Vec::new()),
+            verdict: PermissionDecision::Allow,
+        }),
+        permission_mode: None,
+        asker: None,
+        cancel: CancelToken::new(),
+        usage_cell: Arc::new(Mutex::new(Usage::default())),
+        budget: Arc::new(Mutex::new(SamplingBudget::per_run())),
+    });
+    let outcome = bridge
+        .sample(PluginSource::Mcp("srv".into()), sampling_request())
+        .unwrap();
+    assert_eq!(outcome.text, "bonjour");
+    let captured = seen.lock().unwrap().clone().expect("sampling build called");
+    // 插件宿主 sampling 请求不携带 tools，必须剥离继承自 extra_body 的工具控制字段。
+    assert!(captured.get("tool_choice").is_none());
+    assert!(captured.get("parallel_tool_calls").is_none());
+    assert_eq!(captured["top_p"], 0.8);
+}

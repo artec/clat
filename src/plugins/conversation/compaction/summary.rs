@@ -16,6 +16,14 @@ const PART_LABEL_RESERVE: usize = 24;
 const GENERATION_LIMIT: u32 = 16_384;
 const RECOVERY_LIMIT: u32 = GENERATION_LIMIT;
 
+/// 为二次浓缩包装已生成的完整检查点，确保容量准入校验与实际出站文本一致。
+pub(super) fn condensation_input(checkpoint: &str) -> String {
+    format!(
+        "Generated checkpoint for condensation only ({} bytes):\n{checkpoint}",
+        checkpoint.len()
+    )
+}
+
 fn instructions_for(guidance: &str, tokens: usize) -> String {
     format!("{guidance} Target approximately {tokens} tokens.")
 }
@@ -330,11 +338,14 @@ impl<'a> SummaryRun<'a> {
             if tokens <= self.policy.summary_limit {
                 return Ok(Some(answer.to_owned()));
             }
-            if recovery == 0 && tokens <= self.policy.input {
-                // A complete candidate may be condensed; an incomplete answer never replaces its source.
-                *input = answer.to_owned();
-                *output = self.policy.output;
-                return Ok(None);
+            if recovery == 0 {
+                let wrapped = condensation_input(answer);
+                if estimate_tokens_str(&wrapped) <= self.policy.input {
+                    // 完整检查点连同浓缩包装前缀仍在输入上限内才允许二次浓缩，避免下轮必然超容。
+                    *input = wrapped;
+                    *output = self.policy.output;
+                    return Ok(None);
+                }
             }
             return Err(UiMessage::new("compaction.summary_too_large")
                 .arg("tokens", tokens as u64)

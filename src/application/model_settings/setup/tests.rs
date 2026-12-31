@@ -326,3 +326,83 @@ fn setup_cancellation_wins_over_late_success_and_secrets_never_enter_views() {
     drop(host);
     crate::test_support::cleanup_tree(&root);
 }
+
+#[test]
+fn setup_connection_check_strips_tool_controls_from_extra_body() {
+    struct CapturingFactory {
+        seen: Arc<Mutex<Option<Value>>>,
+    }
+    impl crate::model::ModelFactory for CapturingFactory {
+        fn protocol(&self) -> crate::ModelProtocol {
+            crate::ModelProtocol::OpenAiCompatible
+        }
+        fn describe(
+            &self,
+            _: &ProviderCredentials,
+        ) -> crate::model::ProviderDescriptor {
+            unimplemented!("not needed for setup worker test")
+        }
+        fn build(
+            &self,
+            config: &ModelConfig,
+            _: &ProviderCredentials,
+        ) -> Result<Box<dyn crate::Model>, crate::ModelError> {
+            *self.seen.lock().unwrap() = Some(config.extra_body.clone());
+            Ok(Box::new(InspectModel {
+                error: None,
+                empty: false,
+                calls: 0,
+            }))
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(None));
+    let mut manager = crate::plugin::PluginManager::root(crate::plugin::ScopeKind::TrustedProject);
+    manager
+        .mount_all(vec![Arc::new(crate::plugins::ProviderRegistryPlugin)])
+        .unwrap();
+    let providers = manager.require(crate::plugins::services::PROVIDER_SERVICE).unwrap();
+    let _lease = providers
+        .register(
+            crate::plugin::PluginOwner::for_test(crate::plugin::PluginId::new("test.setup")),
+            Arc::new(CapturingFactory { seen: seen.clone() }),
+        )
+        .unwrap();
+    let config = ModelConfig {
+        protocol: crate::ModelProtocol::OpenAiCompatible,
+        model: "local-test".into(),
+        extra_body: json!({"tool_choice": "required", "parallel_tool_calls": true, "top_p": 0.8}),
+        ..ModelConfig::default()
+    };
+    let op = Arc::new(Operation {
+        signature: "sig".into(),
+        cancel: CancelToken::new(),
+        status: Mutex::new(ModelSetupOperation {
+            operation_id: "op-1".into(),
+            revision: "rev-1".into(),
+            model: config.model.clone(),
+            saved: true,
+            state: "saved".into(),
+            failure: None,
+        }),
+    });
+    worker::start(
+        op.clone(),
+        providers,
+        config.clone(),
+        ProviderCredentials::for_protocol(crate::ModelProtocol::OpenAiCompatible),
+    );
+    for _ in 0..200 {
+        if op.status.lock().unwrap().state != "checking" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(op.status.lock().unwrap().state, "verified");
+    let captured = seen.lock().unwrap().clone().expect("provider build called");
+    // 连接测试不带 tools，必须剥离继承自 extra_body 的工具控制字段并保留其他参数。
+    assert!(captured.get("tool_choice").is_none());
+    assert!(captured.get("parallel_tool_calls").is_none());
+    assert_eq!(captured["top_p"], 0.8);
+    assert_eq!(config.extra_body["tool_choice"], "required");
+}
