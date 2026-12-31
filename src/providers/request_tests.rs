@@ -230,3 +230,28 @@ fn tool_outcomes_keep_original_content_and_error_identity() {
         }
     }
 }
+
+#[test]
+fn auxiliary_requests_never_require_unavailable_tools() {
+    for protocol in ModelProtocol::ALL {
+        let c = ModelConfig {
+            protocol,
+            extra_body: json!({"tool_choice":"required","parallel_tool_calls":true,"top_p":0.82}),
+            ..Default::default()
+        };
+        let x = crate::model::internal_text_config(&c);
+        let v = request(
+            protocol,
+            x.extra_body,
+            json!({}),
+            &[ModelItem::user_text("sample")],
+            false,
+        )
+        .unwrap();
+        for field in ["tool_choice", "parallel_tool_calls", "tools"] {
+            assert!(v.get(field).is_none(), "{protocol} {field}");
+        }
+        assert_eq!(v["top_p"], 0.82);
+        assert_eq!(c.extra_body["tool_choice"], "required");
+    }
+}

@@ -560,13 +560,24 @@ pub(crate) fn is_internal_thinking_disabled(config: &ModelConfig) -> bool {
             .is_some_and(|kind| kind.eq_ignore_ascii_case("disabled"))
 }
 
+/// Preserve model options and credentials, dropping only tool controls
+/// that conflict with an internal request carrying no tool definitions.
+pub(crate) fn tool_free_config(config: &ModelConfig) -> ModelConfig {
+    let mut shaped = config.clone();
+    if let Some(body) = shaped.extra_body.as_object_mut() {
+        body.remove("tool_choice");
+        body.remove("parallel_tool_calls");
+    }
+    shaped
+}
+
 /// 派生一次性内部文本任务配置（不修改持久化主配置）：
 /// 1. 对已实测支持关闭思考的内置模型（如各厂商 flash 伴生模型、GA 版 `hy4`/`hy4-flash`），
 ///    显式发送 `reasoning_effort: "none"` 彻底关闭思考，加快响应并避免思考耗尽输出预算；
 /// 2. 对不支持或未实测关闭思考的模型，移除 `thinking` 对象并将已声明的思考强度收敛为 `low`
 ///    （若该模型在阶梯内支持 `Low` 或属于自定义端点）。
 pub(crate) fn internal_text_config(config: &ModelConfig) -> ModelConfig {
-    let mut shaped = config.clone();
+    let mut shaped = tool_free_config(config);
     if supports_internal_thinking_off(&shaped) {
         if !shaped.extra_body.is_object() {
             shaped.extra_body = Value::Object(Default::default());

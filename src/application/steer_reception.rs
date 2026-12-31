@@ -2,8 +2,7 @@
 //!
 //! 职责边界：
 //! - 仅在主运行活跃且用户发起「插话」（`NextStep`）时并发触发；
-//! - 主运行（后厨）绝不被粗暴打断，仍按安全边界推进；
-//! - 快模型首行输出路由标签 `[[HANDLED]]` / `[[PASS]]`，第 2 行起流式输出自然语言答复；
+//! - 普通插话在安全边界交付，明确中断由运行时驱动取消；
 //! - 纯文本问答/查进度（`[[HANDLED]]`）在安全完结后原子撤回队列条目，不打扰主模型；
 //! - 含附件/引用/会话分享、任何报错/取消/超时或 `[[PASS]]` 一律 fail-open 立刻放行主模型。
 
@@ -184,11 +183,12 @@ fn append_bounded_tail(target: &mut String, delta: &str, max_chars: usize) {
     }
 }
 
-/// 增量解析首行路由标签 `[[HANDLED]]` / `[[PASS]]`，绝不向前端泄漏内部控制标签。
+/// 增量解析首行路由标签，绝不向前端泄漏内部控制标签。
 pub(crate) struct TriageLineParser {
     decided: Option<SteerReceptionVerdict>,
     header_buf: String,
     trim_leading_newlines: bool,
+    resume_goal: bool,
 }
 
 impl TriageLineParser {
@@ -197,6 +197,7 @@ impl TriageLineParser {
             decided: None,
             header_buf: String::new(),
             trim_leading_newlines: false,
+            resume_goal: false,
         }
     }
 
@@ -216,7 +217,10 @@ impl TriageLineParser {
         if let Some(nl) = self.header_buf.find('\n') {
             let first_line = self.header_buf[..nl].trim();
             let rest = self.header_buf[nl + 1..].to_owned();
-            if let Some(verdict) = parse_routing_tag(first_line) {
+            if nl <= MAX_HEADER_BYTES
+                && let Some(verdict) = parse_routing_tag(first_line)
+            {
+                self.resume_goal = first_line.eq_ignore_ascii_case("[[INTERRUPT_RESUME]]");
                 self.header_buf.clear();
                 self.decided = Some(verdict);
                 self.trim_leading_newlines = true;
@@ -226,7 +230,7 @@ impl TriageLineParser {
             self.decided = Some(SteerReceptionVerdict::Pass);
             return (Some(SteerReceptionVerdict::Pass), full);
         }
-        let trimmed = self.header_buf.trim_start_matches([' ', '\t', '\r']);
+        let trimmed = self.header_buf.trim();
         if !trimmed.is_empty() && !is_possible_routing_prefix(trimmed)
             || self.header_buf.len() > MAX_HEADER_BYTES
         {
@@ -268,7 +272,9 @@ fn parse_routing_tag(line: &str) -> Option<SteerReceptionVerdict> {
         Some(SteerReceptionVerdict::Handled)
     } else if line.eq_ignore_ascii_case("[[PASS]]") {
         Some(SteerReceptionVerdict::Pass)
-    } else if line.eq_ignore_ascii_case("[[INTERRUPT]]") {
+    } else if line.eq_ignore_ascii_case("[[INTERRUPT]]")
+        || line.eq_ignore_ascii_case("[[INTERRUPT_RESUME]]")
+    {
         Some(SteerReceptionVerdict::Interrupt)
     } else {
         None
@@ -280,6 +286,7 @@ fn is_possible_routing_prefix(text: &str) -> bool {
     "[[HANDLED]]".starts_with(&upper)
         || "[[PASS]]".starts_with(&upper)
         || "[[INTERRUPT]]".starts_with(&upper)
+        || "[[INTERRUPT_RESUME]]".starts_with(&upper)
 }
 
 #[derive(Default)]
@@ -383,6 +390,7 @@ impl InterruptDriver {
         input_id: &str,
         version: u64,
         protected: &Arc<Mutex<HashSet<String>>>,
+        resume_goal: bool,
     ) -> bool {
         match self {
             Self::Runtime {
@@ -401,14 +409,20 @@ impl InterruptDriver {
                     guard.insert(input_id.to_owned());
                 }
                 workflow.revoke_handoff();
-                if let Some(goal_service) = goal
-                    && let Ok(Some(view)) = goal_service.current()
-                    && view.armed
-                {
-                    if let Ok(mut slot) = goal_after_interrupt.lock() {
-                        *slot = Some(view.state.id);
-                    }
-                    goal_service.disarm();
+                // Only a temporary diversion carries the previous Goal forward.
+                let resume = if resume_goal {
+                    goal.as_ref()
+                        .and_then(|g| g.current().ok().flatten())
+                        .filter(|v| v.armed)
+                        .map(|v| v.state.id)
+                } else {
+                    None
+                };
+                if let Ok(mut slot) = goal_after_interrupt.lock() {
+                    *slot = resume;
+                }
+                if let Some(service) = goal {
+                    service.disarm();
                 }
                 run.cancel();
                 true
@@ -496,6 +510,7 @@ impl ReceptionJob {
     fn apply_decided_verdict(
         &self,
         raw: SteerReceptionVerdict,
+        resume_goal: bool,
         hold_released: &mut bool,
         interrupted: &mut bool,
     ) -> SteerReceptionVerdict {
@@ -509,6 +524,7 @@ impl ReceptionJob {
                             &self.input_id,
                             self.version,
                             &self.protected_interrupts,
+                            resume_goal,
                         )
                     });
                 if switched {
@@ -553,65 +569,102 @@ fn run_reception_job(job: ReceptionJob) {
         }),
     );
 
-    let mut parser = TriageLineParser::new();
-    let mut accumulated = String::new();
-    let mut current_verdict = initial_verdict;
-    let mut hold_released = !job.holding;
-    let mut interrupted = false;
-
+    let mut stream = ReceptionStream {
+        parser: TriageLineParser::new(),
+        text: String::new(),
+        verdict: initial_verdict,
+        released: !job.holding,
+        interrupted: false,
+        rejected: false,
+        prefix: String::new(),
+    };
     let result = job.utility.generate_stream(
         UtilityTask::SteerReception { locale: job.locale },
         &job.config,
         &job.credentials,
         &job.prompt,
         &job.cancel,
-        &mut |chunk| {
-            if job.cancel.is_cancelled() {
-                return;
-            }
-            let (decided, body) = parser.push(chunk);
-            let mut just_interrupted = false;
-            if let Some(raw_verdict) = decided {
-                let was_interrupted = interrupted;
-                current_verdict =
-                    job.apply_decided_verdict(raw_verdict, &mut hold_released, &mut interrupted);
-                just_interrupted = interrupted && !was_interrupted;
-            }
-            if !body.is_empty() || just_interrupted {
-                accumulated.push_str(&body);
-                emit_reception(
-                    &job.subscribers,
-                    job.make_event(ReceptionEventFields {
-                        phase: SteerReceptionPhase::Delta,
-                        verdict: current_verdict,
-                        delta: body,
-                        text: String::new(),
-                        withdrawn: false,
-                        interrupted,
-                        model: None,
-                    }),
-                );
-            }
-        },
+        &mut |chunk| stream.push(&job, chunk),
     );
-
-    let (tail_verdict, tail_body) = parser.finish();
-    if !tail_body.is_empty() && !job.cancel.is_cancelled() {
-        accumulated.push_str(&tail_body);
-        if !interrupted {
-            current_verdict =
-                job.apply_decided_verdict(tail_verdict, &mut hold_released, &mut interrupted);
-        }
+    let (_, tail) = stream.parser.finish();
+    if !stream.rejected && !tail.trim_start().starts_with("[[") {
+        stream.text.push_str(&tail);
     }
-
     finish_reception_job(
         job,
         result,
-        current_verdict,
-        hold_released,
-        interrupted,
-        accumulated,
+        stream.verdict,
+        stream.released,
+        stream.interrupted,
+        stream.text,
     );
+}
+
+struct ReceptionStream {
+    parser: TriageLineParser,
+    text: String,
+    verdict: SteerReceptionVerdict,
+    released: bool,
+    interrupted: bool,
+    rejected: bool,
+    prefix: String,
+}
+
+impl ReceptionStream {
+    fn push(&mut self, job: &ReceptionJob, chunk: &str) {
+        if job.cancel.is_cancelled() || self.rejected {
+            return;
+        }
+        let (decision, mut body) = self.parser.push(chunk);
+        if let Some(tag) = decision
+            && tag != SteerReceptionVerdict::Interrupt
+        {
+            self.verdict =
+                job.apply_decided_verdict(tag, false, &mut self.released, &mut self.interrupted);
+        }
+        if body.is_empty() {
+            return;
+        }
+        // A tag alone cannot cancel a run. Do not relay a second header
+        // or a confirmation for an interruption that lost admission.
+        if self.text.is_empty() {
+            self.prefix.push_str(&body);
+            let prefix = self.prefix.trim_start();
+            if prefix.is_empty() || prefix == "[" {
+                return;
+            }
+            if prefix.starts_with("[[") {
+                self.rejected = true;
+                return;
+            }
+            body = std::mem::take(&mut self.prefix);
+            if self.parser.decided == Some(SteerReceptionVerdict::Interrupt) {
+                self.verdict = job.apply_decided_verdict(
+                    SteerReceptionVerdict::Interrupt,
+                    self.parser.resume_goal,
+                    &mut self.released,
+                    &mut self.interrupted,
+                );
+                if !self.interrupted {
+                    self.rejected = true;
+                    return;
+                }
+            }
+        }
+        self.text.push_str(&body);
+        emit_reception(
+            &job.subscribers,
+            job.make_event(ReceptionEventFields {
+                phase: SteerReceptionPhase::Delta,
+                verdict: self.verdict,
+                delta: body,
+                text: String::new(),
+                withdrawn: false,
+                interrupted: self.interrupted,
+                model: None,
+            }),
+        );
+    }
 }
 
 fn resolve_reception_outcome(
@@ -725,27 +778,14 @@ fn build_reception_prompt(
     interjection: &str,
     allow_withdraw: bool,
 ) -> String {
-    let mut prompt = String::new();
-    prompt.push_str("[Live primary agent status]\n");
-    prompt.push_str(live_status);
-    if let Some(todos) = todo_summary
-        && !todos.is_empty()
-    {
-        prompt.push_str("\n\n[Current task checklist]\n");
-        prompt.push_str(todos);
-    }
-    if !recent_conversation.is_empty() {
-        prompt.push_str("\n\n[Recent conversation]\n");
-        prompt.push_str(recent_conversation);
-    }
-    if !allow_withdraw {
-        prompt.push_str(
-            "\n\n[Routing constraint]\nThis interjection carries attachments, file references, or shared session context; you MUST NOT output [[HANDLED]] — choose [[PASS]] or [[INTERRUPT]] on line 1.",
-        );
-    }
-    prompt.push_str("\n\n[New user interjection]\n");
-    prompt.push_str(interjection);
-    prompt
+    serde_json::json!({
+        "live_status":live_status,
+        "task_checklist":todo_summary,
+        "recent_conversation":recent_conversation,
+        "allow_handled":allow_withdraw,
+        "new_interjection":interjection,
+    })
+    .to_string()
 }
 
 impl TrustedProjectApplication {
@@ -826,7 +866,10 @@ impl TrustedProjectApplication {
             .map(|activity| activity.format_for_session(&session_id))
             .unwrap_or_else(|_| "Primary agent is active.".to_owned());
         let todo_summary = self.reception_todo_summary();
-        let recent_conversation = self.reception_recent_conversation();
+        let recent_conversation = self
+            .sessions
+            .reception_context(&session_id, MAX_CONTEXT_CHARS)
+            .unwrap_or_default();
         let prompt = build_reception_prompt(
             &live_status,
             todo_summary.as_deref(),
@@ -873,69 +916,25 @@ impl TrustedProjectApplication {
             .collect::<Vec<_>>();
         Some(lines.join("\n"))
     }
-
-    fn reception_recent_conversation(&self) -> String {
-        let Ok(nodes) = self.sessions.surface_nodes() else {
-            return String::new();
-        };
-        let mut lines = Vec::new();
-        for (_, item) in nodes.iter().rev().take(8).rev() {
-            match item {
-                crate::model::ModelItem::User { content } => {
-                    let text: String = content
-                        .iter()
-                        .filter_map(|p| match p {
-                            crate::model::ContentPart::Text(t) => Some(t.as_str()),
-                            crate::model::ContentPart::Image { .. } => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        lines.push(format!("user: {}", truncate_chars(trimmed, 400)));
-                    }
-                }
-                crate::model::ModelItem::Assistant { content, .. } => {
-                    let text: String = content
-                        .iter()
-                        .filter_map(|p| match p {
-                            crate::model::ContentPart::Text(t) => Some(t.as_str()),
-                            crate::model::ContentPart::Image { .. } => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        lines.push(format!("assistant: {}", truncate_chars(trimmed, 400)));
-                    }
-                }
-                _ => {}
-            }
-        }
-        let joined = lines.join("\n");
-        truncate_tail_chars(&joined, MAX_CONTEXT_CHARS)
-    }
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_owned();
-    }
-    let prefix: String = text.chars().take(max_chars).collect();
-    format!("{prefix}…")
-}
-
-fn truncate_tail_chars(text: &str, max_chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_owned();
-    }
-    text.chars().skip(count - max_chars).collect()
 }
 
 #[cfg(test)]
+pub(super) use tests::route_for_test;
+
+#[cfg(test)]
 mod tests {
+    pub(in crate::application) fn route_for_test(
+        app: &mut TrustedProjectApplication,
+        id: &str,
+        tag: &str,
+    ) {
+        app.set_utility_for_test(Arc::new(StubStreamUtility {
+            chunks: vec![format!("{tag}\nreceived")],
+            fail: false,
+        }));
+        run_reception_job(app.prepare_reception_job(id, None).unwrap());
+    }
+
     use super::*;
 
     #[test]
@@ -987,6 +986,66 @@ mod tests {
             tag_only.finish(),
             (SteerReceptionVerdict::Pass, String::new())
         );
+    }
+
+    #[test]
+    fn routing_is_chunk_invariant_and_never_confirms_a_failed_interrupt() {
+        let text = "[[INTERRUPT]]\r\nstop";
+        for at in 0..=text.len() {
+            let (last, body) = route_case(&[&text[..at], &text[at..]], false, false);
+            assert!(last.interrupted, "split {at}");
+            assert_eq!(body, "stop");
+        }
+        for text in ["[[INTERRUPT]]", "[[INTERRUPT]]\n", "[[INTERRUPT]]\n  "] {
+            assert!(!route_case(&[text], false, false).0.interrupted);
+        }
+        let padded = format!("{}{}", " ".repeat(MAX_HEADER_BYTES), text);
+        for at in 0..=padded.len() {
+            assert!(
+                !route_case(&[&padded[..at], &padded[at..]], false, false)
+                    .0
+                    .interrupted
+            );
+        }
+        let (last, body) = route_case(&[text], true, true);
+        assert!(!last.interrupted && last.text.is_empty() && body.is_empty());
+    }
+
+    #[test]
+    fn expired_reception_cannot_withdraw_or_leak_control_tags() {
+        let (late, _) = route_case(&["[[HANDLED]]\nanswer"], true, false);
+        assert!(!late.withdrawn);
+        let (last, body) = route_case(&["[[PASS]]\n[[INTER", "RUPT]]\nstop"], false, false);
+        assert!(!last.interrupted && !body.contains("[[") && !last.text.contains("[["));
+    }
+
+    fn route_case(chunks: &[&str], expired: bool, claim: bool) -> (SteerReceptionEvent, String) {
+        let q = crate::input::InputQueue::default();
+        q.begin_run();
+        q.agent_started();
+        q.enqueue_at(
+            "m".into(),
+            crate::message::PendingMessage::from_front_end("stop", Some("m".into()), vec![]),
+            Default::default(),
+            Some(1),
+            crate::input::InputPlacement::NextStep,
+        )
+        .unwrap();
+        let deadline = if expired {
+            Instant::now() - Duration::from_secs(1)
+        } else {
+            Instant::now() + TRIAGE_HOLD_LIMIT
+        };
+        assert!(q.hold_for_reception("m", 1, deadline));
+        if claim {
+            assert!(q.claim(false).is_some());
+        }
+        let (mut job, rx) = make_test_job(&q, "m", "stop", true, chunks, false);
+        job.interrupt_driver = Some(InterruptDriver::Test(Arc::new(|| {})));
+        run_reception_job(job);
+        let mut events = collect_reception_events(&rx);
+        let last = events.pop().unwrap();
+        (last, events.into_iter().map(|e| e.delta).collect())
     }
 
     struct StubStreamUtility {

@@ -56,7 +56,17 @@ impl PreparedPromptSuggestion {
     ) -> Result<PromptSuggestion, String> {
         match outcome {
             Ok(output) => {
-                let text: String = output.text.trim().chars().take(1000).collect();
+                let text = output.text.trim();
+                // Do not turn a truncated suggestion into a different instruction,
+                // or cut a JSON array before the follow-up parser sees it.
+                if (self.task == UtilityTask::PromptSuggestion && text.chars().count() > 1000)
+                    || text.len() > 64 * 1024
+                {
+                    let reason = UtilityFailure::OversizedResponse.safe_text();
+                    self.record_failure(&reason);
+                    return Err(reason);
+                }
+                let text = text.to_owned();
                 if text.is_empty() {
                     // 空正文已由 utility 层归类；此处防御同语义。
                     let failure = UtilityFailure::EmptyResponse {

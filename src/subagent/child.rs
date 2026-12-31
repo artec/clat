@@ -49,12 +49,14 @@ impl SubagentService {
         } else {
             stop_reason
         };
-        let output = truncate_utf8(&output, MAX_CHILD_OUTPUT_BYTES);
+        let original_output_bytes = output.len();
+        let output = truncate_utf8(&output, MAX_CHILD_OUTPUT_BYTES, original_output_bytes);
         let result = SubagentResult {
             id,
             role: task.role,
             output_digest: sha256(output.as_bytes()),
             output,
+            original_output_bytes,
             stop_reason: stop_reason.into(),
             usage,
             charged_tokens: budget.committed(),

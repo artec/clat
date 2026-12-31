@@ -182,6 +182,14 @@ Session history, manual titles and utility route settings outlive the optional
 execution service. Automatic jobs are process-local and are never replayed on
 reopen; compaction and Git retain separate execution paths.
 
+Tool-free internal requests drop inherited tool choice and parallel-call
+controls on a request-local configuration copy. The primary request retains
+its tool policy and full allowed schemas. Conversation utilities require
+completed text without tool calls. Bounded excerpts reserve space for the
+latest actual user message, retain chronological order and mark omissions
+within long messages. Interjection triage separates the new input from
+quoted history, live status and checklist data.
+
 Development keeps native canonical paths for fenced filesystem access. At the
 Git subprocess boundary, Windows verbatim disk and UNC paths are converted to
 Git's path spelling, including frozen index environment variables, temporary
@@ -1356,6 +1364,9 @@ Agent phase 4 adds three more removable Trusted Project entries:
   cancellation token, hard budgets, joined worker, and parent-journal
   provenance. Child reservation/usage is charged to the same per-round spend
   ledger as the parent model, so ordinary run and Goal caps cover both.
+  Each result distinguishes the child stop reason from report truncation.
+  Individual and combined byte limits preserve head and tail excerpts and
+  report the original byte count, including for a completed child.
 
 The shipped HTTP provider adapters turn child deadlines into request deadlines
 and consume the cancellation token. `ModelProvider` cancellation remains a
@@ -2286,8 +2297,11 @@ a checkpointable projection. Markdown is core-owned derived session output.
 GoalService retains execution, accounting and acceptance; creation plus new-plan
 binding use one durable journal batch. A human completion candidate records an
 awaiting-user-acceptance blocker without reporting completion or wasting retry
-allowance. Normal prompts retain their old disarming contract; typed in-run input
-preserves the explicit goal through queueing/interruption unless manually stopped.
+allowance. Normal prompts disarm automatic continuation. Ordinary queued
+input and manual step switches preserve the explicit Goal. A companion-routed
+stop or replacement clears automatic resumption. Only a temporary interruption
+with an explicit request to resume carries the Goal across that switch.
+Manual stop revokes pending resumption.
 No frontend owns a second workflow or persists plan/run policy directly.
 
 ### Human development workspace

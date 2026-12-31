@@ -815,8 +815,9 @@ are hardcoded (no probing), so the command applies to custom model
 configurations only. It is deliberately not listed in the in-app `/help`
 (internal one-shot tool); this manual is its documentation. It generates a
 small image containing a random four-digit
-code, sends it with the current endpoint, model, and key, and grades the
-answer. A pass writes the vision capability override into that custom
+code and sends it with the current endpoint, model, and key. Only the image
+contains the answer. The model must finish normally and return just those
+four digits, apart from surrounding whitespace. A pass writes the vision capability override into that custom
 configuration (persisted; the fail-closed default is unchanged for everything
 else) and appends a JSON evidence line to `vision-probe-log.jsonl` under the
 storage root. A 4xx rejection and a 200 answer that cannot read the code are
@@ -4089,12 +4090,16 @@ using three-tier triage:
   While queued, the card provides **Withdraw interjection** and **Stop current
   step and switch now**.
 - **Automatic interrupt & switch**: when you explicitly stop, cancel, or reverse
-  the current direction mid-run, the companion confirms right away and
-  automatically stops the current step to hand off immediately to your new
-  instruction.
-- Any companion-model error, timeout (3 s triage gate cap), or cancellation
-  fails open so the interjection is still received normally. Reception replies
-  are ephemeral and never persisted into the main journal or model context.
+  the current direction mid-run, the companion can request an immediate
+  switch. An accepted stop or replacement disarms automatic Goal continuation
+  and keeps recorded progress. To interrupt temporarily and resume the same
+  Goal, explicitly ask to continue it afterward. Cancellation is cooperative
+  and cannot undo completed actions.
+- Only a complete direct answer can withdraw an eligible interjection within
+  the three-second triage window. An incomplete answer, error, or timeout
+  leaves it available for normal delivery. A switch already accepted during
+  streaming remains in effect. Reception replies are ephemeral and never
+  persisted into the main journal or model context.
 
 An interjection accepted while a run is active is visible immediately: the web
 transcript shows it as a dimmed user message at the tail, and the same node
@@ -4102,7 +4107,8 @@ settles into a regular message when the model claims it at the next request
 boundary (`steering_applied`). If the run ends before the claim, the dimmed
 message is removed — the pending list still shows the message, and on hosts
 without the pending-input interface the text returns to the composer. The
-in-flight model request itself is never interrupted by an interjection.
+in-flight model request continues for ordinary queued additions. A switch
+requests cancellation separately.
 
 The submission confirmation disappears when the message leaves the pending
 list or after a few seconds. The queue icon next to Send continues to show the
@@ -4673,7 +4679,8 @@ approvals, queued messages and recoverable status appear outside the editor.
 
 Automatic follow-up suggestions are enabled by default independently of manual
 suggestions. A completed foreground run can request up to three suggestions
-from the utility model; failures/cancellation and historical replay do not
+from the utility model. When no follow-up is needed, returning zero options
+is a successful result. Failures, cancellation and historical replay do not
 initiate this request. This can incur provider charges. Disable it in intelligent
 assistance settings. In the TUI, click an option or choose one with **F8** and
 **Enter**. Each option has a star marker for display. Choosing an option

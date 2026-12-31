@@ -7,20 +7,25 @@ use std::sync::Arc;
 
 /// Raw OpenAI-compatible token fields must not override the meter's output cap.
 pub(super) fn child_model_config(mut config: ModelConfig) -> ModelConfig {
+    config.output_limit = config.request_output_limit();
     if let Some(extra) = config.extra_body.as_object_mut() {
-        for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
-            if let Some(limit) = extra
-                .remove(key)
-                .and_then(|value| value.as_u64())
-                .and_then(|value| u32::try_from(value).ok())
-                .filter(|limit| *limit > 0)
-            {
-                config.output_limit = Some(
-                    config
-                        .output_limit
-                        .map_or(limit, |current| current.min(limit)),
-                );
-            }
+        // Preserve Chat's explicit spelling, but never let a raw value
+        // override the child's remaining allowance or parallel policy.
+        extra.remove("parallel_tool_calls");
+        extra.remove("max_tokens");
+        extra.remove("max_output_tokens");
+        if config.protocol == crate::ModelProtocol::OpenAiCompatible
+            && extra
+                .get("max_completion_tokens")
+                .and_then(crate::model::output_limit_value)
+                .is_some()
+        {
+            extra.insert(
+                "max_completion_tokens".into(),
+                serde_json::json!(config.output_limit),
+            );
+        } else {
+            extra.remove("max_completion_tokens");
         }
     }
     config
@@ -185,13 +190,14 @@ mod tests {
     fn subagent_budget_keeps_a_smaller_raw_output_limit_without_leaving_an_override() {
         let config = child_model_config(ModelConfig {
             output_limit: Some(131_072),
-            extra_body: serde_json::json!({"max_tokens": 1_024, "max_completion_tokens": 40_000, "max_output_tokens": null, "reasoning_effort": "high"}),
+            protocol: crate::ModelProtocol::OpenAiCompatible,
+            extra_body: serde_json::json!({"parallel_tool_calls":true,"max_tokens": 1_024, "max_completion_tokens": 40_000, "max_output_tokens": null, "reasoning_effort": "high"}),
             ..Default::default()
         });
         assert_eq!(config.output_limit, Some(1_024));
         assert_eq!(
             config.extra_body,
-            serde_json::json!({"reasoning_effort": "high"})
+            serde_json::json!({"max_completion_tokens":1024,"reasoning_effort": "high"})
         );
     }
 }

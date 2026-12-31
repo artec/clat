@@ -154,11 +154,13 @@ impl Tool for DelegateReadonlyTool {
             .service
             .delegate(tasks, cancel)
             .map_err(ToolError::new)?;
-        let mut value = json!({
+        let value = json!({
             "depth": 1,
             "results": results.iter().map(|result| json!({
                 "id": result.id,
                 "role": result.role.as_str(),
+                "original_output_bytes": result.original_output_bytes,
+                "truncated": result.original_output_bytes > result.output.len(),
                 "output": result.output,
                 "stop_reason": result.stop_reason,
                 "usage": {
@@ -173,19 +175,41 @@ impl Tool for DelegateReadonlyTool {
                 "output_digest": result.output_digest,
             })).collect::<Vec<_>>()
         });
-        // Defense in depth over the full serialized tool payload. Individual
-        // outputs are already capped; this catches metadata growth too.
-        let encoded =
-            serde_json::to_vec(&value).map_err(|error| ToolError::new(error.to_string()))?;
-        if encoded.len() > crate::subagent::MAX_TOOL_OUTPUT_BYTES {
-            for result in value["results"].as_array_mut().into_iter().flatten() {
-                if let Some(output) = result.get_mut("output") {
-                    *output = json!("[subagent output omitted: combined result exceeded 64 KiB]");
-                }
-            }
-        }
-        Ok(value)
+        fit_combined_output(value)
     }
+}
+
+fn fit_combined_output(mut value: Value) -> Result<Value, ToolError> {
+    // Defense in depth over the full serialized tool payload. Individual
+    // outputs are already capped; this catches metadata growth too.
+    let mut limit = crate::subagent::MAX_CHILD_OUTPUT_BYTES;
+    while serde_json::to_vec(&value)
+        .map_err(|error| ToolError::new(error.to_string()))?
+        .len()
+        > crate::subagent::MAX_TOOL_OUTPUT_BYTES
+    {
+        limit /= 2;
+        if limit < 256 {
+            return Err(ToolError::new(
+                "subagent metadata exceeds combined output budget",
+            ));
+        }
+        for row in value["results"].as_array_mut().into_iter().flatten() {
+            let Some(output) = row["output"].as_str().filter(|s| s.len() > limit) else {
+                continue;
+            };
+            let bytes = row["original_output_bytes"]
+                .as_u64()
+                .unwrap_or(output.len() as u64);
+            row["output"] = json!(crate::subagent::truncate_utf8(
+                output,
+                limit,
+                bytes as usize
+            ));
+            row["truncated"] = json!(true);
+        }
+    }
+    Ok(value)
 }
 
 fn parse_tasks(arguments: &Value) -> Result<Vec<SubagentTask>, String> {
@@ -283,6 +307,33 @@ mod tests {
     use super::*;
     use crate::plugin::PluginManager;
     use crate::plugins::{CommandsPlugin, ProviderRegistryPlugin, ToolRegistryPlugin};
+
+    #[test]
+    fn combined_child_outputs_keep_each_status_and_original_length() {
+        let full = format!("start{}caveat", "界\n".repeat(9000));
+        let cut = crate::subagent::truncate_utf8(
+            &full,
+            crate::subagent::MAX_CHILD_OUTPUT_BYTES,
+            full.len(),
+        );
+        let row = |reason: &str| {
+            json!({"output":cut, "stop_reason":reason,
+            "original_output_bytes":full.len(), "truncated":true})
+        };
+        let value =
+            fit_combined_output(json!({"results":[row("completed"), row("aborted")]})).unwrap();
+        assert!(
+            serde_json::to_vec(&value).unwrap().len() <= crate::subagent::MAX_TOOL_OUTPUT_BYTES
+        );
+        for (i, reason) in ["completed", "aborted"].into_iter().enumerate() {
+            let item = &value["results"][i];
+            assert_eq!(item["stop_reason"], reason);
+            assert_eq!(item["truncated"], true);
+            let text = item["output"].as_str().unwrap();
+            assert!(text.starts_with("start") && text.ends_with("caveat"));
+            assert!(text.contains(&full.len().to_string()));
+        }
+    }
 
     #[test]
     fn parser_rejects_roles_and_caps_outside_the_fixed_v1_surface() {

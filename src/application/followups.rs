@@ -180,9 +180,15 @@ impl PreparedFollowups {
 }
 fn parse_followups(text: &str) -> Result<Vec<String>, String> {
     let values: Vec<String> = serde_json::from_str(text).map_err(|_| "invalid followups")?;
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut items = Vec::new();
     for value in values.into_iter().take(12) {
-        let text: String = value.trim().chars().take(300).collect();
+        let text = value.trim().to_owned();
+        if text.chars().count() > 300 {
+            continue;
+        }
         if !text.is_empty() && !items.contains(&text) {
             items.push(text);
         }
@@ -204,6 +210,8 @@ mod tests {
             parse_followups(r#"[" next ","next","","another","third","fourth"]"#).unwrap(),
             ["next", "another", "third"]
         );
+        assert!(parse_followups("[]").unwrap().is_empty());
+        assert!(parse_followups(&serde_json::json!(["x".repeat(301)]).to_string()).is_err());
         for invalid in ["raw model explanation", "{}", "[1]", "[\" \" ]"] {
             assert!(parse_followups(invalid).is_err());
         }

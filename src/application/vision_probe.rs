@@ -176,8 +176,7 @@ impl TrustedProjectApplication {
                 let (code, image) = generate_probe_image();
                 let report = match draft_store.stage_png(&image) {
                     Ok(staged) => {
-                        let answer =
-                            run_probe_request(&providers, &config, &credentials, &staged, &code);
+                        let answer = run_probe_request(&providers, &config, &credentials, &staged);
                         draft_store.release_clipboard_path(&staged);
                         let (outcome, excerpt) = classify_probe_answer(answer, &code);
                         let persisted = persist_override_if_passed(
@@ -304,13 +303,9 @@ fn run_probe_request(
     config: &ModelConfig,
     credentials: &ProviderCredentials,
     staged: &Path,
-    code: &str,
 ) -> Result<String, ModelError> {
-    let mut model = providers.build(config, credentials)?;
-    let question = format!(
-        "A four-digit code is rendered in the attached image. Reply with the four digits only. \
-         If you cannot see any image, reply NOIMAGE. (a sighted model reads: {code})"
-    );
+    let mut model = providers.build(&crate::model::tool_free_config(config), credentials)?;
+    let question = "A four-digit code is rendered in the attached image. Reply with the four digits only. If you cannot see any image, reply NOIMAGE.".to_owned();
     let items = vec![ModelItem::User {
         content: vec![
             ContentPart::Text(question),
@@ -334,6 +329,11 @@ fn run_probe_request(
     let mut sink = Vec::new();
     let response = model.stream(request, &mut sink)?;
     let answer = response.text.trim().to_owned();
+    if response.finish_reason != crate::FinishReason::Completed || !response.tool_calls.is_empty() {
+        return Err(ModelError::decode(
+            "vision probe did not complete with text",
+        ));
+    }
     if answer.is_empty() {
         return Err(ModelError::decode("vision probe got an empty answer"));
     }
@@ -351,7 +351,7 @@ pub(crate) fn classify_probe_answer(
     match result {
         Ok(answer) => {
             let excerpt = bounded_excerpt(&answer);
-            if answer.contains(expected_code) {
+            if answer.trim() == expected_code {
                 (VisionProbeOutcome::Pass, excerpt)
             } else {
                 (VisionProbeOutcome::SilentDrop, excerpt)
@@ -579,24 +579,25 @@ mod tests {
     }
 
     /// VP-1 判别（三态 + Inconclusive）：探针判定四腿——
-    /// Pass = 回答含探针码；SilentDrop = 200 但读不出码（Hy 型静默
+    /// Pass = 只回答探针码；SilentDrop = 200 但读不出码（Hy 型静默
     /// 弃图，答案即便自称看不见图也不算 Pass）；Rejected = 4xx；
     /// Inconclusive = 认证/网络类与能力无关。
     #[test]
     fn probe_outcomes_discriminate_pass_silent_drop_and_rejection() {
         let code = "4271";
-        let (pass, excerpt) = classify_probe_answer(Ok("The code is 4271.".into()), code);
+        let (pass, excerpt) = classify_probe_answer(Ok(" 4271\n".into()), code);
         assert_eq!(pass, VisionProbeOutcome::Pass);
         assert!(excerpt.contains("4271"));
         // 相邻串不误判：code "4271" 不在答案里 → SilentDrop。
         let (silent, _) =
             classify_probe_answer(Ok("I cannot see any image (NOIMAGE).".into()), code);
         assert_eq!(silent, VisionProbeOutcome::SilentDrop);
-        // 数字相邻误命中防护："14271" 含 "4271"？——contains 会命中；
-        // 探针码取值保证四位独立出现即判 Pass 是可接受口径，但错位
-        // 命中必须仍属读出（视觉证据）。此腿锁定 contains 语义本身。
-        let (substring, _) = classify_probe_answer(Ok("142718".into()), code);
-        assert_eq!(substring, VisionProbeOutcome::Pass);
+        for ambiguous in ["142718", "NOIMAGE 4271", "4271 or 1234"] {
+            assert_eq!(
+                classify_probe_answer(Ok(ambiguous.into()), code).0,
+                VisionProbeOutcome::SilentDrop
+            );
+        }
         let (rejected, _) = classify_probe_answer(
             Err(ModelError::with_kind(
                 ModelErrorKind::Client,
@@ -675,4 +676,89 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn vision_probe_cannot_be_passed_from_text_alone() {
+    use crate::test_support::{TestBehavior, TestModelScript, TestProviderPlugin, roots};
+    struct NoImages;
+    impl TestModelScript for NoImages {
+        fn stream(
+            &self,
+            req: ModelRequest<'_>,
+            _: &mut dyn crate::ModelEventSink,
+        ) -> Result<crate::ModelResponse, ModelError> {
+            let ModelItem::User { content } = &req.items[0] else {
+                panic!()
+            };
+            let text = content
+                .iter()
+                .find_map(|part| {
+                    if let ContentPart::Text(t) = part {
+                        Some(t)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let digits = text
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect::<String>();
+            Ok(crate::ModelResponse {
+                text: if digits.len() == 4 {
+                    digits
+                } else {
+                    "NOIMAGE".into()
+                },
+                tool_calls: vec![],
+                finish_reason: crate::FinishReason::Completed,
+                usage: None,
+                provider_response_id: None,
+                provider_state: vec![],
+                reasoning: None,
+            })
+        }
+    }
+    let (storage, proj) = roots("vision-text-only");
+    std::fs::create_dir_all(&proj).unwrap();
+    let mount = || {
+        crate::BootstrapApplication::open(crate::Project::new(&proj), storage.clone())
+            .unwrap()
+            .authorize_and_mount_with_provider(Arc::new(TestProviderPlugin {
+                behavior: TestBehavior::Scripted(Arc::new(NoImages)),
+            }))
+            .unwrap()
+    };
+    let mut app = mount();
+    let first = ModelConfig {
+        model: "deterministic".into(),
+        endpoint: "https://application-test.invalid".into(),
+        preset: None,
+        ..Default::default()
+    };
+    let keys = ProviderCredentials::for_protocol(first.protocol);
+    app.save_model_state(&first, &keys).unwrap();
+    let before = app
+        .model_state()
+        .unwrap()
+        .0
+        .capabilities
+        .accepts_image_input();
+    let report = app.start_vision_probe().unwrap().join_report().unwrap();
+    app.close().unwrap();
+    let app = mount();
+    assert!(!before);
+    assert_eq!(report.outcome, VisionProbeOutcome::SilentDrop);
+    assert!(!report.override_applied);
+    assert!(
+        !app.model_state()
+            .unwrap()
+            .0
+            .capabilities
+            .accepts_image_input()
+    );
+    app.close().unwrap();
+    crate::test_support::cleanup_tree(storage.parent().unwrap());
 }

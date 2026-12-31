@@ -51,7 +51,13 @@ pub(crate) enum UtilityFailure {
     Cancelled,
     /// 2xx 但正文为空；finish 是规范化类别词（未知值归为 `Unknown`，
     /// 不携带 provider 原串）。
-    EmptyResponse { finish: UtilityFinish },
+    EmptyResponse {
+        finish: UtilityFinish,
+    },
+    OversizedResponse,
+    InvalidFinish {
+        finish: UtilityFinish,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,6 +97,10 @@ impl UtilityFailure {
                 format!("request failed ({})", request_failure_kind(kind))
             }
             Self::Cancelled => "cancelled".into(),
+            Self::OversizedResponse => "oversized utility response".into(),
+            Self::InvalidFinish { finish } => {
+                format!("invalid utility finish ({})", finish.as_str())
+            }
             Self::EmptyResponse { finish } => {
                 format!("empty response (finish {})", finish.as_str())
             }

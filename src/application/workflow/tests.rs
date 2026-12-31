@@ -711,3 +711,49 @@ fn explicit_plan_continuation_binds_the_same_paused_goal() {
     app.close().unwrap();
     crate::test_support::cleanup_tree(root.parent().unwrap());
 }
+
+#[test]
+fn reception_goal_resume_requires_explicit_temporary_interruption() {
+    for (tag, resume) in [("[[INTERRUPT]]", false), ("[[INTERRUPT_RESUME]]", true)] {
+        let gate = Arc::new(crate::test_support::SteerGate::default());
+        let (mut app, root) = mount(TestBehavior::Steer(gate.clone()));
+        app.goal_create(
+            "original goal",
+            crate::goal::GoalAcceptance::User,
+            crate::goal::GoalLimits::default(),
+            true,
+        )
+        .unwrap();
+        let (r, rx) = request(None);
+        let (handle, _) = app.start_goal_run(r).unwrap();
+        gate.wait_entered();
+        let prompt = if resume {
+            "pause then resume"
+        } else {
+            "stop the goal"
+        };
+        app.enqueue_input(
+            "q7".into(),
+            crate::message::PendingMessage::from_front_end(prompt, Some("q7".into()), vec![]),
+            Default::default(),
+        )
+        .unwrap();
+        crate::application::steer_reception::route_for_test(&mut app, "q7", tag);
+        gate.release();
+        handle.join().unwrap();
+        let _ = rx.recv_timeout(crate::test_support::HANG).unwrap();
+        assert!(app.pending_inputs().interrupting);
+        app.workflow_input_settled(false);
+        let (r2, rx2) = request(None);
+        let h2 = app.start_pending_input(r2).unwrap().unwrap();
+        h2.join().unwrap();
+        let done = rx2
+            .recv_timeout(crate::test_support::HANG)
+            .unwrap()
+            .unwrap();
+        app.workflow_input_settled(!done.cancelled);
+        assert_eq!(app.workflow_ready(), resume);
+        app.close().unwrap();
+        crate::test_support::cleanup_tree(root.parent().unwrap());
+    }
+}

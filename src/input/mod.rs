@@ -270,7 +270,8 @@ impl InputQueue {
                 && e.view.version == version
                 && e.view.phase == "queued"
                 && e.view.placement == InputPlacement::NextStep
-                && e.reception_hold_until.is_some()
+                && e.reception_hold_until
+                    .is_some_and(|deadline| deadline > Instant::now())
         })?;
         let removed = state.entries.remove(index)?;
         self.0.changed.notify_all();

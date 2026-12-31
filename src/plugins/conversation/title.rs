@@ -694,13 +694,32 @@ mod tests {
             Ok(ModelResponse {
                 text: self.0.into(),
                 tool_calls: Vec::new(),
-                finish_reason: FinishReason::Completed,
+                finish_reason: if self.0 == "Partial title" {
+                    FinishReason::MaxTokens
+                } else {
+                    FinishReason::Completed
+                },
                 usage: None,
                 provider_response_id: None,
                 provider_state: Vec::new(),
                 reasoning: None,
             })
         }
+    }
+
+    #[test]
+    fn partial_utility_text_cannot_become_a_title() {
+        let t = test_support::test_titler(CannedFactory("Partial title"));
+        let c = ModelConfig::default();
+        assert!(
+            t.generate_title(
+                &c,
+                &ProviderCredentials::for_protocol(c.protocol),
+                "user: sample",
+                &CancelToken::new()
+            )
+            .is_err()
+        );
     }
 
     #[test]

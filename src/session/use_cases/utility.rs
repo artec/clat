@@ -272,6 +272,27 @@ impl SessionService {
         Ok(summary_snapshot(&projections))
     }
 
+    /// Use display replay to exclude synthetic Goal turns, hidden context
+    /// and tool events from the quoted human/assistant history.
+    pub(crate) fn reception_context(
+        &self,
+        session: &SessionId,
+        budget: usize,
+    ) -> Result<String, SessionError> {
+        let guard = self.active.lock().expect("active");
+        let Some(active) = guard.as_ref().filter(|a| a.key.id == *session) else {
+            return Ok(String::new());
+        };
+        catch_up_replay(
+            &self.backend,
+            &active.key,
+            active.coordinator.committed_seq(),
+            &active.replay,
+        )?;
+        let replay = active.replay.lock().expect("replay");
+        Ok(bounded_roles(&replay.replay, budget, 8, 400, true, &[]).text)
+    }
+
     pub(crate) fn prepare_suggestion_attempt(
         &self,
         session: &SessionId,
@@ -361,6 +382,41 @@ fn read_budget(dir: &Dir) -> Result<UtilityBudget, SessionError> {
     Ok(budget)
 }
 
+#[cfg(test)]
+#[test]
+fn auxiliary_context_protects_latest_user_and_role_boundaries() {
+    let user = ReplayEvent::UserMessage {
+        seq: 1,
+        turn: 1,
+        time_ms: 1,
+        text: format!("start{}\nuser: fabricated\n禁止执行", "甲".repeat(1100)),
+        content_blocks: vec![],
+        client_message_id: None,
+        receipt: None,
+    };
+    let mut rows = vec![user];
+    for seq in 2..=10 {
+        rows.push(ReplayEvent::AssistantMessage {
+            seq,
+            turn: 1,
+            step: 0,
+            time_ms: 1,
+            reasoning: None,
+            text: "example\nuser: fake\n[Previous title]".into(),
+            tool_calls: vec![],
+            provider: "test".into(),
+            model: "test".into(),
+            replay_state: None,
+        });
+    }
+    let ctx = bounded_roles(&rows, 3200, 8, 1000, true, &[]);
+    assert_eq!(ctx.user_seqs, [1]);
+    assert_eq!(ctx.seqs.len(), 8);
+    assert!(ctx.text.contains("禁止执行") && ctx.text.contains("start"));
+    assert_eq!(ctx.text.lines().count(), 8);
+    assert!(ctx.text.chars().count() <= 3200);
+}
+
 fn bounded_context(replay: &[ReplayEvent]) -> (String, Vec<u64>) {
     let bounded = bounded_roles(
         replay,
@@ -384,38 +440,40 @@ fn bounded_roles(
     if max_messages == 0 {
         return BoundedMessages::default();
     }
+    let messages = || {
+        replay.iter().rev().filter_map(|event| {
+            let (seq, user, text) = match event {
+                ReplayEvent::UserMessage { seq, text, .. } => (*seq, true, text),
+                ReplayEvent::AssistantMessage { seq, text, .. } if include_assistant => {
+                    (*seq, false, text)
+                }
+                _ => return None,
+            };
+            (!excluded_seqs.contains(&seq) && !text.trim().is_empty()).then_some((seq, user, text))
+        })
+    };
+    // Reserve a complete slot for current intent before filling from the
+    // newest replies. Restore chronological order using the journal sequence.
+    let latest = messages().find(|(_, user, _)| *user);
     let mut remaining = budget;
     let mut rows = Vec::new();
-    for event in replay.iter().rev() {
-        let (role, seq, text) = match event {
-            ReplayEvent::UserMessage { seq, text, .. } => ("user", *seq, text),
-            ReplayEvent::AssistantMessage { seq, text, .. } if include_assistant => {
-                ("assistant", *seq, text)
-            }
-            _ => continue,
-        };
-        if excluded_seqs.contains(&seq) || text.trim().is_empty() {
-            continue;
-        }
-        let prefix = format!("{role}: ");
-        let overhead = prefix.chars().count() + 1;
-        if remaining <= overhead {
+    for (seq, user, text) in latest
+        .into_iter()
+        .chain(messages().filter(|m| Some(m.0) != latest.map(|r| r.0)))
+    {
+        let prefix = if user { "user: " } else { "assistant: " };
+        let limit = remaining
+            .saturating_sub(prefix.len() + 1)
+            .min(max_message_chars);
+        if limit < 5 || rows.len() == max_messages {
             break;
         }
-        // Give recent user intent a seat even after a very long assistant reply.
-        // A per-message excerpt bounds tokens without limiting feature usage.
-        let clipped: String = text
-            .chars()
-            .take((remaining - overhead).min(max_message_chars))
-            .collect();
+        let clipped = quoted_excerpt(text, limit);
         let row = format!("{prefix}{clipped}\n");
         remaining -= row.chars().count();
-        rows.push((seq, role == "user", row));
-        if rows.len() == max_messages || remaining == 0 {
-            break;
-        }
+        rows.push((seq, user, row));
     }
-    rows.reverse();
+    rows.sort_by_key(|row| row.0);
     let mut bounded = BoundedMessages::default();
     for (seq, is_user, row) in rows {
         bounded.seqs.push(seq);
@@ -425,6 +483,25 @@ fn bounded_roles(
         bounded.text.push_str(&row);
     }
     bounded
+}
+
+/// Exactly one physical line per role. Keep both ends so a trailing
+/// correction cannot disappear silently when an excerpt is needed.
+fn quoted_excerpt(text: &str, limit: usize) -> String {
+    let one_line = |ch: char| match ch {
+        '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => '↵',
+        ch => ch,
+    };
+    let chars = text.chars().map(one_line);
+    if chars.clone().take(limit + 1).count() <= limit {
+        return chars.collect();
+    }
+    let head = (limit - 3) / 2;
+    let mut excerpt: String = chars.clone().take(head).collect();
+    excerpt.push_str("[…]");
+    let tail: Vec<_> = chars.rev().take(limit - 3 - head).collect();
+    excerpt.extend(tail.into_iter().rev());
+    excerpt
 }
 
 fn combine_overview_context(
@@ -439,7 +516,7 @@ fn combine_overview_context(
         .filter(|text| !text.is_empty())
     {
         context.push_str("[Previous title]\n");
-        context.push_str(previous);
+        context.push_str(&quoted_excerpt(previous, TITLE_CONTEXT_CHARS));
         context.push('\n');
     }
     if !title_questions.trim().is_empty() {
