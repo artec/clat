@@ -49,6 +49,25 @@ All three adapters receive the same `ModelRequest`, tool definitions,
 cancellation token, output limit, and event sink. The agent loop does not
 branch on vendor.
 
+### Request safeguards
+
+DeepSeek Messages rejects `system` and `tools` in Extra Body or request
+options, including null values, before sending the request. Its model, stream
+flag and message history always come from CLAT. Explicit tool choice and
+supported vendor extensions remain available.
+
+For Chat Completions and Responses, failed tool outputs begin with
+`[is_error=true]` and a newline, followed by the original output. Messages
+uses its native `is_error` flag. Successful output, image parts, call IDs and
+journal records keep their original representation.
+
+CLAT fits the configured output ceiling to the available window on both
+primary and failover routes. The adapter checks the merged output limits
+again for every request, including summaries. The smallest valid limit wins.
+Responses sends `max_output_tokens`, Messages sends `max_tokens`, and Chat
+Completions sends `max_tokens` unless an explicit `max_completion_tokens`
+selects that spelling.
+
 ## Built-in presets
 
 The preset catalog configures the official DeepSeek default presets with the
@@ -667,8 +686,9 @@ presets satisfy:
   model request; read-only subagent children carry the parent session id;
   sessionless one-shot requests (titles, suggestions, Git commit messages,
   sampling) fall back to the stable `clat-auxiliary` routing key. The
-  adapter injects the header only when the endpoint domain is
-  `opencode.ai`, so ordinary endpoints never observe it.
+  adapter applies the session header and gateway schema rules only when
+  the parsed HTTP(S) host is exactly `opencode.ai`. A match in a path,
+  query string, username or longer hostname has no effect.
 
 Reasoning effort follows the gateway's **per-model** effort arrays (the
 original "unified ladder" research reading was overturned by the 2026-11-19

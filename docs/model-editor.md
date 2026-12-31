@@ -329,9 +329,14 @@ the escape hatch for any provider-specific mode not represented by the editor.
 - **Temperature**;
 - **Parallel Tool Calls**.
 
-The provider adapter protects managed fields such as model, messages, tools,
-stream, and instructions. Trying to override them through Extra Body is an
-error rather than an ambiguous merge.
+CLAT owns the model, messages, tools, stream flag and instructions. Leave
+these fields out of Extra Body. In particular, DeepSeek Messages rejects
+`system` or `tools` even when set to null.
+
+Use **Max Output** to set the generation ceiling. Extra Body limits
+(`max_tokens`, `max_completion_tokens` or `max_output_tokens`) can lower
+the fitted ceiling. Null cannot remove that ceiling. Use positive integer
+limits, with a minimum of 16 for Responses.
 
 Editing any preset-controlled field—Model, Endpoint, Protocol, Request Path,
 Extra Body, Max Output, Temperature, or Parallel Tool Calls—clears the preset

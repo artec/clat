@@ -181,12 +181,20 @@ impl RunWorker {
         let goal = self.deps.goal_service.0.clone()?;
         let queue = goal.current().ok().flatten()?.state.handoff?;
         let quota = self.goal_quota_source();
-        let config = self.deps.config.clone();
-        let credentials = self.deps.credentials.clone();
-        Some(Box::new(move || {
+        let mut config = self.deps.config.clone();
+        let mut credentials = self.deps.credentials.clone();
+        let mut temporary = false;
+        goal.begin_notice_route(false);
+        Some(Box::new(move |route| {
+            if let Some((next, keys)) = route {
+                config.clone_from(next);
+                credentials.clone_from(keys);
+                temporary = true;
+                goal.begin_notice_route(true);
+            }
             let allowance = quota.read(&config, &credentials, false);
             let (reason, window) = low_notice(&allowance, queue.threshold)?;
-            goal.notify_low_allowance(window).then(|| {
+            goal.notify_low_allowance(window, temporary).then(|| {
                 format!("Your Goal model allowance is low. {reason}\nFinish the current safe step, then promptly call update_goal with operation=handoff, the current expected_revision, and a short progress summary (or an empty string). The user has authorized the next model to continue this same Goal.")
             })
         }))

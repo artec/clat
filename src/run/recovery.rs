@@ -23,6 +23,7 @@ impl Run<'_> {
                 state.usage.add_assign(&usage);
             }
             if let Ok(response) = result {
+                self.pending_notice = None;
                 self.handle_stream_ok(&input, &response);
                 return Ok(response);
             }
@@ -190,7 +191,7 @@ impl Run<'_> {
             attempt: notice.attempt,
             skipped: notice.skipped,
         });
-        self.rebuild_request_for_model(self.instructions.clone(), state)
+        self.rebuild_request_for_model((&target.config, &target.credentials), state)
             .map_err(|error| state.fail(events, &self.steering, error))
     }
 

@@ -21,10 +21,17 @@ impl Model for CapacityModel {
     }
     fn stream(
         &mut self,
-        _: ModelRequest<'_>,
+        request: ModelRequest<'_>,
         sink: &mut dyn ModelEventSink,
     ) -> Result<ModelResponse, ModelError> {
         self.calls += 1;
+        let tail = request.options.request_tail.as_deref().unwrap_or_default();
+        assert_eq!(
+            tail.matches("one-shot-notice").count(),
+            1,
+            "attempt {}",
+            self.calls
+        );
         if self.delivered {
             sink.emit(ModelEvent::ToolArgumentsDelta {
                 call_id: "never-dispatched".into(),
@@ -83,7 +90,9 @@ fn journey(delivered: bool, progress: bool, kind: ModelErrorKind) -> (bool, usiz
         kind,
     };
     let calls = Arc::new(AtomicUsize::new(0));
+    let mut notice = Some("one-shot-notice".to_string());
     let result = Run::new(&mut model, &tools, &AllowAll, &project)
+        .with_request_notice(Some(Box::new(move |_| notice.take())))
         .with_context_manager(Some(Box::new(Maintenance {
             calls: calls.clone(),
             progress,

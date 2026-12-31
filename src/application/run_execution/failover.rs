@@ -564,7 +564,7 @@ impl FailoverController {
         let to_model = pick.config.model.clone();
         let next_attempt = self.attempt_count.saturating_add(1);
         let next_options = ModelOptions {
-            output_limit: pick.config.output_limit,
+            output_limit: pick.config.request_output_limit(),
             temperature: pick.config.temperature,
             parallel_tool_calls: pick.config.request_parallel_tool_calls(),
             image_projection: Some(ImageProjectionBudget::for_config(&pick.config)),

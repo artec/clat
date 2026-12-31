@@ -146,7 +146,7 @@ struct LiveState {
     pending_events: Vec<Value>,
     armed_session: Option<SessionId>,
     round_started: Option<Instant>,
-    low_allowance: Option<handoff::LowAllowance>,
+    low_allowance: Option<handoff::AllowanceNotice>,
     requested_handoff: Option<String>,
 }
 

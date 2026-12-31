@@ -286,20 +286,13 @@ fn body_has_mid_conversation_tool_changes(body: &Value) -> bool {
         })
 }
 
-fn build_request_body(
+pub(super) fn build_request_body(
     config: &ModelConfig,
     request: &ModelRequest<'_>,
 ) -> Result<Value, ModelError> {
     let mut body = Map::new();
     body.insert("model".into(), Value::String(config.model.clone()));
     body.insert("stream".into(), Value::Bool(true));
-    let max_tokens = request
-        .options
-        .output_limit
-        .or(config.output_limit)
-        .unwrap_or(DEFAULT_MAX_TOKENS);
-    body.insert("max_tokens".into(), json!(max_tokens));
-
     if let Some(instructions) = request.instructions.filter(|s| !s.trim().is_empty()) {
         body.insert("system".into(), Value::String(instructions.to_owned()));
     }
@@ -310,8 +303,15 @@ fn build_request_body(
         let tools = request.tools.iter().map(wire_tool).collect();
         body.insert("tools".into(), Value::Array(tools));
     }
-    apply_extra_body(&mut body, &config.extra_body);
-    apply_extra_body(&mut body, &request.options.provider_options);
+    apply_extra_body(&mut body, &config.extra_body)?;
+    apply_extra_body(&mut body, &request.options.provider_options)?;
+    super::request_body::bind_output_limit(
+        &mut body,
+        crate::ModelProtocol::DeepSeekMessages,
+        request.options.output_limit.or(config.output_limit),
+    )?;
+    body.entry("max_tokens")
+        .or_insert_with(|| json!(DEFAULT_MAX_TOKENS));
     if body
         .get("thinking")
         .and_then(|v| v.get("type"))
@@ -333,19 +333,29 @@ fn build_request_body(
     Ok(Value::Object(body))
 }
 
-fn apply_extra_body(body: &mut Map<String, Value>, extra: &Value) {
+fn apply_extra_body(body: &mut Map<String, Value>, extra: &Value) -> Result<(), ModelError> {
     let Some(map) = extra.as_object() else {
-        return;
+        return Ok(());
     };
     let has_explicit_output_config = map.get("output_config").is_some_and(|v| !v.is_null());
     for (key, value) in map {
+        // Tombstones have exactly the same ownership constraints as values.
+        match key.as_str() {
+            "system" | "tools" => {
+                return Err(ModelError::request(format!(
+                    "extra body key `{key}` conflicts with a CLAT-managed request field"
+                )));
+            }
+            "model" | "stream" | "messages" => continue,
+            _ => {}
+        }
         if value.is_null() {
             body.remove(key);
             continue;
         }
         match key.as_str() {
             // OpenAI-compatible keys that Anthropic Messages rejects or maps differently.
-            "stream_options" | "parallel_tool_calls" | "model" | "stream" | "messages" => {}
+            "stream_options" | "parallel_tool_calls" => {}
             "reasoning_effort" => {
                 if let Some(effort) = value.as_str() {
                     if effort.eq_ignore_ascii_case("off") || effort.eq_ignore_ascii_case("none") {
@@ -364,6 +374,7 @@ fn apply_extra_body(body: &mut Map<String, Value>, extra: &Value) {
             }
         }
     }
+    Ok(())
 }
 
 fn wire_tool(tool: &ToolDefinition) -> Value {

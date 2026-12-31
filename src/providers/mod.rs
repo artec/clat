@@ -9,6 +9,7 @@ pub(crate) mod outbound_guard;
 
 mod allowance;
 mod capacity;
+mod request_body;
 pub use allowance::AllowanceItem;
 pub use allowance::ProviderAllowance;
 pub use allowance::format_quota_percent;
@@ -1373,6 +1374,9 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod request_tests;
 
 #[cfg(test)]
 mod tests {

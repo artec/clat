@@ -1353,6 +1353,11 @@ Qwen, Bailian and Tencent consoles. For percentage-based plans it tells the
 running model when any reported window reaches the threshold, with the provider's
 reset time when available. DeepSeek supplies monetary balances, so a positive
 balance is eligible and a depleted balance triggers a warning.
+When both switches are enabled, the first request after automatic failover
+checks the new route's allowance. A capacity retry on the same route keeps
+the pending warning. Once the request succeeds, later steps on that route
+do not repeat it.
+
 The model can finish its current step and call `update_goal` with the handoff
 operation and an optional progress note. CLAT also hands off on a structured
 provider quota exhaustion error or a rate limit confirmed by a fresh zero

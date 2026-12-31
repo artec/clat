@@ -1435,3 +1435,6 @@ fn goal_continuation_advances_protected_floor_for_text_only_handoff() {
     app.close().unwrap();
     crate::test_support::cleanup_tree(storage.parent().unwrap());
 }
+
+#[path = "goal_failover_tests.rs"]
+mod goal_failover;

@@ -26,7 +26,12 @@ use state::{EvidenceTracker, StepState};
 use steering::SteeringSealGuard;
 pub(crate) use steering::{PushOutcome, SteeringQueue};
 
-pub(crate) type RequestNotice = Box<dyn FnMut() -> Option<String> + Send>;
+/// A replacement route is supplied only after failover has committed.
+type NoticeRoute<'a> = (
+    &'a crate::model::ModelConfig,
+    &'a crate::model::ProviderCredentials,
+);
+pub(crate) type RequestNotice = Box<dyn FnMut(Option<NoticeRoute<'_>>) -> Option<String> + Send>;
 
 pub(crate) struct Run<'a> {
     model: &'a mut dyn Model,
@@ -43,6 +48,7 @@ pub(crate) struct Run<'a> {
     dynamic_instructions: Option<std::sync::Arc<dyn crate::plugins::services::DynamicInstructions>>,
     context_manager: Option<Box<dyn RequestContextManager>>,
     request_notice: Option<RequestNotice>,
+    pending_notice: Option<String>,
     model_options: ModelOptions,
     cancel: CancelToken,
     steering: SteeringQueue,
@@ -89,6 +95,7 @@ impl<'a> Run<'a> {
             dynamic_instructions: None,
             context_manager: None,
             request_notice: None,
+            pending_notice: None,
             model_options: ModelOptions::default(),
             cancel: CancelToken::new(),
             steering: SteeringQueue::new(),

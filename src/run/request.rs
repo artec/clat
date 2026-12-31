@@ -85,6 +85,31 @@ impl Run<'_> {
         options.runtime_updates = reconciled.runtime_updates;
     }
 
+    fn append_request_notice(
+        &mut self,
+        options: &mut ModelOptions,
+        route: Option<NoticeRoute<'_>>,
+    ) {
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        // A capacity retry rebuilds the same request. A different route must
+        // sample its own allowance, even when the previous notice went unseen.
+        if route.is_some() || self.pending_notice.is_none() {
+            self.pending_notice = self
+                .request_notice
+                .as_mut()
+                .and_then(|notice| notice(route));
+        }
+        if let Some(notice) = &self.pending_notice {
+            let tail = options.request_tail.get_or_insert_with(String::new);
+            if !tail.is_empty() {
+                tail.push('\n');
+            }
+            tail.push_str(notice);
+        }
+    }
+
     pub(super) fn prepare_request(
         &mut self,
         state: &mut StepState,
@@ -100,15 +125,7 @@ impl Run<'_> {
         let mut options = self.model_options.clone();
         self.apply_runtime_prefix(&snapshot, state.items.len(), &mut options);
         options.request_tail = snapshot.request_tail(options.request_tail.as_deref());
-        if !self.cancel.is_cancelled()
-            && let Some(notice) = self.request_notice.as_mut().and_then(|notice| notice())
-        {
-            let tail = options.request_tail.get_or_insert_with(String::new);
-            if !tail.is_empty() {
-                tail.push('\n');
-            }
-            tail.push_str(&notice);
-        }
+        self.append_request_notice(&mut options, None);
         let instructions = self
             .instructions
             .as_ref()
@@ -189,7 +206,7 @@ impl Run<'_> {
     /// 故障转移切换模型后按新路由元数据重建本次请求输入，不重复触发历史维护。
     pub(super) fn rebuild_request_for_model(
         &mut self,
-        instructions: Option<String>,
+        route: NoticeRoute<'_>,
         state: &StepState,
     ) -> Result<RequestInputs, String> {
         let snapshot = self
@@ -199,11 +216,13 @@ impl Run<'_> {
             .transpose()
             .map_err(|error| format!("project instructions failed: {error}"))?
             .flatten();
+        let instructions = self.instructions.clone();
         let mut snapshot = self.runtime_context.request_snapshot(snapshot)?;
         snapshot.routed_system = Some(instructions.clone().unwrap_or_default());
         let mut options = self.model_options.clone();
         self.apply_runtime_prefix(&snapshot, state.items.len(), &mut options);
         options.request_tail = snapshot.request_tail(self.base_request_tail.as_deref());
+        self.append_request_notice(&mut options, Some(route));
         let definitions = self.tool_definitions.as_deref().map_or_else(
             || self.tools.definitions_for(&self.tool_access),
             |defs| defs.to_vec(),

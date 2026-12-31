@@ -148,6 +148,17 @@ impl ModelVendor {
     }
 }
 
+pub(crate) fn is_opencode_endpoint(endpoint: &str) -> bool {
+    url::Url::parse(endpoint).is_ok_and(|url| {
+        matches!(url.scheme(), "https" | "http")
+            && url.host_str().is_some_and(|host| {
+                host.strip_suffix('.')
+                    .unwrap_or(host)
+                    .eq_ignore_ascii_case("opencode.ai")
+            })
+    })
+}
+
 pub fn endpoint_vendor(endpoint: &str) -> ModelVendor {
     let endpoint = endpoint.to_lowercase();
     if endpoint.contains("deepseek.com") {
@@ -173,7 +184,7 @@ pub fn endpoint_vendor(endpoint: &str) -> ModelVendor {
         // 预设 2026-11-07 随新；旧 lkeap 域名并存，为存量自定义配置
         // 保留推导（key 记忆槽与思考显示不因域名拼写漂移）。
         ModelVendor::Tencent
-    } else if endpoint.contains("opencode.ai") {
+    } else if is_opencode_endpoint(&endpoint) {
         // OC-Go（2026-11-18）：OpenCode Go/Go Plus 合规推理网关
         // （opencode.ai/inference/go）。端点判据与适配器侧
         // `x-opencode-session` 头的门控（openai_compatible.rs）一致。

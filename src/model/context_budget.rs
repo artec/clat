@@ -81,9 +81,28 @@ impl ContextBudget {
     }
 }
 
+pub(crate) const OUTPUT_LIMIT_KEYS: [&str; 3] =
+    ["max_tokens", "max_completion_tokens", "max_output_tokens"];
+
+pub(crate) fn output_limit_value(value: &serde_json::Value) -> Option<u32> {
+    u32::try_from(value.as_u64()?).ok().filter(|n| *n > 0)
+}
+
+impl ModelConfig {
+    /// Include raw limits when fitting the request, even without a typed
+    /// ceiling. The adapter validates the final merged fields before I/O.
+    pub(crate) fn request_output_limit(&self) -> Option<u32> {
+        OUTPUT_LIMIT_KEYS
+            .iter()
+            .filter_map(|key| output_limit_value(self.extra_body.get(*key)?))
+            .chain(self.output_limit)
+            .min()
+    }
+}
+
 /// 适配后的最小输出上限：OpenAI Responses 协议要求 `max_output_tokens >= 16`，
 /// 满窗时单调收口到该下限，避免发出 `< 16` 触发 400 或在 `room == 0` 时突跳回全额上限。
-const MIN_FITTED_OUTPUT_LIMIT: u32 = 16;
+pub(crate) const MIN_FITTED_OUTPUT_LIMIT: u32 = 16;
 
 /// Keep `max_tokens` inside the unused window. Compaction holds back CLAT's
 /// own reply reserve; while more room remains, the request may still ask for
@@ -212,6 +231,24 @@ mod tests {
         let chosen = ContextBudget::resolve(&config).unwrap().unwrap();
         assert_eq!(chosen.output, 384 * 1024);
         assert_eq!(chosen.threshold, 574_016);
+    }
+
+    #[test]
+    fn raw_output_limit_alone_still_fits_the_unused_window() {
+        let config = ModelConfig {
+            extra_body: serde_json::json!({"max_completion_tokens": 8192}),
+            output_limit: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            fit_output_limit(config.request_output_limit(), Some(4096), 3840),
+            Some(256)
+        );
+        let typed = ModelConfig {
+            output_limit: Some(128),
+            ..config
+        };
+        assert_eq!(typed.request_output_limit(), Some(128));
     }
 
     #[test]

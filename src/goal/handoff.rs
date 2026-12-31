@@ -3,6 +3,11 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub(super) struct AllowanceNotice {
+    allowance: LowAllowance,
+    temporary: bool,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -203,7 +208,22 @@ impl GoalService {
         })
     }
 
-    pub(crate) fn notify_low_allowance(&self, reason: LowAllowance) -> bool {
+    /// Failover lasts for one run. Expire an unclaimed notice on each
+    /// switch and on return to the configured route in the next Goal round.
+    pub(crate) fn begin_notice_route(&self, switched: bool) {
+        if let Ok(mut live) = self.live.lock()
+            && live.requested_handoff.is_none()
+            && (switched
+                || live
+                    .low_allowance
+                    .as_ref()
+                    .is_some_and(|notice| notice.temporary))
+        {
+            live.low_allowance = None;
+        }
+    }
+
+    pub(crate) fn notify_low_allowance(&self, reason: LowAllowance, temporary: bool) -> bool {
         let Ok(Some(view)) = self.current() else {
             return false;
         };
@@ -216,7 +236,10 @@ impl GoalService {
         if live.low_allowance.is_some() {
             return false;
         }
-        live.low_allowance = Some(reason);
+        live.low_allowance = Some(AllowanceNotice {
+            allowance: reason,
+            temporary,
+        });
         true
     }
 
@@ -246,7 +269,10 @@ impl GoalService {
 
     pub(crate) fn take_handoff_request(&self) -> Option<(LowAllowance, String)> {
         let mut live = self.live.lock().ok()?;
-        Some((live.low_allowance.clone()?, live.requested_handoff.take()?))
+        Some((
+            live.low_allowance.as_ref()?.allowance.clone(),
+            live.requested_handoff.take()?,
+        ))
     }
 
     pub(crate) fn reset_handoff_notice(&self) {

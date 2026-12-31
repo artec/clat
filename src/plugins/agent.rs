@@ -162,7 +162,7 @@ impl AgentRuntime for DefaultAgentRuntime {
             .permissions
             .create(request.approver, &request.cancel);
         let options = ModelOptions {
-            output_limit: request.config.output_limit,
+            output_limit: request.config.request_output_limit(),
             temperature: request.config.temperature,
             parallel_tool_calls: request.config.request_parallel_tool_calls(),
             image_projection: Some(crate::model::ImageProjectionBudget::for_config(

@@ -1,6 +1,7 @@
 //! OpenAI-compatible chat-completions adapter (DeepSeek / GLM / Qwen /
 //! Kimi / custom endpoints).
 
+use super::request_body::{bind_output_limit, tool_output_text};
 use super::{CancelAwareReader, STREAM_BODY_POLL_TIMEOUT, is_stream_poll_timeout};
 use crate::ModelConfig;
 use crate::model::{
@@ -82,7 +83,7 @@ impl OpenAiCompatibleModel {
         }
     }
 
-    fn request_body(&self, request: ModelRequest<'_>) -> Result<Value, ModelError> {
+    pub(super) fn request_body(&self, request: ModelRequest<'_>) -> Result<Value, ModelError> {
         let mut body = Map::new();
         body.insert("model".into(), Value::String(self.config.model.clone()));
         body.insert("stream".into(), Value::Bool(true));
@@ -100,9 +101,6 @@ impl OpenAiCompatibleModel {
             body.insert("tools".into(), Value::Array(tools));
         }
 
-        if let Some(limit) = request.options.output_limit {
-            body.insert("max_tokens".into(), json!(limit));
-        }
         if let Some(temperature) = request.options.temperature {
             body.insert("temperature".into(), json!(temperature));
         }
@@ -121,6 +119,11 @@ impl OpenAiCompatibleModel {
                 body.insert(key.clone(), value.clone());
             }
         }
+        bind_output_limit(
+            &mut body,
+            crate::ModelProtocol::OpenAiCompatible,
+            request.options.output_limit,
+        )?;
         // 官方 OpenAI Chat Completions 端点自动透传会话级 prompt_cache_key，避免多副本打散。
         if !body.contains_key("prompt_cache_key")
             && let Some(session_id) = request.session_id.filter(|s| !s.trim().is_empty())
@@ -312,7 +315,7 @@ impl Model for OpenAiCompatibleModel {
 /// user message. Pure-text results deliberately remain a string to preserve
 /// every existing request golden.
 fn tool_result_content(
-    result: &crate::tool::ToolResult,
+    result: &ToolResult,
     policy: &crate::model::ImageRequestPolicy,
     image_failure: ImageFailureMode,
 ) -> Result<Value, ModelError> {
@@ -531,13 +534,6 @@ fn base64_bytes(bytes: &[u8]) -> String {
     out
 }
 
-fn tool_output_text(result: &ToolResult) -> String {
-    match &result.output {
-        Value::String(text) => text.clone(),
-        value => serde_json::to_string(value).unwrap_or_else(|_| "null".into()),
-    }
-}
-
 /// GFB（gateway first-byte，2026-12-15 全天实测）：部分套餐网关
 ///（火山方舟 plan 端点）**高峰负载下**会在首个响应字节到达前直接掐断
 /// TLS 连接而不回 HTTP 错误（实测掐断 33–43s；同一请求低峰 8.5s 通过
@@ -595,7 +591,7 @@ const WIRE_DEFAULT_PROFILE: GatewaySchemaProfile = GatewaySchemaProfile {
 };
 
 fn gateway_schema_profile(endpoint: &str, model: &str) -> GatewaySchemaProfile {
-    if !endpoint.to_ascii_lowercase().contains("opencode.ai") {
+    if !crate::model::is_opencode_endpoint(endpoint) {
         return WIRE_DEFAULT_PROFILE;
     }
     let model = model.to_ascii_lowercase();
@@ -659,16 +655,13 @@ fn strip_array_bounds(value: &mut Value) {
 
 /// OC-2：OpenCode 合规端点（`opencode.ai` 域）要求**每个请求**携带稳定的
 /// `x-opencode-session` 头（缺失 400；第三方政策要求自有 UA + 会话头，
-/// ZCode 在其已验证客户端清单）。判据：端点含 `opencode.ai` 即注入；
+/// ZCode 在其已验证客户端清单）。仅官方主机注入；
 /// run 携带会话 id 用会话 id，无会话上下文（utility 标题/建议/git 提交
 /// 信息、采样、demo）回落到稳定辅助路由键——网关按此做亲和路由，对
 /// 一次性请求无语义，但缺头即拒。其余端点一律不注入——不向无关网关
 /// 泄露会话标识。
 fn opencode_session_value<'a>(endpoint: &str, session_id: Option<&'a str>) -> Option<&'a str> {
-    endpoint
-        .to_ascii_lowercase()
-        .contains("opencode.ai")
-        .then(|| session_id.unwrap_or("clat-auxiliary"))
+    crate::model::is_opencode_endpoint(endpoint).then_some(session_id.unwrap_or("clat-auxiliary"))
 }
 
 fn is_official_openai_host(endpoint: &str) -> bool {
@@ -2815,11 +2808,10 @@ mod tests {
                     &CancelToken::new(),
                 )
                 .unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("Retry with one valid JSON object")
-            );
+            assert_eq!(response.tool_calls[0].arguments, json!({}));
+            let diagnostic = error.to_string();
+            assert!(diagnostic.contains("ask_user: invalid arguments"));
+            assert!(diagnostic.contains("valid JSON object"));
             assert_eq!(
                 response.tool_calls[1].arguments,
                 json!({"path":"README.md"})
@@ -3222,6 +3214,33 @@ mod tests {
         assert_eq!(response.finish_reason, FinishReason::Completed);
     }
 
+    #[test]
+    fn opencode_rules_require_the_gateway_host() {
+        for endpoint in [
+            "https://opencode.ai.example.org/v1",
+            "https://example.org/opencode.ai/v1",
+            "https://example.org/?q=opencode.ai",
+            "https://opencode.ai@example.org/v1",
+            "https://notopencode.ai/v1",
+        ] {
+            assert!(
+                gateway_schema_profile(endpoint, "claude-haiku") == WIRE_DEFAULT_PROFILE,
+                "{endpoint}"
+            );
+            assert_eq!(opencode_session_value(endpoint, Some("session")), None);
+            assert_ne!(
+                crate::model::endpoint_vendor(endpoint),
+                crate::model::ModelVendor::OpenCode
+            );
+        }
+        let official = "https://OpenCode.AI:443/inference/go/v1";
+        assert!(gateway_schema_profile(official, "claude-haiku").strip_array_bounds);
+        assert_eq!(
+            opencode_session_value(official, Some("session")),
+            Some("session")
+        );
+    }
+
     /// OC-2 判别：OpenCode 端点 + 会话 id → `x-opencode-session` 头随请求
     /// 发出；非 OpenCode 端点（同会话 id）→ 头不存在。判据单测覆盖大小
     /// 写与 None 腿。
@@ -3247,19 +3266,23 @@ mod tests {
         );
 
         let opencode =
-            exchange_capturing_request("/opencode.ai/inference/go/v1", Some("sess-oc-1"));
+            exchange_capturing_request("opencode.ai", "/inference/go/v1", Some("sess-oc-1"));
         assert!(
             opencode
                 .to_ascii_lowercase()
                 .contains("x-opencode-session: sess-oc-1"),
             "the OpenCode gateway must see the per-session header: {opencode}"
         );
-        let plain = exchange_capturing_request("/v1", Some("sess-oc-1"));
+        let plain = exchange_capturing_request(
+            "127.0.0.1",
+            "/opencode.ai/inference/go/v1",
+            Some("sess-oc-1"),
+        );
         assert!(
             !plain.to_ascii_lowercase().contains("x-opencode-session"),
             "ordinary endpoints must not observe the session header: {plain}"
         );
-        let auxiliary = exchange_capturing_request("/opencode.ai/inference/go/v1", None);
+        let auxiliary = exchange_capturing_request("opencode.ai", "/inference/go/v1", None);
         assert!(
             auxiliary
                 .to_ascii_lowercase()
@@ -3352,8 +3375,25 @@ mod tests {
         assert!(outside.to_string().contains("maxItems"));
     }
 
+    /// Only the local test socket can be reached, including for official-host fixtures.
+    #[derive(Debug)]
+    struct LocalGateway(std::net::SocketAddr);
+
+    impl ureq::unversioned::resolver::Resolver for LocalGateway {
+        fn resolve(
+            &self,
+            _: &ureq::http::Uri,
+            _: &ureq::config::Config,
+            _: ureq::unversioned::transport::NextTimeout,
+        ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+            let mut addresses = self.empty();
+            addresses.push(self.0);
+            Ok(addresses)
+        }
+    }
+
     /// 单次真实 HTTP 交换：返回服务端捕获的原始请求文本（头 + 体）。
-    fn exchange_capturing_request(path: &str, session_id: Option<&str>) -> String {
+    fn exchange_capturing_request(host: &str, path: &str, session_id: Option<&str>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
         let address = listener.local_addr().expect("address");
         let (request_tx, request_rx) = mpsc::channel();
@@ -3379,12 +3419,21 @@ mod tests {
         let config = ModelConfig {
             protocol: crate::ModelProtocol::OpenAiCompatible,
             model: "gateway-model".into(),
-            endpoint: format!("http://{address}{path}"),
+            endpoint: format!("http://{host}:{}{path}", address.port()),
             request_path: "/chat/completions".into(),
             ..ModelConfig::default()
         };
         let mut model =
             OpenAiCompatibleModel::from_runtime_fields(Vec::new(), &config).expect("model");
+        model.agent = Agent::with_parts(
+            Agent::config_builder()
+                .proxy(None)
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(30)))
+                .build(),
+            ureq::unversioned::transport::DefaultConnector::default(),
+            LocalGateway(address),
+        );
         let items = vec![ModelItem::user_text("hello")];
         let options = ModelOptions::default();
         let mut events = Vec::new();

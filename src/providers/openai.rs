@@ -1,6 +1,7 @@
 //! OpenAI Responses protocol adapter (SSE streaming; reasoning items
 //! preserved through `provider_state`).
 
+use super::request_body::{bind_output_limit, tool_output_text};
 use super::{CancelAwareReader, STREAM_BODY_POLL_TIMEOUT, is_stream_poll_timeout};
 use crate::model::{
     CancelToken, ContentPart, FinishReason, Model, ModelError, ModelEvent, ModelEventSink,
@@ -73,7 +74,7 @@ impl OpenAiModel {
         Ok(Self::new(value, model)?.with_base_url(endpoint))
     }
 
-    fn request_body(&self, request: ModelRequest<'_>) -> Result<Value, ModelError> {
+    pub(super) fn request_body(&self, request: ModelRequest<'_>) -> Result<Value, ModelError> {
         let mut body = Map::new();
         body.insert("model".into(), Value::String(self.model.clone()));
         body.insert("stream".into(), Value::Bool(true));
@@ -110,9 +111,6 @@ impl OpenAiModel {
             body.insert("tools".into(), Value::Array(tools));
         }
 
-        if let Some(max_output_tokens) = request.options.output_limit {
-            body.insert("max_output_tokens".into(), json!(max_output_tokens));
-        }
         if let Some(temperature) = request.options.temperature {
             body.insert("temperature".into(), json!(temperature));
         }
@@ -133,6 +131,11 @@ impl OpenAiModel {
             }
         }
 
+        bind_output_limit(
+            &mut body,
+            crate::ModelProtocol::OpenAiResponses,
+            request.options.output_limit,
+        )?;
         // 会话级前缀缓存分片路由键：未被用户显式覆盖时自动透传 session_id，减少副本打散导致的 0% 命中。
         if !body.contains_key("prompt_cache_key")
             && let Some(session_id) = request.session_id.filter(|s| !s.trim().is_empty())
@@ -587,13 +590,6 @@ fn user_content_with_mode(
     Ok(Value::Array(parts))
 }
 
-fn tool_output_text(result: &ToolResult) -> String {
-    match &result.output {
-        Value::String(text) => text.clone(),
-        value => serde_json::to_string(value).unwrap_or_else(|_| "null".into()),
-    }
-}
-
 /// FP-02：消费 SSE 流（三层字节帽与 openai_compatible 同型——单行
 /// `read_capped_line`、单事件聚合帽、与 output_limit 联动的整响应
 /// 累计帽；超限结构化失败，不无界扩容）。
@@ -1020,7 +1016,6 @@ fn is_reserved_request_key(key: &str) -> bool {
             | "input"
             | "instructions"
             | "tools"
-            | "max_output_tokens"
             | "temperature"
             | "parallel_tool_calls"
     )
