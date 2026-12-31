@@ -77,7 +77,7 @@ fn function_name(obj: &Map<String, Value>) -> Option<&str> {
         .or_else(|| obj.get("name").and_then(Value::as_str))
 }
 
-fn named_tool_entry<'a>(entry: &'a Value) -> Option<&'a str> {
+fn named_tool_entry(entry: &Value) -> Option<&str> {
     let obj = entry.as_object()?;
     match obj.get("type").and_then(Value::as_str) {
         Some("function") => function_name(obj),

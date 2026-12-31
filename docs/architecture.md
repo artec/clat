@@ -1077,7 +1077,12 @@ there is no per-item 2,000-character prefix truncation on the idle path. This
 protects late user constraints and tool/error evidence before the model sees it.
 It does not guarantee lossless model-written summaries or image understanding.
 Compatible summary models receive retained image parts; already offloaded images
-remain truthful notices and cannot be reconstructed from the summary.
+remain truthful notices and cannot be reconstructed from the summary. Multimodal
+summary chunking shares the target route's vision pricing estimator (including
+DeepSeek vision models and `preview_max_long_edge`), counts framing overhead
+against request capacity, and splits multi-image messages across batches when
+they exceed per-request image limits while keeping source labels intact and
+avoiding dropped or duplicated images.
 
 `read_file` pages use the requested byte limit (64 KiB by default, up to 1 MiB).
 Pressure-triggered head/tail pruning skips file pages to preserve their structured

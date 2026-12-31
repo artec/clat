@@ -1137,8 +1137,10 @@ The chart covers prompt text and runtime context. Tool schemas appear separately
 Savings compare this project with every available section enabled. The estimate
 includes active workflow rules and live checklist data. Memory retrieval depends
 on the next message, so inspection shows its budget and assumes no retrieval.
-The live checklist entry measures only the current list. The working directory,
-time and model-specific reminders remain part of the runtime context.
+The live checklist entry measures only the current list. Model-family guidance
+(when active), host environment (`os`, `shell`, `shellPath`, `shellVersion`,
+and `encoding`), working directory, current time, and model-specific reminders
+each appear as separate read-only rows under **Workflow and runtime**.
 
 ### Context estimates
 

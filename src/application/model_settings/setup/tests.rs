@@ -336,10 +336,7 @@ fn setup_connection_check_strips_tool_controls_from_extra_body() {
         fn protocol(&self) -> crate::ModelProtocol {
             crate::ModelProtocol::OpenAiCompatible
         }
-        fn describe(
-            &self,
-            _: &ProviderCredentials,
-        ) -> crate::model::ProviderDescriptor {
+        fn describe(&self, _: &ProviderCredentials) -> crate::model::ProviderDescriptor {
             unimplemented!("not needed for setup worker test")
         }
         fn build(
@@ -361,7 +358,9 @@ fn setup_connection_check_strips_tool_controls_from_extra_body() {
     manager
         .mount_all(vec![Arc::new(crate::plugins::ProviderRegistryPlugin)])
         .unwrap();
-    let providers = manager.require(crate::plugins::services::PROVIDER_SERVICE).unwrap();
+    let providers = manager
+        .require(crate::plugins::services::PROVIDER_SERVICE)
+        .unwrap();
     let _lease = providers
         .register(
             crate::plugin::PluginOwner::for_test(crate::plugin::PluginId::new("test.setup")),

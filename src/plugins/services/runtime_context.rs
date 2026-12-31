@@ -109,7 +109,18 @@ pub(crate) struct RuntimeSnapshot {
     workflow: Option<String>,
     pub(crate) routed_system: Option<String>,
     pub(crate) todo: Option<String>,
+    pub(crate) tail_intro: Option<&'static str>,
+    pub(crate) working_directory: Option<String>,
+    pub(crate) time_context: Option<String>,
+    pub(crate) reminder: Option<String>,
     project: Option<InstructionSnapshot>,
+}
+
+struct VolatileTail {
+    working_directory: Option<String>,
+    time_context: Option<String>,
+    reminder: Option<String>,
+    parts: Vec<String>,
 }
 
 impl RuntimeContext {
@@ -170,9 +181,10 @@ impl RuntimeContext {
             format!("{INTRO}\n\n{body}")
         });
         let todo = self.todo.as_ref().and_then(|s| s.model_context());
-        let volatile_parts = self.volatile_tail_parts(now, todo.as_deref());
-        let tail_text = (!volatile_parts.is_empty())
-            .then(|| format!("{TAIL_INTRO}\n\n{}", volatile_parts.join("\n\n")));
+        let volatile = self.volatile_tail(now, todo.as_deref());
+        let tail_intro = (!volatile.parts.is_empty()).then_some(TAIL_INTRO);
+        let tail_text =
+            tail_intro.map(|intro| format!("{intro}\n\n{}", volatile.parts.join("\n\n")));
         RuntimeSnapshot {
             witness_text,
             prefix_text,
@@ -180,15 +192,24 @@ impl RuntimeContext {
             workflow: None,
             routed_system: None,
             todo,
+            tail_intro,
+            working_directory: volatile.working_directory,
+            time_context: volatile.time_context,
+            reminder: volatile.reminder,
             project,
         }
     }
 
-    fn volatile_tail_parts(&self, now: &jiff::Zoned, todo: Option<&str>) -> Vec<String> {
+    fn volatile_tail(&self, now: &jiff::Zoned, todo: Option<&str>) -> VolatileTail {
         let mut parts = Vec::new();
+        let mut working_directory = None;
+        let mut time_context = None;
         if let Some(cwd) = &self.working_directory {
+            let time = crate::plugins::runtime_packs::time_context_for(now, None);
             parts.push(cwd.clone());
-            parts.push(crate::plugins::runtime_packs::time_context_for(now, None));
+            parts.push(time.clone());
+            working_directory = Some(cwd.clone());
+            time_context = Some(time);
         }
         if !self.memory.is_empty() {
             parts.push(self.memory.clone());
@@ -196,10 +217,16 @@ impl RuntimeContext {
         if let Some(todo) = todo {
             parts.push(todo.to_owned());
         }
-        if let Some(reminder) = self.route.as_ref().and_then(|route| route.reminder(now)) {
-            parts.push(reminder);
+        let reminder = self.route.as_ref().and_then(|route| route.reminder(now));
+        if let Some(reminder) = &reminder {
+            parts.push(reminder.clone());
         }
-        parts
+        VolatileTail {
+            working_directory,
+            time_context,
+            reminder,
+            parts,
+        }
     }
 }
 

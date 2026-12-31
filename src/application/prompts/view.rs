@@ -202,7 +202,13 @@ fn added<'a>(before: &str, after: &'a str) -> &'a str {
         .unwrap_or(after)
         .trim_start_matches('\n')
 }
-fn dynamic(rows: &mut Vec<Entry>, run: &RunContextSnapshot, base: &str, prefix: &str, todo: &str) {
+fn dynamic(
+    rows: &mut Vec<Entry>,
+    run: &RunContextSnapshot,
+    base: &str,
+    prefix: &str,
+    runtime: &crate::plugins::services::RuntimeSnapshot,
+) {
     let layers = &run.instructions;
     let (intro, json) = prefix.split_once("\n\n").unwrap_or_default();
     let body: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
@@ -213,22 +219,49 @@ fn dynamic(rows: &mut Vec<Entry>, run: &RunContextSnapshot, base: &str, prefix: 
             body[name].to_string()
         }
     };
+    // 路由模型指引（如 DeepSeek 家族指引）先于工具能力指引注入，单独拆行展示避免混入 `guidance`。
+    let route_guidance = run
+        .runtime_context
+        .route
+        .as_ref()
+        .and_then(|route| route.guidance)
+        .unwrap_or("");
+    let with_route = crate::plan_mode::compose_workflow_instructions(
+        base.to_owned(),
+        (!route_guidance.is_empty()).then_some(route_guidance),
+    );
+    let runtime_intro = [intro, runtime.tail_intro.unwrap_or("")]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let goal_text = crate::plan_mode::compose_workflow_instructions(
         added(&run.before_goal, &layers.with_goal).to_owned(),
         run.goal_tail.as_deref(),
     );
     for (name, text) in [
-        ("guidance", added(base, &layers.base)),
+        ("route_guidance", route_guidance),
+        ("guidance", added(&with_route, &layers.base)),
         ("plan", added(&layers.base, &layers.with_plan)),
         ("skills", added(&layers.with_plan, &layers.with_skills)),
         ("invoked", added(&layers.with_skills, &layers.with_invoked)),
         ("task", run.task_tail.as_deref().unwrap_or("")),
         ("goal", goal_text.as_str()),
-        ("runtime", intro),
+        ("runtime", runtime_intro.as_str()),
         ("permission", &field("permission")),
         ("model", &field("model")),
+        ("environment", &field("environment")),
+        (
+            "working_directory",
+            runtime.working_directory.as_deref().unwrap_or(""),
+        ),
+        (
+            "time_context",
+            runtime.time_context.as_deref().unwrap_or(""),
+        ),
         ("memory", &run.runtime_context.memory),
-        ("live_todo", todo),
+        ("live_todo", runtime.todo.as_deref().unwrap_or("")),
+        ("reminder", runtime.reminder.as_deref().unwrap_or("")),
     ] {
         let mut row = Entry::named(name, "readonly_dynamic", name, "runtime");
         row.measure(text);
@@ -273,13 +306,7 @@ impl TrustedProjectApplication {
             self.dynamic_instructions.0.is_some(),
             project.as_ref(),
         );
-        dynamic(
-            &mut entries,
-            &run,
-            &base,
-            &prefix,
-            runtime.todo.as_deref().unwrap_or_default(),
-        );
+        dynamic(&mut entries, &run, &base, &prefix, &runtime);
         let data = Measurements {
             items: &items,
             policy: &policy,

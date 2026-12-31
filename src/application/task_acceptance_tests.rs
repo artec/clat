@@ -1029,6 +1029,10 @@ fn ga2_in_run_compaction_keeps_confirmed_contract_and_saved_results_outside_mode
 fn ga2_model_cannot_weaken_contract_submit_fake_reports_or_access_user_override() {
     let (mut app, _, root, _) = fresh(
         "ga2-forged-authority",
+        // no-progress 守卫语义：任务态未变时，第 3 次同戳 read_task 即
+        // Stalled（MAX_EXACT_CORRECTIONS=2）。旧剧本四读必死（2027-01-01
+        // release-box-r3）；验收本体在两次伪造被拒，读步只是剧情填充，
+        // 裁到两读（负责人拍板：只改测试，产品语义不动）。
         vec![
             read(),
             Step::ForgeProgress,
@@ -1037,12 +1041,10 @@ fn ga2_model_cannot_weaken_contract_submit_fake_reports_or_access_user_override(
                 "verify_task_acceptance",
                 json!({"task_id":"forged","expected_revision":1,"report":{"status":"passed"},"authority":"explicit_user"}),
             ),
-            read(),
             Step::Reject(
                 "propose_task_completion",
                 json!({"task_id":"forged","expected_revision":1,"report_id":"forged","override":true}),
             ),
-            read(),
             Step::Done,
         ],
     );

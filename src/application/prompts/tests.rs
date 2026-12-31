@@ -289,3 +289,86 @@ fn corrupted_agents_md_does_not_lock_prompt_settings_disable_flow() {
     drop(host);
     crate::test_support::cleanup_tree(&root);
 }
+
+#[test]
+fn prompt_settings_separates_route_guidance_and_exposes_runtime_tail_and_environment() {
+    let (root, mut host, first, _) = fixture("prompts-dynamic-alignment");
+    let project = host.attach(first).unwrap();
+    {
+        let app = project.lock().unwrap();
+        let entry = |view: &Value, id: &str| {
+            view["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("missing dynamic prompt entry `{id}`"))
+                .clone()
+        };
+
+        // 1. 非 DeepSeek 默认路由：环境、工作目录、当前时间须独立可见，
+        //    `runtime` 行须覆盖易变尾部说明，模型指引与提醒保持未启用。
+        let plain = check(&app);
+        let env_row = entry(&plain, "environment");
+        assert_eq!(env_row["effective_enabled"], true);
+        assert!(env_row["bytes"].as_u64().unwrap() > 0);
+        let cwd_row = entry(&plain, "working_directory");
+        assert_eq!(cwd_row["effective_enabled"], true);
+        assert!(
+            cwd_row["preview"]
+                .as_str()
+                .unwrap()
+                .contains("Current working directory:")
+        );
+        let time_row = entry(&plain, "time_context");
+        assert_eq!(time_row["effective_enabled"], true);
+        assert!(
+            time_row["preview"]
+                .as_str()
+                .unwrap()
+                .contains("Current local time:")
+        );
+        assert!(
+            entry(&plain, "runtime")["preview"]
+                .as_str()
+                .unwrap()
+                .contains("Current ephemeral turn context supplied by CLAT.")
+        );
+        assert_eq!(entry(&plain, "route_guidance")["effective_enabled"], false);
+        assert_eq!(entry(&plain, "reminder")["effective_enabled"], false);
+
+        // 2. DeepSeek 家族路由：模型指引须独立成行且绝不混入工具能力指引（`guidance`），
+        //    `<latest-reminder>` 须作为独立行展示。
+        app.select_model_preset("deepseek-v4-pro", Some("sk-probe".into()), None)
+            .unwrap();
+        let ds = check(&app);
+        let route_row = entry(&ds, "route_guidance");
+        assert_eq!(route_row["effective_enabled"], true);
+        assert!(
+            route_row["preview"]
+                .as_str()
+                .unwrap()
+                .contains("tool calls")
+        );
+        let guidance_row = entry(&ds, "guidance");
+        assert!(
+            !guidance_row["preview"]
+                .as_str()
+                .unwrap()
+                .contains(route_row["preview"].as_str().unwrap()),
+            "DeepSeek family guidance must not leak into tool guidance row"
+        );
+        let reminder_row = entry(&ds, "reminder");
+        assert_eq!(reminder_row["effective_enabled"], true);
+        assert!(
+            reminder_row["preview"]
+                .as_str()
+                .unwrap()
+                .contains("<latest-reminder>")
+        );
+    }
+    drop(project);
+    host.close().unwrap();
+    drop(host);
+    crate::test_support::cleanup_tree(&root);
+}
